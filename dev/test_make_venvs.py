@@ -660,6 +660,19 @@ class IaBundle(Tmp):
 class Places(Tmp):
     """印・リンク・作業ツリー・案件のフォルダ・命令の環境の守り。"""
 
+    def test_an_empty_place_is_never_inside(self):
+        """読み込み元が空（パッケージが無い）のときは「中にある」と見ない。空の道は今のフォルダに解けるので、作業ツリーの中
+        から流しても、無いパッケージを作業ツリーから読んだと見誤らない。"""
+        top = self.tmp / "top"
+        (top / "src").mkdir(parents=True)
+        self.assertTrue(MV._inside(str(top / "src" / "m.py"), top))
+        self.assertFalse(MV._inside(str(self.tmp / "m.py"), top))
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(top / "src")
+        self.assertTrue(MV._inside(".", top))                # 空でない「今のフォルダ」は中にある
+        self.assertFalse(MV._inside("", top))                # 空は、今のフォルダが中でも中と見ない
+
     def test_venv_state_and_marks(self):
         venvs = self.tmp / ".venvs"
         want = {"tool": "dev/make_venvs.py", "venv": "web", "product_name": "fake-case"}

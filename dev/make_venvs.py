@@ -86,8 +86,13 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 前に「途中」で置き、 確かめが通ったら「完了」にする（どの段で落ちても --rebuild で消して作り直せる）。
 
 しないこと: `wheelhouse/` に書かない・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
-ほかの案件のフォルダと常駐の組の venv に触れない・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの
-`.cache/make_venvs/` に書く（捨ててよい物）。
+ほかの案件のフォルダの venv に触れない（作る・入れ直す・消すのは、 この Repository の親の案件のフォルダの `.venvs/web`・
+`.venvs/ai` だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
+（捨ててよい物）。
+
+開発サーバでは、 案件のフォルダの `.venvs/web`・`.venvs/ai` が常駐の組の venv になる。 --check を付けずに流すと、 記録が古い
+製品のパッケージを入れ直し、 --rebuild では作り直すので、 その前に運用の決まり（development-docs の
+`04_environment/inspection_system_operation.md`）のとおり人に聞く（--check は何も変えない）。
 
 終了コード: 0 = 作った（か、 --check で合う）・1 = 止めた（理由を出す）か、 --check で合わない・作り直しが要る。
 """

@@ -482,14 +482,14 @@ class InstallVenvs(unittest.TestCase):
         self.put_camera({self.GX: self.wheel()})
         rc, out, err, made = self.main()
         self.assertEqual(rc, 1)
-        self.assertIn(".venvs/web は作り直しが要ります", err)
+        self.assertIn(".venvs/web は、別の計画で作ったか途中で止まった venv です。" + IV.STOP_NOTE, err)
         rc, out, err, made = self.main("--rebuild")
         self.assertEqual(rc, 0, out + err)
         other = self.wheel({"fakecam/__init__.py": b"other"})
         self.put_camera({self.GX: other})
         rc, out, err, made = self.main()
         self.assertEqual(rc, 1)
-        self.assertIn(".venvs/web は作り直しが要ります", err)
+        self.assertIn(".venvs/web は、別の計画で作ったか途中で止まった venv です。" + IV.STOP_NOTE, err)
         rc, out, err, made = self.main("--rebuild")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual({m["camera"][0]["sha256"] for m in self.marks().values()}, {sha(other)})
@@ -686,6 +686,7 @@ class InstallVenvs(unittest.TestCase):
                         rc, out, err, made = self.main(*args)
                         self.assertEqual(rc, 1, out + err)
                         self.assertIn("グループを含む", err)
+                        self.assertIn(IV.STOP_NOTE, err)
                         self.assertIn(f"（1 個: {target.relative_to(self.root) if target != self.root else '.'}）", err)
                         self.assertFalse((self.root / ".venvs" / "web").exists(), "止めたのに venv を作った")
                         self.assertEqual(target.stat().st_mode & 0o777, mode | bits, "今ある物の権限を直した")
@@ -783,7 +784,7 @@ class InstallVenvs(unittest.TestCase):
         rc, out, err, made = self.main(run=Opening)
         self.assertEqual(rc, 1, out + err)
         self.assertIn(".venvs/web/bin/activate", out)
-        self.assertIn(".venvs/web の照らしが通りません", err)
+        self.assertIn(".venvs/web の照らしが通りません（印を途中に戻しました）。" + IV.STOP_NOTE, err)
         self.assertFalse(json.loads((self.root / ".venvs" / "web" / IV.MARK).read_text(encoding="utf-8"))["complete"])
         self.assertFalse((self.root / ".venvs" / "ai").exists(), "止めた後に判定の venv を作った")
 
@@ -1115,6 +1116,26 @@ def toml_shape(value):
     if isinstance(value, list):
         return [toml_shape(v) for v in value]
     return value if isinstance(value, str) else IV.SCALAR
+
+
+class StopMessages(unittest.TestCase):
+    """止まるときの案内は、消す・入れ直すを案内しない（例外の配置の戻し方は、入れた物を消さずに残す。#253）。"""
+
+    def test_no_stop_message_tells_to_delete_or_reinstall(self):
+        import ast
+        tree = ast.parse((HERE / "install_venvs.py").read_text(encoding="utf-8"))
+        texts = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and \
+                    getattr(node.exc.func, "id", None) == "Stop":
+                texts.append("".join(n.value for n in ast.walk(node.exc)
+                                     if isinstance(n, ast.Constant) and isinstance(n.value, str)))
+        self.assertGreater(len(texts), 20)
+        for text in texts + [IV.STOP_NOTE]:
+            for word in ("入れ直", "消してから", "直してから"):
+                self.assertNotIn(word, text)
+        self.assertIn("直さずに止めます", IV.STOP_NOTE)
+        self.assertIn("人が決めます", IV.STOP_NOTE)
 
 
 class TomlReader(unittest.TestCase):

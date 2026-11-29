@@ -1293,6 +1293,55 @@ class NoticeTest(Base):
         self.assertNotIn("利用者の cache の mirumeai/", out)    # 既定の大きさより小さい
 
 
+
+class OutsideTest(Base):
+    """案件のフォルダの外の検査の記録と、 この案件の記録が名指ししない作業の場所を、 知らせるだけで見る（#261。
+    development-docs #651 の利用者の選択 2-a）。"""
+
+    def test_logs_outside_the_case_are_reported_only(self) -> None:
+        outside = self.w.cache / "mirumeai" / "rv-logs"
+        outside.mkdir()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("mirumeai/rv-logs", out)            # 空なら知らせない
+        for name in ("a.log", "b.log"):
+            (outside / name).write_text("x\n", encoding="utf-8")
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out, r"利用者の cache の mirumeai/rv-logs（[0-9.]+ (?:B|KiB)・ファイル 2）: 案件のフォルダの外で流した"
+                              r"検査の記録。 この道具は消さない")
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_work_places_this_case_does_not_name_are_reported_only(self) -> None:
+        h1, h2 = sha(1), sha(2)
+        named = self.w.work("1", h1)
+        self.w.log("a.log", h1, work=named)
+        self.w.pr(h1, 12, state="open")                       # 開いた PR の今の head: 記録も作業の場所も残す
+        self.w.work("9", h2)                                  # どの記録も名指ししない
+        (self.w.cache / "mirumeai" / "w" / "x").mkdir()       # 道具の作る名前でない物は数えない
+        (self.w.cache / "mirumeai" / "sw" / "s1").mkdir()     # 写しの同期の置き場は数えない
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        line = [ln for ln in out.splitlines() if "名指ししない作業の場所" in ln]
+        self.assertEqual(len(line), 1, out)
+        self.assertRegex(line[0], r"mirumeai/w に、 この案件の記録が名指ししない作業の場所 1（w/9。 [0-9.]+ (?:B|KiB)・"
+                                  r"ファイル [0-9]+）: ほかの案件の記録が名指ししていないか・流れている検査の物でないかを")
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_all_named_or_none_is_quiet_and_many_are_cut(self) -> None:
+        rc, out, err = self.w.run(self.w.case)
+        self.assertNotIn("名指ししない作業の場所", out)       # w/ が空
+        for n in range(1, C.UNNAMED_SHOWN + 3):
+            (self.w.cache / "mirumeai" / "w" / str(n)).mkdir()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertIn(f"名指ししない作業の場所 {C.UNNAMED_SHOWN + 2}（", out)
+        self.assertIn(" ほか 2。", out)
+        line = [ln for ln in out.splitlines() if "名指ししない作業の場所" in ln][0]
+        self.assertNotIn("w/9", line)                       # 名前の順の 11 番目より後は名前を出さない（1・10・11・12・2…）
+
+
 class ArgsTest(Base):
 
     def test_bad_arguments(self) -> None:

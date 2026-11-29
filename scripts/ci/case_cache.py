@@ -39,7 +39,11 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
      clone・作業ツリー（`.git`）や仮想環境（`pyvenv.cfg`）があれば、 決まった物の中でも「`.cache/` に置かない物」と出す。
      中を数えるときは symlink を辿らず、 別の file system に入らない
   4. **共通の cache**（知らせるだけ。 消さない）。 利用者の cache の下の `mirumeai/` の直下の物が `SHARED_LARGE`
-     より大きければ、 大きさと片付け方（写しの同期の道具の `cleanup` など。 `SHARED_HINT`）を出す
+     より大きければ、 大きさと片付け方（写しの同期の道具の `cleanup` など。 `SHARED_HINT`）を出す。 あわせて、
+     案件のフォルダの外の検査の記録（`mirumeai/rv-logs/`。 決まりが外で流した検査の記録を書く所）に物があれば、
+     数と大きさを、 `mirumeai/w/` の直下の作業の場所のうち、 この案件の記録が名指ししない物があれば、 数・名前・
+     大きさを出す（大きさによらず。 ほかの案件の記録が名指ししていないか・流れている検査の物でないかを確かめて、
+     人か Agent が手で消す。 #261。 development-docs #651 の利用者の選択 2-a）
 
 **消すのは、 `.cache/rv-logs/` の直下の、 この利用者の普通のファイル（symlink でない）と、 上の 2 の条件の作業の
 場所だけ。** 作業ルート（`*_data`）・`.venvs`・`config`・`weights`・`wheelhouse`・clone など、 `.cache/` の外の物には
@@ -102,6 +106,11 @@ SHARED_HINT = {
           "（python3 scripts/ci/sync_copies.py cleanup --source <正本の Pull Request の番号>）",
     "w": "検査の作業の場所。 記録が名指しする物は、 その記録を持つ案件のフォルダで、 この道具が片付ける",
 }
+#: 案件のフォルダの外の検査の記録の置き場（利用者の cache の下の `mirumeai/<これ>`。 決まりの「外では
+#: `~/.cache/mirumeai/rv-logs/`」）
+OUTSIDE_LOGS = "rv-logs"
+#: 名指しされない作業の場所の名前を出す数の上限
+UNNAMED_SHOWN = 10
 #: 作業の場所の置き場（利用者の cache の下の `mirumeai/<これ>/<名前>`）と、 名前の形
 WORK_PARENTS = {"w": re.compile(r"[0-9]{1,9}"), "sw": re.compile(r"[a-z0-9]{1,32}")}
 #: Required Verification の道具の名前（流れているかを見る）
@@ -649,8 +658,9 @@ def scan_cache(cache: Path, known: set, out: "Out") -> None:
             out.notice.append(f"{_show(top)}: 決まりの一覧に無い（{_measured(m)}）")
 
 
-def scan_shared(user_cache: Path, out: "Out") -> None:
-    """利用者の cache の下の `mirumeai/` の直下の、 大きい物を知らせる（消さない）。"""
+def scan_shared(user_cache: Path, out: "Out", named: "set[str] | None" = None) -> None:
+    """利用者の cache の下の `mirumeai/` の直下の、 大きい物と、 案件のフォルダの外の検査の記録と、 この案件の記録が
+    名指ししない作業の場所を知らせる（消さない）。 named は、 この案件の記録が名指しする作業の場所（リンクを解いた道）。"""
     shared = user_cache / "mirumeai"
     if _own_dir(shared):
         return
@@ -663,9 +673,44 @@ def scan_shared(user_cache: Path, out: "Out") -> None:
         if e.is_symlink():
             continue
         m = measure(Path(e.path))
+        if e.name == OUTSIDE_LOGS and e.is_dir(follow_symlinks=False):
+            if m.files:
+                out.notice.append(f"利用者の cache の mirumeai/{OUTSIDE_LOGS}（{_measured(m)}）: 案件のフォルダの外で流した"
+                                  "検査の記録。 この道具は消さない。 merge の後に、 人か Agent が head と Pull Request を"
+                                  "確かめて手で消す")
+            continue
         if m.size >= SHARED_LARGE:
             hint = SHARED_HINT.get(e.name, "中を確かめて、 要らなければ片付ける")
             out.notice.append(f"利用者の cache の mirumeai/{_show(e.name)}（{_measured(m)}）: {hint}")
+    scan_unnamed(shared / "w", named or set(), out)
+
+
+def scan_unnamed(wdir: Path, named: "set[str]", out: "Out") -> None:
+    """`mirumeai/w/` の直下の作業の場所のうち、 この案件の記録が名指ししない物を知らせる（消さない。 #261）。 名指し
+    するのは、 ほかの案件の記録か、 流れている検査（終わりの行がまだ無い）かもしれないので、 確かめてから手で消す。"""
+    if _own_dir(wdir):
+        return
+    try:
+        with os.scandir(wdir) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return
+    unnamed, total = [], Measure()
+    for e in entries:
+        if e.is_symlink() or not e.is_dir(follow_symlinks=False) or not WORK_PARENTS["w"].fullmatch(e.name):
+            continue
+        if os.path.realpath(e.path) in named:
+            continue
+        m = measure(Path(e.path))
+        unnamed.append(e.name)
+        total.size += m.size
+        total.files += m.files
+    if unnamed:
+        shown = "・".join(f"w/{n}" for n in unnamed[:UNNAMED_SHOWN]) + (
+            f" ほか {len(unnamed) - UNNAMED_SHOWN}" if len(unnamed) > UNNAMED_SHOWN else "")
+        out.notice.append(f"利用者の cache の mirumeai/w に、 この案件の記録が名指ししない作業の場所 {len(unnamed)}（{shown}。"
+                          f" {_measured(total)}）: ほかの案件の記録が名指ししていないか・流れている検査の物でないかを"
+                          "確かめて、 人か Agent が手で消す（この道具は消さない）")
 
 
 # ------------------------------------------------------------------ 消す
@@ -884,7 +929,7 @@ def main(argv: "list | None" = None, *, running=checks_running) -> int:
                 why = f"{_show(r.name)} を扱う途中で止まった（{_why(e)}）"
             if why:
                 errors.append(why)
-    scan_shared(user_cache, out)
+    scan_shared(user_cache, out, {os.path.realpath(t) for r in records for t in r.named})
     _block("知らせる物", out.notice)
     print()
     n_work = sum(r.work is not None for r in gone)

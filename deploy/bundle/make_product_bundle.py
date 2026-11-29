@@ -19,7 +19,7 @@
 
 - 製品の名前は根の pyproject.toml の [project].name（入れる道具の read_declaration で読む。 標準の部品だけの読み手）、
   版は `src/<Python の名前>/__init__.py` の `__version__`（Python の名前は名前の `-` を `_` にした物）
-- 製品の extra（部品の依存）の wheel は入れない。 判定の venv では、 同じ版が PDM の束（mirumeai-pdm[web] の依存）から入る
+- 製品の extra（部品の依存）の wheel は入れない。 判定の venv では、 同じ版が PDM の束（PDM の配布物の [web] の依存）から入る
   （extra は判定の venv の lock の版に限る）。 入れる命令（install_venvs.py）は、 入れた後に extra の依存が満たされることを
   照らす
 - 作業ツリーに commit していない変更があれば作らない（配る wheel は commit の中身だけから作る）

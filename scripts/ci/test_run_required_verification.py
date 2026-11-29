@@ -229,10 +229,30 @@ class WorkDirIsPrivateTest(E2E):
                 self.assertEqual(list(work.iterdir()), [], "止めるときは何も置かない")
 
     def test_new_work_under_missing_parents_is_made_private(self):
-        work = self.root / "not" / "yet" / "w"          # 上のフォルダもまだ無い
+        """足りない上のフォルダも、 umask と上のフォルダの setgid によらず 700 で作る。 既にある物の権限は変えない（#264）。"""
+        top = self.root / "group-top"
+        top.mkdir()
+        os.chmod(top, 0o2775)
+        work = top / "not" / "yet" / "w"                # 上のフォルダもまだ無い
         p = self._run_at(work)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
+        for d in (work, top / "not" / "yet", top / "not"):
+            with self.subTest(dir=str(d.relative_to(self.root))):
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, oct(d.stat().st_mode))
+        self.assertEqual(stat.S_IMODE(top.stat().st_mode), 0o2775, "既にある上のフォルダの権限は変えない")
+
+    def test_missing_parents_are_made_even_when_umask_removes_reading(self):
+        """umask が本人の読みと実行を外しても、 作った上のフォルダを先に 700 にしてから下を作る（#264）。 その
+        umask では clone を置けないので、 作るところだけを直に呼ぶ。"""
+        work = self.root / "strict" / "deep" / "w"
+        old = os.umask(0o577)                           # mkdir の 700 が 200 になる（下を作れない）
+        try:
+            self.assertIsNone(R._claim_work(work))
+        finally:
+            os.umask(old)
+        for d in (work, work.parent, work.parent.parent):
+            with self.subTest(dir=str(d.relative_to(self.root))):
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, oct(d.stat().st_mode))
 
     def _assert_cannot_make(self, p, wanted: str, path: Path):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
@@ -300,6 +320,23 @@ class WorkDirIsPrivateTest(E2E):
                 self._assert_cannot_make(p, wanted, path)
                 self.assertIn("--work の", p.stderr)
         self.assertEqual(list(ro.iterdir()), [], "何も作らない")
+
+    @unittest.skipIf(os.geteuid() == 0, "root は読めない dir も読める")
+    def test_unreadable_own_work_stops_as_cannot_check(self):
+        """読めない本人の dir（mode 300・000）は、 空と確かめられないので「--work の … を確かめられません」で止める。
+        「道具の中の誤り」にせず、 権限は変えない（#264。 PR #263 の Reviewer A）。"""
+        for mode in (0o300, 0o000):
+            with self.subTest(mode=oct(mode)):
+                work = self.root / f"unreadable-{mode:o}"
+                work.mkdir()
+                os.chmod(work, mode)
+                self.addCleanup(os.chmod, work, 0o700)
+                p = self._run_at(work)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"--work の {work} を確かめられません（", p.stderr)
+                self.assertNotIn("道具の中の誤り", p.stderr)
+                self.assertNotRegex(p.stdout, r"の job \S+: ", "job を流していない")
+                self.assertEqual(stat.S_IMODE(work.stat().st_mode), mode, "権限は変えない")
 
     def test_existing_private_empty_work_is_used(self):
         work = self.root / "mine"

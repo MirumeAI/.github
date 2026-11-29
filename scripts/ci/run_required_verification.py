@@ -44,8 +44,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
     で流す。** 元の clone と HOME は変えない（pip と Playwright の cache だけ共有）。
     これらを置く作業の場所（`--work`。 既定は一時の dir）は、 本人だけが読める形にする（#231）: 無ければ
-    700 で作る。 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使い、
-    そうでなければ権限を変えずに止める（終了コード 2）。 ロックを待つ間に同じ道へ現れた物も、 作るときに照らし直す。
+    700 で作る（足りない上のフォルダも 700 で作る。 #264）。 既にある場所は、 この利用者の空の dir で、
+    グループと others の権限が無いときだけ使い、 そうでなければ権限を変えずに止める（終了コード 2。 読めずに
+    空と確かめられないときも）。 ロックを待つ間に同じ道へ現れた物も、 作るときに照らし直す。
     環境変数は、 決めた名前だけを渡す（token・ssh の agent・git の設定などは渡さない）。
     段が終わったら、 後ろで動き続ける子の process も止める
   ・**知らない書き方は、 流す前に止める。** 知らない action・式・値・matrix・
@@ -991,7 +992,11 @@ def _work_problem(work: Path) -> str | None:
         return "が dir ではありません"
     if st.st_uid != os.getuid():
         return "の持ち主が、 この利用者ではありません"
-    if any(work.iterdir()):
+    try:
+        used = any(work.iterdir())
+    except OSError as e:            # 本人の dir でも、 読めなければ空と確かめられない（mode 300・000 など。 #264）
+        return f"を確かめられません（{_show(e.strerror or e)}）"
+    if used:
         return "が空ではありません（前の結果と混ぜない）"
     if stat.S_IMODE(st.st_mode) & 0o077:
         return WORK_OPEN
@@ -1002,11 +1007,13 @@ def _claim_work(work: Path) -> str | None:
     """ロックの後に作業の場所を作る。 使えないときは理由を返す（#231）。
 
     無ければ 700 で作り、 umask と上のフォルダの setgid（新しい dir が受け継ぐ）によらず chmod で 700 にする。
+    足りない上のフォルダも同じく 700 で作る（作った物だけ。 既にある物の権限は変えない。 #264）。 既にある上の
+    フォルダは照らさない（置き場の条件は development-docs の「検査と Merge」にあり、 利用者が満たす）。
     既にあれば（ロックを待つ間に同じ道へ現れた物も）、 `exist_ok` を使わずに作れなかったことで気づき、 照らし直す。
     上のフォルダか作業の場所そのものを作れないとき（上の道にファイルがある・本人が書けないなど）は、 作れなかった
     道と理由を返す（「道具の中の誤り」にしない。 #243）。"""
     try:
-        work.parent.mkdir(parents=True, exist_ok=True)
+        _make_private_dirs(work.parent)
     except OSError as e:
         return f"の上のフォルダを作れません（{_os_why(e)}）"
     try:
@@ -1017,6 +1024,26 @@ def _claim_work(work: Path) -> str | None:
         return f"を作れません（{_os_why(e)}）"
     os.chmod(work, 0o700)
     return None
+
+
+def _make_private_dirs(d: Path, parents: bool = True) -> None:
+    """d と足りない上のフォルダを、 上から順に作り、 作った物だけを 700 にする（#264）。
+
+    `Path.mkdir(parents=True, exist_ok=True)` と同じ順で作る（既にある dir はそのまま。 既にあって dir でない物と、
+    作れない道は、 その道の OSError で止める）。 pathlib は上のフォルダを umask のまま作るので、 自分で作る。"""
+    try:
+        os.mkdir(d, 0o700)
+    except FileNotFoundError:
+        if not parents or d.parent == d:
+            raise
+        _make_private_dirs(d.parent)
+        _make_private_dirs(d, parents=False)
+        return
+    except OSError:
+        if not d.is_dir():
+            raise
+        return                      # 既にある物（同じ時に現れた物も）は変えない
+    os.chmod(d, 0o700)              # umask と上のフォルダの setgid によらない。 下を作る前に（umask が読みを外しても作れる）
 
 
 def _os_why(e: OSError) -> str:
@@ -1263,8 +1290,8 @@ def _main(argv: list | None, state: dict) -> int:
     ap.add_argument("--canonical-ref", default="origin/main", help="正本の道具と再利用 workflow を取る ref")
     ap.add_argument("--python", action="append", default=[], metavar="版=道",
                     help="workflow の Python の版の interpreter（既定は PATH の python<版>）")
-    ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は一時の dir。 無ければ本人だけが読める形〔700〕で作り、"
-                    " 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使う）")
+    ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は一時の dir。 無ければ本人だけが読める形〔700〕で作り"
+                    "〔足りない上のフォルダも〕、 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使う）")
     ap.add_argument("--jobs", type=int, default=None, metavar="N",
                     help=f"needs を満たした job を同時に流す数の上限（既定は使える CPU の数 − {SPARE_CPUS} と 空きメモリ ÷ "
                          f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ）")

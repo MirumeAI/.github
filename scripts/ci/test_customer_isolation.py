@@ -1328,6 +1328,13 @@ def scenarios() -> "list[Scenario]":
         2, error="layout")
     add("R5. 開発の機体だけの置き場だけが新しい名前でも、 混ざれば止める", {
         **a_files(), "dev/config/gdm-inspection-engine/example.json": _json({})}, 2, error="layout")
+    # 開発の機体だけの置き場も新しい名前に替えて照らす（#271 の Reviewer A の所見 2）
+    add("R6. 新しい名前の開発の機体だけの置き場の正しい設定は、 前の名前と同じに通る", renamed(d_files()), 0,
+        texts=("新しい名前の形", "主の設定の代わりに照らしました"))
+    add("R7. 新しい名前の開発の機体だけの置き場で、 B のトリガは前の名前と同じに止める", renamed(d_files(**{
+        dev + "example2.json": a_dev(shot={"camera1": {"camera_type": "area",
+                                                        "triggers": [A_TRIGGER, B_TRIGGERS[2]]}})})),
+        1, {"L1-trigger"})
     return s
 
 

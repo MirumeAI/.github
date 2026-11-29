@@ -133,6 +133,14 @@ NOT_FOR_CUSTOMER = {
         "据え付けの道具の試験。 道具と一緒に写す",
     "deploy/bundle/test_install_set.py":
         "据え付けの道具の試験。 道具と一緒に写す",
+    # 開発の機体の venv の道具（#237）。 Core の版を選び、 案件のフォルダに Core の配布物を置いた
+    # 案件が、 自分の Pull Request で写す（写した後は照合が見る）。 雛形から作ったばかりの案件は、
+    # versions.yaml の Core の commit が null で、 製品のパッケージに doctor を呼ぶ `python -m` の
+    # 入口（`__main__.py`）も無い
+    "dev/make_venvs.py":
+        "開発の機体の venv の道具。 Core の版を選んだ案件が写す（雛形は Core の版が null で、 python -m の入口も無い）",
+    "dev/test_make_venvs.py":
+        "開発の機体の venv の道具の試験。 道具と一緒に写す",
 }
 
 #: `.claude/settings.json` は**正本から作る**。 顧客案件はライセンス

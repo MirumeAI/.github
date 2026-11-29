@@ -145,6 +145,7 @@ KINDS = (
     ("Issue Form の道具", ".claude/scripts/"),
     ("共通の command", ".claude/commands/"),
     ("据え付けの道具", "deploy/bundle/"),
+    ("開発の venv の道具", "dev/"),
 )
 RECORD = "GitHub Actions unavailable — canonical verification PASS"
 

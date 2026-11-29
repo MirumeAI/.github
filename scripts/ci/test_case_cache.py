@@ -1331,9 +1331,9 @@ class OutsideTest(Base):
                                   r"流れている検査が名指ししうる。 Agent は自分の記録（記録のファイルの名前・終わりの行の"
                                   r"段ごとの記録の道）が名指しする物だけを選び、 ほかの作業の場所の中とほかの案件のフォルダは"
                                   r"開かない。 名前は使い回されるので、 消すのは選んだ物のうち、 中の記録（logs/summary\.json）の"
-                                  r" Repository と head が自分の検査と合う物だけ（中身を出さずに照らす）。 残す記録が名指しする"
-                                  r"物・ 中の記録が無い物・ 照らせない物は、 消さずに人に知らせる（決まりは development-docs の"
-                                  r"目標構造の \.cache/ の節）")
+                                  r" Repository と head が自分の検査と合う物だけ（中身を出さずに照らす）。 合わない物・残す"
+                                  r"記録が名指しする物・中の記録が無い物・照らせない物は、 開かずに人に知らせる（決まりは "
+                                  r"development-docs の目標構造の \.cache/ の節）")
         self.assertEqual(self.w.snapshot(), before)
 
     def test_all_named_or_none_is_quiet_and_many_are_cut(self) -> None:

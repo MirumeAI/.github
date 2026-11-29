@@ -76,6 +76,11 @@ SHARED = (
     "deploy/bundle/install_set.py",
     "deploy/bundle/test_install_venvs.py",
     "deploy/bundle/test_install_set.py",
+    # 開発の機体の venv の道具とその試験（#237 の 2 つ目。 決定 P1）。 案件ごとに手で写した物が
+    # 2 つあり、 守り（配布物の照らし・lock の読み方・印・環境の絞り）の直しが片方にだけ入っていた。
+    # 案件に依る所は案件の根の `pyproject.toml` から読む（据え付けの道具と同じ読み手）。
+    "dev/make_venvs.py",
+    "dev/test_make_venvs.py",
 )
 
 ALLOW_FILE = ".ci-copy-allow"

@@ -1087,9 +1087,9 @@ def open_message(found: "list[str]") -> str:
             f"あります（{len(found)} 個: {head}）")
 
 
-# 止まるときの案内。 消す・入れ直すを案内しない（例外の配置の戻し方は、 入れた物を消さずに残す。 #253）
-STOP_NOTE = ("直さずに止めます（消すか・もう一度入れるかは、原因を調べてから人が決めます。据え付ける機体では、"
-             "案件の手順書の戻し方に従います）")
+# 止まるときの案内。 消す・入れ直すを案内しない（例外の配置の戻し方は、 入れた物を消さずに残す。 MirumeAI/.github#253）
+STOP_NOTE = ("直して進めません。入れた物は消さずに残します（消すかは配置の持ち主が、もう一度入れるかとそのやり方は"
+             "原因を調べてから開発者と配置の持ち主が決めます。戻し方は案件の手順書と計画の Issue に従います）")
 
 
 def check_own_places(root: Path) -> None:
@@ -1105,7 +1105,7 @@ def check_own_places(root: Path) -> None:
         if p.exists() or p.is_symlink():
             found += open_to_others(root, p, walk, links=p != logdir)
     if found:
-        raise Stop(open_message(found) + "。書けた間に替えられたかもしれないので、権限を外すだけにせず、" + STOP_NOTE)
+        raise Stop(open_message(found) + "。書けた間に替えられたかもしれないので、権限を外すだけでは足りません。" + STOP_NOTE)
 
 
 def python_version(python: str) -> "tuple[int, ...]":
@@ -1289,8 +1289,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             if states[name] == "foreign":
                 raise Stop(f".venvs/{name} はこの道具が作った venv ではありません（消すかは人が決めます）")
             if states[name] in ("other", "partial") and not (opts.rebuild or opts.check):
-                raise Stop(f".venvs/{name} は、別の計画で作ったか途中で止まった venv です。{STOP_NOTE}（もう一度入れると"
-                           "決めたときは、--rebuild で、この道具が作った venv だけを作り直します）")
+                raise Stop(f".venvs/{name} は、別の計画で作ったか途中で止まった venv です。{STOP_NOTE}。もう一度入れると"
+                           "決めたときは、--rebuild で、この道具が作った venv だけを作り直します")
         if opts.check:
             ok = True
             for name in ("web", "ai"):

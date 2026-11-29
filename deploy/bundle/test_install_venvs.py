@@ -1119,7 +1119,7 @@ def toml_shape(value):
 
 
 class StopMessages(unittest.TestCase):
-    """止まるときの案内は、消す・入れ直すを案内しない（例外の配置の戻し方は、入れた物を消さずに残す。#253）。"""
+    """止まるときの案内は、消す・入れ直すを案内しない（例外の配置の戻し方は、入れた物を消さずに残す。MirumeAI/.github#253）。"""
 
     def test_no_stop_message_tells_to_delete_or_reinstall(self):
         import ast
@@ -1134,8 +1134,9 @@ class StopMessages(unittest.TestCase):
         for text in texts + [IV.STOP_NOTE]:
             for word in ("入れ直", "消してから", "直してから"):
                 self.assertNotIn(word, text)
-        self.assertIn("直さずに止めます", IV.STOP_NOTE)
-        self.assertIn("人が決めます", IV.STOP_NOTE)
+        for words in ("直して進めません", "消さずに残します", "消すかは配置の持ち主が",
+                      "開発者と配置の持ち主が決めます", "案件の手順書と計画の Issue に従います"):
+            self.assertIn(words, IV.STOP_NOTE)
 
 
 class TomlReader(unittest.TestCase):

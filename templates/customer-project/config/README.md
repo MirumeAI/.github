@@ -7,6 +7,8 @@ config/image-acquisition/   撮像・判定側（カメラ、PLC、面、検査�
 config/pdm/                 学習・評価側
 ```
 
+両 Core を GDM の名前に替えた版からは、新しい名前 `config/gdm-inspection-engine/`・`config/gdm-inspection/` も読みます（前の名前と混ぜて置かない。`MirumeAI/development-docs#687`）。前の版の Core は前の名前だけを読むので、道を替えるのは、新しい版を `versions.yaml` で選ぶ Pull Request です。
+
 検査の性質（`inspection` か `flow`）と `plc`・`nas`・`ai` の `enabled` は必ず書きます。設定を変えたら、同じ Pull Request で `customer-profile.yaml` も直します。
 
 ## 置かないもの

@@ -14,10 +14,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-#: 撮像側の配布物の名前
-DIST_IA = "mirumeai-image-acquisition"
-#: PDM の配布物の名前
-DIST_PDM = "mirumeai-pdm"
+#: 撮像側（GDM-inspection-engine）の配布物の名前
+DIST_IA = "mirumeai-gdm-inspection-engine"
+#: GDM-inspection（前の名前 PDM）の配布物の名前
+DIST_PDM = "mirumeai-gdm-inspection"
+#: 改名の前の配布物の名前。 互換の期間だけ、 この名前で入っていても読む（MirumeAI/development-docs#687 の段 6 で外す）
+OLD_NAMES = {DIST_IA: "mirumeai-image-acquisition", DIST_PDM: "mirumeai-pdm"}
 
 #: 配布物 → （下限〔含む〕, 上限〔含まない〕）。 未選択は None
 RANGES: "dict[str, tuple[str, str] | None]" = {
@@ -80,16 +82,23 @@ def _norm(name: str) -> str:
 
 
 def installed_version(site_packages: Path, dist: str) -> str:
-    """site-packages に入っている配布物の版（dist-info の `METADATA` を文字として読む）。"""
-    want = _norm(dist)
+    """site-packages に入っている配布物の版（dist-info の `METADATA` を文字として読む）。 改名の前の名前
+    （`OLD_NAMES`）で入っていても読む。 前後の両方の名前で入っていれば、 どちらを使うか決められないので止める。"""
+    names = (dist, OLD_NAMES[dist]) if dist in OLD_NAMES else (dist,)
     try:
-        infos = sorted(p for p in Path(site_packages).glob("*.dist-info") if _norm(p.name.split("-", 1)[0]) == want)
+        infos_of = {n: sorted(p for p in Path(site_packages).glob("*.dist-info")
+                              if _norm(p.name.split("-", 1)[0]) == _norm(n)) for n in names}
     except OSError as e:
         raise CoreVersionError(f"{dist}: site-packages を読めません（{type(e).__name__}）") from None
-    if not infos:
+    found = [n for n in names if infos_of[n]]
+    if not found:
         raise CoreMissing(f"{dist} が入っていません")
+    if len(found) > 1:
+        raise CoreVersionError(f"{dist} が前の名前 {found[1]} でも入っています（1 つにしてください）")
+    want = _norm(found[0])
+    infos = infos_of[found[0]]
     if len(infos) > 1:
-        raise CoreVersionError(f"{dist} の記録（dist-info）が {len(infos)} つあります（1 つにしてください）")
+        raise CoreVersionError(f"{found[0]} の記録（dist-info）が {len(infos)} つあります（1 つにしてください）")
     name = version = ""
     try:
         for line in (infos[0] / "METADATA").read_text(encoding="utf-8", errors="replace").splitlines():
@@ -102,7 +111,7 @@ def installed_version(site_packages: Path, dist: str) -> str:
     except OSError as e:
         raise CoreVersionError(f"{dist} の記録を読めません（{type(e).__name__}）") from None
     if _norm(name) != want:
-        raise CoreVersionError(f"{dist} の記録の名前が違います（{name or '無い'}）")
+        raise CoreVersionError(f"{found[0]} の記録の名前が違います（{name or '無い'}）")
     if not version:
         raise CoreVersionError(f"{dist} の版を読めません")
     return version

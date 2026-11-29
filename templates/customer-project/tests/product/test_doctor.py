@@ -92,11 +92,30 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("組める範囲（>=0.6.0,<0.7）の外", out)
         write_dist(self.site, PDM, "0.7.0")
-        write_dist(self.site, PDM, "0.7.1", dirname="Mirumeai.PDM-0.7.1.dist-info")
+        write_dist(self.site, PDM, "0.7.1", dirname="Mirumeai.GDM_Inspection-0.7.1.dist-info")
         self.assertIn("2 つあります", self.doctor()[1])          # --judge-venv が無くても照らす
         code, out = self.doctor(ranges={IA: None, PDM: None})
         self.assertEqual(code, 1, out)
         self.assertIn("範囲が未選択", out)
+
+    def test_the_names_before_the_rename_are_read(self) -> None:
+        """改名の前の配布物の名前で入っていても版を読む。 前後の両方の名前で入っていれば、 どちらを使うか決められないので
+        止める（MirumeAI/development-docs#687。 MirumeAI/.github#270）。"""
+        write_dist(self.site, cores.OLD_NAMES[IA], "0.6.1")
+        write_dist(self.site, cores.OLD_NAMES[PDM], "0.7.0")
+        code, out = self.doctor(judge=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{IA} 0.6.1（範囲 >=0.6.0,<0.7）", out)
+        self.assertIn(f"{PDM} 0.7.0（範囲 >=0.7.0,<0.8）", out)
+        write_dist(self.site, PDM, "0.7.0")
+        code, out = self.doctor()               # --judge-venv が無くても照らす
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"NG: {PDM} が前の名前 {cores.OLD_NAMES[PDM]} でも入っています", out)
+        d = write_dist(self.site, IA, "0.6.2", dirname="mirumeai_image_acquisition-0.6.2.dist-info")
+        (d / "METADATA").write_text(f"Name: {IA}\nVersion: 0.6.2\n\n", encoding="utf-8")
+        with self.assertRaises(cores.CoreVersionError) as e:
+            cores.installed_version(self.site, IA)
+        self.assertIn(f"{cores.OLD_NAMES[IA]} の記録（dist-info）が 2 つあります", str(e.exception))
 
     def test_judge_venv_needs_pdm(self) -> None:
         write_dist(self.site, IA, "0.6.0")

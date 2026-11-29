@@ -1298,6 +1298,36 @@ def scenarios() -> "list[Scenario]":
         texts=("products: +1 / -0", "PROFILE EXPANSION DETECTED", "宣言して使っていないもの"))
     add("N23b. 製品の名前を数で書いたら、 引用符で囲むよう言う", n_files(profile=n_profile(
         products=[int(NUMBER_SERIAL)])), 2, error="profile-schema", texts=("引用符",))
+
+    # 設定の置き場の新しい名前（両 Core の改名。 MirumeAI/.github#270。 development-docs#687）
+    def renamed(files: dict) -> dict:
+        out = {}
+        for rel, text in files.items():
+            if text is None:
+                continue
+            out[move(rel)] = move(text) if isinstance(text, str) and not rel.endswith(".json") else text
+        return out
+
+    def move(text: str) -> str:
+        """前の名前の置き場の道を、 新しい名前の置き場の道にする（道そのものと、 配置の記録の中の参照）。"""
+        return (text.replace("dev/config/image-acquisition/", "dev/config/gdm-inspection-engine/")
+                .replace("config/image-acquisition/", "config/gdm-inspection-engine/")
+                .replace("config/pdm/", "config/gdm-inspection/")
+                .replace("pdm_guard_policy.json", "gdm_guard_policy.json"))
+
+    add("R1. 新しい名前の置き場の正しい設定は、 前の名前と同じに通る", renamed(a_files()), 0,
+        texts=("新しい名前の形",))
+    add("R2. 新しい名前の置き場に B の構成のファイルをまるごと足すと、 前の名前と同じに止める", renamed(a_with(**{
+        "config__image-acquisition__" + B_FILE: _json(b_config())})), 1,
+        {"S1-file", "S2-plc", "S2-nas", "S3-profile", "S3-flow", "S3-camera", "S3-face",
+         "L1-endpoint", "L1-serial", "L1-plc-endpoint", "L1-plc-address", "L1-trigger"})
+    add("R3. 新しい名前の置き場で、 前の名前の門番の設定のファイルは決まりの外", {
+        **renamed(a_files()), "config/gdm-inspection-engine/pdm_guard_policy.json": _json({"x": ["127.0.0.1"]})}, 1,
+        {"S1-file"})
+    add("R4. 前の名前と新しい名前の置き場が混ざれば止める", {**a_files(), "config/gdm-inspection/capture/.gitkeep": ""},
+        2, error="layout")
+    add("R5. 開発の機体だけの置き場だけが新しい名前でも、 混ざれば止める", {
+        **a_files(), "dev/config/gdm-inspection-engine/example.json": _json({})}, 2, error="layout")
     return s
 
 

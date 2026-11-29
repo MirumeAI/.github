@@ -102,6 +102,8 @@ GENERIC_PARTS = frozenset({
     # Repository の置き場
     ".github", "workflows", "ISSUE_TEMPLATE", ".claude", "hooks", "commands",
     "scripts", "ci", "tests", "config", "configs", "image-acquisition", "pdm",
+    # 両 Core の改名の後の設定の置き場の名前（#270。 development-docs#687）
+    "gdm-inspection-engine", "gdm-inspection",
     "deploy", "deployment", "release", "docs", "plugins", "templates",
     "acceptance", "evaluation", "manifests", "poc", "quick-diagnosis",
     "recipes", "requirements", "validation", "profiles", "supervised",
@@ -110,7 +112,7 @@ GENERIC_PARTS = frozenset({
     "adaptive_mask", "align", "bbox_acquire", "good_pool", "region_split",
     # 決まった名前のファイル
     "README.md", "CLAUDE.md", "VERSION", "versions.yaml", "customer-profile.yaml",
-    "requirements.txt", "pyproject.toml", "config.json", "pdm_guard_policy.json",
+    "requirements.txt", "pyproject.toml", "config.json", "pdm_guard_policy.json", "gdm_guard_policy.json",
     "recipe.json", "machine.json", "align_reference.txt", "settings.json",
     "basic-checks.yml", ".gitignore", ".gitkeep", ".env", ".ci-ignore",
     ".ci-imports-allow", ".ci-copy-allow", ".ci-leak-allow",

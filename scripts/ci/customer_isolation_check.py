@@ -191,6 +191,29 @@ PDM_FIXED = ("align_reference.txt",)
 #: 配る道具（`setup_customer.sh`）は `config/` だけを配るので、 機体へ届かない。
 DEV_DIR = "dev/config/"
 DEV_IA_DIR = DEV_DIR + "image-acquisition/"
+#: 設定の置き場の名前の 2 つの形（#270。 development-docs#687）。 両 Core の改名の後の形（新しい名前）の置き場が 1 つでも
+#: 在れば新しい形として照らす（`use_layout`）。 前の名前の置き場と混ざっていれば止める（配る道具がどちらを配るか決められない）。
+#: 前の形は段 6 で外す。 撮像側の門番の設定のファイルの名前も形と一緒に替わる
+LAYOUTS = {
+    "前の名前": ("config/image-acquisition/", "config/pdm/", "dev/config/image-acquisition/", "pdm_guard_policy.json"),
+    "新しい名前": ("config/gdm-inspection-engine/", "config/gdm-inspection/", "dev/config/gdm-inspection-engine/",
+                 "gdm_guard_policy.json"),
+}
+
+
+def use_layout(root: Path) -> str:
+    """root の顧客 Repository の置き場の形を決め、 置き場の名前（`IA_DIR`・`IA_MAIN`・`IA_FIXED`・`PDM_DIR`・`DEV_IA_DIR`）を
+    その形にする。 形の名前を返す。 前の名前と新しい名前の置き場が混ざっていれば Stop。"""
+    global IA_DIR, IA_MAIN, IA_FIXED, PDM_DIR, DEV_IA_DIR
+    have = {name: [d for d in dirs[:3] if os.path.lexists(root / d.rstrip("/"))] for name, dirs in LAYOUTS.items()}
+    if have["前の名前"] and have["新しい名前"]:
+        raise Stop("layout", "設定の置き場に、 前の名前の置き場（" + "・".join(have["前の名前"]) + "）と新しい名前の置き場（"
+                   + "・".join(have["新しい名前"]) + "）が混ざっています。 どちらか一方の形にそろえます")
+    name = "新しい名前" if have["新しい名前"] else "前の名前"
+    IA_DIR, PDM_DIR, DEV_IA_DIR, policy = LAYOUTS[name]
+    IA_MAIN = IA_DIR + "config.json"
+    IA_FIXED = ("config.json", policy, "recipe.json", "machine.json")
+    return name
 
 #: 新しい形の置き場（#171）。 形の正本は development-docs の `03_customer_development/recipes_and_machines.md`。
 #: **`recipes/case.yaml` があれば新しい形**として照らす（無ければ前の形のまま。 recipes/・machines/ は照らさない）。
@@ -276,8 +299,8 @@ SHOWN_KEYS = frozenset({
     *(p[-1] for p in PRODUCT_PATHS)})
 #: 出力にそのまま出すファイルの道の部品。 ほかは `<伏せ#n>`。
 SHOWN_PARTS = frozenset({
-    "config", "image-acquisition", "pdm", "deploy", "defaults", "versions.yaml", "dev",
-    PROFILE, "README.md", ".gitkeep", *IA_FIXED, *PDM_FACE_DIRS, *PDM_FIXED,
+    "config", "image-acquisition", "pdm", "gdm-inspection-engine", "gdm-inspection", "gdm_guard_policy.json", "deploy",
+    "defaults", "versions.yaml", "dev", PROFILE, "README.md", ".gitkeep", *IA_FIXED, *PDM_FACE_DIRS, *PDM_FIXED,
     *NEW_DIRS, "products", "capture", "case.yaml", "dev.example.yaml"})
 SHOWN_SUFFIXES = (".json", ".txt", ".md", ".yaml", ".yml", ".service", ".sh",
                   ".py", ".conf", ".ini", ".toml", ".cfg", ".env")
@@ -2013,6 +2036,8 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
         if not root.is_dir():
             raise Stop("usage", "--root がフォルダではありません")
         yaml = _yaml()
+        if use_layout(root) == "新しい名前":
+            print(f"設定の置き場は新しい名前の形（{IA_DIR}・{PDM_DIR}）として照らします")
         prof = _load_profile(root, yaml)
         print(_summary(prof))
         ck = Checker(root, prof)

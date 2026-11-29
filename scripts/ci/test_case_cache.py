@@ -156,11 +156,11 @@ class World:
     def answer(self, head: str, ans, slug: str = SLUG) -> None:
         self.db["answers"][f"repos/{slug}/commits/{head}/pulls"] = ans
 
-    def run(self, *argv, path: "str | None" = None) -> "tuple[int, str, str]":
+    def run(self, *argv, path: "str | None" = None, cache: "Path | None" = None) -> "tuple[int, str, str]":
         self.db_path.write_text(json.dumps(self.db), encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         env = {"PATH": path if path is not None else f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-               "FAKE_GH_DB": str(self.db_path), "XDG_CACHE_HOME": str(self.cache), "HOME": str(self.base / "home"),
+               "FAKE_GH_DB": str(self.db_path), "XDG_CACHE_HOME": str(cache or self.cache), "HOME": str(self.base / "home"),
                "LANG": "C.UTF-8"}
         with mock.patch.dict(os.environ, env, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -1291,6 +1291,147 @@ class NoticeTest(Base):
         self.assertNotIn("mirumeai/small", out)
         rc, out, err = self.w.run(self.w.case)
         self.assertNotIn("利用者の cache の mirumeai/", out)    # 既定の大きさより小さい
+
+
+class OutsideTest(Base):
+    """案件のフォルダの外の検査の記録と、 この案件の記録が名指ししない作業の場所を、 知らせるだけで見る（#261。
+    development-docs #651 の利用者の選択 2-a）。"""
+
+    def test_logs_outside_the_case_are_reported_only(self) -> None:
+        outside = self.w.cache / "mirumeai" / "rv-logs"
+        outside.mkdir()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("mirumeai/rv-logs", out)            # 空なら知らせない
+        for name in ("a.log", "b.log"):
+            (outside / name).write_text("x\n", encoding="utf-8")
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out, r"利用者の cache の mirumeai/rv-logs（[0-9.]+ (?:B|KiB)・ファイル 2）: 案件のフォルダの外で流した"
+                              r"検査の記録。 この道具は消さない。 記録ごとに head の Pull Request が merge 済みか閉じたかを"
+                              r"確かめ、 流れている検査の記録を除いて手で消す（Agent は自分が流した記録だけ。 ほかは人に知らせる）")
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_work_places_this_case_does_not_name_are_reported_only(self) -> None:
+        h1, h2 = sha(1), sha(2)
+        named = self.w.work("1", h1)
+        self.w.log("a.log", h1, work=named)
+        self.w.pr(h1, 12, state="open")                       # 開いた PR の今の head: 記録も作業の場所も残す
+        self.w.work("9", h2)                                  # どの記録も名指ししない
+        (self.w.cache / "mirumeai" / "w" / "x").mkdir()       # 道具の作る名前でない物は数えない
+        (self.w.cache / "mirumeai" / "sw" / "s1").mkdir()     # 写しの同期の置き場は数えない
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        line = [ln for ln in out.splitlines() if "名指ししない作業の場所" in ln]
+        self.assertEqual(len(line), 1, out)
+        self.assertRegex(line[0], r"mirumeai/w に、 この案件の記録が名指ししない作業の場所 1（w/9。 [0-9.]+ (?:B|KiB)・"
+                                  r"ファイル [0-9]+）: この道具は消さない。 ほかの案件の記録・外の記録（mirumeai/rv-logs）・"
+                                  r"流れている検査が名指ししうる。 Agent は自分が流したと記録で確かめられる物だけを片付け、 "
+                                  r"ほかは人に知らせる（ほかの案件のフォルダは読まない）")
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_all_named_or_none_is_quiet_and_many_are_cut(self) -> None:
+        rc, out, err = self.w.run(self.w.case)
+        self.assertNotIn("名指ししない作業の場所", out)       # w/ が空
+        for n in range(1, C.UNNAMED_SHOWN + 3):
+            (self.w.cache / "mirumeai" / "w" / str(n)).mkdir()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertIn(f"名指ししない作業の場所 {C.UNNAMED_SHOWN + 2}（", out)
+        self.assertIn(" ほか 2。", out)
+        line = [ln for ln in out.splitlines() if "名指ししない作業の場所" in ln][0]
+        self.assertNotIn("w/9", line)                       # 名前の順の 11 番目より後は名前を出さない（1・10・11・12・2…）
+
+    def unnamed_line(self, out: str) -> "list[str]":
+        return [ln for ln in out.splitlines() if "名指ししない作業の場所" in ln]
+
+    def test_places_named_by_deletable_or_kept_logs_are_quiet(self) -> None:
+        """見るだけのときも、 消せる記録が名指しする作業の場所を知らせない（名指しは、 消す記録と残す記録の両方から取る）。
+        全部が名指しされていれば何も知らせない。"""
+        h1, h2 = sha(1), sha(2)
+        w1, w2 = self.w.work("1", h1), self.w.work("2", h2)
+        self.w.log("a.log", h1, work=w1)
+        self.w.log("b.log", h2, work=w2)
+        self.w.pr(h1, 12)                                     # merge 済み: 消せる
+        self.w.pr(h2, 13, state="open")                       # 開いた PR の今の head: 残す
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.unnamed_line(out), [], out)
+
+    def test_names_are_compared_through_symlinks(self) -> None:
+        """利用者の cache を symlink で渡しても、 記録が symlink を経る道で名指ししても、 名指しを取り違えない。"""
+        h1, h2 = sha(1), sha(2)
+        link = self.w.base / "ucache-link"
+        link.symlink_to(self.w.cache, target_is_directory=True)
+        w1 = self.w.work("1", h1)
+        self.w.log("a.log", h1, work=w1)                       # 記録は本当の道で名指しする
+        self.w.pr(h1, 12, state="open")
+        rc, out, err = self.w.run(self.w.case, cache=link)    # 利用者の cache は symlink で渡す
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.unnamed_line(out), [], out)
+        w2 = self.w.work("2", h2)
+        self.w.log("b.log", h2, work=link / "mirumeai" / "w" / "2")   # 記録は symlink を経る道で名指しする
+        self.w.pr(h2, 13, state="open")
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.unnamed_line(out), [], out)
+        self.assertTrue(w2.exists())
+
+    def test_only_folders_with_the_tool_names_count_and_a_linked_w_is_not_entered(self) -> None:
+        wdir = self.w.cache / "mirumeai" / "w"
+        (wdir / "5").write_text("x\n", encoding="utf-8")       # 数の名前のファイル
+        (wdir / "6").symlink_to(self.w.base, target_is_directory=True)   # 数の名前の symlink
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(self.unnamed_line(out), [], out)
+        real = self.w.base / "other-w"
+        (real / "7").mkdir(parents=True)
+        shutil.rmtree(wdir)
+        wdir.symlink_to(real, target_is_directory=True)        # w/ そのものが symlink なら中を見ない
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(self.unnamed_line(out), [], out)
+
+    def test_the_outside_logs_are_reported_once(self) -> None:
+        outside = self.w.cache / "mirumeai" / "rv-logs"
+        outside.mkdir()
+        (outside / "a.log").write_text("x\n", encoding="utf-8")
+        with mock.patch.object(C, "SHARED_LARGE", 0):          # 大きさの知らせの対象から外す
+            rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(sum("mirumeai/rv-logs（" in ln for ln in out.splitlines()), 1, out)
+
+    def test_unreadable_places_are_marked(self) -> None:
+        """中に入れない物は「読めない所」として出す。 外の記録の置き場そのものに入れなくても知らせる。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        outside = self.w.cache / "mirumeai" / "rv-logs"
+        outside.mkdir()
+        (outside / "a.log").write_text("x\n", encoding="utf-8")
+        locked = self.w.cache / "mirumeai" / "w" / "9" / "locked"
+        locked.mkdir(parents=True)
+        for d in (outside, locked):
+            d.chmod(0)
+            self.addCleanup(d.chmod, 0o755)
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out, r"mirumeai/rv-logs（[^）]*読めない所 1")
+        self.assertRegex(self.unnamed_line(out)[0], r"作業の場所 1（w/9。 [^）]*読めない所 1")
+
+    def test_the_notices_hide_names_and_paths(self) -> None:
+        """外の記録の名前・作業の場所の中の名前・利用者の cache と案件のフォルダの道は出さない。"""
+        secret = "customer-zeta-part"
+        outside = self.w.cache / "mirumeai" / "rv-logs"
+        outside.mkdir()
+        (outside / f"{secret}.log").write_text("x\n", encoding="utf-8")
+        w9 = self.w.cache / "mirumeai" / "w" / "9"
+        (w9 / secret).mkdir(parents=True)
+        (w9 / secret / "summary.json").write_text(json.dumps({"repository": f"ExampleOrg/{secret}"}), encoding="utf-8")
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("mirumeai/rv-logs（", out)
+        self.assertEqual(len(self.unnamed_line(out)), 1, out)
+        for hidden in (secret, str(self.w.cache), str(self.w.base)):
+            self.assertNotIn(hidden, out + err)
+
 
 
 class ArgsTest(Base):

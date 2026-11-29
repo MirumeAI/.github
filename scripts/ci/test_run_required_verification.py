@@ -215,6 +215,7 @@ class WorkDirIsPrivateTest(E2E):
         p = self._run_at(work)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(stat.S_IMODE(work.stat().st_mode) & 0o7077, 0, oct(work.stat().st_mode))
+        self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o2775, "既にある上のフォルダの権限は変えない（#264）")
 
     def test_existing_work_open_to_group_or_others_is_refused_without_changing_it(self):
         for mode in (0o770, 0o705, 0o701, 0o710):      # グループだけ・others だけのどちらでも止める
@@ -320,6 +321,24 @@ class WorkDirIsPrivateTest(E2E):
                 self._assert_cannot_make(p, wanted, path)
                 self.assertIn("--work の", p.stderr)
         self.assertEqual(list(ro.iterdir()), [], "何も作らない")
+
+    def test_a_parent_that_appears_at_the_same_time_is_left_as_is(self):
+        """上のフォルダを作る直前に、 ほかが同じ道に dir を作ったときは、 その dir の権限を変えずに使う（#264。 PR #267 の
+        Reviewer A の MINOR-1）。 作る処理を差し替えて、 同じ時に現れた形を作る。"""
+        from unittest import mock
+        work = self.root / "race" / "w"
+        real_mkdir = os.mkdir
+
+        def mkdir_after_another(path, mode=0o777):
+            if Path(path) == work.parent and not os.path.lexists(path):
+                real_mkdir(path, 0o755)             # ほかが先に作った
+                os.chmod(path, 0o755)
+            return real_mkdir(path, mode)
+
+        with mock.patch.object(R.os, "mkdir", side_effect=mkdir_after_another):
+            self.assertIsNone(R._claim_work(work))
+        self.assertEqual(stat.S_IMODE(work.parent.stat().st_mode), 0o755, "同じ時に現れた物の権限は変えない")
+        self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
 
     @unittest.skipIf(os.geteuid() == 0, "root は読めない dir も読める")
     def test_unreadable_own_work_stops_as_cannot_check(self):

@@ -665,6 +665,45 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
         self.assertIn("python -I -B -m unittest discover -s deploy/bundle -p 'test_*.py'", wf)
 
 
+def _load_dev_venv_tool():
+    """開発の機体の venv の道具（`dev/make_venvs.py`。 案件の写しの正本）を道を指して読む。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_t_make_venvs", ROOT / "dev" / "make_venvs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TheDevVenvToolWaitsForTheCoreVersionsTest(unittest.TestCase):
+    """**開発の機体の venv の道具は、 雛形から作った案件には写さないこと**（#237）。
+
+    道具は案件に依る所を案件の根の `pyproject.toml` から読み、 Core の版を `versions.yaml` から選ぶ。
+    雛形から作った最初の中身は宣言を読めるが、 Core の版がまだ無いので、 道具は venv を作らずに止まる
+    （写さない理由〔`NOT_FOR_CUSTOMER`〕が今も本当か）。 道具の写しは案件の Repository にあり、 そこには
+    雛形が無いので、 ここで照らす。
+    """
+
+    def test_the_first_content_is_read_but_has_no_core_versions(self) -> None:
+        MV = _load_dev_venv_tool()
+        self.assertIn("dev/make_venvs.py", N.NOT_FOR_CUSTOMER)
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td)
+            for rel in ("pyproject.toml", "versions.yaml"):
+                (tgt / rel).write_bytes(PLAN.tree[rel][1])
+            declaration = MV.read_declaration(tgt)
+            self.assertEqual(declaration, {"name": "example-part", "package": "example_part", "extras": [], "parts": {}})
+            self.assertIn(f"src/{declaration['package']}/__init__.py", PLAN.tree)
+            self.assertNotIn(f"src/{declaration['package']}/__main__.py", PLAN.tree)
+            self.assertLessEqual({"image_acquisition_pdm", "pdm"}, set(MV._versions_yaml_sections(tgt / "versions.yaml")))
+            with self.assertRaisesRegex(MV.Stop, "Core の版を選んでから流す"):
+                MV.read_pins(tgt)
+
+    def test_the_workflow_runs_the_dev_venv_tool_tests(self) -> None:
+        """**呼ばれていなければ意味が無い。** 正本の検査が、 開発の機体の venv の道具の試験を `-I -B` で流す。"""
+        wf = (ROOT / ".github/workflows/basic-checks.yml").read_text(encoding="utf-8")
+        self.assertIn("python -I -B -m unittest discover -s dev -p 'test_*.py'", wf)
+
+
 class EverySharedFileIsDecidedTest(unittest.TestCase):
 
     def test_copied_files_are_compared(self) -> None:

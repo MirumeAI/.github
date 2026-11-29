@@ -112,6 +112,13 @@ jobs:
       - name: 据え付けの道具
         run: python -I -B -m unittest discover -s deploy/bundle -p 'test_*.py' -v
 
+      # **開発の機体の venv の道具（案件の写しの正本。 `dev/`）。** 開発の機体の案件のフォルダに、
+      # Core の作業ツリーと venv を作る（#237）。 案件に依る所は案件の根の `pyproject.toml` から
+      # 読む。 偽の案件の配布物と Git の Repository で照らし、 pip は流さない。 読み手が据え付けの
+      # 道具と同じ形かも照らす。 案件の Repository の物を照らす試験は、 正本では飛ぶ
+      - name: 開発の機体の venv の道具
+        run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
+
       # **版と配置の記録の検査そのもの。**
       # 「deployed_release に書いた版が無い」「rollback が今の版と同じ」は
       # 必要になった瞬間まで気づけない。 見つける側が壊れたら意味が無い。

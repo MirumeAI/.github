@@ -449,19 +449,29 @@ def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
     # **組合せの正本は撮像側のタグの commit にある lock。** ここは写しなので、
     #   lock が無いタグでは組合せを確かめられない。
     # lock のファイルの名前は、 撮像側が GDM の名前に替えた後の名前を先に、 無ければ前の名前（#270。 development-docs#687。
-    # 古いタグには前の名前しか無い）。 両方あれば、 撮像側の道具と同じく新しい名前を読む
+    # 古いタグには前の名前しか無い）。 両方あれば、 違う PDM（tag か commit）を選んでいれば止める（写しの make_venvs と
+    # 同じ。 黙ってどちらかを選ばない。 #271 の Reviewer B の MINOR 1）。 同じなら新しい名前を読む
     found = [(name, t) for name in IA_LOCKS
              if (t := _git(roots["image_acquisition_pdm"], "show", f"{ia[1]}:{name}")) is not None]
     if not found:
         errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に {' も '.join(IA_LOCKS)} も無く、"
                       "組合せを確かめられません")
         return
-    lock_name, text = found[0]
-    try:
-        lock = json.loads(text)["pdm"]
-    except (ValueError, KeyError, TypeError):
-        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
+    locks = []
+    for lock_name, text in found:
+        try:
+            locks.append(json.loads(text)["pdm"])
+        except (ValueError, KeyError, TypeError):
+            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
+            return
+        if not isinstance(locks[-1], dict):
+            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
+            return
+    if len({(x.get("tag"), x.get("commit")) for x in locks}) > 1:
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {' と '.join(n for n, _ in found)} が違う PDM を選んでいます"
+                      "（どちらに従うか決められません）")
         return
+    lock_name, lock = found[0][0], locks[0]
     pdm = chosen.get("pdm")
     if pdm and (pdm[0] != lock.get("tag") or pdm[1] != lock.get("commit")):
         errors.append(f"versions.yaml: pdm の行が撮像側の {ia[0]} の {lock_name}"

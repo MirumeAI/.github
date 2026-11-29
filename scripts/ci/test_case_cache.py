@@ -13,6 +13,9 @@
   ・見てから消すまでの間に入れ替わった物（記録・付属のファイル・作業の場所）と、 中に本人が入れない dir・ほかの
     利用者の dir・別の file system がある作業の場所は、 消さずに誤り（終了コード 1）。 ほかの記録は続けて扱い、
     消し終えた物だけを数える
+  ・作業の場所の親の dir に本人が書けないときも、 中を何も消さない。 消す途中の誤りで権限を足すのは、 作業の場所の
+    中の、 消す関数の権限の誤りだけ。 思わぬ誤りでも、 ほかの記録を続けて扱い、 誤りの文に道を出さない（#250）
+  ・流れている検査は、 この利用者のほかの process の引数の、 道具の名前そのもので見分ける（#250）
   ・決まりの一覧に無い物・置かない物（git・仮想環境）は知らせるだけ。 作業ルートなど `.cache/` の外の物に触れない
   ・gh は読むだけ（`api --method GET …/commits/<sha>/pulls` のほかを呼ばない）
   ・出力に Repository の名前（owner/repo）・gh の誤りの文・案件のフォルダと利用者の cache の道・置き場の外の道を
@@ -23,12 +26,14 @@ GitHub は gh の代わりの小さな道具でまねる（実際の GitHub に�
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -589,6 +594,29 @@ class WorkTest(Base):
         self.assertGone(a, b, work)
         self.assertIn("作業の場所 1）", out)
 
+    def test_a_place_the_user_cannot_enter_keeps_the_log(self) -> None:
+        """置き場（mirumeai/w/）に入れないときは、 作業の場所を「もう無い」と読んで記録だけを消さない（消すと、 作業の
+        場所が残って後で消せなくなる。 #257 の Reviewer A の MINOR-3）。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        wdir = self.w.cache / "mirumeai" / "w"
+        wdir.chmod(0o655)               # 読めて、 入れない
+        try:
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        finally:
+            wdir.chmod(0o755)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("作業の場所があるかを確かめられない（Permission denied）", out)
+        self.assertIn("消しました: 0 個", out)
+        self.assertKept(log, work / "logs" / "summary.json")
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log, work)
+
     def test_work_already_gone(self) -> None:
         h = sha(1)
         log = self.w.log("a.log", h, work=self.w.cache / "mirumeai" / "w" / "7")
@@ -754,11 +782,20 @@ class SafetyTest(Base):
         wdir = self.w.cache / "mirumeai" / "w"
         wdir.chmod(0o555)               # 置き場から作業の場所を外せない
         self.addCleanup(wdir.chmod, 0o755)
+        rc, out, err = self.w.run(self.w.case)
+        self.assertIn("親の dir に本人が書けない", out)
+        self.assertIn("--apply では何も消さずに誤りになる", out)
         rc, out, err = self.w.run(self.w.case, "--apply")
         self.assertEqual(rc, 1, out)
         self.assertIn("消せませんでした: 作業の場所", err)
-        self.assertKept(log)
+        self.assertIn("親の dir に本人が書けない", err)
+        # 中を消し始めない（途中まで消すと summary.json を失い、 権限を直して流し直しても消せなくなる。 #250）
+        self.assertKept(log, work / "logs" / "summary.json", work / "job-01" / "venv" / "lib" / "x.py")
         self.assertIn("消しました: 0 個", out)
+        wdir.chmod(0o755)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log, work)
 
 
 class RecheckTest(Base):
@@ -976,13 +1013,177 @@ class RecheckTest(Base):
         self.assertGone(l2, w2)
 
 
+class GuardsTest(Base):
+    """重ねた守りが、 それぞれ効いていること（#250。 PR #249 の Reviewer A・B の Backlog）。"""
+
+    def test_os_errors_show_no_path(self) -> None:
+        self.assertEqual(C._why(PermissionError(errno.EACCES, "Permission denied", "/home/someone/secret-place")),
+                         "Permission denied")
+        self.assertEqual(C._why(OSError(errno.EXDEV, "Invalid cross-device link", "/a", None, "/b")),
+                         "Invalid cross-device link")
+        self.assertEqual(C._why(OSError(errno.EACCES, "", "/x/secret-place")), "PermissionError")
+        self.assertEqual(C._why(OSError("道を含まない文")), "道を含まない文")
+        self.assertEqual(C._why(TypeError("/x/secret-place")), "TypeError")
+
+    def test_delete_errors_show_no_path(self) -> None:
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        secret = str(self.w.base / "secret-place")
+        with mock.patch.object(C, "_rmtree", side_effect=PermissionError(errno.EACCES, "Permission denied", secret)):
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("を消せない（Permission denied）", err)
+        self.assertNotIn("secret-place", out + err)
+        self.assertKept(log)
+
+    def test_a_place_that_becomes_unknown_before_deleting_keeps_everything(self) -> None:
+        """見た後、 消す前に作業の場所を確かめられなくなったら、 何も消さずに誤りにする（#257 の Reviewer A の MINOR-3）。"""
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        real = C.work_target
+        calls = []
+
+        def later_unknown(r, roots):
+            calls.append(r.name)
+            if len(calls) > 1:
+                raise C.PlaceUnknown("作業の場所があるかを確かめられない（Permission denied）")
+            return real(r, roots)
+        with mock.patch.object(C, "work_target", side_effect=later_unknown):
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("作業の場所があるかを確かめられない（Permission denied）。 作業の場所も記録も残す", err)
+        self.assertKept(log, work / "logs" / "summary.json")
+
+    def test_unexpected_errors_outside_remove_do_not_stop_the_others(self) -> None:
+        """記録を扱う途中の思わぬ誤り（remove の外の受け）でも止まらず、 ほかの記録を続けて扱う。 道は出さない。"""
+        h1, h2 = sha(1), sha(2)
+        w1, w2 = self.w.work("1", h1), self.w.work("2", h2)
+        l1, l2 = self.w.log("a.log", h1, work=w1), self.w.log("b.log", h2, work=w2)
+        self.w.pr(h1, 12)
+        self.w.pr(h2, 13)
+        real = C.remove
+
+        def flaky(r, *a, **kw):
+            if r.name == "a.log":
+                raise RuntimeError(f"思わぬ誤り {self.w.base}/secret-place")
+            return real(r, *a, **kw)
+        with mock.patch.object(C, "remove", side_effect=flaky):
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("a.log を扱う途中で止まった（RuntimeError）", err)
+        self.assertNotIn("secret-place", out + err)
+        self.assertKept(l1, w1 / "logs" / "summary.json")
+        self.assertGone(l2, w2)
+
+
+class RmtreeGuardTest(unittest.TestCase):
+    """`_rmtree` の、 権限を足して消し直す所の絞り（消す途中の誤りの種類と、 呼んだ関数）。 絞りを外すと、 消せない
+    物の親に権限を足してしまう（#250）。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.top = Path(td.name) / "top"
+        self.a = self.top / "a"
+        self.a.mkdir(parents=True)
+        for d in (self.top, self.a):
+            d.chmod(0o755)
+
+    def test_an_unreadable_dir_inside_does_not_widen_its_parent(self) -> None:
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        b = self.a / "b"
+        b.mkdir()
+        (b / "f").write_text("x\n", encoding="utf-8")
+        b.chmod(0o300)                  # 中を読めない（開けない。 呼んだ関数は消す関数でない）
+        self.addCleanup(b.chmod, 0o700)
+        with self.assertRaises(Exception):
+            C._rmtree(self.top)
+        self.assertEqual(stat.S_IMODE(self.a.stat().st_mode), 0o755)
+        self.assertTrue((self.a / "b").exists())
+
+    def test_a_parent_outside_the_tree_is_not_widened(self) -> None:
+        """消す木の外（親の dir）には権限を足さない（片付けの道具は、 その前に親を照らして止まる。 重ねた守り）。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        (self.a / "f").write_text("x\n", encoding="utf-8")
+        self.top.parent.chmod(0o555)
+        self.addCleanup(self.top.parent.chmod, 0o755)
+        with self.assertRaises(PermissionError):
+            C._rmtree(self.top)
+        self.assertEqual(stat.S_IMODE(self.top.parent.stat().st_mode), 0o555)
+        self.assertTrue(self.top.exists())
+
+    def test_errors_other_than_permission_are_not_retried(self) -> None:
+        (self.a / "f").write_text("x\n", encoding="utf-8")
+
+        def busy(*_a, **_kw):
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        with mock.patch.object(C.os, "rmdir", side_effect=busy), self.assertRaises(OSError) as cm:
+            C._rmtree(self.top)
+        self.assertEqual(cm.exception.errno, errno.EBUSY)
+        self.assertEqual(stat.S_IMODE(self.top.stat().st_mode), 0o755)
+
+
+class ChecksRunningTest(unittest.TestCase):
+    """流れている Required Verification の見分け（checks_running。 process の一覧を一時の dir に差し替える。 #250）。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proc = Path(td.name) / "proc"
+        self.proc.mkdir()
+        p = mock.patch.object(C, "PROC", str(self.proc))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def process(self, pid, *argv: str) -> None:
+        d = self.proc / str(pid)
+        d.mkdir()
+        if argv:
+            (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+
+    def test_a_check_of_this_user_is_seen(self) -> None:
+        self.process(4242, "python3", "/x/scripts/ci/case_cache.py", "/case")
+        self.assertIs(C.checks_running(), False)
+        self.process(4343, "python3", "/x/scripts/ci/run_required_verification.py", "/wt", "--work", "/w")
+        self.assertIs(C.checks_running(), True)
+
+    def test_only_the_tool_name_itself_counts(self) -> None:
+        self.process(4242, "python3", "/x/run_required_verification.py.bak", "/x/my_run_required_verification.py",
+                     "grep run_required_verification.py")
+        self.assertIs(C.checks_running(), False)
+
+    def test_this_process_other_users_and_unreadable_ones_are_skipped(self) -> None:
+        self.process(os.getpid(), "python3", "run_required_verification.py")     # この process
+        self.process(4444)                                                         # cmdline が読めない（無い）
+        (self.proc / "self").mkdir()                                               # 数でない名前
+        (self.proc / "self" / "cmdline").write_bytes(b"run_required_verification.py\0")
+        self.assertIs(C.checks_running(), False)
+        self.process(4545, "python3", "run_required_verification.py")
+        with mock.patch.object(C, "_uid", return_value=os.getuid() + 1):          # ほかの利用者の process
+            self.assertIs(C.checks_running(), False)
+        self.assertIs(C.checks_running(), True)
+
+    def test_an_unreadable_process_list_is_unknown(self) -> None:
+        with mock.patch.object(C, "PROC", str(self.proc / "none")):
+            self.assertIsNone(C.checks_running())
+        with mock.patch.object(C, "PROC", "/proc"):
+            self.assertIn(C.checks_running(), (True, False))                       # この機械の一覧は読める
+
+
 class NoticeTest(Base):
 
     def test_unknown_and_forbidden_things_are_reported_only(self) -> None:
         files = {".cache/drafts/pr-1.md": "x" * 5000, ".cache/drafts/pr-2.md": "y",
                  ".cache/clone/.git/HEAD": "ref", ".cache/clone/a.py": "a",
                  ".cache/make_venvs/v1/pyvenv.cfg": "home = /usr", ".cache/nas/a.txt": "n",
-                 ".cache/screen-walk/a.png": "p", ".cache/rv.lock": "", ".cache/body.md": "b"}
+                 ".cache/screen-walk/a.png": "p", ".cache/rv.lock": "", ".cache/body.md": "b",
+                 ".cache/install_venvs/install.log": "i"}
         for rel, text in files.items():
             p = self.w.case / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -998,7 +1199,7 @@ class NoticeTest(Base):
         self.assertIn(".cache/clone: .cache/ に置かない物（git の clone・作業ツリー .cache/clone/）", out)
         self.assertIn(".cache/wt: .cache/ に置かない物（git の clone・作業ツリー .cache/wt/）", out)
         self.assertIn(".cache/make_venvs: .cache/ に置かない物（仮想環境 .cache/make_venvs/v1/）", out)
-        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs"):
+        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs", ".cache/install_venvs"):
             self.assertNotIn(f"{known}:", out)
         rc, out, err = self.w.run(self.w.case, "--keep", "drafts", "--keep", "body.md")
         self.assertEqual(rc, 0, err)

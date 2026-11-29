@@ -311,6 +311,17 @@ def discover(gh, state_dir: Path, mask: Masker) -> list:
            what="Repository の一覧")
     names = sorted(x["name"] for x in json.loads(r.out or "[]")
                    if not x.get("isArchived") and x["name"] != CANONICAL)
+    # 両 Core の改名の前後の名前は同じ別名（同じ clone・状態）。 一覧に両方が在れば、 前の名前で新しい Repository が
+    # 作られて GitHub の転送が切れた恐れがあり、 clone の origin（前の URL）が別の Repository を指しうるので止める
+    # （#268 の Reviewer B の MINOR-1）
+    seen: dict = {}
+    for name in names:
+        if name in KNOWN:
+            if KNOWN[name] in seen:
+                raise Stop(f"同じ別名（{KNOWN[name]}）の Repository が 2 つあります（{seen[KNOWN[name]]}・{name}）。"
+                           " 改名の前の名前で新しい Repository が作られた恐れがあります。 どちらが写しの相手かを人が"
+                           "確かめるまで流しません")
+            seen[KNOWN[name]] = name
     # 別名は一度付けたら変えない（clone の道が別名なので、 並びが変わっても取り違えない）
     amap_file = state_dir / "aliases.json"
     amap = json.loads(amap_file.read_text(encoding="utf-8")) if amap_file.is_file() else {}

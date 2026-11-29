@@ -106,7 +106,8 @@ _RENAMED_FOLD = {k.casefold(): v for k, v in RENAMED.items()}
 
 
 def canon_repo(slug: str) -> str:
-    """`owner/名前` か名前の、 改名の前の名前を後の名前にそろえた形（大小は元のまま。 比べる側が決める。 #268）。"""
+    """`owner/名前` か名前の、 改名の前の名前を後の名前にそろえた形（#268）。 前の名前は大小を問わずに後の名前へそろえ、
+    ほかの名前と owner は元のまま（大小を問うかは比べる側が決める）。"""
     owner, sep, name = slug.rpartition("/")
     return owner + sep + _RENAMED_FOLD.get(name.casefold(), name)
 

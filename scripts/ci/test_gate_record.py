@@ -948,6 +948,17 @@ class GateTest(Base):
                 with self.subTest(repo=repo, other=name):
                     self.assertStops(w.gate(human_required=self.human(f"{name} #7（head {h12}）の merge を承認します")),
                                      "別の Repository")
+            # URL の Repository も、 改名の前後の名前は同じ・もう一方の Core は別（#269 の Reviewer A の所見 2）
+            for name in same[:2]:
+                with self.subTest(repo=repo, url_same=name):
+                    rc, _, err = w.gate(human_required=self.human(
+                        f"https://github.com/MirumeAI/{name}/pull/7（head {h12}）の merge を承認します"))
+                    self.assertEqual(rc, 0, err)
+            for name in other[:2]:
+                with self.subTest(repo=repo, url_other=name):
+                    self.assertStops(w.gate(human_required=self.human(
+                        f"https://github.com/MirumeAI/{name}/pull/7（head {h12}）の merge を承認します")),
+                        "別の Repository")
 
     def test_a_letter_with_a_mark_keeps_the_boundary(self) -> None:
         # 結合の字を外すと `ö` が `o` になり、 すぐ後の別の head を見逃す。 外さない文でも照らす（#127 の Reviewer B）

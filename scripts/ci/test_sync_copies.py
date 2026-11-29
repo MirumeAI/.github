@@ -570,6 +570,32 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("clone の origin が違います", out)
 
+    def test_apply_and_cleanup_after_the_rename_accept_the_old_url_clone(self) -> None:
+        """改名の後も、 push の直前と片付けの origin の照らしは、 前の URL の clone を受ける（#269 の Reviewer A の所見 2）。"""
+        self.assertEqual(self.w.main("plan")[0], 0)
+        for r in self.w.db["repos"]:
+            if r["name"] == "PDM":
+                r["name"] = "GDM-inspection"
+        shutil.copytree(self.w.remotes / "PDM.git", self.w.remotes / "GDM-inspection.git")
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.w.db["prs"].get(f"{S.ORG}/GDM-inspection"), "新しい名前の Repository に Pull Request を作る")
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        self.assertIn("まだ merge されていない", out)
+        git("-C", self.w.wt("pdm"), "remote", "set-url", "--push", "origin", str(self.w.remotes / "development-docs.git"))
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 1, out)
+        self.assertIn("origin が違います", out)
+
+    def test_both_names_of_a_renamed_core_stop(self) -> None:
+        """一覧に改名の前後の名前が両方在れば（前の名前で新しく作られ、 転送が切れた）、 どちらも写さずに止める。 前の URL の
+        clone が別の Repository を指しうるため（#268 の Reviewer B の MINOR-1）。"""
+        self.w.add_repo("GDM-inspection", {"CLAUDE.md": claude_md(178)})
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 2, out)
+        self.assertIn("同じ別名（pdm）の Repository が 2 つあります（GDM-inspection・PDM）", out)
+
     def test_canonical_origin_must_match(self) -> None:
         git("-C", self.w.canon, "remote", "set-url", "origin", self.w.remotes / "PDM.git")
         code, out = self.w.main("plan")

@@ -339,6 +339,32 @@ class VersionsYamlTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("versions.yaml: 未選択", out)
 
+    def test_the_renamed_core_names_are_accepted(self) -> None:
+        """両 Core の改名の後の名前も、 前の名前と同じ Repository として受ける（片方だけ・両方とも）。 もう一方の Core の名前
+        （前後のどちらも）は断る（#268。 development-docs#687。 #269 の Reviewer A）。"""
+        ia_new = ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine")
+        pdm_new = ("MirumeAI/PDM", "MirumeAI/GDM-inspection")
+        for text in (_versions().replace(*ia_new).replace(*pdm_new), _versions().replace(*pdm_new),
+                     _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)).replace(*ia_new)):
+            with self.subTest(text=text):
+                code, out = self._run(text)
+                self.assertEqual(code, 0, out)
+        for old, wrong, needle in (
+                ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection",
+                 "image_acquisition_pdm.repository は MirumeAI/Image-Acquisition-PDM か MirumeAI/GDM-inspection-engine"),
+                ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/PDM", "image_acquisition_pdm.repository は"),
+                ("MirumeAI/PDM", "MirumeAI/Image-Acquisition-PDM",
+                 "pdm.repository は MirumeAI/PDM か MirumeAI/GDM-inspection")):
+            with self.subTest(wrong=wrong, field=needle[:24]):
+                text = _versions()
+                if old == "MirumeAI/PDM":
+                    text = text.replace("pdm: {repository: MirumeAI/PDM", f"pdm: {{repository: {wrong}")
+                else:
+                    text = text.replace(old, wrong)
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
+
     def test_a_selection_passes_the_form_and_says_what_it_did_not_check(self) -> None:
         code, out = self._run(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)))
         self.assertEqual(code, 0, out)
@@ -392,7 +418,9 @@ class VersionsYamlTest(unittest.TestCase):
             _versions(("v1.2.3.dev0", self.A40)): "tag は Product Release のタグ",
             _versions(("v1.2.3", self.A40.upper())): "commit は 40 桁",
             _versions(pdm=("v0.4.0", self.B40)): "PDM だけを選べません",
-            _versions().replace("MirumeAI/PDM", "MirumeAI/Other"): "pdm.repository は MirumeAI/PDM",
+            _versions().replace("MirumeAI/PDM", "MirumeAI/Other"):
+                "pdm.repository は MirumeAI/PDM か MirumeAI/GDM-inspection",
+            _versions().replace("MirumeAI/PDM", "MirumeAI/GDM-inspection-engine"): "pdm.repository は",
             _versions().replace("tag: null, commit: null}\npdm", "tag: null, commit: null, ref: main}\npdm"):
                 "知らない項目",
         }

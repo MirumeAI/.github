@@ -56,6 +56,7 @@ python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out mer
 - `review` の `--look`・`--fixed`・`--human` には、人の判断・人の確認の言葉に触れるだけの文を書けます。記録の形（印の言葉の後に `:` などの区切りや、`PASS`・`承認` などの結果の言葉が来る形）は止まります。止まったら `が完了したかを確かめる`・`の完了を待つか` のように言い直します
 - `gate` は、機械で確かめられる門の条件（head と検査の記録・main の進み・Reviewer の結果・In-PR の残り・人の判断の言葉がこの PR と今の head を名指ししているか）が 1 つでも外れたら止まります。通れば、門の記録と head を固定した merge の命令を作ります。`--record` の形は道具の冒頭にあります
 - 道具が見ない門の条件と、人の確認（Human Verification）が要るかは、Agent が確かめてから merge します。base が main でない PR と、人の確認が要る PR は、この道具の外です
+- 両 Core（`PDM`・`Image-Acquisition-PDM`）は、GitHub で `GDM-inspection`・`GDM-inspection-engine` に改名する間、前の名前と新しい名前を同じ Repository として扱います（記録の行・人の判断の言葉・名前を出してよい Repository）。写しの同期（`sync_copies.py`）と記録の検査（`release_record_check.py` の `versions.yaml` の `repository:`）も同じです。前の名前は改名の段 6 で外します（development-docs#687）
 
 ## 顧客の間の混入の検査（`customer-profile.yaml`）
 

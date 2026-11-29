@@ -40,10 +40,12 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
      中を数えるときは symlink を辿らず、 別の file system に入らない
   4. **共通の cache**（知らせるだけ。 消さない）。 利用者の cache の下の `mirumeai/` の直下の物が `SHARED_LARGE`
      より大きければ、 大きさと片付け方（写しの同期の道具の `cleanup` など。 `SHARED_HINT`）を出す。 あわせて、
-     案件のフォルダの外の検査の記録（`mirumeai/rv-logs/`。 決まりが外で流した検査の記録を書く所）に物があれば、
-     数と大きさを、 `mirumeai/w/` の直下の作業の場所のうち、 この案件の記録が名指ししない物があれば、 数・名前・
-     大きさを出す（大きさによらず。 ほかの案件の記録が名指ししていないか・流れている検査の物でないかを確かめて、
-     人か Agent が手で消す。 #261。 development-docs #651 の利用者の選択 2-a）
+     大きさによらず、 案件のフォルダの外の検査の記録（`mirumeai/rv-logs/`。 決まりが外で流した検査の記録を書く所。
+     上の大きさの知らせからは外す）に物があれば、 大きさとファイルの数（付属のファイルも数える）を、 `mirumeai/w/`
+     の直下の作業の場所のうち、 この案件の記録が名指ししない物があれば、 数・名前（名前の順に `UNNAMED_SHOWN`
+     まで）・大きさを出す。 どちらも消さない。 ほかの案件の記録・外の記録・流れている検査が名指ししうるので、 Agent
+     は自分が流したと記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない。
+     決まりは development-docs の目標構造の `.cache/` の節。 #261。 development-docs #651 の利用者の選択 2-a）
 
 **消すのは、 `.cache/rv-logs/` の直下の、 この利用者の普通のファイル（symlink でない）と、 上の 2 の条件の作業の
 場所だけ。** 作業ルート（`*_data`）・`.venvs`・`config`・`weights`・`wheelhouse`・clone など、 `.cache/` の外の物には
@@ -674,10 +676,11 @@ def scan_shared(user_cache: Path, out: "Out", named: "set[str] | None" = None) -
             continue
         m = measure(Path(e.path))
         if e.name == OUTSIDE_LOGS and e.is_dir(follow_symlinks=False):
-            if m.files:
+            if m.files or m.unread:
                 out.notice.append(f"利用者の cache の mirumeai/{OUTSIDE_LOGS}（{_measured(m)}）: 案件のフォルダの外で流した"
-                                  "検査の記録。 この道具は消さない。 merge の後に、 人か Agent が head と Pull Request を"
-                                  "確かめて手で消す")
+                                  "検査の記録。 この道具は消さない。 記録ごとに head の Pull Request が merge 済みか閉じたかを"
+                                  "確かめ、 流れている検査の記録を除いて手で消す（Agent は自分が流した記録だけ。 ほかは人に"
+                                  "知らせる）")
             continue
         if m.size >= SHARED_LARGE:
             hint = SHARED_HINT.get(e.name, "中を確かめて、 要らなければ片付ける")
@@ -687,7 +690,8 @@ def scan_shared(user_cache: Path, out: "Out", named: "set[str] | None" = None) -
 
 def scan_unnamed(wdir: Path, named: "set[str]", out: "Out") -> None:
     """`mirumeai/w/` の直下の作業の場所のうち、 この案件の記録が名指ししない物を知らせる（消さない。 #261）。 名指し
-    するのは、 ほかの案件の記録か、 流れている検査（終わりの行がまだ無い）かもしれないので、 確かめてから手で消す。"""
+    するのは、 ほかの案件の記録・外の記録・流れている検査（終わりの行がまだ無い）かもしれない。 Agent は自分が流した
+    と記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）。"""
     if _own_dir(wdir):
         return
     try:
@@ -705,12 +709,15 @@ def scan_unnamed(wdir: Path, named: "set[str]", out: "Out") -> None:
         unnamed.append(e.name)
         total.size += m.size
         total.files += m.files
+        total.unread += m.unread
+        total.other_fs += m.other_fs
     if unnamed:
         shown = "・".join(f"w/{n}" for n in unnamed[:UNNAMED_SHOWN]) + (
             f" ほか {len(unnamed) - UNNAMED_SHOWN}" if len(unnamed) > UNNAMED_SHOWN else "")
         out.notice.append(f"利用者の cache の mirumeai/w に、 この案件の記録が名指ししない作業の場所 {len(unnamed)}（{shown}。"
-                          f" {_measured(total)}）: ほかの案件の記録が名指ししていないか・流れている検査の物でないかを"
-                          "確かめて、 人か Agent が手で消す（この道具は消さない）")
+                          f" {_measured(total)}）: この道具は消さない。 ほかの案件の記録・外の記録（mirumeai/"
+                          f"{OUTSIDE_LOGS}）・流れている検査が名指ししうる。 Agent は自分が流したと記録で確かめられる物"
+                          "だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）")
 
 
 # ------------------------------------------------------------------ 消す

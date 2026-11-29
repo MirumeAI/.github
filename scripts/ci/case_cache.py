@@ -44,8 +44,10 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
      上の大きさの知らせからは外す）に物があれば、 大きさとファイルの数（付属のファイルも数える）を、 `mirumeai/w/`
      の直下の作業の場所のうち、 この案件の記録が名指ししない物があれば、 数・名前（名前の順に `UNNAMED_SHOWN`
      まで）・大きさを出す。 どちらも消さない。 ほかの案件の記録・外の記録・流れている検査が名指ししうるので、 Agent
-     は自分が流したと記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない。
-     決まりは development-docs の目標構造の `.cache/` の節。 #261。 development-docs #651 の利用者の選択 2-a）
+     は自分が流したと記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）。 作業の
+     場所の名前は使い回されるので、 消すのは中の `logs/summary.json` の Repository と head が自分の検査と合う物だけ
+     （中身を出さずに照らす。 決まりは development-docs の目標構造の `.cache/` の節。 #261・#265。 development-docs
+     #651 の利用者の選択 2-a）
 
 **消すのは、 `.cache/rv-logs/` の直下の、 この利用者の普通のファイル（symlink でない）と、 上の 2 の条件の作業の
 場所だけ。** 作業ルート（`*_data`）・`.venvs`・`config`・`weights`・`wheelhouse`・clone など、 `.cache/` の外の物には
@@ -691,7 +693,9 @@ def scan_shared(user_cache: Path, out: "Out", named: "set[str] | None" = None) -
 def scan_unnamed(wdir: Path, named: "set[str]", out: "Out") -> None:
     """`mirumeai/w/` の直下の作業の場所のうち、 この案件の記録が名指ししない物を知らせる（消さない。 #261）。 名指し
     するのは、 ほかの案件の記録・外の記録・流れている検査（終わりの行がまだ無い）かもしれない。 Agent は自分が流した
-    と記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）。"""
+    と記録で確かめられる物だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）。 名前は使い回されるので、
+    消すのは中の `logs/summary.json` の Repository と head が自分の検査と合う物だけ（中身を出さずに照らす。 決まりは
+    development-docs の目標構造の `.cache/` の節。 #265）。"""
     if _own_dir(wdir):
         return
     try:
@@ -717,7 +721,9 @@ def scan_unnamed(wdir: Path, named: "set[str]", out: "Out") -> None:
         out.notice.append(f"利用者の cache の mirumeai/w に、 この案件の記録が名指ししない作業の場所 {len(unnamed)}（{shown}。"
                           f" {_measured(total)}）: この道具は消さない。 ほかの案件の記録・外の記録（mirumeai/"
                           f"{OUTSIDE_LOGS}）・流れている検査が名指ししうる。 Agent は自分が流したと記録で確かめられる物"
-                          "だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）")
+                          "だけを片付け、 ほかは人に知らせる（ほかの案件のフォルダは読まない）。 名前は使い回されるので、"
+                          " 消すのは中の記録（logs/summary.json）の Repository と head が自分の検査と合う物だけ（中身を"
+                          "出さずに照らす。 決まりは development-docs の目標構造の .cache/ の節）")
 
 
 # ------------------------------------------------------------------ 消す

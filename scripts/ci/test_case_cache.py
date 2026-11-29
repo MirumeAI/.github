@@ -1329,7 +1329,9 @@ class OutsideTest(Base):
         self.assertRegex(line[0], r"mirumeai/w に、 この案件の記録が名指ししない作業の場所 1（w/9。 [0-9.]+ (?:B|KiB)・"
                                   r"ファイル [0-9]+）: この道具は消さない。 ほかの案件の記録・外の記録（mirumeai/rv-logs）・"
                                   r"流れている検査が名指ししうる。 Agent は自分が流したと記録で確かめられる物だけを片付け、 "
-                                  r"ほかは人に知らせる（ほかの案件のフォルダは読まない）")
+                                  r"ほかは人に知らせる（ほかの案件のフォルダは読まない）。 名前は使い回されるので、 消すのは"
+                                  r"中の記録（logs/summary.json）の Repository と head が自分の検査と合う物だけ（中身を"
+                                  r"出さずに照らす。 決まりは development-docs の目標構造の \.cache/ の節）")
         self.assertEqual(self.w.snapshot(), before)
 
     def test_all_named_or_none_is_quiet_and_many_are_cut(self) -> None:

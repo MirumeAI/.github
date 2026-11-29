@@ -129,6 +129,35 @@ def _show(name) -> str:
                    if unicodedata.category(c) in BREAKING else c for c in str(name))
 
 
+#: 検査の道具（`run_required_verification._show`）が escape した字の形。 `\\` は `\`、 `\uXXXX`・
+#: `\UXXXXXXXX` は行を崩しうる字。 段ごとの記録の道は、 この形で出る（#252）
+SHOWN = re.compile(r"\\(\\|u[0-9a-f]{4}|U[0-9a-f]{8})")
+
+
+def _unshow(text: str) -> "str | None":
+    """検査の道具が escape して出した道を戻す。 検査の道具が出さない形（ほかの `\\` の使い方・escape
+    していない行を崩す字・行を崩さない字の escape）は、 読めないとして None を返す（#252）。"""
+    out, i = [], 0
+    while i < len(text):
+        m = SHOWN.match(text, i) if text[i] == "\\" else None
+        if text[i] == "\\" and not m:
+            return None
+        if m is None:
+            c, i = text[i], i + 1
+            if unicodedata.category(c) in BREAKING:
+                return None
+        elif m[1] == "\\":
+            c, i = "\\", m.end()
+        else:
+            n = int(m[1][1:], 16)
+            if (n > 0x10FFFF or (m[1][0] == "U") != (n > 0xFFFF)     # `\\U` は U+FFFF を超える字だけ
+                    or unicodedata.category(chr(n)) not in BREAKING):
+                return None
+            c, i = chr(n), m.end()
+        out.append(c)
+    return "".join(out)
+
+
 def _size(n: float) -> str:
     if n < 1024:
         return f"{int(n)} B"
@@ -338,7 +367,8 @@ def read_log(r: Record) -> str:
         return f"読めない（{_size(MAX_LOG)} より大きいか、 開けない）"
     lines = [ln.rstrip("\r") for ln in data.decode("utf-8", "replace").split("\n")]
     steps = [m for m in (STEP_LOGS.fullmatch(ln) for ln in lines) if m]
-    r.named = [m["dir"][:-len("/logs")] for m in steps if m["dir"].endswith("/logs")]
+    dirs = [_unshow(m["dir"]) for m in steps]
+    r.named = [d[:-len("/logs")] for d in dirs if d is not None and d.endswith("/logs")]
     if len(steps) == 1 and r.named:
         r.work_text = r.named[0]
     tail = [ln for ln in lines if ln.strip()][-1:]
@@ -350,6 +380,8 @@ def read_log(r: Record) -> str:
         return "頭が 2 つ以上ある（検査の記録が 1 つでない）"
     if len(steps) > 1:
         return "段ごとの記録の行が 2 つ以上ある"
+    if None in dirs:
+        return "段ごとの記録の道が読めない（検査の道具が出す escape の形でない）"
     i = heads[0]
     m = HEAD.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
     if not m:

@@ -40,6 +40,9 @@ _spec = importlib.util.spec_from_file_location("case_cache", HERE / "case_cache.
 C = importlib.util.module_from_spec(_spec)
 sys.modules["case_cache"] = C                   # dataclass が自分の module を引くため
 _spec.loader.exec_module(C)
+_rspec = importlib.util.spec_from_file_location("run_required_verification", HERE / "run_required_verification.py")
+R = importlib.util.module_from_spec(_rspec)       # 段ごとの記録の行を、 検査の道具と同じ escape で書くため（#252）
+_rspec.loader.exec_module(R)
 
 SLUG = "ExampleOrg/tool-a"
 #: 架空の顧客 Repository の名前（出力に出てはいけない）
@@ -121,7 +124,7 @@ class World:
             if finished:
                 lines += ["", f"結果: PASS（{slug} head {head[:12]}・略）", "記録の行（PR に書く）:",
                           f"GitHub Actions unavailable — canonical verification PASS（{slug} head {head[:12]}・略）"]
-                lines += [f"段ごとの記録: {work}/logs"] if work is not None else ["rc=0"]
+                lines += [f"段ごとの記録: {R._show(f'{work}/logs')}"] if work is not None else ["rc=0"]
             text = "\n".join(lines) + "\n"
         p = self.rv / name
         p.write_text(text, encoding="utf-8")
@@ -202,6 +205,54 @@ class Base(unittest.TestCase):
     def assertKept(self, *paths) -> None:
         for p in paths:
             self.assertTrue(os.path.lexists(p), f"{p} が消えた")
+
+
+class StepLogsEscapeTest(Base):
+    """段ごとの記録の道は、 検査の道具が行を崩す字と `\\` を escape して出す。 片付けの道具はそれを戻して読み、
+    検査の道具が出さない形は読めないとして記録を残す（#252）。"""
+
+    NAMES = ("/a/b", "/a\u2028b/logs", "/a\\b", "/a\\u2028b", "/x\ud800y\U000e0001z", "/t\tb\x7f", "/n\nm")
+
+    def test_unshow_reverses_the_tool_escape(self) -> None:
+        for name in self.NAMES:
+            self.assertEqual(C._unshow(R._show(name)), name, name)
+
+    def test_forms_the_tool_does_not_write_are_unreadable(self) -> None:
+        for text in ("/a\\qb", "/a\\u0041", "/a\u2028b", "/a\\u12", "/a\\", "/a\\U00110000", "/a\\U0000000a",
+                     "/a\\u000A"):
+            self.assertIsNone(C._unshow(text), text)
+
+    def test_escaped_work_place_is_found_and_deleted(self) -> None:
+        w = World(self.w.base / "e\u2028f\\g")       # 案件のフォルダと利用者の cache の道に、 行を崩す字と `\\`
+        self.addCleanup(lambda: [p.chmod(0o755) for p in w.readonly if p.exists()])
+        h = sha(1)
+        work = w.work("1", h)
+        log = w.log("a.log", h, work=work)
+        text = log.read_text(encoding="utf-8")
+        self.assertIn("e\\u2028f\\\\g", text)
+        self.assertNotIn("\u2028", text, "生の行を崩す字は記録に無い")
+        w.pr(h, 12)
+        rc, out, err = w.run(w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log, work)
+        self.assertIn("消しました: 3 個（記録 1・付属のファイル 1・作業の場所 1）", out)
+
+    def test_unreadable_step_logs_line_keeps_the_log(self) -> None:
+        h = sha(1)
+        work = self.w.work("1", h)
+        good = self.w.log("good.log", h, finished=False).read_text(encoding="utf-8")
+        (self.w.rv / "good.log").unlink()
+        (self.w.rv / "good.log.jobs").unlink()
+        tail = "\n結果: PASS（略）\n"
+        texts = {"odd.log": good + tail + f"段ごとの記録: {work}\\q/logs\n",       # 検査の道具が出さない `\\`
+                 "raw.log": good + tail + f"段ごとの記録: {work}/\u0085/logs\n"}     # escape していない行を崩す字
+        for name, text in texts.items():
+            self.w.log(name, h, text=text, companions=())
+        self.w.pr(h, 12)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(*(self.w.rv / n for n in texts), work)
+        self.assertEqual(out.count("段ごとの記録の道が読めない（検査の道具が出す escape の形でない）"), 2, out)
 
 
 class DecideTest(Base):

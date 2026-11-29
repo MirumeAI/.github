@@ -624,12 +624,16 @@ class WorkTest(Base):
         直せば消える（#258。 #257 の 2 回目の Reviewer A の MINOR-4）。"""
         if os.getuid() == 0:
             self.skipTest("root は権限で止まらない")
-        for what in ("mirumeai", "work", "summary"):
+        for n, (what, says) in enumerate((
+                ("mirumeai", "作業の場所の置き場（w/）があるかを確かめられない（Permission denied）。 記録も残す"   # 上に入れない
+                             "（権限を直してから流し直す）"),
+                ("work", "作業の場所の中（logs/）があるかを確かめられない（Permission denied）"),
+                ("summary", "記録（logs/summary.json）を読めない（大きすぎるか、 開けない）。 記録も残す（開けないなら権限を"
+                            "直してから流し直す。 大きすぎるなら中を確かめて手で片付ける）")), start=1):
             with self.subTest(what):
-                h = sha(1)
-                work = self.w.work("1", h)
-                log = self.w.log("a.log", h, work=work)
-                self.w.answer(h, [])
+                h = sha(n)
+                work = self.w.work(str(n), h)
+                log = self.w.log(f"{what}.log", h, work=work)
                 self.w.pr(h, 12)
                 target, mode = {"mirumeai": (self.w.cache / "mirumeai", 0o655),
                                 "work": (work, 0o600),
@@ -641,12 +645,29 @@ class WorkTest(Base):
                 finally:
                     target.chmod(old)
                 self.assertEqual(rc, 0, err)
-                self.assertIn("確かめられない" if what != "summary" else "を読めない", out)
+                self.assertIn(says, out)
                 self.assertIn("消しました: 0 個", out)
                 self.assertKept(log, work / "logs" / "summary.json")
                 rc, out, err = self.w.run(self.w.case, "--apply")
                 self.assertEqual(rc, 0, err)
                 self.assertGone(log, work)
+
+    def test_a_summary_too_large_keeps_the_log(self) -> None:
+        """中の記録が大きすぎて読めないときも、 記録と作業の場所を残し、 手で片付けるよう知らせる（#259 の Reviewer A の
+        MINOR-2）。"""
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        with mock.patch.object(C, "MAX_SUMMARY", 8):
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("大きすぎるなら中を確かめて手で片付ける", out)
+        self.assertIn("消しました: 0 個", out)
+        self.assertKept(log, work / "logs" / "summary.json")
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log, work)
 
     def test_work_already_gone(self) -> None:
         h = sha(1)
@@ -1086,7 +1107,8 @@ class GuardsTest(Base):
         with mock.patch.object(C, "work_target", side_effect=later_unknown):
             rc, out, err = self.w.run(self.w.case, "--apply")
         self.assertEqual(rc, 1, out)
-        self.assertIn("作業の場所があるかを確かめられない（Permission denied）。 作業の場所も記録も残す", err)
+        self.assertIn("作業の場所があるかを確かめられない（Permission denied）。 作業の場所も記録も残す（権限を直してから"
+                      "流し直す）", err)
         self.assertKept(log, work / "logs" / "summary.json")
 
     def test_unexpected_errors_outside_remove_do_not_stop_the_others(self) -> None:

@@ -1088,7 +1088,7 @@ def open_message(found: "list[str]") -> str:
 
 
 # 止まるときの案内。 消す・入れ直すを案内しない（例外の配置の戻し方は、 入れた物を消さずに残す。 MirumeAI/.github#253）
-STOP_NOTE = ("直して進めません。入れた物は消さずに残します（消すかは配置の持ち主が、もう一度入れるかとそのやり方は"
+STOP_NOTE = ("その場では直さず、先へ進めません。入れた物は消さずに残します（消すかは配置の持ち主が、もう一度入れるかとそのやり方は"
              "原因を調べてから開発者と配置の持ち主が決めます。戻し方は案件の手順書と計画の Issue に従います）")
 
 
@@ -1287,7 +1287,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             states[name] = venv_state(venvs / name, want)
             say(f".venvs/{name}: {dict(none='まだ無い', same='今の計画と同じ', other='別の計画で作った', partial='途中で止まった', foreign='この道具が作った物ではない')[states[name]]}")
             if states[name] == "foreign":
-                raise Stop(f".venvs/{name} はこの道具が作った venv ではありません（消すかは人が決めます）")
+                raise Stop(f".venvs/{name} はこの道具が作った venv ではありません（消すかは配置の持ち主が決めます）")
             if states[name] in ("other", "partial") and not (opts.rebuild or opts.check):
                 raise Stop(f".venvs/{name} は、別の計画で作ったか途中で止まった venv です。{STOP_NOTE}。もう一度入れると"
                            "決めたときは、--rebuild で、この道具が作った venv だけを作り直します")

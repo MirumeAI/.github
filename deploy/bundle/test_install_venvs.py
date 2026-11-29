@@ -608,7 +608,7 @@ class InstallVenvs(unittest.TestCase):
         (self.root / ".venvs" / "web").mkdir(parents=True)
         rc, out, err, made = self.main()
         self.assertEqual(rc, 1)
-        self.assertIn("この道具が作った venv ではありません", err)
+        self.assertIn("この道具が作った venv ではありません（消すかは配置の持ち主が決めます）", err)
         self.assertTrue((self.root / ".venvs" / "web").is_dir())
 
     def test_a_pip_failure_leaves_a_partial_mark_that_rebuild_replaces(self):
@@ -1134,7 +1134,7 @@ class StopMessages(unittest.TestCase):
         for text in texts + [IV.STOP_NOTE]:
             for word in ("入れ直", "消してから", "直してから"):
                 self.assertNotIn(word, text)
-        for words in ("直して進めません", "消さずに残します", "消すかは配置の持ち主が",
+        for words in ("その場では直さず、先へ進めません", "消さずに残します", "消すかは配置の持ち主が",
                       "開発者と配置の持ち主が決めます", "案件の手順書と計画の Issue に従います"):
             self.assertIn(words, IV.STOP_NOTE)
 

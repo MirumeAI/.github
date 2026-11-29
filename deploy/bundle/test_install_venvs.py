@@ -1011,6 +1011,107 @@ class InstallVenvs(unittest.TestCase):
         d = IV.read_declaration(REPO)
         self.assertTrue((REPO / "src" / d["package"] / "__init__.py").is_file(), d["package"])
 
+    # ---- Core の名前（GDM の名前に替えた後の名前と前の名前。MirumeAI/.github#270・development-docs#687）
+
+    def new_name_bundles(self, made_for=("gdm_inspection",)):
+        """両 Core の束を、GDM の名前に替えた後の名前の wheel で作り直す。撮像側の束が前提にした PDM の束は、made_for の
+        名前の節に書く。versions.yaml を合わせる。"""
+        for d in ("pdm", "ia"):
+            shutil.rmtree(self.wh / d)
+        pdm_main = "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl"
+        self.pdm_sums, self.pdm_wheel = make_bundle(
+            self.wh / "pdm" / "v2.0.0", {pdm_main: b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np"}, pdm_main,
+            {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": PDM_COMMIT})
+        ia_main = "mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl"
+        lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
+        pdm = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
+        self.ia_sums, self.ia_wheel = make_bundle(
+            self.wh / "ia" / "v1.0.0", {ia_main: b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"}, ia_main,
+            {"product": "gdm-inspection-engine", "version": "1.0.0", "tag": "v1.0.0", "commit": IA_COMMIT,
+             **{k: pdm for k in made_for}},
+            files={"requirements-web.lock": lock, "requirements-guard.lock": lock})
+        self.write_versions()
+
+    def test_bundles_of_the_new_names_are_installed(self):
+        """GDM の名前に替えた後の名前の束（配布物の名前・前提にした PDM の束の節 gdm_inspection・差し込みの群の頭）でも
+        入れられる。配布物の名前は束の release.json の本体の wheel から取る。前提にした PDM の束の節が旧新の両方にあって
+        中身が同じなら受ける。"""
+        (self.repo / "pyproject.toml").write_text(FAKE_PYPROJECT.replace("mirumeai_pdm.", "mirumeai_gdm_inspection."),
+                                                  encoding="utf-8")
+        for made_for in (("gdm_inspection",), ("gdm_inspection", "pdm")):
+            with self.subTest(made_for=made_for):
+                self.new_name_bundles(made_for)
+                p = IV.plan(self.repo, self.wh, self.machine, self.release)
+                self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
+                                 {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "fastapi": "0.128.0",
+                                  "mirumeai-gdm-inspection-engine": "1.0.0", "fake-case": "0.1.0"})
+                want = IV.expectations("ai", p)
+                self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"], ["fake-case", "parts"]])
+                self.assertEqual(want["parts"], ["fake-case", {k.replace("mirumeai_pdm.", "mirumeai_gdm_inspection."): v
+                                                               for k, v in FAKE_PARTS.items()}])
+                shutil.rmtree(self.root / ".venvs", ignore_errors=True)
+                rc, out, err, made = self.main()
+                self.assertEqual(rc, 0, out + err)
+                verify = [c for c in made[-1].calls if IV._VERIFY in c]
+                self.assertEqual(len(verify), 2)
+                for c in verify:                                    # 照らしの script に、旧新の群の頭を渡す
+                    self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
+
+    def test_a_made_for_written_under_both_names_differently_is_refused(self):
+        """撮像側の束が前提にした PDM の束が、旧新の名前の節で違う中身で書いてあれば、どちらを照らすか決められないので止める。"""
+        self.new_name_bundles(("gdm_inspection", "pdm"))
+        self.set_ia_release(pdm={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": self.pdm_sums})
+        self.refuses("2 つの名前（gdm_inspection・pdm）の節で違う中身")
+        self.set_ia_release(gdm_inspection={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": self.pdm_sums})
+        self.refuses("撮像側の束が前提にした PDM の束")                  # 同じ中身でも、versions.yaml と違えば止める
+
+    def test_part_groups_of_both_heads_are_read(self):
+        """差し込みの群は、GDM の名前に替えた後の頭と前の頭の両方を PDM の群として読む。同じ名前の群を両方の頭で書いた
+        宣言は止める。"""
+        both = FAKE_PYPROJECT.replace('"mirumeai_pdm.extract_methods"', '"mirumeai_gdm_inspection.extract_methods"')
+        (self.repo / "pyproject.toml").write_text(both, encoding="utf-8")
+        self.assertEqual(IV.read_declaration(self.repo)["parts"],
+                         {"mirumeai_pdm.extra_checks": ["check_a"],
+                          "mirumeai_gdm_inspection.extract_methods": ["method_a", "method_b"]})
+        same = both + '\n[project.entry-points."mirumeai_pdm.extract_methods"]\nmethod_c = "x:C"\n'
+        (self.repo / "pyproject.toml").write_text(same, encoding="utf-8")
+        with self.assertRaisesRegex(IV.Stop, "同じ名前の群を 2 つの頭で書いています（mirumeai_gdm_inspection.extract_methods・"
+                                             "mirumeai_pdm.extract_methods"):
+            IV.read_declaration(self.repo)
+        bad = '[project]\nname = "x"\n[project.entry-points."mirumeai_gdm_inspection."]\na = "b"\n'
+        (self.repo / "pyproject.toml").write_text(bad, encoding="utf-8")
+        with self.assertRaisesRegex(IV.Stop, r"\[project.entry-points.\"mirumeai_gdm_inspection.\"\] の形が違います"):
+            IV.read_declaration(self.repo)
+
+    def test_the_verify_script_reads_registrations_under_both_heads(self):
+        """入れた後の照らし（_VERIFY）は、旧新の両方の頭の群の登録を照らす（本物の Python で、偽の dist-info に流す）。"""
+        site = self.tmp / "site-gdm"
+        d = site / "mirumeai_test_product-0.1.0.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+        new = "[mirumeai_gdm_inspection.extra_checks]\ncheck_a = x.y\n"
+        old = "[mirumeai_pdm.extract_methods]\nmethod_a = x:A\n"
+
+        def run(cmd, capture=False, env=None):
+            if "check" in cmd or "doctor" in cmd:
+                return ""
+            e = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys_executable(), "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=e,
+                                  capture_output=True, text=True, check=True).stdout
+
+        def registered(eps, groups):
+            (d / "entry_points.txt").write_text(eps, encoding="utf-8")
+            want = {"pins": [], "seed": [], "extras": [], "package": "mirumeai_test_product",
+                    "parts": ["mirumeai-test-product", groups]}
+            return [b for b in IV.verify(run, Path("py"), want) if "登録" in b]       # 部品の登録の文だけ
+
+        both = {"mirumeai_gdm_inspection.extra_checks": ["check_a"], "mirumeai_pdm.extract_methods": ["method_a"]}
+        self.assertEqual(registered(new + "\n" + old, both), [])
+        self.assertEqual(registered(new + "\n" + old, {"mirumeai_pdm.extract_methods": ["method_a"]}),
+                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_gdm_inspection.extra_checks に登録しています"])
+        self.assertEqual(registered(new, both),
+                         ["mirumeai-test-product が mirumeai_pdm.extract_methods に method_a だけを 1 つずつ登録していません"])
+
 
 try:
     import tomllib                                                  # Python 3.11 から。3.10 では読み手の照らしだけ流す

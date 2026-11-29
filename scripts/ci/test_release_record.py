@@ -619,6 +619,15 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 f'"wheel_sha256": "{"d" * 64}", "sha256sums_sha256": "{"e" * 64}"}}}}\n')
         self.i2 = self.commit(self.ia, "pdm.lock.json", lock)
         self.git(self.ia, "tag", "-a", "v0.2.0", "-m", "Product Release v0.2.0")
+        # 撮像側が GDM の名前に替えた後の lock の名前（#270。 development-docs#687）。 v0.3.0 は新しい名前だけ、 v0.4.0 は
+        # 両方の名前で同じ PDM、 v0.5.0 は両方の名前で違う PDM（止める。 #271 の Reviewer B の MINOR 1）
+        self.git(self.ia, "rm", "-q", "pdm.lock.json")
+        self.i3 = self.commit(self.ia, "gdm_inspection.lock.json", lock)
+        self.git(self.ia, "tag", "-a", "v0.3.0", "-m", "Product Release v0.3.0")
+        self.i4 = self.commit(self.ia, "pdm.lock.json", lock)
+        self.git(self.ia, "tag", "-a", "v0.4.0", "-m", "Product Release v0.4.0")
+        self.i5 = self.commit(self.ia, "pdm.lock.json", lock.replace(self.p1, self.p2).replace('"v1.2.3"', '"v1.2.4"'))
+        self.git(self.ia, "tag", "-a", "v0.5.0", "-m", "Product Release v0.5.0")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -633,13 +642,22 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         self.assertIn("Core の写しで照らした", out)
         code, out = self.run_with_cores(_versions(("v0.2.0", self.i2)))
         self.assertEqual(code, 0, out)
+        # 新しい名前の lock だけ・両方の名前で同じ PDM の撮像側のタグ（#270）
+        for tag, commit in (("v0.3.0", self.i3), ("v0.4.0", self.i4)):
+            with self.subTest(tag=tag):
+                code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
+                self.assertEqual(code, 0, out)
 
     def test_mismatches_are_rejected(self) -> None:
         cases = {
             _versions(("v0.2.0", self.i1), ("v1.2.3", self.p1)): "image_acquisition_pdm.commit が v0.2.0 の指す commit と違います",
             _versions(("v0.2.0", self.i2), ("v1.2.4", self.p2)): "撮像側の v0.2.0 の pdm.lock.json（v1.2.3）と違います",
             _versions(("v0.2.0", self.i2), ("v1.2.5", self.p2)): "注釈つきのタグとしてありません",
-            _versions(("v0.1.0", self.i1), ("v1.2.3", self.p1)): "pdm.lock.json が無く",
+            _versions(("v0.1.0", self.i1), ("v1.2.3", self.p1)): "gdm_inspection.lock.json も pdm.lock.json も無く",
+            _versions(("v0.3.0", self.i3), ("v1.2.4", self.p2)): "撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います",
+            _versions(("v0.4.0", self.i4), ("v1.2.4", self.p2)): "撮像側の v0.4.0 の gdm_inspection.lock.json（v1.2.3）と違います",
+            _versions(("v0.5.0", self.i5), ("v1.2.3", self.p1)):
+                "撮像側の v0.5.0 の gdm_inspection.lock.json と pdm.lock.json が違う PDM を選んでいます",
             _versions(("v0.9.9", self.i2)): "注釈つきのタグとしてありません",
         }
         for text, needle in cases.items():

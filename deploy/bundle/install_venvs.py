@@ -19,9 +19,10 @@
                                           なければ止める。 `-` を `_` にした物が Python の名前（`python -m <Python の名前>
                                           doctor` で Core の版の範囲を照らす。 製品のパッケージに `__main__.py` が要る）
   [project.optional-dependencies]         名前の全部が、 判定の venv で依存が満たされることを照らす extra
-  [project.entry-points."mirumeai_pdm.*"] PDM の差し込みの群ごとの、 製品のパッケージが登録する名前。 入れた製品が
-                                          mirumeai_pdm. で始まる群に登録した物は、 宣言と同じでなければ止める（宣言に無い
-                                          群・宣言が無いときの登録も止める）
+  [project.entry-points."mirumeai_gdm_inspection.*"]（前の頭の "mirumeai_pdm.*" も読む。 PARTS_GROUPS）
+                                          PDM の差し込みの群ごとの、 製品のパッケージが登録する名前。 入れた製品が
+                                          PDM の群の頭で始まる群に登録した物は、 宣言と同じでなければ止める（宣言に無い
+                                          群・宣言が無いときの登録も止める）。 同じ名前の群を 2 つの頭で書いた宣言は止める
   [tool.mirumeai]                         install-set-extra は一式の道具が、 build-wheels（組み立ての道具の wheel と sha256）
                                           は製品の束を作る道具が読む。 知らない鍵は止める
   読み手は標準の部品だけの小さな TOML の読み手（read_toml。 機体の Python 3.10 には tomllib が無く、 system の python3 で
@@ -59,8 +60,9 @@
   - 撮像側の lock の行が、 どれも `名前==版` と `--hash=sha256:` を持つ
   - System Release の product_package.version が出した版（数字を点でつないだ版と .postN。 開発の版・前出しの版でない）
   - System Release の product_package.name が、 根の pyproject.toml の [project].name と同じ（正規の形で比べる）
-  - 撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の tag・sha256sums_sha256。 組合せの正本の撮像側の lock
-    から写した物）が、 versions.yaml の pdm と同じ
+  - 撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か、 前の名前の pdm の節の tag・
+    sha256sums_sha256。 組合せの正本の撮像側の lock から写した物。 両方の節があって中身が違えば止める）が、 versions.yaml の
+    pdm と同じ
   - 門番の lock が、 PDM の束の wheel と同じ名前を違う版で固定していない（lock が PDM の束の版を入れ替えない）
 
 カメラの部品（camera/ に wheel があるとき）: 名前・版・sha256 を画面に出し（配置の記録に写す）、 両方の venv の計画と印に
@@ -72,11 +74,11 @@
 pip の設定のファイルを読まない）:
   .venvs/web   撮像側の requirements-web.lock → 撮像側の wheel（依存なし）→ 製品の wheel（依存なし）→ camera/ の wheel
                ぜんぶ（依存は、 もう入った物か camera/ の wheel だけで満たす。 満たせなければ入れずに止める）
-  .venvs/ai    PDM の束の wheel ぜんぶ（SHA256SUMS から hash つきの要求を作る。 mirumeai-pdm[web] の依存の閉包）→
+  .venvs/ai    PDM の束の wheel ぜんぶ（SHA256SUMS から hash つきの要求を作る。 PDM の配布物の [web] の依存の閉包）→
                撮像側の wheel（依存なし）→ 撮像側の requirements-guard.lock → 製品の wheel（依存なし）
 入れた後の照らし: pip check・venv の配布物が束のまま（Web: Web の lock・撮像側・製品の wheel・camera/ の wheel。 判定: PDM の束の wheel
 ぜんぶ・撮像側の wheel・門番の lock・製品の wheel。 名前と版がすべて同じで、 ほかの配布物は venv を作るときに入る pip と
-setuptools だけ）・判定の venv で mirumeai-pdm の [web] と製品の extra（根の pyproject.toml の宣言の全部）の依存が満たされる・
+setuptools だけ）・判定の venv で PDM の配布物の [web] と製品の extra（根の pyproject.toml の宣言の全部）の依存が満たされる・
 製品のパッケージが PDM の差し込みの群に部品を登録している（根の pyproject.toml の宣言の群ごとに、 その名前だけ）・Core の版が
 製品のパッケージが組める範囲に入る（各 venv の `python -m <Python の名前> doctor`。 判定の venv は `--judge-venv`。 範囲の表は
 製品のパッケージだけが持つ）。
@@ -98,6 +100,11 @@ venv の中のリンクは持ち主だけを見て、 先は見ない（venv の
 ほかの人が書けないこと）。
 しないこと: index に行く・作業ルートやデータに触れる・常駐の組や unit を動かす・sudo・今ある物の権限を直す。 root では
 流さない。
+
+Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687。 前の名前を受ける形は段 6 で外す）: 両 Core の名前を GDM の
+名前に替える間は、 旧新どちらの名前も受ける。 配布物の名前は決め打ちせず、 束の release.json の本体の wheel から取る。 差し込みの
+群の頭は mirumeai_gdm_inspection.（前 mirumeai_pdm.）の両方を PDM の群として読む。 撮像側の束が前提にした PDM の束の節は
+gdm_inspection（前 pdm）。 束の置き場（ia/・pdm/）・versions.yaml の鍵・印の鍵は替えない。
 
 終了コード: 0 = 入れた（か、 --check で合う）・1 = 止めた（理由を出す）。
 """
@@ -129,8 +136,12 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 #: 撮像側の束の根にある lock（版と hash の固定）。 Web の venv と判定の venv の門番の依存
 IA_LOCKS = {"web": "requirements-web.lock", "guard": "requirements-guard.lock"}
 #: 製品のパッケージが判定の venv で部品を登録する、 PDM の公開の面の「差し込みの群」の名前の頭。 群と名前は根の
-#: pyproject.toml の [project.entry-points."mirumeai_pdm.*"] から読む（read_declaration）
+#: pyproject.toml の [project.entry-points."<頭><群の名前>"] から読む（read_declaration）。 GDM の名前に替えた後の頭
+#: （PARTS_GROUPS の先）と前の頭（PARTS_GROUP）の両方を PDM の群として読む（MirumeAI/.github#270。 前の頭は段 6 で外す）
 PARTS_GROUP = "mirumeai_pdm."
+PARTS_GROUPS = ("mirumeai_gdm_inspection.", PARTS_GROUP)
+#: 撮像側の束の release.json で、 撮像側の束が前提にした PDM の束を書く節の名前（GDM の名前に替えた後の名前を先に。 #270）
+IA_MADE_FOR = ("gdm_inspection", "pdm")
 #: 製品のパッケージの配布物の名前（根の pyproject.toml の [project].name）。 英字で始め、 英数字と _- だけ（`-` を `_` に
 #: した物を Python の名前に使う。 雛形から案件を作る道具の決まりと同じ）
 PRODUCT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -620,7 +631,9 @@ def read_toml(text: str) -> dict:
 
 def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録・一式に足す根の物・組み立ての道具）。 形が違えば
-    止める。 読むのは repo の根の物だけ（据え付けた機体では、 一式の道具が照らした一式の木）。"""
+    止める。 読むのは repo の根の物だけ（据え付けた機体では、 一式の道具が照らした一式の木）。 部品の登録の群は PARTS_GROUPS の
+    どちらかの頭で始まる物。 同じ名前の群を 2 つの頭で書いた宣言は止める（PDM は両方を同じ群として読むので、 どちらの登録かが
+    決まらない）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -645,12 +658,18 @@ def read_declaration(repo: Path) -> dict:
     if not isinstance(groups, dict):
         raise Stop("pyproject.toml の [project.entry-points] の形が違います")
     parts: "dict[str, list[str]]" = {}
+    heads: "dict[str, str]" = {}
     for group, table in groups.items():
-        if not group.startswith(PARTS_GROUP):
+        head = next((h for h in PARTS_GROUPS if group.startswith(h)), None)
+        if head is None:
             continue
-        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(
+        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(
                 not DECL_NAME.fullmatch(k) or not isinstance(v, str) for k, v in table.items()):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] の形が違います（名前ごとに、入口の文字列）")
+        if group[len(head):] in heads:
+            raise Stop(f"pyproject.toml の [project.entry-points] に、同じ名前の群を 2 つの頭で書いています（"
+                       f"{heads[group[len(head):]]}・{group}。PDM は両方を同じ群として読むので、どちらか 1 つにする）")
+        heads[group[len(head):]] = group
         parts[group] = sorted(table)
     tool = data.get("tool", {})
     ours = tool.get("mirumeai", {}) if isinstance(tool, dict) else None
@@ -983,12 +1002,13 @@ for name, extra in want["extras"]:
         elif not req.specifier.contains(d.version, prereleases=True):
             bad.append(name + "[" + extra + "] の依存 " + req.name + " の版が合いません")
 if "parts" in want:
-    # 製品が PDM の差し込みの群（mirumeai_pdm. で始まる群。 PARTS_GROUP と同じ）に登録した物は、 宣言と同じでなければ止める
-    # （宣言に無い群の登録と、 宣言が無いときの登録も止める。 setup.cfg・setup.py で足した登録を見逃さない）
+    # 製品が PDM の差し込みの群（heads のどれかで始まる群。 verify が PARTS_GROUPS を渡す）に登録した物は、 宣言と同じで
+    # なければ止める（宣言に無い群の登録と、 宣言が無いときの登録も止める。 setup.cfg・setup.py で足した登録を見逃さない）
     dist, groups = want["parts"]
+    heads = tuple(want["heads"])
     d = have.get(norm(dist))
     eps = list(d.entry_points) if d else []
-    for group in sorted({e.group for e in eps if e.group.startswith("mirumeai_pdm.")} - set(groups)):
+    for group in sorted({e.group for e in eps if e.group.startswith(heads)} - set(groups)):
         bad.append(dist + " が、 宣言に無い群 " + group + " に登録しています")
     for group, names in sorted(groups.items()):
         got = sorted(e.name for e in eps if e.group == group)
@@ -1004,7 +1024,8 @@ def verify(run, py: Path, want: dict) -> "list[str]":
         run([str(py), "-I", "-m", "pip", "check"], env=pip_env())
     except Stop as e:
         bad.append(f"依存が足りないか合いません（pip check）: {e}")
-    out = run([str(py), "-I", "-c", _VERIFY, json.dumps(want)], capture=True)
+    # 差し込みの群の頭（PARTS_GROUPS）は、 ここで足して渡す（照らしの script に名前を字のまま持たせない）
+    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": list(PARTS_GROUPS)})], capture=True)
     try:
         bad += [str(x) for x in json.loads(out or "null")]
     except (ValueError, TypeError):
@@ -1137,11 +1158,17 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
     releases["product"] = check_bundle(bundle, sha256sums_sha256=None, wheel_sha256=product["wheel_sha256"],
                                        label=f"製品 {product['version']}", product=product)
     bundles["product"], sums["product"] = bundle, read_sums(bundle)
-    made_for = releases["ia"].get("pdm")
+    # 撮像側の束が前提にした PDM の束の節は、 GDM の名前に替えた後の名前を先に、 無ければ前の名前（#270）。 両方あって
+    # 中身が違えば、 どちらを照らすか決められないので止める
+    found = [releases["ia"][k] for k in IA_MADE_FOR if k in releases["ia"]]
+    if any(f != found[0] for f in found):
+        raise Stop(f"撮像側の束の release.json に、前提にした PDM の束が 2 つの名前（{'・'.join(IA_MADE_FOR)}）の節で違う"
+                   "中身で書いてあります（どちらを照らすか決められません）")
+    made_for = found[0] if found else None
     if not isinstance(made_for, dict) or made_for.get("tag") != versions["pdm"]["tag"] \
             or made_for.get("sha256sums_sha256") != versions["pdm"]["sha256sums_sha256"]:
-        raise Stop("撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の tag・sha256sums_sha256）が、"
-                   "versions.yaml の pdm と違うか書いてありません（組合せの正本は撮像側の lock）")
+        raise Stop("撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か pdm の節の tag・"
+                   "sha256sums_sha256）が、versions.yaml の pdm と違うか書いてありません（組合せの正本は撮像側の lock）")
     locks, lock_pins = {}, {}
     for k, name in IA_LOCKS.items():
         locks[k], lock_pins[k] = check_lock(bundles["ia"], name, sums["ia"])

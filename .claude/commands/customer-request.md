@@ -10,8 +10,8 @@ argument-hint: [顧客要求の内容]
 
 | 対象 | 判断の目安 |
 |---|---|
-| `PDM` | Platform、Web、UI、システム管理、製品・検査管理 |
-| `Image-Acquisition-PDM` | Camera撮像、検査実行、判定、Hardware 実行連携 |
+| `GDM-inspection` | Platform、Web、UI、システム管理、製品・検査管理（前の名前 `PDM`） |
+| `GDM-inspection-engine` | Camera撮像、検査実行、判定、Hardware 実行連携（前の名前 `Image-Acquisition-PDM`） |
 | `Both` | 二つの Core または Core 間契約に変更が必要 |
 | `Customer only` | Core を変えず顧客固有差分だけで対応（設定・記録・製品アプリ。製品アプリは Core の公開の面の範囲だけ） |
 
@@ -33,7 +33,7 @@ argument-hint: [顧客要求の内容]
             └─ NO  → Architecture Review
 ```
 
-`Plugin・Adapter` 候補の差し込む仕組みは、Python の entry points の群にそろえると決めた（development-docs#392）。今ある群は PDM の追加の照合 `mirumeai_pdm.extra_checks`・切り出しの方式 `mirumeai_pdm.extract_methods`・製品の画面と API `mirumeai_pdm.web_extensions`（PDM の Web アプリに門番の内側で足す。MirumeAI/PDM#815）の 3 つで、撮像側には無い。群の名前と部品の形は各 Core の `docs/public_api.md` に書く。群を足すときは、具体の要求で Architecture Review をする。差し込む部品は、顧客 Repository の製品のパッケージ（新しい形の `src/`）に置く。
+`Plugin・Adapter` 候補の差し込む仕組みは、Python の entry points の群にそろえると決めた（development-docs#392）。今ある群は GDM-inspection（前の名前 PDM）の追加の照合 `mirumeai_pdm.extra_checks`・切り出しの方式 `mirumeai_pdm.extract_methods`・製品の画面と API `mirumeai_pdm.web_extensions`（PDM の Web アプリに門番の内側で足す。MirumeAI/PDM#815）の 3 つで、撮像側には無い。GDM の名前に替えた版からは群の頭が `mirumeai_gdm_inspection.` になり、前の頭の群は互換の期間だけ読む（development-docs#687）。群の名前と部品の形は各 Core の `docs/public_api.md` に書く。群を足すときは、具体の要求で Architecture Review をする。差し込む部品は、顧客 Repository の製品のパッケージ（新しい形の `src/`）に置く。
 
 製品アプリ（起動・製品画面・API・Adapter）は顧客 Repository に置き、両 Core の `docs/public_api.md` の公開の面と入口だけを使う。Core の内部は、公開の面や入口ができた後も直に import しない（development-docs の `03_customer_development/customer_specific_development.md` の「顧客 Repository での開発」「Core の入口」）。
 
@@ -58,4 +58,4 @@ argument-hint: [顧客要求の内容]
 - 顧客 Repository のコードから Core の内部を直に import すること
 - 製品アプリが認証とライセンスの門番を外す・迂回すること
 - 顧客固有 Patch を恒久的に放置すること
-- PDM / Image-Acquisition-PDM の Version が不明な状態
+- GDM-inspection / GDM-inspection-engine（前の名前 PDM / Image-Acquisition-PDM）の Version が不明な状態

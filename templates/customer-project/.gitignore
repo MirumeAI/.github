@@ -4,6 +4,8 @@
 # 開発では Core の clone をこの Repository の隣に置く（README.md の「Core の置き方」）。
 /PDM/
 /Image-Acquisition-PDM/
+/GDM-inspection/
+/GDM-inspection-engine/
 
 # 生成物（製品のパッケージを組んだときの物も）
 __pycache__/

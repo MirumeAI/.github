@@ -47,6 +47,15 @@ def _load(name, path):
 
 MV = _load("make_venvs", HERE / "make_venvs.py")
 _A, _B, _C = "a" * 40, "b" * 40, "c" * 40
+#: Core の名前（MirumeAI/development-docs#687 の名前の対応表。MirumeAI/.github#270）。GDM の名前に替えた後の名前と前の名前。
+#: 道具の定数をこの表と照らし、偽の命令もこの表で答える
+NEW = {"ia_clone": "GDM-inspection-engine", "pdm_clone": "GDM-inspection", "ia_package": "mirumeai_gdm_inspection_engine",
+       "pdm_package": "mirumeai_gdm_inspection", "ia_dist": "mirumeai-gdm-inspection-engine",
+       "pdm_dist": "mirumeai-gdm-inspection", "head": "mirumeai_gdm_inspection.", "lock": "gdm_inspection.lock.json",
+       "lock_key": "gdm_inspection", "lock_tool": "scripts/check_gdm_lock.py"}
+OLD = {"ia_clone": "Image-Acquisition-PDM", "pdm_clone": "PDM", "ia_package": "mirumeai_ia", "pdm_package": "mirumeai_pdm",
+       "ia_dist": "mirumeai-image-acquisition", "pdm_dist": "mirumeai-pdm", "head": "mirumeai_pdm.",
+       "lock": "pdm.lock.json", "lock_key": "pdm", "lock_tool": "scripts/check_pdm_lock.py"}
 _HASH = " --hash=sha256:" + "a" * 64
 
 #: 偽の案件の製品のパッケージ（部品と extra を宣言する形。PDM の差し込みの群でない群の登録は照らさない）
@@ -124,15 +133,16 @@ def write_sums(release):
     return hashlib.sha256((release / "SHA256SUMS").read_bytes()).hexdigest()
 
 
-def ia_bundle(release, commit, web=("numpy==2.2.6",), guard=("cryptography==50.0.2",), tag="v1", version="1.0.0"):
-    """偽の撮像側の配布物（release.json と 2 つの lock と撮像側の wheel。どちらの lock も撮像側自身の行を持つ）。"""
+def ia_bundle(release, commit, web=("numpy==2.2.6",), guard=("cryptography==50.0.2",), tag="v1", version="1.0.0",
+              dist=OLD["ia_dist"]):
+    """偽の撮像側の配布物（release.json と 2 つの lock と撮像側の wheel。どちらの lock も撮像側自身〔dist〕の行を持つ）。"""
     release.mkdir(parents=True, exist_ok=True)
     (release / "release.json").write_text(json.dumps({"tag": tag, "commit": commit, "version": version}), encoding="utf-8")
-    own = f"mirumeai-image-acquisition=={version}"
+    own = f"{dist}=={version}"
     for name, rows in (("requirements-web.lock", web), ("requirements-guard.lock", guard)):
         (release / name).write_text("# 注釈\n" + "".join(r + _HASH + "\n" for r in (*rows, own)), encoding="utf-8")
     (release / "wheelhouse").mkdir(exist_ok=True)
-    (release / "wheelhouse" / f"mirumeai_image_acquisition-{version}-py3-none-any.whl").write_bytes(b"wheel")
+    (release / "wheelhouse" / f"{dist.replace('-', '_')}-{version}-py3-none-any.whl").write_bytes(b"wheel")
     write_sums(release)
     return release
 
@@ -249,7 +259,7 @@ def top_defs(path, names):
 #: 据え付けの道具と同じ形でなければならない物（読み手・versions.yaml の strict の読み方・pip の環境・宣言の名前の決まり）
 SAME_AS_INSTALL = ("TomlError", "_TOML_BARE", "_TOML_CTRL", "_TOML_ESCAPES", "_TOML_TIME", "_TOML_SCALAR", "SCALAR", "_Toml",
                    "read_toml", "PLAIN_KEY", "STRICT_VALUE", "STRICT_CHARS", "strict_text", "strict_line", "pip_env",
-                   "normalize", "PARTS_GROUP", "PRODUCT_NAME", "DECL_NAME")
+                   "normalize", "PARTS_GROUP", "PARTS_GROUPS", "PRODUCT_NAME", "DECL_NAME")
 
 
 class Declaration(Tmp):
@@ -871,10 +881,10 @@ class FakeRun:
             return json.dumps(self.have)
         if "find_spec" in text:
             module = cmd[-1]
-            if module == MV.PDM_PACKAGE:
-                return str(self.pdm / "src" / "mirumeai_pdm" / "__init__.py")
-            if module == MV.IA_PACKAGE:
-                return str(self.ia / "mirumeai_ia" / "__init__.py")
+            if module in (NEW["pdm_package"], OLD["pdm_package"]):
+                return str(self.pdm / "src" / module / "__init__.py")
+            if module in (NEW["ia_package"], OLD["ia_package"]):
+                return str(self.ia / module / "__init__.py")
             return str(self.repo / "src" / module / "__init__.py")
         return ""
 
@@ -1154,7 +1164,7 @@ class Commands(Tmp):
                 calls = []
                 self.assertIsNone(MV.product_problem(Path("py"), self.repo, lambda cmd, capture=False:
                                                      calls.append(cmd) or json.dumps([["0.1.0", parts]])))
-                self.assertEqual(calls[0][-2:], [self.dist, "mirumeai_pdm."])
+                self.assertEqual(calls[0][4:], [self.dist, NEW["head"], OLD["head"]])   # 旧新の群の頭の両方
                 self.product("0.2.0")                                                     # 版を上げた
                 self.assertEqual(problem(json.dumps([["0.1.0", parts]]))[1], True)
                 (self.repo / "src" / self.package / "__init__.py").write_text('"""版が無い。"""\n', encoding="utf-8")
@@ -1778,6 +1788,319 @@ class MainTests:
         self.assertEqual(rc, 1, out + err)
         self.assertIn("案件のフォルダ", err)
         self.assertFalse((self.tmp / ".venvs").exists())
+
+
+# ---------------------------------------------------------------- Core の名前（旧新。MirumeAI/.github#270）
+
+class CoreNames(Tmp):
+    """両 Core の名前を GDM の名前に替える間の、旧新の名前の選び方: 新しい名前を先に、前の名前も受け、混ざって食い違えば
+    止める（development-docs#687 の名前の対応表）。"""
+
+    def test_the_names_are_the_ones_of_the_table(self):
+        """道具の名前は、名前の対応表の新しい名前を先に、前の名前を後に持つ。lock に書いてあれば止める Core の配布物には、
+        新しい名前を足し、前の名前も残す。"""
+        self.assertEqual(MV.CORES, {"image_acquisition_pdm": (NEW["ia_clone"], OLD["ia_clone"]),
+                                    "pdm": (NEW["pdm_clone"], OLD["pdm_clone"])})
+        for key, got in (("ia_package", MV.IA_PACKAGES), ("pdm_package", MV.PDM_PACKAGES), ("ia_dist", MV.IA_DISTS),
+                         ("pdm_dist", MV.PDM_DISTS), ("head", MV.PARTS_GROUPS), ("lock", MV.IA_LOCK_FILES),
+                         ("lock_key", MV.IA_LOCK_KEYS), ("lock_tool", MV.IA_LOCK_TOOLS)):
+            with self.subTest(key):
+                self.assertEqual(got, (NEW[key], OLD[key]))
+        self.assertLessEqual({NEW["ia_dist"], NEW["pdm_dist"], OLD["ia_dist"], OLD["pdm_dist"], "pdm"}, set(MV.CORE_DISTS))
+
+    def test_the_clone_of_either_name(self):
+        """案件のフォルダの clone は在る方の名前（新しい名前を先に）。両方の名前の物が在れば止める（リンクも在ると見る）。
+        どちらも無ければ前の名前。"""
+        case = self.tmp
+        self.assertEqual(MV.core_clones(case), {"image_acquisition_pdm": case / OLD["ia_clone"], "pdm": case / OLD["pdm_clone"]})
+        (case / OLD["pdm_clone"]).mkdir()
+        (case / NEW["ia_clone"]).mkdir()
+        self.assertEqual(MV.core_clones(case), {"image_acquisition_pdm": case / NEW["ia_clone"], "pdm": case / OLD["pdm_clone"]})
+        (case / NEW["pdm_clone"]).mkdir()
+        with self.assertRaisesRegex(MV.Stop, "同じ Core の clone が 2 つの名前で在ります: GDM-inspection・PDM"):
+            MV.core_clones(case)
+        (case / OLD["pdm_clone"]).rmdir()
+        (case / OLD["ia_clone"]).symlink_to(case / NEW["ia_clone"])
+        with self.assertRaisesRegex(MV.Stop, "GDM-inspection-engine・Image-Acquisition-PDM"):
+            MV.core_clones(case)
+
+    def test_the_lock_of_either_name(self):
+        """撮像側の lock は、新しい名前のファイルを先に、無ければ前の名前のファイル。中の PDM の節はどちらの名前も読む。
+        2 つの lock か 2 つの節が違う PDM の commit を選べば止める（同じなら新しい名前の物）。"""
+        clone = self.tmp / "ia"
+        git("init", "-q", clone)
+
+        def commit(files):
+            for name in (NEW["lock"], OLD["lock"]):
+                (clone / name).unlink(missing_ok=True)
+            for name, data in files.items():
+                (clone / name).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+            (clone / "f.txt").write_text(repr(files), encoding="utf-8")
+            return commit_all(clone)
+
+        for files, want in (({OLD["lock"]: {"pdm": {"commit": _A}}}, (_A, OLD["lock"])),
+                            ({NEW["lock"]: {"gdm_inspection": {"commit": _B}}}, (_B, NEW["lock"])),
+                            ({NEW["lock"]: {"pdm": {"commit": _B}}}, (_B, NEW["lock"])),
+                            ({NEW["lock"]: {"gdm_inspection": {"commit": _B}, "pdm": {"commit": _B}},
+                              OLD["lock"]: {"pdm": {"commit": _B}}}, (_B, NEW["lock"]))):
+            with self.subTest(files=files):
+                self.assertEqual(MV.lock_commit(clone, commit(files)), want)
+        for files, words in (({NEW["lock"]: {"gdm_inspection": {"commit": _B}}, OLD["lock"]: {"pdm": {"commit": _A}}},
+                              "gdm_inspection.lock.json・pdm.lock.json が、 違う PDM の commit を選んでいます"),
+                             ({NEW["lock"]: {"gdm_inspection": {"commit": _B}, "pdm": {"commit": _A}}},
+                              "PDM の節が 2 つの名前"),
+                             ({NEW["lock"]: "{壊れた"}, "gdm_inspection.lock.json から PDM の commit を読めません"),
+                             ({NEW["lock"]: {"gdm_inspection": {"commit": "abc"}}}, "から PDM の commit を読めません"),
+                             ({}, "gdm_inspection.lock.json も pdm.lock.json も無く")):
+            with self.subTest(files=files):
+                c = commit(files)
+                with self.assertRaisesRegex(MV.Stop, words):
+                    MV.lock_commit(clone, c)
+        with self.assertRaisesRegex(MV.Stop, "fetch"):
+            MV.lock_commit(clone, _C)                                       # clone に無い commit
+
+    def test_the_lock_tool_and_the_modules_of_the_tree(self):
+        """lock を照らす道具は作業ツリーに在る方（両方あれば新しい名前。前の名前は薄い入口で残りうる）。作業ツリーから読まれる
+        かは、作業ツリーの中に在る import の名前のすべてで照らす。どちらも無ければ前の名前。"""
+        tree = self.tmp / "tree"
+        (tree / "scripts").mkdir(parents=True)
+        steps = ((None, OLD["lock_tool"], [OLD["ia_package"]]),
+                 ("old", OLD["lock_tool"], [OLD["ia_package"]]),
+                 ("both", NEW["lock_tool"], [NEW["ia_package"], OLD["ia_package"]]),
+                 ("new", NEW["lock_tool"], [NEW["ia_package"]]))
+        for step, tool, modules in steps:
+            with self.subTest(step):
+                if step == "old":
+                    (tree / OLD["lock_tool"]).write_text("", encoding="utf-8")
+                    (tree / OLD["ia_package"]).mkdir()
+                elif step == "both":
+                    (tree / NEW["lock_tool"]).write_text("", encoding="utf-8")
+                    (tree / NEW["ia_package"]).mkdir()
+                elif step == "new":
+                    (tree / OLD["lock_tool"]).unlink()
+                    (tree / OLD["ia_package"]).rmdir()
+                self.assertEqual(MV.lock_tool(tree), tree / tool)
+                self.assertEqual(MV.tree_modules(tree, MV.IA_PACKAGES), modules)
+
+    def test_the_pdm_dist_of_the_wheelhouse(self):
+        """PDM の配布物を入れる名前は、使う配布物の wheelhouse に在る名前。両方の名前の wheel が在れば止める。"""
+        wh = self.tmp / "wh"
+        self.assertEqual(MV.pdm_dist(wh), OLD["pdm_dist"])
+        wh.mkdir()
+        (wh / "numpy-2.2.6-cp310-cp310-linux_x86_64.whl").write_bytes(b"")
+        (wh / "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl").write_bytes(b"")
+        self.assertEqual(MV.pdm_dist(wh), NEW["pdm_dist"])
+        (wh / "mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl").write_bytes(b"")
+        with self.assertRaisesRegex(MV.Stop, "PDM の wheel が 2 つの名前（mirumeai-gdm-inspection・mirumeai-pdm）"):
+            MV.pdm_dist(wh)
+        (wh / "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl").unlink()
+        self.assertEqual(MV.pdm_dist(wh), OLD["pdm_dist"])
+        venv = self.tmp / ".venvs" / "ai"
+        venv.mkdir(parents=True)
+        run = FakeRun()
+        rel = self.tmp / "rel"
+        (rel / "wheelhouse").mkdir(parents=True)
+        (rel / "wheelhouse" / "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl").write_bytes(b"")
+        MV.build_ai(venv, self.tmp / "ia", self.tmp / "pdm", self.repo, rel, "2.0.0", self.tmp / "iarel", venv / "l", run)
+        self.assertEqual(installs(run.calls)[0][-1], "mirumeai-gdm-inspection[web]==2.0.0")
+
+    def test_the_own_line_of_the_ia_lock_of_either_name(self):
+        """撮像側の配布物の lock は、どちらかの名前の行を撮像側自身と見て外す。両方の名前の行があれば止める。PDM の新しい名前の
+        行は、ほかの Core の配布物として止める。"""
+        rel = ia_bundle(self.tmp / "ia" / "v1", _A, dist=NEW["ia_dist"])
+        self.assertEqual([(n, v) for n, v, _l in MV.bundle_lock(rel, "web")], [("numpy", "2.2.6")])
+        own = {d: f"{d}==1.0.0{_HASH}" for d in (NEW["ia_dist"], OLD["ia_dist"])}
+        for lines, words in (([f"numpy==2.2.6{_HASH}", *own.values()], "撮像側自身の行が 2 つの名前"),
+                             ([f"mirumeai_gdm_inspection_engine==1.0.0{_HASH}", own[OLD["ia_dist"]]], "撮像側自身の行が 2 つの名前"),
+                             ([f"numpy==2.2.6{_HASH}"], "撮像側自身（mirumeai-gdm-inspection-engine か mirumeai-image-acquisition）"),
+                             ([f"mirumeai-gdm-inspection==2.0.0{_HASH}", own[NEW["ia_dist"]]], "Core の配布物")):
+            with self.subTest(lines=lines):
+                (rel / "requirements-web.lock").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(MV.Stop, words):
+                    MV.bundle_lock(rel, "web")
+
+    def test_part_groups_of_both_heads(self):
+        """差し込みの群は、旧新の両方の頭を PDM の群として読む。同じ名前の群を両方の頭で書いた宣言は止める（据え付けの道具も
+        同じ）。"""
+        self.product()
+        text = PARTS_PYPROJECT.replace(f'"{_METHODS}"', f'"{NEW["head"]}extract_methods"')
+        same = text + f'\n[project.entry-points."{_METHODS}"]\nmethod_c = "x:C"\n'
+        empty = f'[project]\nname = "x"\n[project.entry-points."{NEW["head"]}"]\na = "b"\n'
+        tools = [(MV, lambda parts: parts)]
+        if INSTALL_VENVS.is_file():
+            tools.append((_load("install_venvs_for_heads", INSTALL_VENVS),
+                          lambda parts: {g: [n for n, _v in rows] for g, rows in parts.items()}))
+        for tool, shape in tools:
+            with self.subTest(tool=tool.__name__):
+                (self.repo / "pyproject.toml").write_text(text, encoding="utf-8")
+                self.assertEqual(tool.read_declaration(self.repo)["parts"],
+                                 shape({_CHECKS: [_CHECK], f'{NEW["head"]}extract_methods': [_METHOD_A, _METHOD_B]}))
+                (self.repo / "pyproject.toml").write_text(same, encoding="utf-8")
+                with self.assertRaisesRegex(tool.Stop, "同じ名前の群を 2 つの頭で書いています（mirumeai_gdm_inspection."
+                                                       "extract_methods・mirumeai_pdm.extract_methods"):
+                    tool.read_declaration(self.repo)
+                (self.repo / "pyproject.toml").write_text(empty, encoding="utf-8")
+                with self.assertRaises(tool.Stop) as cm:
+                    tool.read_declaration(self.repo)
+                self.assertIn(f'[project.entry-points."{NEW["head"]}"] の形が違います', str(cm.exception))
+
+    def test_records_of_both_heads_read_the_real_metadata(self):
+        """記録の照らし（_RECORDS）は、旧新の両方の頭の群の登録を読む（本物の Python で、偽の記録に流す）。"""
+        site, repo = self.tmp / "site", self.tmp / "product"
+        (repo / "src" / "mirumeai_test_product").mkdir(parents=True)
+        (repo / "pyproject.toml").write_text(PARTS_PYPROJECT.replace('"fake-case"', '"mirumeai-test-product"')
+                                             .replace(f'"{_METHODS}"', f'"{NEW["head"]}extract_methods"'), encoding="utf-8")
+        (repo / "src" / "mirumeai_test_product" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        d = site / "mirumeai_test_product-0.1.0.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+        checks = f"[{_CHECKS}]\ncheck_a = fake_case.parts.checks\n"
+        methods = (f"[{NEW['head']}extract_methods]\nmethod_a = fake_case.parts.methods:A\n"
+                   "method_b = fake_case.parts.methods:B\n")
+
+        def run(cmd, capture=False):
+            env = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys.executable, "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=env,
+                                  capture_output=True, text=True, check=True).stdout
+
+        (d / "entry_points.txt").write_text(checks + "\n" + methods, encoding="utf-8")
+        self.assertIsNone(MV.product_problem(Path("py"), repo, run))
+        (d / "entry_points.txt").write_text(checks + "\n" + methods + f"\n[{NEW['head']}gone]\nx = y:Z\n", encoding="utf-8")
+        got = MV.product_problem(Path("py"), repo, run)
+        self.assertEqual(got[1], True)
+        self.assertIn(f"{NEW['head']}gone", got[0])                         # 新しい頭の、宣言に無い群の登録
+        (d / "entry_points.txt").write_text(checks, encoding="utf-8")
+        self.assertIn(f"{NEW['head']}extract_methods", MV.product_problem(Path("py"), repo, run)[0])
+
+    def test_verify_with_the_new_names(self):
+        """入れた後の確かめは、venv に入った方の配布物の名前で依存を照らし、作業ツリーの中に在る import の名前で読まれる所を
+        照らし、作業ツリーの中の lock を照らす道具で --installed を流す。同じ Core の配布物が 2 つの名前で入っていれば合わない。"""
+        self.product()
+        ia, pdm, rel = self.tmp / "ia", self.tmp / "pdm", self.tmp / "rel"
+        (ia / NEW["ia_package"]).mkdir(parents=True)
+        (ia / "scripts").mkdir()
+        (ia / NEW["lock_tool"]).write_text("", encoding="utf-8")
+        (pdm / "src" / NEW["pdm_package"]).mkdir(parents=True)
+        (rel / "wheelhouse").mkdir(parents=True)
+        (rel / "wheelhouse" / "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl").write_bytes(b"")
+        have = {"numpy": "2.2.6", "cryptography": "50.0.2", NEW["ia_dist"]: "1.0.0", NEW["pdm_dist"]: "2.0.1.dev0"}
+        guard = {"cryptography": "50.0.2"}
+
+        def verify(**kw):
+            run = FakeRun(ia=ia, pdm=pdm, repo=self.repo, **kw)
+            return MV.verify("ai", self.tmp / "ai", ia, pdm, self.repo, rel, run, lock=guard), run.calls
+
+        bad, calls = verify(have=have)
+        self.assertEqual(bad, [])
+        self.assertTrue(any(MV._UNMET in c and c[-2:] == [NEW["pdm_dist"], "web"] for c in calls))
+        self.assertTrue(any(MV._UNMET in c and c[-2:] == [NEW["ia_dist"], "guard"] for c in calls))
+        self.assertTrue(any(c[3:] == [str(ia / NEW["lock_tool"]), "--installed"] for c in calls))
+        self.assertEqual([c[-1] for c in calls if "find_spec" in " ".join(c)][:2], [NEW["pdm_package"], NEW["ia_package"]])
+        (ia / OLD["ia_package"]).mkdir()                                     # 前の名前の薄い入口も、作業ツリーから
+        bad, calls = verify(have=have)
+        self.assertEqual(bad, [])
+        self.assertIn(OLD["ia_package"], [c[-1] for c in calls if "find_spec" in " ".join(c)])
+        for extra, words in (({OLD["pdm_dist"]: "2.0.0"}, "PDM の配布物が 2 つの名前（mirumeai-gdm-inspection・mirumeai-pdm）"),
+                             ({OLD["ia_dist"]: "1.0.0"}, "撮像側の配布物が 2 つの名前")):
+            with self.subTest(words=words):
+                bad, _calls = verify(have={**have, **extra})
+                self.assertTrue(any(words in b for b in bad), bad)
+
+
+class NewNamesMain(CaseTmp):
+    """入口（main）を、GDM の名前に替えた後の名前だけの案件で通す（clone のフォルダ・import・配布物・群・lock のファイルと
+    道具）。旧新の名前が混ざって食い違えば、何も作る前に止まる。"""
+
+    def case_new(self):
+        """偽の案件のフォルダ（新しい名前の 2 つの clone・この Repository・配布物）。撮像側の lock は新しい名前のファイルと節で
+        PDM の配布物の commit を選ぶ。製品のパッケージは新しい頭の群に登録する。"""
+        pdm = self.tmp / NEW["pdm_clone"]
+        git("init", "-q", pdm)
+        self.write(f"{NEW['pdm_clone']}/src/{NEW['pdm_package']}/__init__.py", "")
+        pdm_commit = commit_all(pdm)
+        ia = self.tmp / NEW["ia_clone"]
+        git("init", "-q", ia)
+        self.write(f"{NEW['ia_clone']}/{NEW['lock']}", json.dumps({NEW["lock_key"]: {"commit": pdm_commit}}))
+        self.write(f"{NEW['ia_clone']}/{NEW['ia_package']}/__init__.py", "")
+        self.write(f"{NEW['ia_clone']}/{NEW['lock_tool']}", "")
+        ia_commit = commit_all(ia)
+        self.write("repo/pyproject.toml", PARTS_PYPROJECT.replace(OLD["head"], NEW["head"]))
+        self.write(f"repo/src/{self.package}/__init__.py", '"""偽物。"""\n\n__version__ = "0.1.0"\n')
+        ia_bundle(self.tmp / "wheelhouse" / "ia" / "v1", ia_commit, dist=NEW["ia_dist"])
+        self.versions(ia=ia_commit, pdm=pdm_commit, ia_sums=MV.check_sums(self.tmp / "wheelhouse" / "ia" / "v1"))
+        git("init", "-q", self.repo)
+        self.release("v2", pdm_commit, "2.0.0")
+        self.write("wheelhouse/pdm/v2/wheelhouse/mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl", "")
+        self.ia_commit, self.pdm_commit = ia_commit, pdm_commit
+        return ia_commit, pdm_commit
+
+    def runner(self, cls=FakeRun, **kw):
+        trees = self.tmp / ".venvs" / "src"
+        made = []
+        have = {"numpy": "2.2.6", "cryptography": "50.0.2", NEW["ia_dist"]: "1.0.0", NEW["pdm_dist"]: "2.0.0"}
+
+        def make(log):
+            r = cls(log, ia=trees / f"{NEW['ia_clone']}-{self.ia_commit[:12]}",
+                    pdm=trees / f"{NEW['pdm_clone']}-{self.pdm_commit[:12]}", repo=self.repo, **{"have": have, **kw})
+            made.append(r)
+            return r
+        return make, made
+
+    def worktrees_new(self):
+        return [git("worktree", "list", "--porcelain", cwd=self.tmp / n).count("worktree ")
+                for n in (NEW["ia_clone"], NEW["pdm_clone"])]
+
+    def test_making_with_the_new_names(self):
+        """新しい名前だけの案件で作れる: 作業ツリーは新しい clone の名前で作り、PDM の配布物は新しい名前で入れ、lock は新しい
+        名前の道具で照らし、記録は旧新の頭で照らし、作業ツリーから読まれるかは新しい import の名前で照らす。--check も合う。"""
+        ia, pdm = self.case_new()
+        make, made = self.runner()
+        rc, out, err = self.main("--python", self.fake_python(), run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"{NEW['ia_clone']}: {ia[:12]}", out)
+        self.assertEqual(self.worktrees_new(), [2, 2])
+        trees = self.tmp / ".venvs" / "src"
+        self.assertEqual(sorted(p.name for p in trees.iterdir()),
+                         sorted([f"{NEW['ia_clone']}-{ia[:12]}", f"{NEW['pdm_clone']}-{pdm[:12]}"]))
+        self.assertEqual(os.readlink(trees / f"{NEW['pdm_clone']}-{pdm[:12]}" / ".venv"), "../../ai")
+        calls = made[-1].calls
+        self.assertEqual([a for c in installs(calls) for a in c[c.index("install") + 1:] if core_named(a)],
+                         [f"{NEW['pdm_dist']}[web]==2.0.0"])
+        tool = str(trees / f"{NEW['ia_clone']}-{ia[:12]}" / NEW["lock_tool"])
+        self.assertEqual([c[4] for c in calls if c[3:4] == [tool]], ["--bundle", "--installed"])
+        self.assertFalse([c for c in calls if any(OLD["lock_tool"] in a for a in c)])
+        self.assertTrue(any(MV.RECORDS_MARK in " ".join(c) and c[-2:] == [NEW["head"], OLD["head"]] for c in calls))
+        self.assertEqual(sorted({c[-1] for c in calls if "find_spec" in " ".join(c)}),
+                         sorted([NEW["ia_package"], NEW["pdm_package"], self.package]))
+        self.assertTrue(any(MV._UNMET in c and c[-2:] == [NEW["pdm_dist"], "web"] for c in calls))
+        rc, out, err = self.main("--python", self.fake_python(), "--check", run=self.runner()[0])
+        self.assertEqual(rc, 0, out + err)
+
+    def test_mixed_names_stop_before_anything(self):
+        """旧新の名前が混ざって食い違えば、--check でも作るときも、何も作る前に止まる: 同じ Core の clone が 2 つの名前で在る・
+        PDM の配布物の wheel が 2 つの名前で在る・撮像側の 2 つの名前の lock が違う PDM を選ぶ。"""
+        self.case_new()
+        py = self.fake_python()
+
+        def stops(words, *only):
+            for extra in ((), ("--check",)):
+                rc, out, err = self.main("--python", py, *only, *extra, run=self.runner()[0])
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn(words, err)
+                self.assertFalse((self.tmp / ".venvs").exists())
+                self.assertEqual(self.worktrees_new(), [1, 1])
+
+        (self.tmp / OLD["pdm_clone"]).mkdir()
+        stops("同じ Core の clone が 2 つの名前で在ります: GDM-inspection・PDM", "--only", "web")
+        (self.tmp / OLD["pdm_clone"]).rmdir()
+        whl = self.write("wheelhouse/pdm/v2/wheelhouse/mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl", "")
+        stops("PDM の wheel が 2 つの名前")
+        whl.unlink()
+        clone = self.tmp / NEW["ia_clone"]
+        (clone / OLD["lock"]).write_text(json.dumps({OLD["lock_key"]: {"commit": _A}}), encoding="utf-8")
+        ahead = commit_all(clone, "前の名前の lock")
+        self.write("repo/versions.dev.yaml", f"schema_version: 1\nimage_acquisition_pdm: {ahead}\n")
+        stops("違う PDM の commit を選んでいます")
 
 
 class PlanParts(PlanTests, CaseTmp):

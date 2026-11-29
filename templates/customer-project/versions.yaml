@@ -21,11 +21,11 @@
 schema_version: 2
 
 image_acquisition_pdm:
-  repository: MirumeAI/Image-Acquisition-PDM
+  repository: MirumeAI/GDM-inspection-engine
   tag: null
   commit: null
 
 pdm:
-  repository: MirumeAI/PDM
+  repository: MirumeAI/GDM-inspection
   tag: null
   commit: null

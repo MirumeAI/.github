@@ -174,6 +174,9 @@ VERSIONS_DEV_SCHEMAS = (1,)
 _DEV_REF = re.compile(r"(?<![A-Za-z0-9_./-])(?:\.\.?/){0,16}dev/|(?<![A-Za-z0-9_./-])\.\.?/dev(?![A-Za-z0-9_./-])"
                       r"|(?<![A-Za-z0-9_.-])dev/config(?![A-Za-z0-9_-])"
                       r"|(?<![A-Za-z0-9_])MIRUME_DEV_CONFIG(?![A-Za-z0-9_])")
+#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前。 GDM の名前に替えた後の名前を先に読む（#270。
+#: development-docs#687。 前の名前は段 6 で外す）
+IA_LOCKS = ("gdm_inspection.lock.json", "pdm.lock.json")
 #: 手元の確かめで Core の写しの道を渡す環境の変数。
 CORE_ROOT_ENV = {
     "image_acquisition_pdm": "CORE_ROOT_IMAGE_ACQUISITION_PDM",
@@ -445,19 +448,33 @@ def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
         return
     # **組合せの正本は撮像側のタグの commit にある lock。** ここは写しなので、
     #   lock が無いタグでは組合せを確かめられない。
-    text = _git(roots["image_acquisition_pdm"], "show", f"{ia[1]}:pdm.lock.json")
-    if text is None:
-        errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に pdm.lock.json が無く、"
+    # lock のファイルの名前は、 撮像側が GDM の名前に替えた後の名前を先に、 無ければ前の名前（#270。 development-docs#687。
+    # 古いタグには前の名前しか無い）。 両方あれば、 違う PDM（tag か commit）を選んでいれば止める（写しの make_venvs と
+    # 同じ。 黙ってどちらかを選ばない。 #271 の Reviewer B の MINOR 1）。 同じなら新しい名前を読む
+    found = [(name, t) for name in IA_LOCKS
+             if (t := _git(roots["image_acquisition_pdm"], "show", f"{ia[1]}:{name}")) is not None]
+    if not found:
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に {' も '.join(IA_LOCKS)} も無く、"
                       "組合せを確かめられません")
         return
-    try:
-        lock = json.loads(text)["pdm"]
-    except (ValueError, KeyError, TypeError):
-        errors.append(f"versions.yaml: 撮像側の {ia[0]} の pdm.lock.json を読めません")
+    locks = []
+    for lock_name, text in found:
+        try:
+            locks.append(json.loads(text)["pdm"])
+        except (ValueError, KeyError, TypeError):
+            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
+            return
+        if not isinstance(locks[-1], dict):
+            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
+            return
+    if len({(x.get("tag"), x.get("commit")) for x in locks}) > 1:
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {' と '.join(n for n, _ in found)} が違う PDM を選んでいます"
+                      "（どちらに従うか決められません）")
         return
+    lock_name, lock = found[0][0], locks[0]
     pdm = chosen.get("pdm")
     if pdm and (pdm[0] != lock.get("tag") or pdm[1] != lock.get("commit")):
-        errors.append(f"versions.yaml: pdm の行が撮像側の {ia[0]} の pdm.lock.json"
+        errors.append(f"versions.yaml: pdm の行が撮像側の {ia[0]} の {lock_name}"
                       f"（{lock.get('tag')}）と違います")
 
 

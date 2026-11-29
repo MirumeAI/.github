@@ -25,23 +25,26 @@ TEXT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 def core_names_in(text: str) -> "set[str]":
     """文字の中の、 名前の形の字の並び（PEP 503 で正規化した物）のうち、 Core の配布物の名前と同じ物。"""
     words = re.findall(r"[A-Za-z0-9](?:[A-Za-z0-9._\-]*[A-Za-z0-9])?", text)
-    return {re.sub(r"[-_.]+", "-", w).lower() for w in words} & {IA, PDM}
+    return {re.sub(r"[-_.]+", "-", w).lower() for w in words} & {IA, PDM, *cores.OLD_NAMES.values()}
 
 
 class PyprojectTest(unittest.TestCase):
 
     def test_the_core_names(self) -> None:
-        self.assertEqual((IA, PDM), ("mirumeai-image-acquisition", "mirumeai-pdm"))
+        self.assertEqual((IA, PDM), ("mirumeai-gdm-inspection-engine", "mirumeai-gdm-inspection"))
+        # 改名の前の名前も書かせない（MirumeAI/development-docs#687 の互換の期間の決まりの 1）
+        self.assertEqual(cores.OLD_NAMES, {IA: "mirumeai-image-acquisition", PDM: "mirumeai-pdm"})
 
     def test_pyproject_names_no_core_distribution(self) -> None:
         self.assertEqual(core_names_in(TEXT), set())
 
     def test_the_reader_sees_every_way_of_writing(self) -> None:
         for text in (f'dependencies = ["{PDM}>=0.7"]', f"x = ['{IA}']", '"MirumeAI_PDM[extra]"',
-                     '"Mirumeai.Image_Acquisition"', f"# {PDM}", f'x = """\n{IA} @ file:///w\n"""'):
+                     '"Mirumeai.Image_Acquisition"', f"# {PDM}", f'x = """\n{IA} @ file:///w\n"""',
+                     '"MirumeAI_GDM.Inspection[x]"', '"mirumeai-gdm-inspection-engine>=1"', '"mirumeai-pdm"'):
             with self.subTest(text=text):
                 self.assertTrue(core_names_in(text), text)
-        for text in (f'"{PDM}-extra"', f'"x{IA}"', "PDM", "mirumeai"):
+        for text in (f'"{PDM}-extra"', f'"x{IA}"', "PDM", "mirumeai", "GDM", "mirumeai-gdm"):
             with self.subTest(text=text):
                 self.assertFalse(core_names_in(text), text)
 

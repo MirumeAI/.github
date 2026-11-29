@@ -11,20 +11,20 @@
 組み合わせる Core は事業ごとに変わります。この Repository は外観検査システムの形です。
 
 ```
-PDM Core + Image-Acquisition-PDM Core + この Repository = 顧客検査システム
+GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検査システム
 ```
 
 | 部分 | 役目 |
 |---|---|
-| PDM | Platform・Web の画面・システム管理・製品と検査の管理 |
-| Image-Acquisition-PDM | カメラの撮像・検査の実行・判定処理・機器との連携 |
+| GDM-inspection（前の名前 PDM） | Platform・Web の画面・システム管理・製品と検査の管理 |
+| GDM-inspection-engine（前の名前 Image-Acquisition-PDM） | カメラの撮像・検査の実行・判定処理・機器との連携 |
 | この Repository | 案件の設定と記録、Core の公開の面と差し込みの群だけを使う製品のパッケージ |
 
 使う Core の版は `versions.yaml`（Product Release のタグと commit）で選びます。製品のパッケージは Core の wheel と組み、Core の名前を `pyproject.toml` に書きません。
 
 ### Core の置き方
 
-開発で Core の clone を使うときは、この Repository の下でなく隣に置きます（根の `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。目標の形では、Core を clone するのは管理者チームだけ）。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
+開発で Core の clone を使うときは、この Repository の下でなく隣に置きます（根の `GDM-inspection/`・`GDM-inspection-engine/` と前の名前の `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。目標の形では、Core を clone するのは管理者チームだけ）。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
 
 ## 構成
 

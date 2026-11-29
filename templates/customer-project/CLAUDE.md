@@ -7,7 +7,7 @@ MirumeAI 標準開発ルールに従う（正本: `MirumeAI/development-docs` �
 <案件の題名> 向けの**顧客固有差分**（設定・記録・製品のパッケージ）を持つ Repository です。Core の Source は持ちません。
 
 ```text
-PDM Core + Image-Acquisition-PDM Core + この Repository = <案件の題名> の検査システム
+GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件の題名> の検査システム
 ```
 
 案件の名前（撮像側と PDM が案件を引く鍵。開発の設定のファイルの名前）は `<案件の名前>` です。

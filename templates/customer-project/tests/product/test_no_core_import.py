@@ -21,8 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 
-#: Core の一番上のモジュールの名前（今の名前と前の名前）
-CORE_TOPS = frozenset({"mirumeai_ia", "web", "control", "pdm_guard", "mirumeai_auth", "mirumeai_pdm", "pdm"})
+#: Core の一番上のモジュールの名前（GDM の名前・改名の前の名前・その前の名前。 MirumeAI/development-docs#687）
+CORE_TOPS = frozenset({"mirumeai_gdm_inspection_engine", "mirumeai_gdm_inspection", "mirumeai_ia", "web", "control",
+                       "pdm_guard", "mirumeai_auth", "mirumeai_pdm", "pdm"})
 DYNAMIC_MODULES = frozenset({"importlib", "runpy", "pkgutil"})
 DYNAMIC_CALLS = frozenset({"exec", "eval", "compile", "__import__"})
 SYS_TABLES = frozenset({"path", "modules"})
@@ -82,8 +83,8 @@ class NoCoreImportTest(unittest.TestCase):
 
     def test_the_table_of_core_names(self) -> None:
         """名前の表を決めた集合と照らす（表から名前を消すと、 上の照らしが黙って緩む）。"""
-        self.assertEqual(CORE_TOPS, {"mirumeai_ia", "web", "control", "pdm_guard", "mirumeai_auth", "mirumeai_pdm",
-                                     "pdm"})
+        self.assertEqual(CORE_TOPS, {"mirumeai_gdm_inspection_engine", "mirumeai_gdm_inspection", "mirumeai_ia",
+                                     "web", "control", "pdm_guard", "mirumeai_auth", "mirumeai_pdm", "pdm"})
 
     def test_the_reader_sees_the_known_ways(self) -> None:
         """断る形ごとに拾える（拾い方を壊すと、 上の照らしが黙って緩む）。 表のすべての名前を見本に入れる。"""
@@ -95,6 +96,8 @@ class NoCoreImportTest(unittest.TestCase):
                "import pdm_guard.app\n"
                "import mirumeai_auth\n"
                "from mirumeai_pdm import runtime\n"
+               "import mirumeai_gdm_inspection_engine.launch\n"
+               "from mirumeai_gdm_inspection import runtime\n"
                "import importlib\n"
                "from runpy import run_module\n"
                "import sys as s\n"
@@ -105,14 +108,19 @@ class NoCoreImportTest(unittest.TestCase):
                "sys.path.append('/x')\n"
                "CMD = ['python', '-m', 'mirumeai_ia.launch']\n"
                "APP = 'pdm_guard.app:app'\n"
+               "CMD2 = ['python', '-m', 'mirumeai_gdm_inspection_engine.launch']\n"
+               "NEAR = 'mirumeai_gdm_inspection_enginex'\n"
                "import pdmx\n"
                "NAME = 'webhook'\n"
                "from sys import argv\n")
         got = [h.rsplit(":", 1)[0] for h in problems(src)]
         self.assertEqual(got, ["import mirumeai_ia.web.main", "from pdm", "import web.main", "from control.inspection",
-                               "import pdm_guard.app", "import mirumeai_auth", "from mirumeai_pdm", "import importlib",
+                               "import pdm_guard.app", "import mirumeai_auth", "from mirumeai_pdm",
+                               "import mirumeai_gdm_inspection_engine.launch", "from mirumeai_gdm_inspection",
+                               "import importlib",
                                "from runpy", "import sys as", "from sys", "__import__()", "exec()", "sys.path",
-                               "'mirumeai_ia.launch'", "'pdm_guard.app:app'"])
+                               "'mirumeai_ia.launch'", "'pdm_guard.app:app'",
+                               "'mirumeai_gdm_inspection_engine.launch'"])
         tops = {g.split()[-1].split(".")[0] for g in got if g.startswith(("import ", "from "))}
         self.assertTrue(CORE_TOPS <= tops, CORE_TOPS - tops)
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -34,6 +35,9 @@ HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
 G = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(G)
+_rspec = importlib.util.spec_from_file_location("run_required_verification", HERE / "run_required_verification.py")
+R = importlib.util.module_from_spec(_rspec)       # 段ごとの記録の行を、 検査の道具と同じ escape で書くため（#252）
+_rspec.loader.exec_module(R)
 
 #: 架空の顧客 Repository の名前（出力に出てはいけない）
 SECRET = "customer-alpha-part"
@@ -126,13 +130,16 @@ class World:
 
     def rv(self, steps: "str | None" = "ok\n", **kw) -> Path:
         """検査の出力。 段ごとの記録（steps の中身の 1 段）も、 検査の道具と同じ形で置く。"""
+        dirname = kw.pop("dirname", None)
+        step_line = kw.pop("step_line", None)
         line = self.line(kw.pop("head", self.head), **kw)
         self.n += 1
-        logs = self.base / f"rv-{self.n}" / "logs"
+        logs = self.base / (dirname or f"rv-{self.n}") / "logs"
         if steps is not None:
             (logs / "01-basic-checks-checks").mkdir(parents=True)
             (logs / "01-basic-checks-checks" / "03.log").write_text(steps, encoding="utf-8")
-        return self.file(f"結果: PASS（略）\n記録の行（PR に書く）:\n{line}\n段ごとの記録: {logs}\n")
+        step_line = step_line if step_line is not None else f"段ごとの記録: {R._show(logs)}"
+        return self.file(f"結果: PASS（略）\n記録の行（PR に書く）:\n{line}\n{step_line}\n")
 
     def record(self, **over) -> Path:
         rec = {"rounds": [{"name": "1 回目", "head": self.first, "a": {"result": "FAIL", "blocker": 0, "major": 1, "in_pr": 1},
@@ -493,6 +500,21 @@ class GateTest(Base):
         rv = self.w.rv(steps="宣言との照合\nPROFILE EXPANSION DETECTED（宣言が増えています）\n")
         self.assertStops(self.w.gate(rv=rv), "人の確認（Human Verification）が要る")
         self.assertEqual(self.w.gate(rv=self.w.rv(steps=None))[0], 0, "顧客 Repository でなければ、記録が無くても止めない")
+
+    def test_escaped_step_logs_are_read(self) -> None:
+        """段ごとの記録の道は、 検査の道具が escape して出す。 戻して読み、 混入の知らせを見落とさない（#252）。"""
+        for name in ("/a/b", "/a\u2028b", "/a\\b", "/a\\u2028b", "/x\ud800y\U000e0001z", "/n\nm"):
+            self.assertEqual(G._unshow(R._show(name)), name, name)
+        for text in ("/a\\qb", "/a\\u0041", "/a\u2028b", "/a\\", "/a\\U0000000a", "/a\\U00110000", "/a\\u000A"):
+            self.assertIsNone(G._unshow(text), text)
+        # 片付けの道具に同じ物を置いている（どちらも検査の道具の _show の逆。 #252 の Reviewer A の MINOR-3）
+        cache = (HERE / "case_cache.py").read_text(encoding="utf-8")
+        self.assertIn(inspect.getsource(G._unshow), cache)
+        self.assertIn(f'SHOWN = re.compile(r"{G.SHOWN.pattern}")', cache)
+        self.assertIn(f"BREAKING = {G.BREAKING!r}".replace("'", '"'), cache)
+        rv = self.w.rv(steps="宣言との照合\nPROFILE EXPANSION DETECTED（宣言が増えています）\n", dirname="e\u2028f\\g")
+        self.assertIn("e\\u2028f\\\\g", rv.read_text(encoding="utf-8"))
+        self.assertStops(self.w.gate(rv=rv), "人の確認（Human Verification）が要る")
 
     def test_reviewer_must_see_the_merge_head(self) -> None:
         rounds = [{"name": "1 回目", "head": self.w.first, "a": ok(), "b": ok()},
@@ -1106,6 +1128,18 @@ class CustomerRepositoryTest(unittest.TestCase):
                 self.assertIn(rc, (1, 2))
                 self.assertNotIn(SECRET, out + err)
                 self.assertNotIn("alpha", out + err)
+
+    def test_unreadable_step_logs_line_stops(self) -> None:
+        """検査の道具が出さない形の段ごとの記録の道（ほかの `\\`・NUL）は、 読めないとして止まる（#252）。"""
+        logs = self.w.base / "rv-x" / "logs"
+        logs.mkdir(parents=True)
+        for line in (f"段ごとの記録: {logs}\\q", f"段ごとの記録: {logs}\\u0000"):
+            with self.subTest(line=line[-8:]):
+                rc, out, err = self.w.run("gate", self.w.wt, "--pr", 7, "--rv-log", self.w.rv(step_line=line),
+                                          "--record", self.w.record(), "--out", self.w.base / "o.md")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("段ごとの記録が読めない", err)
+                self.assertNotIn(SECRET, out + err)
 
     def test_missing_step_logs_stop(self) -> None:
         rc, out, err = self.w.run("gate", self.w.wt, "--pr", 7, "--rv-log", self.w.rv(steps=None),

@@ -101,6 +101,37 @@ KNOWN = {"development-docs", ".github", ".github-private", "PDM", "Image-Acquisi
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)
+#: 行を崩しうる字の種類（検査の道具と同じ）
+BREAKING = ("Cc", "Cf", "Zl", "Zp", "Cs")
+#: 検査の道具（`run_required_verification._show`）が escape した字の形。 `\\` は `\`、 `\uXXXX`・
+#: `\UXXXXXXXX` は行を崩しうる字。 段ごとの記録の道は、 この形で出る（#252）
+SHOWN = re.compile(r"\\(\\|u[0-9a-f]{4}|U[0-9a-f]{8})")
+
+
+def _unshow(text: str) -> "str | None":
+    """検査の道具が escape して出した道を戻す。 検査の道具が出さない形（ほかの `\\` の使い方・escape
+    していない行を崩す字・行を崩さない字の escape）は、 読めないとして None を返す（#252）。"""
+    out, i = [], 0
+    while i < len(text):
+        m = SHOWN.match(text, i) if text[i] == "\\" else None
+        if text[i] == "\\" and not m:
+            return None
+        if m is None:
+            c, i = text[i], i + 1
+            if unicodedata.category(c) in BREAKING:
+                return None
+        elif m[1] == "\\":
+            c, i = "\\", m.end()
+        else:
+            n = int(m[1][1:], 16)
+            if (n > 0x10FFFF or (m[1][0] == "U") != (n > 0xFFFF)     # `\\U` は U+FFFF を超える字だけ
+                    or unicodedata.category(chr(n)) not in BREAKING):
+                return None
+            c, i = chr(n), m.end()
+        out.append(c)
+    return "".join(out)
+
+
 PROFILE = "customer-profile.yaml"
 EXPANSION = "PROFILE EXPANSION DETECTED"
 #: main を追う ref を、 clone の refspec によらず更新する
@@ -387,8 +418,9 @@ def check_human_verification(ctx: Ctx, rv_log: str) -> None:
     if any(Path(c).name == PROFILE for c in changed if c):
         raise Stop(f"{PROFILE} を変える Pull Request は、人の確認（Human Verification）が要るので、この道具の外です")
     m = STEP_LOGS.search(_read_log(rv_log))
-    logs = Path(m["dir"]) if m else None
-    if logs is None or not logs.is_dir():
+    shown = _unshow(m["dir"]) if m else None
+    logs = Path(shown) if shown is not None else None
+    if logs is None or not logs.is_dir():           # NUL や道にできない字の道も、 is_dir は False
         if ctx.masked:
             raise Stop("検査の段ごとの記録が読めないので、PROFILE EXPANSION DETECTED が無いことを確かめられません（検査を流し直してください）")
         return              # 顧客 Repository でなければ、 混入の検査（宣言との照合）は流れない

@@ -254,6 +254,18 @@ class WorkDirIsPrivateTest(E2E):
                 self._assert_cannot_make(p, "の上のフォルダを作れません", path)
         self.assertEqual(blocker.read_text(encoding="utf-8"), "x", "ファイルは変えない")
 
+    def test_line_breaking_chars_in_work_are_escaped_in_the_last_line(self):
+        """終わりの行（段ごとの記録）の道も、 行を崩す字と `\\` を escape して出す。 結果の行の後に、 記録の行に
+        似た行を作らない（#252。 PR #251 の Reviewer B の MINOR-3）。"""
+        parent = self.root / "e\u2028f\\g"
+        parent.mkdir()
+        p = self._run_at(parent / "w")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("\u2028", p.stdout, "生の行を崩す字を出さない")
+        last = [ln for ln in p.stdout.split("\n") if ln.startswith("段ごとの記録: ")]
+        self.assertEqual(last, [f"段ごとの記録: {self.root}/e\\u2028f\\\\g/w/logs"])
+        self.assertTrue((parent / "w" / "logs" / "summary.json").is_file())
+
     def test_line_breaking_chars_in_work_are_escaped_in_the_stop_line(self):
         """止めの行の `--work` の道と作れなかった道は、 どちらも行を崩す字を escape して出す（#243。 PR #251 の Reviewer A・B）。"""
         blocker = self.root / "a\u2028b"

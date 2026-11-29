@@ -1519,7 +1519,7 @@ def _main(argv: list | None, state: dict) -> int:
         failed = [f"{label} の段 {s['n']}" for label, r in results.values() for s in r["steps"]
                   if s["result"] in ("failed", "timeout")]
         print(f"結果: FAIL（{detail}。 落ちた段: {', '.join(failed) or '前の job が落ちた'}）")
-    print(f"段ごとの記録: {logs}")
+    print(f"段ごとの記録: {_show(logs)}")   # 道に行を崩す字があっても、 記録の行に似た行を作らない（#252）
     return 0 if passed else 1
 
 

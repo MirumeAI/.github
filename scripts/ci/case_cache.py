@@ -416,12 +416,28 @@ def read_log(r: Record) -> str:
 
 class PlaceUnknown(Exception):
     """作業の場所があるかを確かめられない（置き場に入れないなど）。 記録も残す（消すと、 作業の場所が残って後で
-    消せなくなる。 #257 の Reviewer A の MINOR-3）。 文に道は入れない。"""
+    消せなくなる。 #257 の Reviewer A の MINOR-3）。 文に道は入れない。 fix は直し方（記録を残す文に添える）。"""
+
+    def __init__(self, text: str, fix: str = "権限を直してから流し直す") -> None:
+        super().__init__(text)
+        self.fix = fix
+
+
+def _lstat_known(p: Path, what: str) -> "os.stat_result | None":
+    """lstat。 無ければ None。 ほかの誤り（入れないなど）は PlaceUnknown（無いと読んで記録だけを消さない。 #258）。
+    what は文に出す物の名前（道は出さない）。"""
+    try:
+        return os.lstat(p)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        raise PlaceUnknown(f"{what}があるかを確かめられない（{_why(e)}）") from None
 
 
 def work_target(r: Record, roots: list) -> "tuple[Path | None, os.stat_result | None, str]":
     """記録が名指しする作業の場所を、 消してよければ (道, stat, "")、 消さないなら (None, None, 理由)、
-    もう無ければ (None, None, "") で返す。 あるかを確かめられなければ PlaceUnknown。"""
+    もう無ければ (None, None, "") で返す。 あるかを確かめられなければ PlaceUnknown（置き場・作業の場所・`logs/`・
+    `logs/summary.json` のどこかに入れない・読めないとき。 #257・#258）。"""
     raw = r.work_text or ""
     if not raw.startswith("/") or os.path.normpath(raw) != raw:
         return None, None, "決まった置き場の外"
@@ -435,22 +451,25 @@ def work_target(r: Record, roots: list) -> "tuple[Path | None, os.stat_result | 
         return None, None, "決まった置き場（利用者の cache の下の mirumeai/w/<数>・mirumeai/sw/<名前>）の外"
     root, kind = hit
     for q in (root / "mirumeai", root / "mirumeai" / kind):
+        _lstat_known(q, f"作業の場所の置き場（{q.name}/）")    # 入れない置き場を「無い」と読まない
         why = _own_dir(q)
         if why:
             return None, None, f"置き場の {q.name}/: {why}"
-    try:
-        st = os.lstat(p)
-    except FileNotFoundError:
+    st = _lstat_known(p, "作業の場所")
+    if st is None:
         return None, None, ""
-    except OSError as e:                # 置き場に入れないなど。 無いと読んで記録だけを消さない
-        raise PlaceUnknown(f"作業の場所があるかを確かめられない（{_why(e)}）") from None
     why = _own_dir(p)
     if why:
         return None, None, why
+    _lstat_known(p / "logs", "作業の場所の中（logs/）")    # 作業の場所に入れないときも「無い」と読まない
     if _own_dir(p / "logs"):
         return None, None, "中の記録（logs/summary.json）が無い（流れている検査が使っている見込み）"
     data = _read_nofollow(p / "logs" / "summary.json", MAX_SUMMARY)
     if data is None:
+        sst = _lstat_known(p / "logs" / "summary.json", "作業の場所の中の記録（logs/summary.json）")
+        if sst is not None and stat.S_ISREG(sst.st_mode):
+            raise PlaceUnknown("作業の場所の中の記録（logs/summary.json）を読めない（大きすぎるか、 開けない）",
+                               "開けないなら権限を直してから流し直す。 大きすぎるなら中を確かめて手で片付ける")
         return None, None, "中の記録（logs/summary.json）が無い（流れている検査が使っている見込み）"
     try:
         summary = json.loads(data.decode("utf-8", "replace"))
@@ -517,7 +536,7 @@ def scan_logs(rv: Path, gh: GitHub, running: "bool | None", roots: list, out: "O
         try:
             p, st, why = work_target(r, roots)
         except PlaceUnknown as e:
-            r.delete, r.reason = False, f"{e}。 記録も残す（置き場の権限を直してから流し直す）"
+            r.delete, r.reason = False, f"{e}。 記録も残す（{e.fix}）"
             continue
         if p is not None and key(str(p)) in kept:
             p, why = None, "残す記録も名指ししている"
@@ -729,7 +748,7 @@ def remove(r: Record, roots: list, counts: dict, where: "Where") -> str:
         try:
             p, st, why = work_target(r, roots)
         except PlaceUnknown as e:
-            return f"{e}。 作業の場所も記録も残す"
+            return f"{e}。 作業の場所も記録も残す（{e.fix}）"
         if p != r.work or not _same(st, r.work_st):
             return f"作業の場所（{where(r.work)}）が見たときと違う物になった（{why or '別の dir'}）。 作業の場所も記録も残す"
         why = blocked(r.work)

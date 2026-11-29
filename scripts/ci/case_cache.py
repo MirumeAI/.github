@@ -46,8 +46,8 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
 触れない（作業の場所のほか）。 `.cache/` か `rv-logs/` が symlink なら、 その中を見ない。 消す直前に、 見たときと
 同じ物か（symlink でない・持ち主・inode。 作業の場所は上の 2 の条件も）を確かめ直し、 違えばその物を消さずに
 誤りにする（終了コード 1）。 作業の場所の中に、 本人が入れない dir（持ち主の読みか入りの権限が無い。 mode 000・300
-など）・ほかの利用者の dir・別の file system があれば、 中を何も消さずに、 作業の場所と記録を残して誤りにする
-（権限を直してから流し直す）。 作業の場所が消せなければ、 その記録も残す（次に流し直せる）。 誤りがあっても、
+など）・ほかの利用者の dir・別の file system があるとき、 作業の場所の親の dir に本人が書けないときは、 中を何も
+消さずに、 作業の場所と記録を残して誤りにする（権限を直してから流し直す）。 作業の場所が消せなければ、 その記録も残す（次に流し直せる）。 誤りがあっても、
 ほかの記録は続けて扱う。 消し終えたことを確かめた物だけを、 消した数に数える。
 
 利用者の cache は `XDG_CACHE_HOME`（無ければ `~/.cache`）。 `run_required_verification.py` のロックの置き場と同じ。
@@ -81,7 +81,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: 案件のフォルダの `.cache/` の直下に置いてよい物。 案件ごとに足すときは `--keep`
-KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs")
+#: （install_venvs は、 据え付けの道具〔deploy/bundle/install_venvs.py。 #248〕が一式の根に書く、 入れたときの記録）
+KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs")
 CACHE = ".cache"
 RV_LOGS = "rv-logs"
 #: 検査の記録に付くファイル（案件の包みが書く `<名前>.log<これ>`）
@@ -104,6 +105,8 @@ SHARED_HINT = {
 WORK_PARENTS = {"w": re.compile(r"[0-9]{1,9}"), "sw": re.compile(r"[a-z0-9]{1,32}")}
 #: Required Verification の道具の名前（流れているかを見る）
 RV_TOOL = "run_required_verification.py"
+#: process の一覧の置き場（試験で差し替える）
+PROC = "/proc"
 #: gh を待つ秒
 GH_TIMEOUT = 60
 
@@ -247,16 +250,16 @@ def checks_running() -> "bool | None":
     """この利用者の Required Verification の道具が流れているか。 分からないときは None。"""
     me, uid = os.getpid(), _uid()
     try:
-        pids = [n for n in os.listdir("/proc") if n.isdigit()]
+        pids = [n for n in os.listdir(PROC) if n.isdigit()]
     except OSError:
         return None
     for pid in pids:
         if int(pid) == me:
             continue
         try:
-            if os.stat(f"/proc/{pid}").st_uid != uid:
+            if os.stat(os.path.join(PROC, pid)).st_uid != uid:
                 continue
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
+            with open(os.path.join(PROC, pid, "cmdline"), "rb") as f:
                 argv = f.read().split(b"\0")
         except OSError:
             continue                    # 終わった process・読めない process
@@ -639,11 +642,14 @@ def blocked(top: Path) -> str:
     clone の中の道には案件の名前が入りうるので出さない）と理由。 無ければ ""。
 
     本人が入れない dir（持ち主の読みか入りの権限が無い。 mode 000・300 など）・ほかの利用者の dir・別の file system
-    （中を消すと、 ほかの置き場の物を消す）。 **消し始める前に照らし、 当たれば何も消さない**（途中まで消すと、
-    中の `logs/summary.json` を失って、 次に流しても消せなくなる）。 symlink は辿らない。"""
+    （中を消すと、 ほかの置き場の物を消す）と、 本人が書けない親の dir（`mirumeai/w/` など。 中を消した後に、 作業の
+    場所そのものを外せない。 #250）。 **消し始める前に照らし、 当たれば何も消さない**（途中まで消すと、 中の
+    `logs/summary.json` を失って、 次に流しても消せなくなる）。 symlink は辿らない。"""
     st = _lstat(top)
     if st is None:
         return ""
+    if not os.access(top.parent, os.W_OK | os.X_OK):
+        return "作業の場所の親の dir に本人が書けない（作業の場所そのものを外せない）"
     stack = [top]
     while stack:
         d = stack.pop()

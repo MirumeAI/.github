@@ -594,6 +594,29 @@ class WorkTest(Base):
         self.assertGone(a, b, work)
         self.assertIn("作業の場所 1）", out)
 
+    def test_a_place_the_user_cannot_enter_keeps_the_log(self) -> None:
+        """置き場（mirumeai/w/）に入れないときは、 作業の場所を「もう無い」と読んで記録だけを消さない（消すと、 作業の
+        場所が残って後で消せなくなる。 #257 の Reviewer A の MINOR-3）。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        wdir = self.w.cache / "mirumeai" / "w"
+        wdir.chmod(0o655)               # 読めて、 入れない
+        try:
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        finally:
+            wdir.chmod(0o755)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("作業の場所があるかを確かめられない（Permission denied）", out)
+        self.assertIn("消しました: 0 個", out)
+        self.assertKept(log, work / "logs" / "summary.json")
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log, work)
+
     def test_work_already_gone(self) -> None:
         h = sha(1)
         log = self.w.log("a.log", h, work=self.w.cache / "mirumeai" / "w" / "7")
@@ -1015,6 +1038,26 @@ class GuardsTest(Base):
         self.assertNotIn("secret-place", out + err)
         self.assertKept(log)
 
+    def test_a_place_that_becomes_unknown_before_deleting_keeps_everything(self) -> None:
+        """見た後、 消す前に作業の場所を確かめられなくなったら、 何も消さずに誤りにする（#257 の Reviewer A の MINOR-3）。"""
+        h = sha(1)
+        work = self.w.work("1", h)
+        log = self.w.log("a.log", h, work=work)
+        self.w.pr(h, 12)
+        real = C.work_target
+        calls = []
+
+        def later_unknown(r, roots):
+            calls.append(r.name)
+            if len(calls) > 1:
+                raise C.PlaceUnknown("作業の場所があるかを確かめられない（Permission denied）")
+            return real(r, roots)
+        with mock.patch.object(C, "work_target", side_effect=later_unknown):
+            rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("作業の場所があるかを確かめられない（Permission denied）。 作業の場所も記録も残す", err)
+        self.assertKept(log, work / "logs" / "summary.json")
+
     def test_unexpected_errors_outside_remove_do_not_stop_the_others(self) -> None:
         """記録を扱う途中の思わぬ誤り（remove の外の受け）でも止まらず、 ほかの記録を続けて扱う。 道は出さない。"""
         h1, h2 = sha(1), sha(2)
@@ -1062,6 +1105,18 @@ class RmtreeGuardTest(unittest.TestCase):
             C._rmtree(self.top)
         self.assertEqual(stat.S_IMODE(self.a.stat().st_mode), 0o755)
         self.assertTrue((self.a / "b").exists())
+
+    def test_a_parent_outside_the_tree_is_not_widened(self) -> None:
+        """消す木の外（親の dir）には権限を足さない（片付けの道具は、 その前に親を照らして止まる。 重ねた守り）。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        (self.a / "f").write_text("x\n", encoding="utf-8")
+        self.top.parent.chmod(0o555)
+        self.addCleanup(self.top.parent.chmod, 0o755)
+        with self.assertRaises(PermissionError):
+            C._rmtree(self.top)
+        self.assertEqual(stat.S_IMODE(self.top.parent.stat().st_mode), 0o555)
+        self.assertTrue(self.top.exists())
 
     def test_errors_other_than_permission_are_not_retried(self) -> None:
         (self.a / "f").write_text("x\n", encoding="utf-8")

@@ -547,6 +547,29 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("clone の origin が違います", out)
 
+    def test_a_renamed_core_keeps_its_alias_and_clone(self) -> None:
+        """GitHub で Core を改名した後も、 同じ別名（pdm）で前の clone を使い、 名前を伏せない。 clone の origin は前の
+        名前と新しい名前のどちらの URL も受け、 ほかの Repository の URL は断る（#268）。"""
+        self.assertEqual(self.w.main("plan")[0], 0)
+        clone = self.w.state / "clones" / "pdm"
+        old = git("-C", clone, "remote", "get-url", "origin")
+        for r in self.w.db["repos"]:
+            if r["name"] == "PDM":
+                r["name"] = "GDM-inspection"
+        shutil.copytree(self.w.remotes / "PDM.git", self.w.remotes / "GDM-inspection.git")
+        code, out = self.w.main("plan", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GDM-inspection", out)
+        self.assertNotIn("そのほかの Repository", out)
+        self.assertEqual(git("-C", clone, "remote", "get-url", "origin"), old, "前の URL の clone をそのまま使う")
+        self.assertFalse((self.w.state / "clones" / "o1").exists(), "別の clone を作らない")
+        git("-C", clone, "remote", "set-url", "origin", str(self.w.remotes / "GDM-inspection.git"))
+        self.assertEqual(self.w.main("plan", "--only", "pdm")[0], 0, "新しい URL に直した後も受ける")
+        git("-C", clone, "remote", "set-url", "origin", str(self.w.remotes / "development-docs.git"))
+        code, out = self.w.main("plan", "--only", "pdm")
+        self.assertEqual(code, 1)
+        self.assertIn("clone の origin が違います", out)
+
     def test_canonical_origin_must_match(self) -> None:
         git("-C", self.w.canon, "remote", "set-url", "origin", self.w.remotes / "PDM.git")
         code, out = self.w.main("plan")
@@ -1403,6 +1426,19 @@ class CheckOriginTest(unittest.TestCase):
             git("-C", repo, "remote", "set-url", "--push", "origin", "/x/other.git")
             with self.assertRaises(S.Stop):
                 S.check_origin(run, repo, "/x/PDM.git")
+
+
+class OriginUrlsTest(unittest.TestCase):
+
+    def test_renamed_cores_accept_both_urls(self) -> None:
+        """両 Core は改名の前後のどちらの URL も受け、 ほかの Repository は自分の URL だけ（#268）。"""
+        both = {"/x/PDM.git", "/x/GDM-inspection.git"}
+        self.assertEqual(S.origin_urls("/x", "PDM"), both)
+        self.assertEqual(S.origin_urls("/x", "GDM-inspection"), both)
+        self.assertEqual(S.origin_urls("/x", "Image-Acquisition-PDM"),
+                         {"/x/Image-Acquisition-PDM.git", "/x/GDM-inspection-engine.git"})
+        self.assertEqual(S.origin_urls("/x", "development-docs"), {"/x/development-docs.git"})
+        self.assertEqual(S.origin_urls("/x", "customer-x"), {"/x/customer-x.git"})
 
 
 class MaskerTest(unittest.TestCase):

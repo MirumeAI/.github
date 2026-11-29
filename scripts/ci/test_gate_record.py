@@ -407,6 +407,19 @@ class RecordLineTest(Base):
     def test_record_of_other_repository(self) -> None:
         self.each(self.w.rv(slug="MirumeAI/PDM"), "Repository が Pull Request と違います")
 
+    def test_a_renamed_core_record_line_names_the_same_repository(self) -> None:
+        """改名の前の名前の clone で流した記録の行（origin が前の URL のまま）は、 改名の後の Pull Request と同じ
+        Repository として受ける。 もう一方の Core の名前は断る（#268）。"""
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(Path(td.name), repo="GDM-inspection")
+        rc, _, err = w.gate(rv=w.rv(slug="MirumeAI/PDM"))
+        self.assertEqual(rc, 0, err)
+        for slug in ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine"):
+            with self.subTest(slug=slug):
+                self.assertStops(w.gate(rv=w.rv(slug=slug)), "Repository が Pull Request と違います")
+        self.assertFalse(G.canon_repo("MirumeAI/development-docs") == G.canon_repo("MirumeAI/PDM"))
+
     def test_failed_or_mixed_logs(self) -> None:
         self.each(self.w.file("結果: FAIL（略）\n"), "FAIL")
         self.each(self.w.file(self.w.rv().read_text(encoding="utf-8") + "結果: FAIL（略）\n"), "FAIL")
@@ -914,6 +927,28 @@ class GateTest(Base):
         for call in ia.db["calls"]:
             self.assertEqual(call[:2], ["pr", "view"], call)
 
+    def test_renamed_core_names_in_the_words(self) -> None:
+        """改名の後の Core の Pull Request では、 前の名前と新しい名前のどちらで名指ししても同じ Repository。 もう一方の
+        Core の名前（前後のどちらも）は別の Repository として断る。 `GDM-inspection-engine` の中の `GDM-inspection` は
+        別の名前と読まない（#268）。"""
+        for repo, same, other in (("GDM-inspection", ("PDM", "GDM-inspection", "MirumeAI/PDM", "MirumeAI/GDM-inspection"),
+                                   ("Image-Acquisition-PDM", "GDM-inspection-engine")),
+                                  ("GDM-inspection-engine", ("Image-Acquisition-PDM", "GDM-inspection-engine",
+                                                             "MirumeAI/Image-Acquisition-PDM"),
+                                   ("PDM", "GDM-inspection", "MirumeAI/GDM-inspection"))):
+            td = tempfile.TemporaryDirectory()
+            self.addCleanup(td.cleanup)
+            w = World(Path(td.name), repo=repo)
+            h12 = w.head[:12]
+            for name in same:
+                with self.subTest(repo=repo, same=name):
+                    rc, _, err = w.gate(human_required=self.human(f"{name} #7（head {h12}）の merge を承認します"))
+                    self.assertEqual(rc, 0, err)
+            for name in other:
+                with self.subTest(repo=repo, other=name):
+                    self.assertStops(w.gate(human_required=self.human(f"{name} #7（head {h12}）の merge を承認します")),
+                                     "別の Repository")
+
     def test_a_letter_with_a_mark_keeps_the_boundary(self) -> None:
         # 結合の字を外すと `ö` が `o` になり、 すぐ後の別の head を見逃す。 外さない文でも照らす（#127 の Reviewer B）
         h, h12 = self.w.head, self.w.head[:12]
@@ -1073,6 +1108,19 @@ class MergedAndBodyTest(Base):
                 self.w.pr()["body"] = body
                 self.assertStops(self.w.run("body", self.w.wt, "--pr", 7, "--rv-log", self.w.rv(),
                                             "--out", self.w.base / "body.md"), "記録の行が")
+
+
+class RenamedCoreNamesTest(unittest.TestCase):
+
+    def test_names_of_and_canon(self) -> None:
+        """改名の前後の名前は同じ Repository の名前の組。 名前を出してよい Repository に両方が入る（#268）。"""
+        self.assertEqual(G.names_of("PDM"), {"PDM", "GDM-inspection"})
+        self.assertEqual(G.names_of("gdm-inspection"), {"gdm-inspection", "GDM-inspection", "PDM"})
+        self.assertEqual(G.names_of("GDM-inspection-engine"), {"GDM-inspection-engine", "Image-Acquisition-PDM"})
+        self.assertEqual(G.names_of("development-docs"), {"development-docs"})
+        self.assertEqual(G.canon_repo("MirumeAI/Image-Acquisition-PDM"), "MirumeAI/GDM-inspection-engine")
+        self.assertEqual(G.canon_repo("customer-x"), "customer-x")
+        self.assertTrue({"GDM-inspection", "GDM-inspection-engine", "PDM", "Image-Acquisition-PDM"} <= G.KNOWN)
 
 
 class CustomerRepositoryTest(unittest.TestCase):

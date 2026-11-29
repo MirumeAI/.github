@@ -392,7 +392,9 @@ class VersionsYamlTest(unittest.TestCase):
             _versions(("v1.2.3.dev0", self.A40)): "tag は Product Release のタグ",
             _versions(("v1.2.3", self.A40.upper())): "commit は 40 桁",
             _versions(pdm=("v0.4.0", self.B40)): "PDM だけを選べません",
-            _versions().replace("MirumeAI/PDM", "MirumeAI/Other"): "pdm.repository は MirumeAI/PDM",
+            _versions().replace("MirumeAI/PDM", "MirumeAI/Other"):
+                "pdm.repository は MirumeAI/PDM か MirumeAI/GDM-inspection",
+            _versions().replace("MirumeAI/PDM", "MirumeAI/GDM-inspection-engine"): "pdm.repository は",
             _versions().replace("tag: null, commit: null}\npdm", "tag: null, commit: null, ref: main}\npdm"):
                 "知らない項目",
         }

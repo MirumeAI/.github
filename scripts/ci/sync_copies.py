@@ -118,7 +118,10 @@ RETRY_SLEEP = 8
 #: 名前を出してよい Repository（顧客の名前ではない）と、 その別名。
 #: **ここに無い Repository は名前を伏せる**（`customer-` で始まるものは顧客 Repository）。
 KNOWN = {"development-docs": "dd", ".github-private": "private",
-         "PDM": "pdm", "Image-Acquisition-PDM": "ia"}
+         "PDM": "pdm", "Image-Acquisition-PDM": "ia",
+         # 両 Core の改名の後の名前（#268。 development-docs#687）。 前の名前と同じ別名なので、 状態の置き場の clone を
+         # そのまま使い、 clone の origin は前の名前と新しい名前のどちらの URL も受ける（`origin_urls`）
+         "GDM-inspection": "pdm", "GDM-inspection-engine": "ia"}
 
 #: `CLAUDE.md` の件数の行。 `test_guard_main.sh` と同じく、 最初の「<数> ケース」を見る。
 CASES = re.compile(r"([0-9]+)( *ケース)")
@@ -331,11 +334,20 @@ def discover(gh, state_dir: Path, mask: Masker) -> list:
                                       t.alias[0], int(t.alias[1:]) if t.alias[1:].isdigit() else 0))
 
 
-def check_origin(run: Runner, repo: Path, url: str) -> None:
-    """fetch と push の先が、 その Repository であること（insteadOf を展開した後の値で見る）。"""
+def origin_urls(remote_base: str, name: str) -> "set[str]":
+    """clone の origin として受ける URL。 両 Core は、 改名の前後の名前（同じ別名）のどちらの URL も受ける（#268）。"""
+    alias = KNOWN.get(name)
+    names = {n for n, a in KNOWN.items() if a == alias} if alias else {name}
+    return {f"{remote_base}/{n}.git" for n in names}
+
+
+def check_origin(run: Runner, repo: Path, url) -> None:
+    """fetch と push の先が、 その Repository であること（insteadOf を展開した後の値で見る）。 url は 1 つの URL か、
+    受ける URL の集まり（`origin_urls`）。"""
+    urls = {url} if isinstance(url, str) else set(url)
     for kind in ([], ["--push"]):
         got = run(["git", "-C", repo, "remote", "get-url", *kind, "origin"], check=False).out.strip()
-        if got != url:
+        if got not in urls:
             raise Stop(f"clone の origin が違います（{repo}）。 消してから流し直してください")
 
 
@@ -344,7 +356,7 @@ def ensure_clone(t: Target, run: Runner, remote_base: str) -> None:
     if not (t.clone / ".git").exists():
         t.clone.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "-q", url, t.clone], retries=3, what="clone")
-    check_origin(run, t.clone, url)
+    check_origin(run, t.clone, origin_urls(remote_base, t.name))
     run(["git", "-C", t.clone, "fetch", "-q", "--prune", "origin"], retries=3, what="fetch")
 
 
@@ -780,7 +792,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
         if remote and run(["git", "-C", wt, "merge-base", "--is-ancestor", remote, head], check=False).rc != 0:
             raise Stop(f"push 先の {br} に、 手元に無い commit があります（force push はしません）")
         check_work_branch(br)
-        check_origin(run, wt, f"{ctx.remote_base}/{t.name}.git")     # push の直前に、 push 先を確かめ直す
+        check_origin(run, wt, origin_urls(ctx.remote_base, t.name))     # push の直前に、 push 先を確かめ直す
         run(["git", "-C", wt, "push", "-q", "-u", "origin", br], retries=3, what="push")
     overwritten = [rel for rel in unknown if rel in diff]
     body = _write_body(ctx, f"{t.alias}-pr.md",
@@ -1021,7 +1033,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         try:
             if args.cmd == "cleanup":
                 if (t.clone / ".git").exists():
-                    check_origin(run, t.clone, f"{remote_base}/{t.name}.git")
+                    check_origin(run, t.clone, origin_urls(remote_base, t.name))
                     say(f"{t.alias:<8} {t.label}: {cleanup_one(ctx, t)}")
                 continue
             ensure_clone(t, run, remote_base)

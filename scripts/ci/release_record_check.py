@@ -154,11 +154,12 @@ SMOKE_RESULTS = ("PASS", "FAIL")
 
 #: `versions.yaml` の知っている形式。 1 は古い形として読むだけ（選択を確かめない）。
 VERSIONS_SCHEMAS = (1, 2)
-#: Core の節と Repository。 **選択のほかの項目は書かない**（配置は deployment/、
-#: 検証は validation/、移行の経緯は Issue）。
+#: Core の節と、 `repository:` に書いてよい Repository。 **選択のほかの項目は書かない**（配置は deployment/、
+#: 検証は validation/、移行の経緯は Issue）。 両 Core は GitHub で改名する間、 前の名前と新しい名前のどちらも受ける
+#: （MirumeAI/.github#268。 development-docs#687 の段 1。 前の名前は段 6 で外す）。
 VERSIONS_CORES = {
-    "image_acquisition_pdm": "MirumeAI/Image-Acquisition-PDM",
-    "pdm": "MirumeAI/PDM",
+    "image_acquisition_pdm": ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine"),
+    "pdm": ("MirumeAI/PDM", "MirumeAI/GDM-inspection"),
 }
 #: 開発中に使う Core の commit を置くファイル（任意。#153）。 **System Release は
 #: versions.yaml だけを参照する**（下の `VERSIONS_REF`）ので、 ここの版は配置に流れない。
@@ -498,7 +499,7 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         errors.append(f"versions.yaml: 選択のほかの項目があります（{', '.join(extra)}）。"
                       " 配置・検証・移行の経緯は書きません")
     chosen = {}
-    for key, repo in VERSIONS_CORES.items():
+    for key, repos in VERSIONS_CORES.items():
         node = d.get(key)
         if not isinstance(node, dict):
             errors.append(f"versions.yaml: {key} の節がありません")
@@ -506,8 +507,8 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         unknown = sorted(str(k) for k in node if k not in ("repository", "tag", "commit", *VERSIONS_HASHES))
         if unknown:
             errors.append(f"versions.yaml: {key} に知らない項目があります（{', '.join(unknown)}）")
-        if node.get("repository") != repo:
-            errors.append(f"versions.yaml: {key}.repository は {repo} です")
+        if node.get("repository") not in repos:
+            errors.append(f"versions.yaml: {key}.repository は {' か '.join(repos)} です")
         tag, commit = node.get("tag"), node.get("commit")
         hashes = [h for h in VERSIONS_HASHES if h in node]
         for h in hashes:

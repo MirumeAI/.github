@@ -16,6 +16,8 @@
   ・作業の場所の親の dir に本人が書けないときも、 中を何も消さない。 消す途中の誤りで権限を足すのは、 作業の場所の
     中の、 消す関数の権限の誤りだけ。 思わぬ誤りでも、 ほかの記録を続けて扱い、 誤りの文に道を出さない（#250）
   ・流れている検査は、 この利用者のほかの process の引数の、 道具の名前そのもので見分ける（#250）
+  ・作業の場所を照らす途中（置き場の上・置き場・作業の場所・logs/・logs/summary.json）で、 無い物のほかの誤り
+    （入れない・読めない）に当たれば、 その記録を残す（無いと読んで記録だけを消さない。 #257・#258）
   ・決まりの一覧に無い物・置かない物（git・仮想環境）は知らせるだけ。 作業ルートなど `.cache/` の外の物に触れない
   ・gh は読むだけ（`api --method GET …/commits/<sha>/pulls` のほかを呼ばない）
   ・出力に Repository の名前（owner/repo）・gh の誤りの文・案件のフォルダと利用者の cache の道・置き場の外の道を
@@ -616,6 +618,35 @@ class WorkTest(Base):
         rc, out, err = self.w.run(self.w.case, "--apply")
         self.assertEqual(rc, 0, err)
         self.assertGone(log, work)
+
+    def test_places_the_user_cannot_enter_or_read_keep_the_log(self) -> None:
+        """置き場の上（mirumeai/）・作業の場所・中の記録に入れない・読めないときも、 記録と作業の場所を残し、 権限を
+        直せば消える（#258。 #257 の 2 回目の Reviewer A の MINOR-4）。"""
+        if os.getuid() == 0:
+            self.skipTest("root は権限で止まらない")
+        for what in ("mirumeai", "work", "summary"):
+            with self.subTest(what):
+                h = sha(1)
+                work = self.w.work("1", h)
+                log = self.w.log("a.log", h, work=work)
+                self.w.answer(h, [])
+                self.w.pr(h, 12)
+                target, mode = {"mirumeai": (self.w.cache / "mirumeai", 0o655),
+                                "work": (work, 0o600),
+                                "summary": (work / "logs" / "summary.json", 0o000)}[what]
+                old = stat.S_IMODE(target.stat().st_mode)
+                target.chmod(mode)
+                try:
+                    rc, out, err = self.w.run(self.w.case, "--apply")
+                finally:
+                    target.chmod(old)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("確かめられない" if what != "summary" else "を読めない", out)
+                self.assertIn("消しました: 0 個", out)
+                self.assertKept(log, work / "logs" / "summary.json")
+                rc, out, err = self.w.run(self.w.case, "--apply")
+                self.assertEqual(rc, 0, err)
+                self.assertGone(log, work)
 
     def test_work_already_gone(self) -> None:
         h = sha(1)

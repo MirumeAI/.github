@@ -158,6 +158,18 @@ def _unshow(text: str) -> "str | None":
     return "".join(out)
 
 
+def _as_path(text: "str | None") -> "str | None":
+    """道の関数に渡せる字か。 NUL と、 fs の字に符号にできない字（孤立した surrogate など）は、 道の関数が例外を
+    投げるので None（読めない）にする（#252 の Reviewer A・B の MINOR-1。 1 つの記録で片付け全体を止めない）。"""
+    if text is None or "\0" in text:
+        return None
+    try:
+        os.fsencode(text)
+    except UnicodeError:
+        return None
+    return text
+
+
 def _size(n: float) -> str:
     if n < 1024:
         return f"{int(n)} B"
@@ -367,10 +379,13 @@ def read_log(r: Record) -> str:
         return f"読めない（{_size(MAX_LOG)} より大きいか、 開けない）"
     lines = [ln.rstrip("\r") for ln in data.decode("utf-8", "replace").split("\n")]
     steps = [m for m in (STEP_LOGS.fullmatch(ln) for ln in lines) if m]
-    dirs = [_unshow(m["dir"]) for m in steps]
-    r.named = [d[:-len("/logs")] for d in dirs if d is not None and d.endswith("/logs")]
-    if len(steps) == 1 and r.named:
-        r.work_text = r.named[0]
+    dirs = [_as_path(_unshow(m["dir"])) for m in steps]
+    # 残す記録の守りには、 戻した道と字のままの道の両方を入れる（前の形の記録は、 道を escape せずに出していた。
+    # 守りは増えるだけ。 #252 の Reviewer A の MINOR-2）
+    named = [*dirs, *(_as_path(m["dir"]) for m in steps)]
+    r.named = list(dict.fromkeys(d[:-len("/logs")] for d in named if d is not None and d.endswith("/logs")))
+    if len(steps) == 1 and dirs[0] is not None and dirs[0].endswith("/logs"):
+        r.work_text = dirs[0][:-len("/logs")]
     tail = [ln for ln in lines if ln.strip()][-1:]
     r.finished = bool(steps) or bool(tail and RC_LINE.fullmatch(tail[0]))
     heads = [i for i, ln in enumerate(lines) if HEADER.fullmatch(ln)]
@@ -381,7 +396,7 @@ def read_log(r: Record) -> str:
     if len(steps) > 1:
         return "段ごとの記録の行が 2 つ以上ある"
     if None in dirs:
-        return "段ごとの記録の道が読めない（検査の道具が出す escape の形でない）"
+        return "段ごとの記録の道が読めない（検査の道具が出す escape の形でないか、 道にできない字がある）"
     i = heads[0]
     m = HEAD.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
     if not m:

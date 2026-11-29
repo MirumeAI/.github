@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -504,8 +505,13 @@ class GateTest(Base):
         """段ごとの記録の道は、 検査の道具が escape して出す。 戻して読み、 混入の知らせを見落とさない（#252）。"""
         for name in ("/a/b", "/a\u2028b", "/a\\b", "/a\\u2028b", "/x\ud800y\U000e0001z", "/n\nm"):
             self.assertEqual(G._unshow(R._show(name)), name, name)
-        for text in ("/a\\qb", "/a\\u0041", "/a\u2028b", "/a\\", "/a\\U0000000a", "/a\\U00110000"):
+        for text in ("/a\\qb", "/a\\u0041", "/a\u2028b", "/a\\", "/a\\U0000000a", "/a\\U00110000", "/a\\u000A"):
             self.assertIsNone(G._unshow(text), text)
+        # 片付けの道具に同じ物を置いている（どちらも検査の道具の _show の逆。 #252 の Reviewer A の MINOR-3）
+        cache = (HERE / "case_cache.py").read_text(encoding="utf-8")
+        self.assertIn(inspect.getsource(G._unshow), cache)
+        self.assertIn(f'SHOWN = re.compile(r"{G.SHOWN.pattern}")', cache)
+        self.assertIn(f"BREAKING = {G.BREAKING!r}".replace("'", '"'), cache)
         rv = self.w.rv(steps="宣言との照合\nPROFILE EXPANSION DETECTED（宣言が増えています）\n", dirname="e\u2028f\\g")
         self.assertIn("e\\u2028f\\\\g", rv.read_text(encoding="utf-8"))
         self.assertStops(self.w.gate(rv=rv), "人の確認（Human Verification）が要る")

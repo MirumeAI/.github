@@ -252,7 +252,49 @@ class StepLogsEscapeTest(Base):
         rc, out, err = self.w.run(self.w.case, "--apply")
         self.assertEqual(rc, 0, err)
         self.assertKept(*(self.w.rv / n for n in texts), work)
-        self.assertEqual(out.count("段ごとの記録の道が読めない（検査の道具が出す escape の形でない）"), 2, out)
+        self.assertEqual(out.count("段ごとの記録の道が読めない（検査の道具が出す escape の形でないか、 道にできない字がある）"),
+                         2, out)
+
+    def test_unpathable_escapes_keep_the_log_and_the_rest_goes_on(self) -> None:
+        """戻した道に NUL や符号にできない字があっても、 その記録だけを読めないとして残し、 ほかの記録は続けて扱う
+        （#252 の Reviewer A・B の MINOR-1）。"""
+        h1, h2 = sha(1), sha(2)
+        w1 = self.w.work("1", h1)
+        l1 = self.w.log("merged.log", h1, work=w1)
+        good = self.w.log("x.log", h2, finished=False, companions=()).read_text(encoding="utf-8")
+        tail = "\n結果: PASS（略）\n"
+        texts = {"nul.log": good + tail + "段ごとの記録: /x\\u0000y/logs\n",
+                 "sur.log": good + tail + "段ごとの記録: /x\\ud800y/logs\n"}
+        (self.w.rv / "x.log").unlink()
+        for name, text in texts.items():
+            self.w.log(name, h2, text=text, companions=())
+        self.w.pr(h1, 12)
+        self.w.pr(h2, 13)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(*(self.w.rv / n for n in texts))
+        self.assertGone(l1, w1)
+        self.assertEqual(out.count("段ごとの記録の道が読めない"), 2, out)
+
+    def test_old_form_logs_still_guard_their_work_place(self) -> None:
+        """前の形の記録（道を escape せずに出した物）が名指しする作業の場所も、 残す記録の守りに入る
+        （#252 の Reviewer A の MINOR-2）。"""
+        w = World(self.w.base / "c\\d")             # 利用者の cache の道に `\\`
+        self.addCleanup(lambda: [p.chmod(0o755) for p in w.readonly if p.exists()])
+        old, now = sha(1), sha(2)
+        work = w.work("1", old)                         # 中の記録は、 消す側の記録と合う（守りのほかに止める物が無い）
+        keep = w.log("keep.log", now, work=work)
+        text = keep.read_text(encoding="utf-8")
+        keep.write_text(text.replace(R._show(f"{work}/logs"), f"{work}/logs"), encoding="utf-8")   # 前の形
+        self.assertIn("c\\d", keep.read_text(encoding="utf-8"))
+        gone = w.log("old.log", old, work=work)          # 新しい形で、 同じ作業の場所を名指しする
+        w.pr(now, 12, state="open")
+        w.pr(old, 11)
+        rc, out, err = w.run(w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(gone)
+        self.assertKept(keep, work)
+        self.assertIn("残す記録も名指ししている", out)
 
 
 class DecideTest(Base):

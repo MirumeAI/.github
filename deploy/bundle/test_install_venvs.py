@@ -1036,7 +1036,8 @@ class InstallVenvs(unittest.TestCase):
 
     def test_the_bundles_are_installed_under_the_current_names(self):
         """今の名前の束（配布物の名前・差し込みの群の頭）で入れる。 配布物の名前は束の release.json の本体の wheel から取る。
-        照らしの script には今の群の頭だけを渡す。 据え付けの印の節の名前（pdm・ia）は替えない。"""
+        照らしの script には、 今の群の頭と、 断る側にだけ使う前の頭の両方を渡す（#281 の Reviewer A・B）。 据え付けの印の節の
+        名前（pdm・ia）は替えない。"""
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
                          {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "torch": "2.10.0+cu128", "fastapi": "0.128.0",
@@ -1050,7 +1051,7 @@ class InstallVenvs(unittest.TestCase):
         verify = [c for c in made[-1].calls if IV._VERIFY in c]
         self.assertEqual(len(verify), 2)
         for c in verify:
-            self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection."])
+            self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
         for name in ("web", "ai"):
             mark = json.loads((self.root / ".venvs" / name / IV.MARK).read_text(encoding="utf-8"))
             self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
@@ -1143,6 +1144,41 @@ class InstallVenvs(unittest.TestCase):
                 self.refuses(says)
         (self.repo / "versions.yaml").write_text(v3.replace("  tag: v2.0.0\n", "  tag: v2\n"), encoding="utf-8")
         self.refuses("versions.yaml の gdm_inspection.tag が Product Release のタグ")
+
+    def test_the_verify_script_refuses_registrations_under_the_former_head(self):
+        """入れた後の照らし（_VERIFY）は、 段 6 で外した前の頭（mirumeai_pdm.）の群への登録も見て、 宣言に無い群の登録として
+        止める（宣言は前の頭の群を持たない。 GDM の v0.10.0 は前の頭の群も読むので、 見逃さない。 #281 の Reviewer A・B）。
+        本物の Python で、 偽の dist-info に流す。 照らしの script に渡す頭は verify が足した物。"""
+        site = self.tmp / "site-gdm"
+        d = site / "mirumeai_test_product-0.1.0.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+        new = "[mirumeai_gdm_inspection.extra_checks]\ncheck_a = x.y\n"
+        old = "[mirumeai_pdm.extract_methods]\nmethod_a = x:A\n"
+        heads = []
+
+        def run(cmd, capture=False, env=None):
+            if "check" in cmd or "doctor" in cmd:
+                return ""
+            if IV._VERIFY in cmd:
+                heads.append(json.loads(cmd[-1])["heads"])
+            e = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys_executable(), "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=e,
+                                  capture_output=True, text=True, check=True).stdout
+
+        def registered(eps, groups):
+            (d / "entry_points.txt").write_text(eps, encoding="utf-8")
+            want = {"pins": [], "seed": [], "extras": [], "package": "mirumeai_test_product",
+                    "parts": ["mirumeai-test-product", groups]}
+            return [b for b in IV.verify(run, Path("py"), want) if "登録" in b]       # 部品の登録の文だけ
+
+        declared = {"mirumeai_gdm_inspection.extra_checks": ["check_a"]}
+        undeclared = ["mirumeai-test-product が、 宣言に無い群 mirumeai_pdm.extract_methods に登録しています"]
+        self.assertEqual(registered(new, declared), [])
+        self.assertEqual(registered(new + "\n" + old, declared), undeclared)
+        self.assertEqual(registered(old, {}), undeclared)                     # 宣言が無いときも
+        self.assertEqual(registered(new + "\n[mirumeai_pdmx.y]\na = b:C\n", declared), [])   # 前の頭でない群は見ない
+        self.assertEqual(heads[0], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
 
     def test_former_part_groups_are_refused(self):
         """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_gdm_inspection.）の群を書いた宣言は、 黙って

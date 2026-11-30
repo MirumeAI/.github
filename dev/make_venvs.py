@@ -21,8 +21,9 @@
   [project.entry-points."mirumeai_gdm_inspection.*"]（PARTS_GROUP）
                                           PDM の差し込みの群ごとの、 製品のパッケージが登録する名前と入口。 venv の記録の、
                                           PDM の群の頭で始まる群の登録が宣言と違えば（宣言に無い群の登録・宣言が無いときの
-                                          登録も）、 製品のパッケージを入れ直す。 段 6 で外した前の頭 "mirumeai_pdm.*" の群を
-                                          書いた宣言は止める（FORMER_PARTS_GROUP。 黙って読み飛ばさない）
+                                          登録も。 前の頭 "mirumeai_pdm.*" の群への登録も、 宣言に無い群の登録として見る）、
+                                          製品のパッケージを入れ直す。 段 6 で外した前の頭の群を書いた宣言は止める
+                                          （FORMER_PARTS_GROUP。 黙って読み飛ばさない）
   読み手は据え付けの道具と同じ、 標準の部品だけの小さな TOML の読み手（read_toml。 venv を作る Python 3.10 には tomllib が
   無く、 system の python3 でほかの部品を入れずに流すため。 試験が、 据え付けの道具の物と同じ形かを照らす）。 据え付けの
   道具は照らした一式の木の中の物だけを読むが、 この道具は開発の機体の道具なので、 流した木の物を読む（製品のパッケージも、
@@ -1009,7 +1010,9 @@ def _records_shape(found) -> bool:
 def product_problem(py: Path, repo: Path, run) -> "tuple[str, bool] | None":
     """venv の製品のパッケージの記録（版と部品の登録）が、 clone の宣言と合わないとき、 その文と、 入れ直せば直るか。 合えば
     None。 PDM は部品を配布物の登録から読むので、 登録を足した・変えた・外した後に入れ直さないと、 古い登録のまま動く。 照らす
-    群は PARTS_GROUP の頭で始まる群のすべて（宣言に無い群の登録も古いと見る）。 PDM が残す部品の記録には配布物の
+    群は PARTS_GROUP と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）で始まる群のすべて（宣言に無い群の登録も古いと見る。
+    宣言は前の頭の群を持たないので、 前の頭の群への登録は、 いつも古い登録。 GDM の v0.10.0 は前の頭の群も読むので、 照らしを
+    狭めない。 #281 の Reviewer A・B）。 PDM が残す部品の記録には配布物の
     版が入るので、 版を上げた後に入れ直さないと、 古い版の記録を残す。 editable の記録は 2 つの venv と clone の
     `src/*.egg-info` で分け合うので、 版の食い違いは、 2 つの venv で一緒に入れ直せば直る。"""
     try:
@@ -1018,7 +1021,8 @@ def product_problem(py: Path, repo: Path, run) -> "tuple[str, bool] | None":
     except Stop as e:
         return f"製品のパッケージの宣言（根の pyproject.toml と版）を読めません: {e}", False
     try:
-        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], PARTS_GROUP], capture=True) or "null")
+        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], PARTS_GROUP, FORMER_PARTS_GROUP], capture=True)
+                           or "null")
     except ValueError:
         found = None
     if not _records_shape(found):

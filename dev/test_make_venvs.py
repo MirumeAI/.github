@@ -1351,7 +1351,11 @@ class Commands(Tmp):
                 calls = []
                 self.assertIsNone(MV.product_problem(Path("py"), self.repo, lambda cmd, capture=False:
                                                      calls.append(cmd) or json.dumps([["0.1.0", parts]])))
-                self.assertEqual(calls[0][4:], [self.dist, NEW["head"]])   # 前の頭は渡さない（#281）
+                # 前の頭も渡し、 前の頭の群への登録を古い登録と見る（#281 の Reviewer A・B）
+                self.assertEqual(calls[0][4:], [self.dist, NEW["head"], FORMER["head"]])
+                got = problem(json.dumps([["0.1.0", {**parts, f"{FORMER['head']}extra_checks": [["check_a", "x.y"]]}]]))
+                self.assertEqual(got[1], True)
+                self.assertIn(f"{FORMER['head']}extra_checks", got[0])
                 self.product("0.2.0")                                                     # 版を上げた
                 self.assertEqual(problem(json.dumps([["0.1.0", parts]]))[1], True)
                 (self.repo / "src" / self.package / "__init__.py").write_text('"""版が無い。"""\n', encoding="utf-8")
@@ -2080,6 +2084,35 @@ class FormerNames(Tmp):
         self.write("repo/pyproject.toml", PARTS_PYPROJECT + '\n[project.entry-points."mirumeai_pdmx.y"]\na = "b"\n')
         self.assertEqual(MV.read_declaration(self.repo)["parts"], PARTS)         # 前の頭でない群は見ない
 
+    def test_records_under_the_former_head_are_stale(self):
+        """記録の照らし（_RECORDS）は、 段 6 で外した前の頭（mirumeai_pdm.）の群の登録も読み、 宣言に無い群の登録として古いと
+        見る（入れ直せば直る。 宣言は前の頭の群を持たない。 GDM の v0.10.0 は前の頭の群も読むので、 見逃さない。 #281 の
+        Reviewer A・B）。 本物の Python で、 偽の記録に流す。"""
+        site, repo = self.tmp / "site", self.tmp / "product"
+        (repo / "src" / "mirumeai_test_product").mkdir(parents=True)
+        (repo / "pyproject.toml").write_text(PARTS_PYPROJECT.replace('"fake-case"', '"mirumeai-test-product"'), encoding="utf-8")
+        (repo / "src" / "mirumeai_test_product" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        d = site / "mirumeai_test_product-0.1.0.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+        group = (f"[{_CHECKS}]\ncheck_a = fake_case.parts.checks\n\n[{_METHODS}]\nmethod_a = fake_case.parts.methods:A\n"
+                 "method_b = fake_case.parts.methods:B\n")
+
+        def run(cmd, capture=False):
+            env = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys.executable, "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=env,
+                                  capture_output=True, text=True, check=True).stdout
+
+        (d / "entry_points.txt").write_text(group, encoding="utf-8")
+        self.assertIsNone(MV.product_problem(Path("py"), repo, run))
+        (d / "entry_points.txt").write_text(group + f"\n[{FORMER['head']}extract_methods]\nmethod_a = fake_case.parts.methods:A\n",
+                                            encoding="utf-8")
+        got = MV.product_problem(Path("py"), repo, run)
+        self.assertEqual(got[1], True)
+        self.assertIn(f"{FORMER['head']}extract_methods", got[0])
+        (d / "entry_points.txt").write_text(group + "\n[mirumeai_pdmx.y]\na = b:C\n", encoding="utf-8")
+        self.assertIsNone(MV.product_problem(Path("py"), repo, run))          # 前の頭でない群は見ない
+
     def test_former_dists_in_a_venv_are_refused(self):
         """入れた後の確かめは、 今の名前の配布物・import の名前・lock の道具だけで照らし、 前の名前の配布物
         （mirumeai-pdm・mirumeai-image-acquisition）が venv に入っていれば合わない（前と新しい配布物が混ざった venv）。"""
@@ -2094,8 +2127,12 @@ class FormerNames(Tmp):
         self.assertTrue(any(MV._UNMET in c and c[-2:] == [NEW["ia_dist"], "guard"] for c in calls))
         self.assertTrue(any(c[3:] == [str(ia / NEW["lock_tool"]), "--installed"] for c in calls))
         self.assertEqual([c[-1] for c in calls if "find_spec" in " ".join(c)][:2], [NEW["pdm_package"], NEW["ia_package"]])
+        # 前の頭は、 前の頭の群への登録を古いと見るためだけに記録の照らしに渡す（#281 の Reviewer A・B）。 ほかの命令には、
+        # 前の名前を渡さない
+        records = [c for c in calls if MV.RECORDS_MARK in " ".join(c)]
+        self.assertEqual([c[-2:] for c in records], [[NEW["head"], FORMER["head"]]])
         former = [v for k, v in FORMER.items() if k not in ("pdm_clone", "pdm_key")]
-        self.assertEqual([c for c in calls if any(v in a for v in former for a in c)], [])
+        self.assertEqual([c for c in calls if c not in records and any(v in a for v in former for a in c)], [])
         for extra, words in (({FORMER["pdm_dist"]: "2.0.0"}, "PDM の前の名前の配布物 mirumeai-pdm が入っています"),
                              ({FORMER["ia_dist"]: "1.0.0"}, "撮像側の前の名前の配布物 mirumeai-image-acquisition が入っています")):
             for name in MV.VENVS:
@@ -2184,6 +2221,28 @@ class FormerNamesMain(CaseTmp):
         ahead = commit_all(clone, "前の名前の lock だけ")
         self.write("repo/versions.dev.yaml", f"schema_version: 1\n{NEW['ia_key']}: {ahead}\n")
         self.stops(f"撮像側の開発の版（{ahead[:12]}）に gdm_inspection.lock.json が無く")
+
+    def test_a_record_under_the_former_head_is_reinstalled(self):
+        """作った venv の製品のパッケージの記録に前の頭（mirumeai_pdm.）の群の登録があれば、 古い登録として知らせ（--check）、
+        製品のパッケージを 2 つの venv で入れ直す（#281 の Reviewer A・B）。"""
+        self.case()                                                   # 部品を宣言した形（Tmp.shape の既定）
+        py = self.fake_python()
+        self.assertEqual(self.main("--python", py)[0], 0)
+        repo = str(self.repo)
+        stale = {**self.parts, f"{FORMER['head']}extract_methods": [["method_a", "fake_case.parts.methods:A"]]}
+
+        def records(venv_py, calls):
+            again = any(c[0] == venv_py and c[-1] == repo for c in installs(calls))
+            return None if again else [["0.1.0", stale]]
+
+        rc, out, err = self.main("--python", py, "--check", run=self.runner(records=records)[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"{FORMER['head']}extract_methods", out)
+        make, made = self.runner(records=records)
+        rc, out, err = self.main("--python", py, run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("製品のパッケージを入れ直します", out)
+        self.assertEqual(len(installs(made[-1].calls)), 2)
 
     def test_a_venv_of_the_former_mark_needs_a_rebuild(self):
         """Core の鍵を段 6 で替える前の印の venv は、 作り直しが要ると言って止まる（--check も知らせる）。 --rebuild で、

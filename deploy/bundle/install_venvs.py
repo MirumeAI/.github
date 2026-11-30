@@ -23,7 +23,9 @@
                                           PDM の差し込みの群ごとの、 製品のパッケージが登録する名前。 入れた製品が
                                           PDM の群の頭で始まる群に登録した物は、 宣言と同じでなければ止める（宣言に無い
                                           群・宣言が無いときの登録も止める）。 段 6 で外した前の頭 "mirumeai_pdm.*" の群を
-                                          書いた宣言は止める（FORMER_PARTS_GROUP。 黙って読み飛ばさない）
+                                          書いた宣言は止める（FORMER_PARTS_GROUP。 黙って読み飛ばさない）。 入れた後の照らしは
+                                          前の頭も見て、 前の頭の群への登録を宣言に無い群の登録として止める（GDM の v0.10.0 は
+                                          前の頭の群も読むので、 見逃さない）
   [tool.mirumeai]                         install-set-extra は一式の道具が、 build-wheels（組み立ての道具の wheel と sha256）
                                           は製品の束を作る道具が読む。 知らない鍵は止める
   読み手は標準の部品だけの小さな TOML の読み手（read_toml。 機体の Python 3.10 には tomllib が無く、 system の python3 で
@@ -1079,8 +1081,9 @@ for name, extra in want["extras"]:
         elif not req.specifier.contains(d.version, prereleases=True):
             bad.append(name + "[" + extra + "] の依存 " + req.name + " の版が合いません")
 if "parts" in want:
-    # 製品が PDM の差し込みの群（heads のどれかで始まる群。 verify が PARTS_GROUP を渡す）に登録した物は、 宣言と同じで
-    # なければ止める（宣言に無い群の登録と、 宣言が無いときの登録も止める。 setup.cfg・setup.py で足した登録を見逃さない）
+    # 製品が PDM の差し込みの群（heads のどれかで始まる群。 verify が PARTS_GROUP と FORMER_PARTS_GROUP を渡す）に
+    # 登録した物は、 宣言と同じでなければ止める（宣言に無い群の登録と、 宣言が無いときの登録も止める。 setup.cfg・
+    # setup.py で足した登録を見逃さない。 宣言は前の頭の群を持たないので、 前の頭の群への登録はいつも止まる）
     dist, groups = want["parts"]
     heads = tuple(want["heads"])
     d = have.get(norm(dist))
@@ -1101,8 +1104,10 @@ def verify(run, py: Path, want: dict) -> "list[str]":
         run([str(py), "-I", "-m", "pip", "check"], env=pip_env())
     except Stop as e:
         bad.append(f"依存が足りないか合いません（pip check）: {e}")
-    # 差し込みの群の頭（PARTS_GROUP）は、 ここで足して渡す（照らしの script に名前を字のまま持たせない）
-    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [PARTS_GROUP]})], capture=True)
+    # 差し込みの群の頭は、 ここで足して渡す（照らしの script に名前を字のまま持たせない）。 段 6 で外した前の頭
+    # （FORMER_PARTS_GROUP）も渡し、 断る側にだけ使う: 宣言は前の頭の群を持たないので、 前の頭の群への登録は「宣言に無い群」
+    # として止まる（GDM の v0.10.0 は前の頭の群も読むので、 照らしを狭めない。 #281 の Reviewer A・B）
+    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [PARTS_GROUP, FORMER_PARTS_GROUP]})], capture=True)
     try:
         bad += [str(x) for x in json.loads(out or "null")]
     except (ValueError, TypeError):

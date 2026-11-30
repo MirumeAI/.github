@@ -640,7 +640,7 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
 
     def test_the_first_content_is_read_by_the_install_tools(self) -> None:
         """最初の中身の `pyproject.toml` を道具の読み方で読め（案件の名前と Python の名前。 extra・部品の登録・
-        一式に足す物は無い）、 `versions.yaml` は道具の読む字のままの書き方。"""
+        一式に足す物は無い）、 `versions.yaml` は道具の読む字のままの書き方で、 形の版 3 の Core の節の鍵（#274）。"""
         IV = _load_install_tool("install_venvs")
         IS = _load_install_tool("install_set")
         with tempfile.TemporaryDirectory() as td:
@@ -656,8 +656,9 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
             self.assertTrue(all(PB.BUILD_PIN.fullmatch(r) for r in declaration["build_requires"]))
             self.assertIn(f"src/{declaration['package']}/__init__.py", PLAN.tree)
             self.assertEqual(IS.tree_list(declaration), IS.TREE_TOP)
-            self.assertLessEqual({"image_acquisition_pdm", "pdm"},
-                                 set(IV.sections(tgt / "versions.yaml", strict=tuple(IV.CORES))))
+            got = IV.versions_sections(tgt / "versions.yaml")
+            self.assertEqual(set(got), set(IV.CORES))
+            self.assertEqual({key for key, _ in got.values()}, {"gdm_inspection_engine", "gdm_inspection"})
 
     def test_the_workflow_runs_the_install_tool_tests(self) -> None:
         """**呼ばれていなければ意味が無い。** 正本の検査が、 据え付けの道具の試験を道具と同じ形（`-I -B`）で流す。"""
@@ -694,7 +695,7 @@ class TheDevVenvToolWaitsForTheCoreVersionsTest(unittest.TestCase):
             self.assertEqual(declaration, {"name": "example-part", "package": "example_part", "extras": [], "parts": {}})
             self.assertIn(f"src/{declaration['package']}/__init__.py", PLAN.tree)
             self.assertNotIn(f"src/{declaration['package']}/__main__.py", PLAN.tree)
-            self.assertLessEqual({"image_acquisition_pdm", "pdm"}, set(MV._versions_yaml_sections(tgt / "versions.yaml")))
+            self.assertEqual(set(MV.CORES), set(MV._versions_yaml_sections(tgt / "versions.yaml")))
             with self.assertRaisesRegex(MV.Stop, "Core の版を選んでから流す"):
                 MV.read_pins(tgt)
 

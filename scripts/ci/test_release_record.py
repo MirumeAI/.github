@@ -311,6 +311,19 @@ def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
             f"pdm: {{repository: MirumeAI/PDM, tag: {v(pdm[0])}, commit: {v(pdm[1])}}}\n" + extra)
 
 
+def _v3(text: str) -> str:
+    """形の版 2 の versions.yaml（_versions の形）を、 形の版 3 の Core の節の鍵で書いた物（#274）。"""
+    return (text.replace("schema_version: 2\n", "schema_version: 3\n")
+            .replace("\nimage_acquisition_pdm: ", "\ngdm_inspection_engine: ").replace("\npdm: ", "\ngdm_inspection: "))
+
+
+#: 形の版 2 の Core の節（未選択）と、 同じ節を形の版 3 の鍵で書いた物（#274）
+_IA_OLD = "image_acquisition_pdm: {repository: MirumeAI/Image-Acquisition-PDM, tag: null, commit: null}\n"
+_PDM_OLD = "pdm: {repository: MirumeAI/PDM, tag: null, commit: null}\n"
+_IA_NEW = _IA_OLD.replace("image_acquisition_pdm:", "gdm_inspection_engine:")
+_PDM_NEW = _PDM_OLD.replace("pdm:", "gdm_inspection:", 1)
+
+
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
 class VersionsYamlTest(unittest.TestCase):
     """`versions.yaml` は選択だけ。 **形の違う選択を黙って受け付けない**（P1-04）。"""
@@ -404,6 +417,77 @@ class VersionsYamlTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("知らない項目", out)
 
+    def test_schema_3_takes_the_new_keys(self) -> None:
+        """形の版 3 の Core の節の鍵は gdm_inspection_engine・gdm_inspection。 形の版 2 と同じに照らし、 文は書いた鍵で言う
+        （#274。 development-docs#687）。"""
+        self.assertIn("gdm_inspection_engine:", _v3(_versions()))
+        self.assertIn("\ngdm_inspection:", _v3(_versions()))
+        code, out = self._run(_v3(_versions()))
+        self.assertEqual(code, 0, out)
+        self.assertIn("versions.yaml: 未選択", out)
+        code, out = self._run(_v3(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_inspection_engine v1.2.3・gdm_inspection v0.4.0", out)
+        h1 = "1" * 64
+        cases = {
+            "schema_version: 3\n": "versions.yaml: gdm_inspection_engine の節がありません",
+            _v3(_versions(extra="migration: {status: x}\n")): "選択のほかの項目",
+            _v3(_versions(("v1.2.3", None))): "gdm_inspection_engine.commit は 40 桁",
+            _v3(_versions(("v1.2.3.dev0", self.A40))): "gdm_inspection_engine.tag は Product Release のタグ",
+            _v3(_versions(pdm=("v0.4.0", self.B40))): "PDM だけを選べません",
+            _v3(_versions()).replace("MirumeAI/PDM", "MirumeAI/Other"):
+                "gdm_inspection.repository は MirumeAI/PDM か MirumeAI/GDM-inspection",
+            _v3(_versions()).replace("MirumeAI/PDM", "MirumeAI/GDM-inspection-engine"): "gdm_inspection.repository は",
+            _v3(_versions()).replace("commit: null}\ngdm_inspection", "commit: null, ref: main}\ngdm_inspection"):
+                "gdm_inspection_engine に知らない項目",
+            _v3(_versions()).replace("commit: null}\ngdm_inspection", f"commit: null, sha256sums_sha256: '{h1}'}}\ngdm_inspection"):
+                "未選択の gdm_inspection_engine に sha256sums_sha256 は書けません",
+            _v3(_versions(("v1.2.3", self.A40))).replace(f"commit: {self.A40}}}", f"commit: {self.A40}, wheel_sha256: 'x'}}"):
+                "gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進",
+        }
+        for text, needle in cases.items():
+            with self.subTest(needle=needle):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
+
+    def test_old_and_new_keys_are_not_mixed(self) -> None:
+        """同じ Core の節を旧新の両方の鍵で書く・形の版と違う鍵で書く versions.yaml は止める（どの節を読むか決められず、 道具に
+        よって読む節が分かれうる。 #274）。 中身が同じでも止める。"""
+        v2, v3 = _versions(), _v3(_versions())
+        cases = {
+            v3 + _IA_OLD: ("同じ Core の節が 2 つの鍵（gdm_inspection_engine・image_acquisition_pdm）",
+                           "形の版 3 に、 ほかの形の版の Core の鍵（image_acquisition_pdm）"),
+            v3 + _PDM_OLD: ("同じ Core の節が 2 つの鍵（gdm_inspection・pdm）", "形の版 3 に、 ほかの形の版の Core の鍵（pdm）"),
+            v2 + _IA_NEW: ("同じ Core の節が 2 つの鍵（gdm_inspection_engine・image_acquisition_pdm）",
+                           "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine）"),
+            v2 + _PDM_NEW: ("同じ Core の節が 2 つの鍵（gdm_inspection・pdm）",
+                            "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection）"),
+            v2.replace("schema_version: 2", "schema_version: 3"):
+                ("形の版 3 に、 ほかの形の版の Core の鍵（image_acquisition_pdm・pdm）",
+                 "versions.yaml: gdm_inspection_engine の節がありません"),
+            v3.replace("schema_version: 3", "schema_version: 2"):
+                ("形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine・gdm_inspection）",
+                 "versions.yaml: image_acquisition_pdm の節がありません"),
+            "schema_version: 3\n" + _IA_NEW + _PDM_OLD:
+                ("形の版 3 に、 ほかの形の版の Core の鍵（pdm）", "versions.yaml: gdm_inspection の節がありません"),
+            "schema_version: 2\n" + _IA_OLD + _PDM_NEW:
+                ("形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection）", "versions.yaml: pdm の節がありません"),
+        }
+        for text, needles in cases.items():
+            with self.subTest(text=text):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                for needle in needles:
+                    self.assertIn(needle, out)
+        # 選んだ節と未選択の節を旧新の鍵で書いても止める（選んだ方を黙って読まない）
+        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        for text in (_v3(chosen) + _IA_OLD, chosen + _PDM_NEW):
+            with self.subTest(text=text):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn("同じ Core の節が 2 つの鍵", out)
+
     def test_the_old_form_is_read_but_not_judged(self) -> None:
         code, out = self._run("schema_version: 1\npdm: {repository: MirumeAI/PDM}\n")
         self.assertEqual(code, 0, out)
@@ -411,7 +495,7 @@ class VersionsYamlTest(unittest.TestCase):
 
     def test_bad_selections_are_rejected(self) -> None:
         cases = {
-            "schema_version: 3\n": "知らない形式",
+            "schema_version: 4\n": "知らない形式",
             _versions(extra="migration: {status: x}\n"): "選択のほかの項目",
             _versions(("v1.2.3", None)): "commit は 40 桁",
             _versions((None, self.A40)): "tag は Product Release のタグ",
@@ -448,6 +532,9 @@ BAD_DEV_PINS = {
     "list": "[]\n",
     "読めない YAML": "schema_version: 1\npdm: [\n",
     "数だけの commit": "schema_version: 1\npdm: " + "1" * 40 + "\n",
+    # versions.yaml の形の版 3 の鍵は、 開発の固定では受けない（鍵と `--dev-pin` の出力は前の鍵のまま。 #274）
+    "形の版 3 の鍵": f"schema_version: 1\ngdm_inspection: {_B40}\n",
+    "形の版 3 の鍵と前の鍵": f"schema_version: 1\ngdm_inspection_engine: {_A40}\npdm: {_B40}\n",
 }
 #: 形どおりの `versions.dev.yaml` と、 入口が標準出力に出す行。
 GOOD_DEV_PINS = {
@@ -502,6 +589,15 @@ class VersionsDevFileTest(unittest.TestCase):
         for label, text in BAD_DEV_PINS.items():
             code, out = self._run(text)
             self.assertEqual(code, 1, (label, out))
+
+    def test_its_keys_stay_the_old_ones_beside_schema_3(self) -> None:
+        """versions.yaml が形の版 3 でも、 開発の固定の Core の鍵は前の鍵のまま。 形の版 3 の鍵を書けば、 前の鍵のままだと言って
+        断る（#274）。"""
+        code, out = self._run(f"schema_version: 1\nimage_acquisition_pdm: {self.A40}\npdm: {self.B40}\n", _v3(_versions()))
+        self.assertEqual(code, 0, out)
+        code, out = self._run(f"schema_version: 1\ngdm_inspection_engine: {self.A40}\n", _v3(_versions()))
+        self.assertEqual(code, 1, out)
+        self.assertIn("versions.dev.yaml の Core の鍵は image_acquisition_pdm・pdm のままです", out)
 
     def test_the_section_in_versions_yaml_stays_refused(self) -> None:
         code, out = self._run(None, _versions(extra=f"development: {{pdm: {self.B40}}}\n"))
@@ -647,6 +743,24 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
             with self.subTest(tag=tag):
                 code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
                 self.assertEqual(code, 0, out)
+
+    def test_schema_3_is_checked_against_the_copies_the_same_way(self) -> None:
+        """形の版 3 の鍵で書いた選択も、 Core の写しで同じに照らし、 文は書いた鍵で言う（#274）。"""
+        code, out = self.run_with_cores(_v3(_versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_inspection_engine v0.3.0・gdm_inspection v1.2.3（タグ・commit・lock を Core の写しで照らした）", out)
+        cases = {
+            _v3(_versions(("v0.2.0", self.i1), ("v1.2.3", self.p1))):
+                "gdm_inspection_engine.commit が v0.2.0 の指す commit と違います",
+            _v3(_versions(("v0.3.0", self.i3), ("v1.2.4", self.p2))):
+                "gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います",
+            _v3(_versions(("v0.2.0", self.i2), ("v1.2.5", self.p2))): "gdm_inspection の v1.2.5 が Core の写しに注釈つきの",
+        }
+        for text, needle in cases.items():
+            with self.subTest(needle=needle):
+                code, out = self.run_with_cores(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
 
     def test_mismatches_are_rejected(self) -> None:
         cases = {

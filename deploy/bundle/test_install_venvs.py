@@ -75,6 +75,20 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+#: versions.yaml の形の版 3 の Core の節の鍵と、 束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は人の判断を待って
+#: いる提案）。 道具の定数をこの表と照らす
+NEW_KEYS = {"image_acquisition_pdm": "gdm_inspection_engine", "pdm": "gdm_inspection"}
+NEW_PLACES = {"ia": "gdm-inspection-engine", "pdm": "gdm-inspection"}
+
+
+def to_v3(text: str) -> str:
+    """形の版 2 の versions.yaml を、 形の版 3 の Core の節の鍵で書いた物。"""
+    text = text.replace("schema_version: 2", "schema_version: 3")
+    for old, new in NEW_KEYS.items():
+        text = re.sub(rf"(?m)^{old}:", f"{new}:", text)
+    return text
+
+
 def make_bundle(root: Path, wheels: "dict[str, bytes]", main: str, extra: "dict[str, str]",
                 files: "dict[str, str] | None" = None) -> "tuple[str, str]":
     """偽の束（wheelhouse/・根のファイル・SHA256SUMS・release.json）。 (SHA256SUMS の sha256, 本体の wheel の sha256)。"""
@@ -161,7 +175,8 @@ class InstallVenvs(unittest.TestCase):
         self.release.write_text("product_package:\n  name: fake-case\n  version: \"0.1.0\"\n"
                                 f"  wheel_sha256: \"{self.product_wheel}\"\n", encoding="utf-8")
 
-    def write_versions(self, **over):
+    def write_versions(self, schema=2, **over):
+        """この Repository の versions.yaml（schema は形の版。 3 は新しい鍵で書く。 MirumeAI/.github#274）。"""
         v = {"ia_sums": self.ia_sums, "ia_wheel": self.ia_wheel, "pdm_sums": self.pdm_sums, "pdm_wheel": self.pdm_wheel}
         v.update(over)
         text = ("schema_version: 2\n"
@@ -172,7 +187,7 @@ class InstallVenvs(unittest.TestCase):
         text += f"  wheel_sha256: {v['ia_wheel']}\n"
         text += (f"pdm:\n  repository: MirumeAI/PDM\n  tag: v2.0.0\n  commit: {PDM_COMMIT}\n"
                  f"  sha256sums_sha256: {v['pdm_sums']}\n  wheel_sha256: {v['pdm_wheel']}\n")
-        (self.repo / "versions.yaml").write_text(text, encoding="utf-8")
+        (self.repo / "versions.yaml").write_text(to_v3(text) if schema == 3 else text, encoding="utf-8")
 
     def replace_ia_file(self, name, text):
         """撮像側の束の根のファイルを替え、 SHA256SUMS と versions.yaml の hash を合わせ直す（ほかの照らしだけを試す）。"""
@@ -324,9 +339,11 @@ class InstallVenvs(unittest.TestCase):
 
     @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_versions_yaml_is_read_in_the_strict_form(self):
-        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって読める。"""
-        got = IV.sections(REPO / "versions.yaml", strict=tuple(IV.CORES))
-        self.assertLessEqual(set(IV.CORES), set(got))
+        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって読める（形の版 2 か
+        3 の鍵。MirumeAI/.github#274）。"""
+        got = IV.versions_sections(REPO / "versions.yaml")
+        self.assertEqual(set(got), set(IV.CORES))
+        self.assertTrue(all(keys for _key, keys in got.values()), "Core の節がありません")
 
     def test_a_bundle_hash_that_differs_is_refused(self):
         self.write_versions(pdm_sums="0" * 64)
@@ -1064,6 +1081,95 @@ class InstallVenvs(unittest.TestCase):
         self.refuses("2 つの名前（gdm_inspection・pdm）の節で違う中身")
         self.set_ia_release(gdm_inspection={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": self.pdm_sums})
         self.refuses("撮像側の束が前提にした PDM の束")                  # 同じ中身でも、versions.yaml と違えば止める
+
+    # ---- versions.yaml の形の版 3 の鍵と、束の置き場の新しい名前（MirumeAI/.github#274・development-docs#687）
+
+    def move_bundles(self, new: bool) -> None:
+        """両 Core の束を、置き場の新しい名前（new）か前の名前へ移す。"""
+        for old, name in NEW_PLACES.items():
+            src, dst = (self.wh / old, self.wh / name) if new else (self.wh / name, self.wh / old)
+            if src.exists():
+                src.rename(dst)
+
+    def test_the_tables_are_the_decided_names(self):
+        self.assertEqual(IV.VERSIONS_KEYS, {3: {new: old for old, new in NEW_KEYS.items()}, 2: {old: old for old in NEW_KEYS}})
+        self.assertEqual(IV.BUNDLE_DIRS, {"image_acquisition_pdm": (NEW_PLACES["ia"], "ia"), "pdm": (NEW_PLACES["pdm"], "pdm")})
+        self.assertEqual({key: IV.CORES[key] for key in NEW_KEYS}, {"image_acquisition_pdm": "ia", "pdm": "pdm"})
+
+    def test_either_form_and_either_place_are_installed(self):
+        """形の版 2 と 3 の versions.yaml と、前と新しい名前の束の置き場の、どの組でも入れられる。印の鍵（pdm・ia）は前のまま。"""
+        for schema in (2, 3):
+            for new in (False, True):
+                with self.subTest(schema=schema, new_places=new):
+                    self.write_versions(schema=schema)
+                    self.move_bundles(new)
+                    self.assertEqual("schema_version: 3" in (self.repo / "versions.yaml").read_text(encoding="utf-8"),
+                                     schema == 3)
+                    p = IV.plan(self.repo, self.wh, self.machine, self.release)
+                    self.assertEqual(p["bundles"]["pdm"], self.wh / (NEW_PLACES["pdm"] if new else "pdm") / "v2.0.0")
+                    self.assertEqual(p["bundles"]["ia"], self.wh / (NEW_PLACES["ia"] if new else "ia") / "v1.0.0")
+                    shutil.rmtree(self.root / ".venvs", ignore_errors=True)
+                    rc, out, err, _made = self.main()
+                    self.assertEqual(rc, 0, out + err)
+                    mark = json.loads((self.root / ".venvs" / "ai" / IV.MARK).read_text(encoding="utf-8"))
+                    self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
+        self.move_bundles(False)
+
+    def test_a_bundle_in_both_places_is_refused(self):
+        """同じ Core の同じタグの束が、置き場の前の名前と新しい名前の両方に在れば止める（同じ中身でも・中身が無くても・
+        リンクでも。どちらを照らして入れるか決められない）。ほかのタグが在るのは止めない。"""
+        for short, tag in (("pdm", "v2.0.0"), ("ia", "v1.0.0")):
+            with self.subTest(short):
+                twin = self.wh / NEW_PLACES[short] / tag
+                says = f"{short} {tag} の束が、 置き場の前の名前と新しい名前の両方に在ります"
+                shutil.copytree(self.wh / short / tag, twin)
+                self.refuses(says)
+                shutil.rmtree(twin)
+                twin.mkdir()
+                self.refuses(says)
+                twin.rmdir()
+                twin.symlink_to(self.wh / short / tag)
+                self.refuses(says)
+                twin.unlink()
+                (self.wh / NEW_PLACES[short] / "v9.9.9").mkdir()          # ほかのタグは止めない
+                IV.plan(self.repo, self.wh, self.machine, self.release)
+                shutil.rmtree(self.wh / NEW_PLACES[short])
+        self.move_bundles(True)
+        (self.wh / "pdm" / "v2.0.0").mkdir(parents=True)                  # 新しい名前の物を使うときも同じ
+        self.refuses("pdm v2.0.0 の束が、 置き場の前の名前と新しい名前の両方に在ります")
+
+    def test_a_missing_bundle_names_both_places(self):
+        shutil.rmtree(self.wh / "pdm" / "v2.0.0")
+        self.refuses("pdm v2.0.0 の束がありません（置き場 gdm-inspection/v2.0.0/ か pdm/v2.0.0/ を確かめる）")
+
+    def test_versions_of_unknown_or_mixed_forms_are_refused(self):
+        """知らない形の版・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵の versions.yaml は止める（黙ってどちらかの節を
+        読まない）。"""
+        self.write_versions()
+        v2 = (self.repo / "versions.yaml").read_text(encoding="utf-8")
+        v3 = to_v3(v2)
+        unknown = "versions.yaml の schema_version が 3 か 2 ではありません"
+        cases = {
+            v3.replace("schema_version: 3\n", ""): unknown,
+            v3.replace("schema_version: 3", "schema_version: 4"): unknown,
+            v3.replace("schema_version: 3", 'schema_version: "3"'): unknown,
+            v3 + "schema_version: 3\n": "versions.yaml に schema_version が 2 つあります",
+            v3 + f"image_acquisition_pdm:\n  commit: {IA_COMMIT}\n":
+                "同じ Core の節が 2 つの鍵（gdm_inspection_engine・image_acquisition_pdm）",
+            v2 + f"gdm_inspection:\n  commit: {PDM_COMMIT}\n": "同じ Core の節が 2 つの鍵（gdm_inspection・pdm）",
+            v2.replace("schema_version: 2", "schema_version: 3"):
+                "形の版 3 に、 ほかの形の版の Core の鍵（image_acquisition_pdm・pdm）",
+            v3.replace("schema_version: 3", "schema_version: 2"):
+                "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine・gdm_inspection）",
+            v3.replace("\ngdm_inspection:\n", "\npdm:\n"): "形の版 3 に、 ほかの形の版の Core の鍵（pdm）",
+            v3.replace("gdm_inspection_engine:\n", "gdm_inspection_engine: x\n"): "見出しの行には、 値を書かない",
+        }
+        for text, says in cases.items():
+            with self.subTest(says=says, text=text[:40]):
+                (self.repo / "versions.yaml").write_text(text, encoding="utf-8")
+                self.refuses(says)
+        (self.repo / "versions.yaml").write_text(v3.replace("  tag: v2.0.0\n", "  tag: v2\n"), encoding="utf-8")
+        self.refuses("versions.yaml の gdm_inspection.tag が Product Release のタグ")     # 文は書いた鍵で言う
 
     def test_part_groups_of_both_heads_are_read(self):
         """差し込みの群は、GDM の名前に替えた後の頭と前の頭の両方を PDM の群として読む。同じ名前の群を両方の頭で書いた

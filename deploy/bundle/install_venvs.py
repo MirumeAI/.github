@@ -33,13 +33,21 @@
 読む物:
   versions.yaml（この Repository）      各 Core の節の tag・commit・sha256sums_sha256（束の SHA256SUMS の sha256）・
                                          wheel_sha256（本体の wheel の sha256）。 どれかが無ければ止める（値は Core の
-                                         記録 releases/vX.Y.Z.json の同じ名前の鍵から写す）
+                                         記録 releases/vX.Y.Z.json の同じ名前の鍵から写す）。 Core の節の鍵は、 形の版 3 では
+                                         gdm_inspection_engine（撮像側）・gdm_inspection（PDM）、 形の版 2 では前の鍵
+                                         image_acquisition_pdm・pdm（互換の期間だけ受ける。 MirumeAI/.github#274）。 知らない
+                                         形の版・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵は止める（versions_keys）
   pyproject.toml（この Repository）      上の「案件に依る所」
   System Release の記録（--system-release） product_package の name・version・wheel_sha256
   機体の設定（--machine）                 machine.kind が installed か shown（dev は断る）
   束（--wheelhouse。 既定は <root>/wheelhouse）
-    pdm/<PDM のタグ>/                     PDM の Product Release の束（SHA256SUMS・release.json・wheelhouse/）
-    ia/<撮像側のタグ>/                    撮像側の束（同じ並びに、 根の requirements-web.lock・requirements-guard.lock）
+    gdm-inspection/<PDM のタグ>/          PDM の Product Release の束（SHA256SUMS・release.json・wheelhouse/）。 前の名前の
+                                          置き場 pdm/<PDM のタグ>/ も探す
+    gdm-inspection-engine/<撮像側のタグ>/ 撮像側の束（同じ並びに、 根の requirements-web.lock・requirements-guard.lock）。
+                                          前の名前の置き場 ia/<撮像側のタグ>/ も探す
+                                          （置き場の新しい名前は人の判断を待っている提案で、 BUNDLE_DIRS の 1 か所で替える。
+                                          同じ Core の同じタグの束が前の名前と新しい名前の両方に在れば止める。 find_bundle。
+                                          MirumeAI/.github#274）
     <製品の名前>/<製品の版>/              製品のパッケージの束（make_product_bundle.py が作る）
     camera/                               任意。人が手で置いたカメラの Python の部品の wheel（カメラの種類ごとに違うので、
                                            どの束にも載せない）。wheel だけを置く
@@ -62,7 +70,7 @@
   - System Release の product_package.name が、 根の pyproject.toml の [project].name と同じ（正規の形で比べる）
   - 撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か、 前の名前の pdm の節の tag・
     sha256sums_sha256。 組合せの正本の撮像側の lock から写した物。 両方の節があって中身が違えば止める）が、 versions.yaml の
-    pdm と同じ
+    PDM の節（gdm_inspection か、 形の版 2 の pdm）と同じ
   - 門番の lock が、 PDM の束の wheel と同じ名前を違う版で固定していない（lock が PDM の束の版を入れ替えない）
 
 カメラの部品（camera/ に wheel があるとき）: 名前・版・sha256 を画面に出し（配置の記録に写す）、 両方の venv の計画と印に
@@ -104,7 +112,8 @@ venv の中のリンクは持ち主だけを見て、 先は見ない（venv の
 Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687。 前の名前を受ける形は段 6 で外す）: 両 Core の名前を GDM の
 名前に替える間は、 旧新どちらの名前も受ける。 配布物の名前は決め打ちせず、 束の release.json の本体の wheel から取る。 差し込みの
 群の頭は mirumeai_gdm_inspection.（前 mirumeai_pdm.）の両方を PDM の群として読む。 撮像側の束が前提にした PDM の束の節は
-gdm_inspection（前 pdm）。 束の置き場（ia/・pdm/）・versions.yaml の鍵・印の鍵は替えない。
+gdm_inspection（前 pdm）。 versions.yaml の Core の節の鍵と束の置き場は、 上の「読む物」のとおり旧新の両方を受ける
+（MirumeAI/.github#274）。 印の鍵（pdm・ia）と道具の中の Core の名前（CORES の鍵）は、 この段では替えない。
 
 終了コード: 0 = 入れた（か、 --check で合う）・1 = 止めた（理由を出す）。
 """
@@ -128,7 +137,20 @@ MARK = ".mirume-installed-venv.json"
 SCHEMA = 1
 #: 判定の venv と Web の venv の Python（Core の配布物の wheel は cp310）
 PYTHON = (3, 10)
+#: 道具の中の Core の名前（形の版 2 の versions.yaml の鍵）→ 短い名前（計画の中の名前と印の鍵。 この段では替えない）
 CORES = {"pdm": "pdm", "image_acquisition_pdm": "ia"}
+#: versions.yaml の形の版ごとの、 Core の節の鍵 → 道具の中の Core の名前（CORES の鍵）。 形の版 3 は GDM の名前に替えた後の鍵、
+#: 形の版 2 は前の鍵（互換の期間だけ受ける。 MirumeAI/.github#274。 development-docs#687。 前の鍵は段 6 で外す）。 記録の検査
+#: （scripts/ci/release_record_check.py）と開発の機体の venv の道具の同じ名前の表と同じ（その道具の試験が並べて照らす）
+VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_inspection": "pdm"},
+                 2: {"image_acquisition_pdm": "image_acquisition_pdm", "pdm": "pdm"}}
+#: どの形の版の Core の節の鍵も（新しい鍵を先に。 strict の読み方で見出しの行に値を書かせない・形の版と違う鍵を見つける）
+VERSIONS_HEADS = tuple(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k in keys))
+#: 束の置き場（--wheelhouse）の下の、 各 Core の束の置き場の dir（道具の中の Core の名前 → 新しい名前・前の名前）。
+#: **新しい名前は、 人の判断を待っている提案**（development-docs#687 の名前の対応表への追加。 判断が違えば、 ここだけを直す。
+#: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場の束も読み続ける。 同じ Core の同じタグの
+#: 束が両方の置き場に在れば止める（find_bundle）。 開発の機体の venv の道具の同じ名前の表と同じ
+BUNDLE_DIRS = {"image_acquisition_pdm": ("gdm-inspection-engine", "ia"), "pdm": ("gdm-inspection", "pdm")}
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
@@ -240,9 +262,11 @@ def strict_line(name: str, n: int, line: str, section: "str | None", heads: "tup
         raise Stop(f"{name} の {n} 行目: {key} の節の見出しの行には、 値を書かないでください（注釈だけ）")
 
 
-def sections(path: Path, strict: "tuple[str, ...]" = ()) -> "dict[str, dict[str, str | None]]":
+def sections(path: Path, strict: "tuple[str, ...]" = (),
+             top: "dict[str, str] | None" = None) -> "dict[str, dict[str, str | None]]":
     """一番上の鍵ごとの、 1 段下の `鍵: 値`（もっと深い所と一覧は読まない。 同じ鍵が重なれば止める）。 strict に節の名前を
-    渡すと、 ファイルのすべての行を strict_line で照らす（versions.yaml だけ）。"""
+    渡すと、 ファイルのすべての行を strict_line で照らす（versions.yaml だけ）。 top を渡すと、 一番上の鍵の `:` の後の字の
+    まま（注釈を含む）をそこに書く（versions.yaml の schema_version を読む）。"""
     out: "dict[str, dict[str, str | None]]" = {}
     section = None
     text = path.read_text(encoding="utf-8")
@@ -265,6 +289,8 @@ def sections(path: Path, strict: "tuple[str, ...]" = ()) -> "dict[str, dict[str,
             if section in out:
                 raise Stop(f"{path.name} に {section} が 2 つあります")
             out[section] = {}
+            if top is not None:
+                top[section] = rest
             continue
         if indent == 2 and section is not None:
             k = key.strip()
@@ -274,15 +300,48 @@ def sections(path: Path, strict: "tuple[str, ...]" = ()) -> "dict[str, dict[str,
     return out
 
 
+def versions_keys(version: "str | None", written: "list[str]") -> "dict[str, str]":
+    """versions.yaml の形の版（一番上の `schema_version:` の後の字のまま。 無ければ None）と、 一番上に書いた鍵の並びから、 その
+    形の版の Core の節の鍵 → 道具の中の Core の名前（VERSIONS_KEYS）。 知らない形の版（引用符で書いた版も。 YAML では文字に
+    なり、 記録の検査が断る）・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵で書いたときは、 どの節を読むか決められない
+    ので止める（黙ってどちらかを選ばない。 記録の検査と同じ扱い。 MirumeAI/.github#274）。 開発の機体の venv の道具の同じ名前の
+    関数と同じ形（変えるときは両方を変える。 その道具の試験が並べて照らす）。"""
+    value = (version or "").split("#", 1)[0].strip(" ")
+    schema = next((v for v in VERSIONS_KEYS if str(v) == value), None)
+    if schema is None:
+        raise Stop(f"versions.yaml の schema_version が {' か '.join(map(str, VERSIONS_KEYS))} ではありません（Core の節の鍵を"
+                   "決められません）")
+    keys = VERSIONS_KEYS[schema]
+    for core in dict.fromkeys(keys.values()):
+        both = [k for k in VERSIONS_HEADS if k in written and core in (m.get(k) for m in VERSIONS_KEYS.values())]
+        if len(both) > 1:
+            raise Stop(f"versions.yaml に、 同じ Core の節が 2 つの鍵（{'・'.join(both)}）で書いてあります（どちらを読むか決められ"
+                       f"ません。 形の版 {schema} の鍵だけで書く）")
+    wrong = [k for k in VERSIONS_HEADS if k in written and k not in keys]
+    if wrong:
+        raise Stop(f"versions.yaml の形の版 {schema} に、 ほかの形の版の Core の鍵（{'・'.join(wrong)}）があります（形の版 "
+                   f"{schema} の Core の節の鍵は {'・'.join(keys)}。 形の版 3 は新しい鍵、 2 は前の鍵）")
+    return keys
+
+
+def versions_sections(path: Path) -> "dict[str, tuple[str, dict[str, str | None]]]":
+    """versions.yaml の各 Core の節（道具の中の Core の名前 → 〔書いた鍵, 節の `鍵: 値`〕。 書いていない節は空）。 字のままの
+    書き方だけを受ける読み方で読み（strict_line）、 形の版と Core の節の鍵を versions_keys で照らす。"""
+    top: "dict[str, str]" = {}
+    data = sections(path, strict=VERSIONS_HEADS, top=top)
+    keys = versions_keys(top.get("schema_version"), list(data))
+    return {core: (key, data.get(key) or {}) for key, core in keys.items()}
+
+
 def read_versions(repo: Path) -> "dict[str, dict[str, str]]":
-    """versions.yaml の各 Core の節（tag・commit・sha256sums_sha256・wheel_sha256）。 欠けたら止める。"""
+    """versions.yaml の各 Core の節（道具の中の Core の名前 → tag・commit・sha256sums_sha256・wheel_sha256）。 欠けたら止める。"""
     path = repo / "versions.yaml"
     if not path.is_file():
         raise Stop("versions.yaml がありません")
-    data = sections(path, strict=tuple(CORES))
+    data = versions_sections(path)
     out = {}
-    for key in CORES:
-        sec = data.get(key) or {}
+    for core in CORES:
+        key, sec = data[core]
         tag, commit, sums, wheel = (sec.get(k) for k in ("tag", "commit", "sha256sums_sha256", "wheel_sha256"))
         if not (tag and TAG.fullmatch(tag)):
             raise Stop(f"versions.yaml の {key}.tag が Product Release のタグ（vX.Y.Z）ではありません")
@@ -291,7 +350,7 @@ def read_versions(repo: Path) -> "dict[str, dict[str, str]]":
         for k, v in (("sha256sums_sha256", sums), ("wheel_sha256", wheel)):
             if not (v and HEX64.fullmatch(v)):
                 raise Stop(f"versions.yaml の {key}.{k} がありません（64 桁の sha256。 束の hash を選んでから流す）")
-        out[key] = {"tag": tag, "commit": commit, "sha256sums_sha256": sums, "wheel_sha256": wheel}
+        out[core] = {"tag": tag, "commit": commit, "sha256sums_sha256": sums, "wheel_sha256": wheel}
     return out
 
 
@@ -724,6 +783,32 @@ def read_sums(bundle: Path) -> "dict[str, str]":
     return out
 
 
+def bundle_places(wheelhouse: Path, core: str) -> "list[Path]":
+    """Core（道具の中の名前）の配布物の束の置き場（`wheelhouse` の下。 BUNDLE_DIRS の順で、 新しい名前を先に）。 開発の機体の
+    venv の道具の同じ名前の関数と同じ形。"""
+    return [wheelhouse / name for name in BUNDLE_DIRS[core]]
+
+
+def tagged_bundles(places: "list[Path]", tag: str) -> "list[Path]":
+    """置き場（bundle_places）のうち、 そのタグの束の dir が在る物（リンクも在ると数える）。 2 つあれば、 同じ Core の同じタグの
+    束が前の名前と新しい名前の両方の置き場に在る（どちらを使うか決められない）。 開発の機体の venv の道具の同じ名前の関数と
+    同じ形。"""
+    return [place / tag for place in places if (place / tag).exists() or (place / tag).is_symlink()]
+
+
+def find_bundle(wheelhouse: Path, core: str, tag: str, label: str) -> Path:
+    """versions.yaml が選んだ Core（道具の中の名前）のタグの束の dir。 新しい名前と前の名前の両方の置き場から探す。 両方に在る
+    （どちらを照らして入れるか決められない。 中身が無くても・リンクでも）・どちらにも無いときは止める（MirumeAI/.github#274）。"""
+    places = bundle_places(wheelhouse, core)
+    found = tagged_bundles(places, tag)
+    if len(found) > 1:
+        raise Stop(f"{label} の束が、 置き場の前の名前と新しい名前の両方に在ります（{'・'.join(f'{p.parent.name}/{tag}/' for p in found)}。"
+                   " どちらを使うか決められません。 人が確かめて 1 つにしてから流す）")
+    if not found:
+        raise Stop(f"{label} の束がありません（置き場 {' か '.join(f'{p.name}/{tag}/' for p in places)} を確かめる）")
+    return found[0]
+
+
 def check_bundle(bundle: Path, *, sha256sums_sha256: "str | None", wheel_sha256: str, label: str,
                  tag: "str | None" = None, commit: "str | None" = None, product: "dict | None" = None) -> dict:
     """束を照らし、 release.json の中身を返す。 sha256sums_sha256 が None のとき（製品）は release.json と照らす。"""
@@ -1150,7 +1235,7 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
     bundles, releases, sums = {}, {}, {}
     for key, short in CORES.items():
         v = versions[key]
-        bundle = wheelhouse / short / v["tag"]
+        bundle = find_bundle(wheelhouse, key, v["tag"], f"{short} {v['tag']}")
         releases[short] = check_bundle(bundle, sha256sums_sha256=v["sha256sums_sha256"], wheel_sha256=v["wheel_sha256"],
                                        label=f"{short} {v['tag']}", tag=v["tag"], commit=v["commit"])
         bundles[short], sums[short] = bundle, read_sums(bundle)
@@ -1168,7 +1253,7 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
     if not isinstance(made_for, dict) or made_for.get("tag") != versions["pdm"]["tag"] \
             or made_for.get("sha256sums_sha256") != versions["pdm"]["sha256sums_sha256"]:
         raise Stop("撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か pdm の節の tag・"
-                   "sha256sums_sha256）が、versions.yaml の pdm と違うか書いてありません（組合せの正本は撮像側の lock）")
+                   "sha256sums_sha256）が、versions.yaml の PDM の節と違うか書いてありません（組合せの正本は撮像側の lock）")
     locks, lock_pins = {}, {}
     for k, name in IA_LOCKS.items():
         locks[k], lock_pins[k] = check_lock(bundles["ia"], name, sums["ia"])

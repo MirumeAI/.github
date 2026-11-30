@@ -20,7 +20,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | GDM-inspection-engine（前の名前 Image-Acquisition-PDM） | カメラの撮像・検査の実行・判定処理・機器との連携 |
 | この Repository | 案件の設定と記録、Core の公開の面と差し込みの群だけを使う製品のパッケージ |
 
-使う Core の版は `versions.yaml`（Product Release のタグと commit）で選びます。製品のパッケージは Core の wheel と組み、Core の名前を `pyproject.toml` に書きません。
+使う Core の版は `versions.yaml`（Product Release のタグと commit）で選びます。形の版 3 で、Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です（前の鍵 `image_acquisition_pdm`・`pdm` の形の版 2 も、正本の道具が互換の期間だけ受けます。旧新の鍵を混ぜると止まります。`MirumeAI/.github#274`）。製品のパッケージは Core の wheel と組み、Core の名前を `pyproject.toml` に書きません。
 
 ### Core の置き方
 

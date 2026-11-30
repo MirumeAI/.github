@@ -28,7 +28,11 @@
   その木から editable で入れる）。
 
 版の選び方: 開発の版は `versions.dev.yaml`（任意）の commit、 無ければ `versions.yaml` の commit。 versions.yaml は、 字のままの
-書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形）。
+書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形）。 versions.yaml の Core の節の鍵は、 形の版 3 では
+`gdm_inspection_engine`（撮像側）・`gdm_inspection`（PDM）、 形の版 2 では前の鍵 `image_acquisition_pdm`・`pdm`（互換の期間だけ
+受ける。 MirumeAI/.github#274。 前の鍵は development-docs#687 の段 6 で外す）。 知らない形の版・同じ Core を旧新の両方の鍵で
+書いた・形の版と違う鍵で書いた versions.yaml は、 何も作る前に止める（versions_keys。 記録の検査と据え付けの道具と同じ扱い）。
+versions.dev.yaml の鍵は前の鍵のまま（記録の検査の `--dev-pin` と同じ）。
 
 作る物（案件のフォルダ = この Repository の親。 この Repository の Git の dir〔作業ツリーなら元の clone の物〕がその中に
 あるときだけ使う）:
@@ -55,13 +59,19 @@ Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687 の名前
                                あって選ぶ PDM の commit が違えば止める（lock_commit）
   撮像側の lock を照らす道具   scripts/check_gdm_lock.py（前 scripts/check_pdm_lock.py）。 作業ツリーに在る方（両方あれば新しい
                                名前。 lock_tool）
-  venv の印の鍵・versions.yaml の鍵・配布物の置き場（wheelhouse/ia/・wheelhouse/pdm/）は替えない
+  versions.yaml の Core の節の鍵 形の版 3 の gdm_inspection_engine・gdm_inspection（形の版 2 の前の鍵も。 上の「版の選び方」）
+  配布物の置き場               撮像側 wheelhouse/gdm-inspection-engine/（前 wheelhouse/ia/）・PDM wheelhouse/gdm-inspection/
+                               （前 wheelhouse/pdm/）。 両方の置き場から探す。 同じ Core の同じタグの束が両方に在れば止める
+                               （find_release。 新しい置き場の名前は人の判断を待つ提案で、 BUNDLE_DIRS の 1 か所で替える。
+                               MirumeAI/.github#274）
+  venv の印の鍵・versions.dev.yaml の鍵は、 この段では替えない（道具の中では前の鍵で Core を呼ぶ）
 
 作業ツリーは `git worktree add --detach` で作る（案件のフォルダの clone の checkout は動かさない。 commit が clone に無ければ
 止める。 この道具は取りに行かない）。
 
 入れる前の照らし（どれか 1 つでも外れたら、 何も作らずに止める。 --check でも照らす）:
-  - 撮像側の配布物（`wheelhouse/ia/<タグ>/`）と PDM の配布物（`wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
+  - 撮像側の配布物（`wheelhouse/gdm-inspection-engine/<タグ>/` か `wheelhouse/ia/<タグ>/`）と PDM の配布物
+    （`wheelhouse/gdm-inspection/<タグ>/` か `wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
     開発中の固定（versions.dev.yaml）で Release していない commit を選んだときだけ、 祖先の commit のいちばん近い配布物の
     依存を使う（Core は作業ツリーから入れる）。 versions.yaml の版・Release のタグの commit は、 配布物が無ければ止める
   - 撮像側の配布物のファイルが `SHA256SUMS` と合う（行は `<sha256>  <道>`。 道は配布物の中の普通のファイル〔絶対の道・`..`・
@@ -136,6 +146,19 @@ REPO = HERE.parent
 #: 先に、 前の名前を後に（MirumeAI/.github#270。 development-docs#687。 前の名前は段 6 で外す）。 在る方を使う（core_clones）
 CORES = {"image_acquisition_pdm": ("GDM-inspection-engine", "Image-Acquisition-PDM"), "pdm": ("GDM-inspection", "PDM")}
 IA_KEY = "image_acquisition_pdm"
+#: versions.yaml の形の版ごとの、 Core の節の鍵 → 道具の中の Core の名前（CORES の鍵。 venv の印の鍵・versions.dev.yaml の鍵にも
+#: 使い、 この段では前の鍵のまま）。 形の版 3 は GDM の名前に替えた後の鍵、 形の版 2 は前の鍵（互換の期間だけ受ける。
+#: MirumeAI/.github#274。 development-docs#687。 前の鍵は段 6 で外す）。 記録の検査（scripts/ci/release_record_check.py）と
+#: 据え付けの道具の同じ名前の表と同じ（この道具の試験が並べて照らす）
+VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_inspection": "pdm"},
+                 2: {"image_acquisition_pdm": "image_acquisition_pdm", "pdm": "pdm"}}
+#: どの形の版の Core の節の鍵も（新しい鍵を先に。 strict の読み方で見出しの行に値を書かせない・形の版と違う鍵を見つける）
+VERSIONS_HEADS = tuple(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k in keys))
+#: 案件のフォルダの `wheelhouse/` の下の、 各 Core の配布物の束の置き場の dir（道具の中の Core の名前 → 新しい名前・前の名前）。
+#: **新しい名前は、 人の判断を待っている提案**（development-docs#687 の名前の対応表への追加。 判断が違えば、 ここだけを直す。
+#: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場の束も読み続ける。 同じ Core の同じタグの
+#: 束が両方の置き場に在れば止める（find_release）。 据え付けの道具の同じ名前の表と同じ
+BUNDLE_DIRS = {"image_acquisition_pdm": ("gdm-inspection-engine", "ia"), "pdm": ("gdm-inspection", "pdm")}
 #: 撮像側と PDM の import の名前（作業ツリーから読まれるかを照らす。 読み込まずに場所だけを探す）。 新しい名前を先に。 照らす
 #: のは作業ツリーの中に在る名前（tree_modules）
 IA_PACKAGES = ("mirumeai_gdm_inspection_engine", "mirumeai_ia")
@@ -244,49 +267,88 @@ def strict_line(name: str, n: int, line: str, section: "str | None", heads: "tup
         raise Stop(f"{name} の {n} 行目: {key} の節の見出しの行には、 値を書かないでください（注釈だけ）")
 
 
+def versions_keys(version: "str | None", written: "list[str]") -> "dict[str, str]":
+    """versions.yaml の形の版（一番上の `schema_version:` の後の字のまま。 無ければ None）と、 一番上に書いた鍵の並びから、 その
+    形の版の Core の節の鍵 → 道具の中の Core の名前（VERSIONS_KEYS）。 知らない形の版（引用符で書いた版も。 YAML では文字に
+    なり、 記録の検査が断る）・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵で書いたときは、 どの節を読むか決められない
+    ので止める（黙ってどちらかを選ばない。 記録の検査と同じ扱い。 MirumeAI/.github#274）。 据え付けの道具の同じ名前の関数と
+    同じ形（変えるときは両方を変える。 この道具の試験が並べて照らす）。"""
+    value = (version or "").split("#", 1)[0].strip(" ")
+    schema = next((v for v in VERSIONS_KEYS if str(v) == value), None)
+    if schema is None:
+        raise Stop(f"versions.yaml の schema_version が {' か '.join(map(str, VERSIONS_KEYS))} ではありません（Core の節の鍵を"
+                   "決められません）")
+    keys = VERSIONS_KEYS[schema]
+    for core in dict.fromkeys(keys.values()):
+        both = [k for k in VERSIONS_HEADS if k in written and core in (m.get(k) for m in VERSIONS_KEYS.values())]
+        if len(both) > 1:
+            raise Stop(f"versions.yaml に、 同じ Core の節が 2 つの鍵（{'・'.join(both)}）で書いてあります（どちらを読むか決められ"
+                       f"ません。 形の版 {schema} の鍵だけで書く）")
+    wrong = [k for k in VERSIONS_HEADS if k in written and k not in keys]
+    if wrong:
+        raise Stop(f"versions.yaml の形の版 {schema} に、 ほかの形の版の Core の鍵（{'・'.join(wrong)}）があります（形の版 "
+                   f"{schema} の Core の節の鍵は {'・'.join(keys)}。 形の版 3 は新しい鍵、 2 は前の鍵）")
+    return keys
+
+
+def core_keys(core: str) -> str:
+    """文で言う、 Core（道具の中の名前）の versions.yaml の節の鍵（新しい鍵と前の鍵）。"""
+    return "・".join(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k, c in keys.items() if c == core))
+
+
 def _versions_yaml_sections(path: Path) -> "dict[str, dict[str, str]]":
-    """versions.yaml（schema 2）の各 Core の節の鍵と値（`鍵: 値` の値の側。 値は注釈を外す前の字のまま）。 すべての行を
-    strict_line で照らし、 Core の節が 2 つある・Core の節の中で同じ鍵が 2 度あるときは止める（版を選ぶ所と照らす所が、 別の
-    行を拾いうるため）。"""
+    """versions.yaml（形の版 2 か 3）の各 Core の節の鍵と値（道具の中の Core の名前 → `鍵: 値` の値の側。 値は注釈を外す前の字の
+    まま）。 すべての行を strict_line で照らし、 Core の節が 2 つある・Core の節の中で同じ鍵が 2 度ある・schema_version が 2 つ
+    あるときは止める（版を選ぶ所と照らす所が、 別の行を拾いうるため）。 形の版と Core の節の鍵を versions_keys で照らす。"""
     sections: "dict[str, dict[str, str]]" = {}
-    section = None
+    section = version = None
     for n, line in enumerate(strict_text("versions.yaml", path.read_text(encoding="utf-8")), 1):
         if not line.strip(" ") or line.lstrip(" ").startswith("#"):
             continue
         if "\t" in line[:len(line) - len(line.lstrip(" ")) + 1]:
             raise Stop(f"versions.yaml の {n} 行目: 字下げにタブがあります")
-        strict_line("versions.yaml", n, line, section, tuple(CORES))
+        strict_line("versions.yaml", n, line, section, VERSIONS_HEADS)
         key, _, value = line.strip(" ").partition(":")
         if not line.startswith(" "):
             section = key
-            if section in CORES:
+            if section == "schema_version":
+                if version is not None:
+                    raise Stop("versions.yaml に schema_version が 2 つあります")
+                version = value
+            if section in VERSIONS_HEADS:
                 if section in sections:
                     raise Stop(f"versions.yaml に {section} の節が 2 つあります")
                 sections[section] = {}
             continue
-        if section not in CORES:
+        if section not in VERSIONS_HEADS:
             continue
         if key in sections[section]:
             raise Stop(f"versions.yaml の {section} の節に {key} が 2 つあります")
         sections[section][key] = value
-    return sections
+    keys = versions_keys(version, list(sections))
+    return {keys[section]: values for section, values in sections.items()}
 
 
 def _versions_yaml(path: Path) -> "dict[str, str]":
-    """versions.yaml（schema 2）の各 Core の節の commit。 null・無い物は入れない。"""
+    """versions.yaml（形の版 2 か 3）の各 Core の節の commit（道具の中の Core の名前 → commit）。 null・無い物は入れない。"""
     return {section: _commit(keys["commit"]) for section, keys in _versions_yaml_sections(path).items()
             if "commit" in keys and _commit(keys["commit"])}
 
 
 def _versions_dev_yaml(path: Path) -> "dict[str, str]":
     """versions.dev.yaml（schema 1。 一番上の鍵に、 Core ごとの 40 桁の commit だけ。 任意）の commit。 書いた Core の値が
-    40 桁の commit でない・同じ鍵が重なるときは、 黙って versions.yaml に落とさずに止める。 字下げした鍵は読まない。"""
+    40 桁の commit でない・同じ鍵が重なるときは、 黙って versions.yaml に落とさずに止める。 字下げした鍵は読まない。 Core の鍵は
+    前の鍵（CORES の鍵）のままで、 versions.yaml の形の版 3 の鍵を書いたときも、 黙って読み飛ばさずに止める（記録の検査の
+    `--dev-pin` も断る。 MirumeAI/.github#274）。"""
     pins = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#") or line[0].isspace():
             continue
         key, _, value = line.partition(":")
         key = key.strip()
+        if key in VERSIONS_HEADS and key not in CORES:
+            raise Stop(f"versions.dev.yaml の {key} は読みません（versions.dev.yaml の Core の鍵は {'・'.join(CORES)} のまま。"
+                       " 黙って versions.yaml の版に落とさない）")
         if key not in CORES:
             continue
         if key in pins:
@@ -298,7 +360,8 @@ def _versions_dev_yaml(path: Path) -> "dict[str, str]":
 
 
 def versions_yaml_value(path: Path, section: str, key: str) -> "str | None":
-    """versions.yaml の Core の節の値（注釈と引用符を外す。 無ければ None。 同じ鍵が 2 度あれば止める）。"""
+    """versions.yaml の Core の節の値（section は道具の中の Core の名前。 注釈と引用符を外す。 無ければ None。 同じ鍵が 2 度
+    あれば止める）。"""
     value = _versions_yaml_sections(path).get(section, {}).get(key)
     if value is None:
         return None
@@ -317,7 +380,8 @@ def read_pins(repo: Path) -> "tuple[dict[str, str], dict[str, str]]":
         elif key in rel:
             pins[key], source[key] = rel[key], "versions.yaml"
         else:
-            raise Stop(f"{key} の commit が versions.dev.yaml にも versions.yaml にもありません（Core の版を選んでから流す）")
+            raise Stop(f"{key} の commit が versions.dev.yaml にも versions.yaml（{core_keys(key)} の節）にもありません"
+                       "（Core の版を選んでから流す）")
     return pins, source
 
 
@@ -405,32 +469,58 @@ def installed_as(have: "dict[str, str]", names: "tuple[str, ...]", what: str) ->
     return (found[0] if found else names[-1]), []
 
 
-def find_release(wheelhouse: Path, commit: str, clone: "Path | None" = None,
+def bundle_places(wheelhouse: Path, core: str) -> "list[Path]":
+    """Core（道具の中の名前）の配布物の束の置き場（`wheelhouse` の下。 BUNDLE_DIRS の順で、 新しい名前を先に）。 据え付けの
+    道具の同じ名前の関数と同じ形。"""
+    return [wheelhouse / name for name in BUNDLE_DIRS[core]]
+
+
+def tagged_bundles(places: "list[Path]", tag: str) -> "list[Path]":
+    """置き場（bundle_places）のうち、 そのタグの束の dir が在る物（リンクも在ると数える）。 2 つあれば、 同じ Core の同じタグの
+    束が前の名前と新しい名前の両方の置き場に在る（どちらを使うか決められない）。 据え付けの道具の同じ名前の関数と同じ形。"""
+    return [place / tag for place in places if (place / tag).exists() or (place / tag).is_symlink()]
+
+
+def find_release(places: "list[Path]", commit: str, clone: "Path | None" = None,
                  what: str = "PDM") -> "tuple[Path, dict, int]":
-    """開発の版の Core（`what`。 PDM か撮像側）の commit に使う Product Release の配布物（`wheelhouse/<Core>/<タグ>/
-    release.json` のある dir）と、 その記録と、 配布物の commit から開発の版までの commit の数（同じ commit なら 0）。
+    """開発の版の Core（`what`。 PDM か撮像側）の commit に使う Product Release の配布物（置き場〔bundle_places。 前の名前と
+    新しい名前の両方〕の `<タグ>/release.json` のある dir）と、 その記録と、 配布物の commit から開発の版までの commit の数
+    （同じ commit なら 0）。
 
     同じ commit の配布物があればそれ（2 つあれば止める）。 無ければ、 `clone`（開発中の固定でその Core を選んだときだけ渡す）で、
     開発の版の祖先の commit の配布物のうち、 いちばん近い物（間の commit がいちばん少ない物）を使う。 clone に開発の版の
     commit が無い・開発の版が Release のタグの commit なのに配布物が無い・祖先の配布物が無い・同じ近さの物が 2 つある・祖先かを
-    確かめられないときは止める。"""
+    確かめられないときは止める。 使う配布物と同じタグの dir がほかの置き場にも在れば（中身を読めなくても・commit が違っても）、
+    どちらを使うか決められないので止める（MirumeAI/.github#274）。"""
     w = f"{what} " if what.isascii() else what          # 「PDM の」・「撮像側の」
+    where = "・".join(str(place) for place in places)
     found = []
-    for rj in sorted(wheelhouse.glob("*/release.json")):
-        try:
-            data = json.loads(rj.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("commit"), str) and HEX40.fullmatch(data["commit"]):
-            found.append((rj.parent, data))
+    for place in places:
+        for rj in sorted(place.glob("*/release.json")):
+            try:
+                data = json.loads(rj.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("commit"), str) and HEX40.fullmatch(data["commit"]):
+                found.append((rj.parent, data))
+
+    def single(rel: Path) -> None:
+        """使う配布物と同じタグの dir が、 ほかの置き場にも在れば止める。"""
+        twins = tagged_bundles(places, rel.name)
+        if len(twins) > 1:
+            raise Stop(f"{w}の配布物 {rel.name} が、 置き場の前の名前と新しい名前の両方に在ります: {'・'.join(map(str, twins))}"
+                       "（どちらを使うか決められません。 人が確かめて 1 つにしてから流す）")
+
     exact = [(rel, data) for rel, data in found if data["commit"] == commit]
+    for rel, _data in exact:
+        single(rel)
     if len(exact) > 1:
         raise Stop(f"{w}の開発の版（{commit[:12]}）の配布物が {len(exact)} つあります: {', '.join(str(p) for p, _ in exact)}")
     if exact:
         rel, data, ahead = exact[0][0], exact[0][1], 0
     else:
         if clone is None:
-            raise Stop(f"{w}の版（{commit[:12]}。 versions.yaml）の Product Release の配布物が {wheelhouse} にありません"
+            raise Stop(f"{w}の版（{commit[:12]}。 versions.yaml）の Product Release の配布物が {where} にありません"
                        "（配布物の無い版は入れない。 祖先の配布物へ回るのは開発中の固定だけ。 Release の配布物を置いてから流す）")
         if not git(clone, "cat-file", "-t", f"{commit}^{{commit}}", check=False):
             raise Stop(f"{w}の clone（{clone}）に、 開発の版の commit {commit[:12]} がありません（`git -C {clone} fetch origin`"
@@ -438,7 +528,7 @@ def find_release(wheelhouse: Path, commit: str, clone: "Path | None" = None,
         tags = [t for t in git(clone, "tag", "--points-at", commit, check=False).split() if RELEASE_TAG.fullmatch(t)]
         if tags:
             raise Stop(f"{w}の開発の版（{commit[:12]}）は Release（{', '.join(tags)}）の commit ですが、 その配布物が "
-                       f"{wheelhouse} にありません（Release した版は、 配布物を置いて〔写すときは sha256 で確かめて〕使う）")
+                       f"{where} にありません（Release した版は、 配布物を置いて〔写すときは sha256 で確かめて〕使う）")
         near = []
         for rel, data in found:
             r = subprocess.run(["git", "-C", str(clone), "merge-base", "--is-ancestor", data["commit"], commit],
@@ -449,12 +539,13 @@ def find_release(wheelhouse: Path, commit: str, clone: "Path | None" = None,
                 raise Stop(f"配布物 {rel.name} の commit が開発の版の祖先かを確かめられません: {r.stderr.strip()}")
             near.append((int(git(clone, "rev-list", "--count", f"{data['commit']}..{commit}")), rel, data))
         if not near:
-            raise Stop(f"{w}の開発の版（{commit[:12]}）と、 その祖先の commit の Product Release の配布物が {wheelhouse} に"
+            raise Stop(f"{w}の開発の版（{commit[:12]}）と、 その祖先の commit の Product Release の配布物が {where} に"
                        "ありません（配布物の無い版は入れない。 Release の配布物を置いてから流す）")
         near.sort(key=lambda x: x[0])
         if len(near) > 1 and near[0][0] == near[1][0]:
             raise Stop(f"{w}の開発の版（{commit[:12]}）にいちばん近い配布物が 2 つあります: {near[0][1]}・{near[1][1]}")
         ahead, rel, data = near[0]
+    single(rel)
     if not isinstance(data.get("version"), str) or not data["version"]:
         raise Stop(f"配布物の記録に版がありません: {rel / 'release.json'}")
     return rel, data, ahead
@@ -538,7 +629,8 @@ def ia_sums_pin(repo: Path, data: dict, always: bool) -> "str | None":
         return None
     want = versions_yaml_value(path, IA_KEY, "sha256sums_sha256") if path.is_file() else None
     if not want or not HEX64.fullmatch(want):
-        raise Stop(f"versions.yaml の {IA_KEY} の節に、 64 桁の sha256sums_sha256 がありません（撮像側の配布物の SHA256SUMS と"
+        raise Stop(f"versions.yaml の撮像側の節（{core_keys(IA_KEY)}）に、 64 桁の sha256sums_sha256 がありません（撮像側の配布物の"
+                   " SHA256SUMS と"
                    "照らす値。 Core の記録 releases/vX.Y.Z.json から写す）")
     return want
 
@@ -1382,7 +1474,7 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
     # 撮像側の配布物: 依存は撮像側の Product Release の配布物の lock から入れる。 祖先の配布物へ回るのは、 開発中の固定で
     # 撮像側を選んだときだけ。 配布物のファイルを SHA256SUMS と照らし、 SHA256SUMS を versions.yaml の値と照らす
     ia_dev = source[IA_KEY] == "versions.dev.yaml"
-    ia_release, ia_data, ia_ahead = find_release(case / "wheelhouse" / "ia", pins[IA_KEY],
+    ia_release, ia_data, ia_ahead = find_release(bundle_places(case / "wheelhouse", IA_KEY), pins[IA_KEY],
                                                  clones[IA_KEY] if ia_dev else None, what="撮像側")
     ia_digest = check_sums(ia_release)
     ia_sums = ia_sums_pin(repo, ia_data, always=not ia_dev)
@@ -1394,7 +1486,7 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
         # 祖先の配布物へ回るのは、 開発中の固定（versions.dev.yaml）で PDM を選んだときだけ（versions.yaml の出荷の組合せは、
         # その配布物を置いて使う）
         dev_pin = source["pdm"] == "versions.dev.yaml"
-        release, data, ahead = find_release(case / "wheelhouse" / "pdm", pins["pdm"],
+        release, data, ahead = find_release(bundle_places(case / "wheelhouse", "pdm"), pins["pdm"],
                                             clones["pdm"] if dev_pin else None)
         lock, lock_name = lock_commit(clones[IA_KEY], pins[IA_KEY])
         if data["commit"] != lock:

@@ -25,6 +25,9 @@ REPO = HERE.parents[1]
 #: この Repository が案件の Repository か（根に versions.yaml と pyproject.toml がある。正本〔MirumeAI/.github〕には無い）
 IN_CASE = (REPO / "versions.yaml").is_file() and (REPO / "pyproject.toml").is_file()
 NOT_IN_CASE = "案件の Repository でない（正本では、新しい案件を作る道具の試験が雛形から作った中身を照らす）"
+#: 試験が読む versions.yaml（案件の Repository ではその物。 正本では雛形の物を読み、 案件の中でだけ流れる試験にしない。
+#: #282 で戻り値の形を替えたのに、 案件の中でだけ流れた試験の読み方が前の形のまま残った。 #285）
+VERSIONS_YAML = REPO / "versions.yaml" if IN_CASE else REPO / "templates" / "customer-project" / "versions.yaml"
 
 
 def _load(name):
@@ -328,13 +331,13 @@ class InstallVenvs(unittest.TestCase):
                                 "profile:\n  camera:\n    camera1:\n      serial_number: \"\"\n", encoding="utf-8")
         self.assertEqual(IV.read_machine(self.machine), ("M01", "installed"))
 
-    @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_versions_yaml_is_read_in_the_strict_form(self):
-        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって読める（形の版 3 の
-        鍵。MirumeAI/.github#281）。"""
-        got = IV.versions_sections(REPO / "versions.yaml")
+        """この Repository の versions.yaml（正本では雛形の物）は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって
+        読める（形の版 3 の鍵。MirumeAI/.github#281。正本でも流す。#285）。"""
+        self.assertTrue(VERSIONS_YAML.is_file(), VERSIONS_YAML)
+        got = IV.versions_sections(VERSIONS_YAML)
         self.assertEqual(set(got), set(IV.CORES))
-        self.assertTrue(all(keys for _key, keys in got.values()), "Core の節がありません")
+        self.assertTrue(all(got.values()), "Core の節がありません")
 
     def test_a_bundle_hash_that_differs_is_refused(self):
         self.write_versions(pdm_sums="0" * 64)

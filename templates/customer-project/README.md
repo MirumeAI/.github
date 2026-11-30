@@ -20,11 +20,11 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | GDM-inspection-engine（前の名前 Image-Acquisition-PDM） | カメラの撮像・検査の実行・判定処理・機器との連携 |
 | この Repository | 案件の設定と記録、Core の公開の面と差し込みの群だけを使う製品のパッケージ |
 
-使う Core の版は `versions.yaml`（Product Release のタグと commit）で選びます。形の版 3 で、Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です（前の鍵 `image_acquisition_pdm`・`pdm` の形の版 2 も、正本の道具が互換の期間だけ受けます。旧新の鍵を混ぜると止まります。`MirumeAI/.github#274`）。製品のパッケージは Core の wheel と組み、Core の名前を `pyproject.toml` に書きません。
+使う Core の版は `versions.yaml`（Product Release のタグと commit）で選びます。形の版 3 で、Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です（PDM→GDM の名前替えの間に受けた、前の鍵 `image_acquisition_pdm`・`pdm` の形の版 2 は外しました。書くと正本の道具が止まります。`MirumeAI/.github#281`）。製品のパッケージは Core の wheel と組み、Core の名前を `pyproject.toml` に書きません。
 
 ### Core の置き方
 
-開発で Core の clone を使うときは、この Repository の下でなく隣に置きます（根の `GDM-inspection/`・`GDM-inspection-engine/` と前の名前の `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。目標の形では、Core を clone するのは管理者チームだけ）。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
+開発で Core の clone を使うときは、この Repository の下でなく隣に置きます（根の `GDM-inspection/`・`GDM-inspection-engine/` と、前の名前の作業コピーの `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。道具は前の名前の clone を読みません。目標の形では、Core を clone するのは管理者チームだけ）。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
 
 ## 構成
 

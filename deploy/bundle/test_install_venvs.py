@@ -39,7 +39,7 @@ PB = _load("make_product_bundle")
 
 PDM_COMMIT, IA_COMMIT = "a" * 40, "b" * 40
 #: 偽の案件の製品のパッケージが PDM の差し込みの群に登録する名前（群ごと）
-FAKE_PARTS = {"mirumeai_pdm.extra_checks": ["check_a"], "mirumeai_pdm.extract_methods": ["method_a", "method_b"]}
+FAKE_PARTS = {"mirumeai_gdm_inspection.extra_checks": ["check_a"], "mirumeai_gdm_inspection.extract_methods": ["method_a", "method_b"]}
 #: 偽の案件の根の pyproject.toml（製品の名前・extra・部品の登録）
 FAKE_PYPROJECT = """\
 [build-system]
@@ -59,10 +59,10 @@ parts = [
 [project.scripts]
 fake-case = "fake_case.cli:main"
 
-[project.entry-points."mirumeai_pdm.extra_checks"]
+[project.entry-points."mirumeai_gdm_inspection.extra_checks"]
 check_a = "fake_case.parts.checks"
 
-[project.entry-points."mirumeai_pdm.extract_methods"]
+[project.entry-points."mirumeai_gdm_inspection.extract_methods"]
 method_b = "fake_case.parts.methods:B"
 method_a = "fake_case.parts.methods:A"
 
@@ -75,18 +75,9 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-#: versions.yaml の形の版 3 の Core の節の鍵と、 束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は development-docs#687
-#: の名前の対応表で決めた物）。 道具の定数をこの表と照らす
-NEW_KEYS = {"image_acquisition_pdm": "gdm_inspection_engine", "pdm": "gdm_inspection"}
+#: 束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は development-docs#687 の名前の対応表で決めた物）。 前の名前の
+#: 置き場（ia・pdm）は、 v0.10.0 までの束を読むために残す（#281）。 道具の定数をこの表と照らす
 NEW_PLACES = {"ia": "gdm-inspection-engine", "pdm": "gdm-inspection"}
-
-
-def to_v3(text: str) -> str:
-    """形の版 2 の versions.yaml を、 形の版 3 の Core の節の鍵で書いた物。"""
-    text = text.replace("schema_version: 2", "schema_version: 3")
-    for old, new in NEW_KEYS.items():
-        text = re.sub(rf"(?m)^{old}:", f"{new}:", text)
-    return text
 
 
 def make_bundle(root: Path, wheels: "dict[str, bytes]", main: str, extra: "dict[str, str]",
@@ -152,16 +143,16 @@ class InstallVenvs(unittest.TestCase):
         (self.repo / "release").mkdir()
         self.pdm_sums, self.pdm_wheel = make_bundle(
             self.wh / "pdm" / "v2.0.0",
-            {"mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np",
+            {"mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np",
              "torch-2.10.0+cu128-cp310-cp310-linux_x86_64.whl": b"torch"},
-            "mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl",
-            {"product": "pdm", "version": "2.0.0", "tag": "v2.0.0", "commit": PDM_COMMIT})
+            "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl",
+            {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": PDM_COMMIT})
         lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
         self.ia_sums, self.ia_wheel = make_bundle(
             self.wh / "ia" / "v1.0.0",
-            {"mirumeai_image_acquisition-1.0.0-py3-none-any.whl": b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"},
-            "mirumeai_image_acquisition-1.0.0-py3-none-any.whl",
-            {"product": "image-acquisition-pdm", "version": "1.0.0", "tag": "v1.0.0", "commit": IA_COMMIT,
+            {"mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl": b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"},
+            "mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl",
+            {"product": "gdm-inspection-engine", "version": "1.0.0", "tag": "v1.0.0", "commit": IA_COMMIT,
              "pdm": {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}},
             files={"requirements-web.lock": lock, "requirements-guard.lock": lock})
         _, self.product_wheel = make_bundle(
@@ -175,19 +166,19 @@ class InstallVenvs(unittest.TestCase):
         self.release.write_text("product_package:\n  name: fake-case\n  version: \"0.1.0\"\n"
                                 f"  wheel_sha256: \"{self.product_wheel}\"\n", encoding="utf-8")
 
-    def write_versions(self, schema=2, **over):
-        """この Repository の versions.yaml（schema は形の版。 3 は新しい鍵で書く。 MirumeAI/.github#274）。"""
+    def write_versions(self, **over):
+        """この Repository の versions.yaml（形の版 3。 MirumeAI/.github#281）。"""
         v = {"ia_sums": self.ia_sums, "ia_wheel": self.ia_wheel, "pdm_sums": self.pdm_sums, "pdm_wheel": self.pdm_wheel}
         v.update(over)
-        text = ("schema_version: 2\n"
-                "image_acquisition_pdm:\n  repository: MirumeAI/Image-Acquisition-PDM\n  tag: v1.0.0\n"
+        text = ("schema_version: 3\n"
+                "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n  tag: v1.0.0\n"
                 f"  commit: {IA_COMMIT}\n")
         if v["ia_sums"] is not None:
             text += f"  sha256sums_sha256: {v['ia_sums']}\n"
         text += f"  wheel_sha256: {v['ia_wheel']}\n"
-        text += (f"pdm:\n  repository: MirumeAI/PDM\n  tag: v2.0.0\n  commit: {PDM_COMMIT}\n"
+        text += (f"gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: v2.0.0\n  commit: {PDM_COMMIT}\n"
                  f"  sha256sums_sha256: {v['pdm_sums']}\n  wheel_sha256: {v['pdm_wheel']}\n")
-        (self.repo / "versions.yaml").write_text(to_v3(text) if schema == 3 else text, encoding="utf-8")
+        (self.repo / "versions.yaml").write_text(text, encoding="utf-8")
 
     def replace_ia_file(self, name, text):
         """撮像側の束の根のファイルを替え、 SHA256SUMS と versions.yaml の hash を合わせ直す（ほかの照らしだけを試す）。"""
@@ -301,24 +292,24 @@ class InstallVenvs(unittest.TestCase):
         text = (self.repo / "versions.yaml").read_text(encoding="utf-8")
         line = f"  commit: {PDM_COMMIT}\n"
         other = "b" * 40
-        keys = (text + f'"pdm":\n  commit: {other}\n', text + f"'pdm':\n  commit: {other}\n",
-                text + f"pdm :\n  commit: {other}\n", text + f"? pdm\n:\n  commit: {other}\n",
-                text + f"!!str pdm:\n  commit: {other}\n", text + f"&a pdm:\n  commit: {other}\n",
-                text + f'"p\\x64m":\n  commit: {other}\n', text + f"---\npdm:\n  commit: {other}\n",
+        keys = (text + f'"gdm_inspection":\n  commit: {other}\n', text + f"'gdm_inspection':\n  commit: {other}\n",
+                text + f"gdm_inspection :\n  commit: {other}\n", text + f"? gdm_inspection\n:\n  commit: {other}\n",
+                text + f"!!str gdm_inspection:\n  commit: {other}\n", text + f"&a gdm_inspection:\n  commit: {other}\n",
+                text + f'"gdm\\x5Finspection":\n  commit: {other}\n', text + f"---\ngdm_inspection:\n  commit: {other}\n",
                 text.replace(line, line + f'  "commit": {other}\n'), text.replace(line, line + f"  commit : {other}\n"),
                 text.replace(line, line + f"  !!str commit: {other}\n"), text.replace(line, line + f"  &b commit: {other}\n"),
                 text.replace(line, line + "  <<: *x\n"), text.replace(line, line + f"  - commit: {other}\n"),
-                text + f"\xa0pdm:\n  commit: {other}\n", text.replace(line, line + f"  \xa0commit: {other}\n"))
+                text + f"\xa0gdm_inspection:\n  commit: {other}\n", text.replace(line, line + f"  \xa0commit: {other}\n"))
         indents = (text.replace(line, line + f"   commit: {other}\n"), text.replace(line, line + f" commit: {other}\n"),
                    text.replace(line, line + f"  extra:\n    commit: {other}\n"))
         # 値の側で流れの形・複数行の引用符を始め、YAML では後ろの行を文字列の中に隠すか、同じ節の続きにする。
         # `:` の後に空白の無い値も、YAML では鍵にならない
-        values = (text.replace("pdm:\n  repository: MirumeAI/PDM\n", 'pdm: {repository: "x\n')
+        values = (text.replace("gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n", 'gdm_inspection: {repository: "x\n')
                   .replace(line, line + f'  repository: y", commit: {other}}}\n'),
                   text.replace(line, f'  repository: "x/y\n{line}zz: 1"\n  commit: {other}\n'),
                   text.replace(line, line + f"  commit:{other}\n"), text.replace(line, line + f"  commit: [{other}]\n"),
                   text.replace(line, line + "  commit: |\n"), text.replace(line, line + f"  commit: &x {other}\n"),
-                  text.replace("pdm:\n  repository: MirumeAI/PDM\n", "pdm: x\n  repository: MirumeAI/PDM\n"))
+                  text.replace("gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n", "gdm_inspection: x\n  repository: MirumeAI/GDM-inspection\n"))
         # YAML の読み手によって行の区切りになる字と、制御の字
         chars = tuple(text.replace(line, line + f"  # c{ch}  commit: {other}\n") for ch in ("\x85", "\u2028", "\x0c", "\x9b"))
         for says, cases in (("鍵は字のまま", keys), ("字下げは 2 つの空白", indents),
@@ -329,7 +320,7 @@ class InstallVenvs(unittest.TestCase):
                     err = self.refuses("versions.yaml")
                     self.assertRegex(err, says)
         self.write_versions()
-        self.assertEqual(IV.read_versions(self.repo)["pdm"]["commit"], PDM_COMMIT)
+        self.assertEqual(IV.read_versions(self.repo)["gdm_inspection"]["commit"], PDM_COMMIT)
 
     def test_the_machine_file_is_read_as_before(self):
         """機体の設定は、これまでの読み方のまま（字のままの書き方だけを受けるのは versions.yaml）。"""
@@ -339,8 +330,8 @@ class InstallVenvs(unittest.TestCase):
 
     @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_versions_yaml_is_read_in_the_strict_form(self):
-        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって読める（形の版 2 か
-        3 の鍵。MirumeAI/.github#274）。"""
+        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節がそろって読める（形の版 3 の
+        鍵。MirumeAI/.github#281）。"""
         got = IV.versions_sections(REPO / "versions.yaml")
         self.assertEqual(set(got), set(IV.CORES))
         self.assertTrue(all(keys for _key, keys in got.values()), "Core の節がありません")
@@ -413,15 +404,15 @@ class InstallVenvs(unittest.TestCase):
                              "numpy==2.2.6 --hash=sha256:" + "4" * 64 + "\n")
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         self.assertEqual({n: v for n, v, _ in p["pins"]["web"]},
-                         {"fastapi": "0.128.0", "mirumeai-image-acquisition": "1.0.0", "fake-case": "0.1.0"})
+                         {"fastapi": "0.128.0", "mirumeai-gdm-inspection-engine": "1.0.0", "fake-case": "0.1.0"})
         self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
-                         {"mirumeai-pdm": "2.0.0", "numpy": "2.2.6", "torch": "2.10.0+cu128", "cryptography": "46.0.3",
-                          "mirumeai-image-acquisition": "1.0.0", "fake-case": "0.1.0"})
+                         {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "torch": "2.10.0+cu128", "cryptography": "46.0.3",
+                          "mirumeai-gdm-inspection-engine": "1.0.0", "fake-case": "0.1.0"})
         want = IV.expectations("ai", p)
         self.assertEqual(want["pins"], p["pins"]["ai"])
         self.assertEqual(want["seed"], ["pip", "setuptools"])
         self.assertEqual(want["parts"], ["fake-case", FAKE_PARTS])       # 部品の登録は根の pyproject.toml の宣言から
-        self.assertEqual(want["extras"], [["mirumeai-pdm", "web"], ["fake-case", "parts"]])
+        self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"], ["fake-case", "parts"]])
         self.assertEqual(want["package"], "fake_case")                   # doctor を呼ぶ Python の名前
         self.assertIs(want["judge"], True)                    # 判定の venv は PDM の版も照らす
         self.assertIs(IV.expectations("web", p)["judge"], False)
@@ -548,7 +539,7 @@ class InstallVenvs(unittest.TestCase):
 
     def test_a_camera_wheel_named_like_a_bundle_or_seed_distribution_is_refused(self):
         for label, name in (("違う版", "fastapi-0.129.0-py3-none-any.whl"), ("同じ版", "fastapi-0.128.0-py3-none-any.whl"),
-                            ("撮像側", "mirumeai_image_acquisition-1.0.0-py3-none-any.whl"),
+                            ("撮像側", "mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl"),
                             ("種", "pip-25.0-py3-none-any.whl"), ("種", "setuptools-80.0-py3-none-any.whl")):
             with self.subTest(label=label, name=name):
                 d = self.wh / "camera"
@@ -642,7 +633,7 @@ class InstallVenvs(unittest.TestCase):
         self.assertTrue(json.loads((self.root / ".venvs" / "web" / IV.MARK).read_text(encoding="utf-8"))["complete"])
 
     def test_a_failed_check_after_install_leaves_the_mark_partial(self):
-        rc, out, err, made = self.main(run=lambda log: FakeRun(log, verify_out='["mirumeai-pdm の版が違います"]'))
+        rc, out, err, made = self.main(run=lambda log: FakeRun(log, verify_out='["mirumeai-gdm-inspection の版が違います"]'))
         self.assertEqual(rc, 1)
         mark = json.loads((self.root / ".venvs" / "web" / IV.MARK).read_text(encoding="utf-8"))
         self.assertFalse(mark["complete"])
@@ -859,8 +850,8 @@ class InstallVenvs(unittest.TestCase):
             if eps:
                 (d / "entry_points.txt").write_text(eps, encoding="utf-8")
 
-        checks = "[mirumeai_pdm.extra_checks]\ncheck_a = x.y\n"
-        methods = "[mirumeai_pdm.extract_methods]\nmethod_b = x:B\nmethod_a = x:A\n"
+        checks = "[mirumeai_gdm_inspection.extra_checks]\ncheck_a = x.y\n"
+        methods = "[mirumeai_gdm_inspection.extract_methods]\nmethod_b = x:B\nmethod_a = x:A\n"
         dist("mirumeai-test-product", "0.1.0", ['mirumeai-test-np==2.2.6; extra == "parts"'], checks + "\n" + methods)
         dist("mirumeai-test-np", "2.2.6")
         # 試験を流す Python にもとからある配布物は、 venv を作るときに入る物と同じ扱いにする（偽の物だけを照らす）
@@ -897,8 +888,8 @@ class InstallVenvs(unittest.TestCase):
         self.assertIn("mirumeai-test-np が入っていません", bad)
         dist("mirumeai-test-np", "2.2.6")
         self.assertEqual(ours(IV.verify(run, Path("py"), want)), [])
-        for group, names in (("mirumeai_pdm.extra_checks", ["check_b"]), ("mirumeai_pdm.extract_methods", ["method_a"]),
-                             ("mirumeai_pdm.extract_methods", ["method_a", "method_b", "method_c"])):
+        for group, names in (("mirumeai_gdm_inspection.extra_checks", ["check_b"]), ("mirumeai_gdm_inspection.extract_methods", ["method_a"]),
+                             ("mirumeai_gdm_inspection.extract_methods", ["method_a", "method_b", "method_c"])):
             with self.subTest(group=group, names=names):
                 bad = IV.verify(run, Path("py"), dict(want, parts=["mirumeai-test-product", dict(FAKE_PARTS, **{group: names})]))
                 self.assertEqual([b for b in bad if "登録していません" in b],
@@ -910,7 +901,7 @@ class InstallVenvs(unittest.TestCase):
             return [b for b in IV.verify(run, Path("py"), want) if "登録していません" in b]
 
         # 製品の wheel の登録が古い・余る・重なる（群ごとに照らす）
-        self.assertEqual(product_eps(checks), ["mirumeai-test-product が mirumeai_pdm.extract_methods に method_a・method_b "
+        self.assertEqual(product_eps(checks), ["mirumeai-test-product が mirumeai_gdm_inspection.extract_methods に method_a・method_b "
                                                "だけを 1 つずつ登録していません"])
         self.assertEqual(len(product_eps(methods)), 1)
         self.assertEqual(len(product_eps(checks + "\n" + methods + "method_c = x:C\n")), 1)
@@ -925,32 +916,32 @@ class InstallVenvs(unittest.TestCase):
             return [b for b in IV.verify(run, Path("py"), dict(want, parts=["mirumeai-test-product", groups]))
                     if "宣言に無い群" in b or "登録していません" in b]
 
-        # 宣言に無い mirumeai_pdm. の群への登録も止める（宣言が無いときも。setup.cfg などで足した登録を見逃さない）
-        self.assertEqual(undeclared(checks + "\n" + methods + "\n[mirumeai_pdm.other]\nx = y:Z\n", FAKE_PARTS),
-                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_pdm.other に登録しています"])
+        # 宣言に無い mirumeai_gdm_inspection. の群への登録も止める（宣言が無いときも。setup.cfg などで足した登録を見逃さない）
+        self.assertEqual(undeclared(checks + "\n" + methods + "\n[mirumeai_gdm_inspection.other]\nx = y:Z\n", FAKE_PARTS),
+                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_gdm_inspection.other に登録しています"])
         self.assertEqual(undeclared(checks, {}),
-                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_pdm.extra_checks に登録しています"])
+                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_gdm_inspection.extra_checks に登録しています"])
         self.assertEqual(undeclared("[other.group]\nx = y:Z\n", {}), [])         # ほかの群は読まない
         self.assertEqual(undeclared("", {}), [])
 
     # ---- 根の pyproject.toml の宣言（案件に依る所。MirumeAI/.github#237）
 
     def test_the_declaration_is_read_from_the_root_pyproject(self):
-        """製品の名前・Python の名前・extra・部品の登録を、根の pyproject.toml から読む（群は mirumeai_pdm. の物だけ）。"""
+        """製品の名前・Python の名前・extra・部品の登録を、根の pyproject.toml から読む（群は mirumeai_gdm_inspection. の物だけ）。"""
         d = IV.read_declaration(self.repo)
         self.assertEqual(d, {"name": "fake-case", "package": "fake_case", "extras": ["parts"], "parts": FAKE_PARTS,
                              "install_set_extra": [], "build_requires": ["setuptools==84.2.1", "wheel==0.48.0"],
                              "build_wheels": {}})
 
     def test_without_part_registrations_or_extras_nothing_more_is_checked(self):
-        """部品の登録の宣言が無ければ、mirumeai_pdm. の群に登録が無いことを照らし、extra が無ければ PDM の [web] だけを照らす。
+        """部品の登録の宣言が無ければ、mirumeai_gdm_inspection. の群に登録が無いことを照らし、extra が無ければ PDM の [web] だけを照らす。
         ほかの群の登録は読まない。"""
         (self.repo / "pyproject.toml").write_text(
             '[project]\nname = "fake-case"\n\n[project.entry-points."other.group"]\nx = "fake_case:x"\n', encoding="utf-8")
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         want = IV.expectations("ai", p)
         self.assertEqual(want["parts"], ["fake-case", {}])
-        self.assertEqual(want["extras"], [["mirumeai-pdm", "web"]])
+        self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"]])
         self.assertNotIn("parts", IV.expectations("web", p))
         self.assertEqual(IV.expectations("web", p)["extras"], [])
 
@@ -960,7 +951,7 @@ class InstallVenvs(unittest.TestCase):
             encoding="utf-8")
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         self.assertEqual(IV.expectations("ai", p)["extras"],
-                         [["mirumeai-pdm", "web"], ["fake-case", "gpu"], ["fake-case", "parts"]])
+                         [["mirumeai-gdm-inspection", "web"], ["fake-case", "gpu"], ["fake-case", "parts"]])
 
     def test_a_product_of_another_name_than_the_declaration_is_refused(self):
         """System Release の製品の名前が、木の pyproject.toml の [project].name と違えば止める（正規の形で比べる）。"""
@@ -982,12 +973,12 @@ class InstallVenvs(unittest.TestCase):
             "名前に点": ('[project]\nname = "a.b"\n', "[project].name に、使えない字があります"),
             "extra が並びでない": ('[project]\nname = "x"\n[project.optional-dependencies]\nparts = "numpy"\n',
                                    "[project.optional-dependencies] の形が違います"),
-            "登録が表でない": ('[project]\nname = "x"\n[project.entry-points]\n"mirumeai_pdm.extra_checks" = "x"\n',
-                               "[project.entry-points.\"mirumeai_pdm.extra_checks\"] の形が違います"),
-            "登録が空": ('[project]\nname = "x"\n[project.entry-points."mirumeai_pdm.extra_checks"]\n',
-                         "[project.entry-points.\"mirumeai_pdm.extra_checks\"] の形が違います"),
-            "登録の入口が文字列でない": ('[project]\nname = "x"\n[project.entry-points."mirumeai_pdm.extra_checks"]\na = 1\n',
-                                         "[project.entry-points.\"mirumeai_pdm.extra_checks\"] の形が違います"),
+            "登録が表でない": ('[project]\nname = "x"\n[project.entry-points]\n"mirumeai_gdm_inspection.extra_checks" = "x"\n',
+                               "[project.entry-points.\"mirumeai_gdm_inspection.extra_checks\"] の形が違います"),
+            "登録が空": ('[project]\nname = "x"\n[project.entry-points."mirumeai_gdm_inspection.extra_checks"]\n',
+                         "[project.entry-points.\"mirumeai_gdm_inspection.extra_checks\"] の形が違います"),
+            "登録の入口が文字列でない": ('[project]\nname = "x"\n[project.entry-points."mirumeai_gdm_inspection.extra_checks"]\na = 1\n',
+                                         "[project.entry-points.\"mirumeai_gdm_inspection.extra_checks\"] の形が違います"),
             "読まない鍵": ('[project]\nname = "x"\n[tool.mirumeai]\ninstall-set-extras = ["docs"]\n',
                            "[tool.mirumeai] に、読まない鍵があります: install-set-extras"),
             "足す物が並びでない": ('[project]\nname = "x"\n[tool.mirumeai]\ninstall-set-extra = "docs"\n',
@@ -1028,61 +1019,54 @@ class InstallVenvs(unittest.TestCase):
         d = IV.read_declaration(REPO)
         self.assertTrue((REPO / "src" / d["package"] / "__init__.py").is_file(), d["package"])
 
-    # ---- Core の名前（GDM の名前に替えた後の名前と前の名前。MirumeAI/.github#270・development-docs#687）
+    # ---- Core の名前（MirumeAI/development-docs#687）。 段 6 で前の名前の受けを外した（MirumeAI/.github#281）
 
-    def new_name_bundles(self, made_for=("gdm_inspection",)):
-        """両 Core の束を、GDM の名前に替えた後の名前の wheel で作り直す。撮像側の束が前提にした PDM の束は、made_for の
-        名前の節に書く。versions.yaml を合わせる。"""
-        for d in ("pdm", "ia"):
-            shutil.rmtree(self.wh / d)
-        pdm_main = "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl"
-        self.pdm_sums, self.pdm_wheel = make_bundle(
-            self.wh / "pdm" / "v2.0.0", {pdm_main: b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np"}, pdm_main,
-            {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": PDM_COMMIT})
-        ia_main = "mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl"
-        lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
-        pdm = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
-        self.ia_sums, self.ia_wheel = make_bundle(
-            self.wh / "ia" / "v1.0.0", {ia_main: b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"}, ia_main,
-            {"product": "gdm-inspection-engine", "version": "1.0.0", "tag": "v1.0.0", "commit": IA_COMMIT,
-             **{k: pdm for k in made_for}},
-            files={"requirements-web.lock": lock, "requirements-guard.lock": lock})
-        self.write_versions()
+    def test_the_tables_are_the_decided_names(self):
+        """道具の中の Core の名前は versions.yaml の形の版 3 の鍵。 短い名前（計画の中の名前と据え付けの印の節の名前 pdm・ia）は
+        機体に残るので替えない。 束の置き場は新しい名前と、 v0.10.0 までの束の前の名前。"""
+        self.assertEqual(IV.CORES, {"gdm_inspection": "pdm", "gdm_inspection_engine": "ia"})
+        self.assertEqual((IV.VERSIONS_SCHEMA, IV.FORMER_KEYS), (3, ("image_acquisition_pdm", "pdm")))
+        self.assertEqual(IV.BUNDLE_DIRS, {"gdm_inspection_engine": (NEW_PLACES["ia"], "ia"),
+                                          "gdm_inspection": (NEW_PLACES["pdm"], "pdm")})
+        self.assertEqual((IV.PARTS_GROUP, IV.FORMER_PARTS_GROUP), ("mirumeai_gdm_inspection.", "mirumeai_pdm."))
+        self.assertEqual(IV.IA_MADE_FOR, "pdm")
+        for name in ("VERSIONS_KEYS", "VERSIONS_HEADS", "versions_keys", "PARTS_GROUPS"):
+            with self.subTest(name):
+                self.assertFalse(hasattr(IV, name))
 
-    def test_bundles_of_the_new_names_are_installed(self):
-        """GDM の名前に替えた後の名前の束（配布物の名前・前提にした PDM の束の節 gdm_inspection・差し込みの群の頭）でも
-        入れられる。配布物の名前は束の release.json の本体の wheel から取る。前提にした PDM の束の節が旧新の両方にあって
-        中身が同じなら受ける。"""
-        (self.repo / "pyproject.toml").write_text(FAKE_PYPROJECT.replace("mirumeai_pdm.", "mirumeai_gdm_inspection."),
-                                                  encoding="utf-8")
-        for made_for in (("gdm_inspection",), ("gdm_inspection", "pdm")):
-            with self.subTest(made_for=made_for):
-                self.new_name_bundles(made_for)
-                p = IV.plan(self.repo, self.wh, self.machine, self.release)
-                self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
-                                 {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "fastapi": "0.128.0",
-                                  "mirumeai-gdm-inspection-engine": "1.0.0", "fake-case": "0.1.0"})
-                want = IV.expectations("ai", p)
-                self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"], ["fake-case", "parts"]])
-                self.assertEqual(want["parts"], ["fake-case", {k.replace("mirumeai_pdm.", "mirumeai_gdm_inspection."): v
-                                                               for k, v in FAKE_PARTS.items()}])
-                shutil.rmtree(self.root / ".venvs", ignore_errors=True)
-                rc, out, err, made = self.main()
-                self.assertEqual(rc, 0, out + err)
-                verify = [c for c in made[-1].calls if IV._VERIFY in c]
-                self.assertEqual(len(verify), 2)
-                for c in verify:                                    # 照らしの script に、旧新の群の頭を渡す
-                    self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
+    def test_the_bundles_are_installed_under_the_current_names(self):
+        """今の名前の束（配布物の名前・差し込みの群の頭）で入れる。 配布物の名前は束の release.json の本体の wheel から取る。
+        照らしの script には、 今の群の頭と、 断る側にだけ使う前の頭の両方を渡す（#281 の Reviewer A・B）。 据え付けの印の節の
+        名前（pdm・ia）は替えない。"""
+        p = IV.plan(self.repo, self.wh, self.machine, self.release)
+        self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
+                         {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "torch": "2.10.0+cu128", "fastapi": "0.128.0",
+                          "mirumeai-gdm-inspection-engine": "1.0.0", "fake-case": "0.1.0"})
+        want = IV.expectations("ai", p)
+        self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"], ["fake-case", "parts"]])
+        self.assertEqual(want["parts"], ["fake-case", FAKE_PARTS])
+        self.assertTrue(all(g.startswith("mirumeai_gdm_inspection.") for g in FAKE_PARTS))
+        rc, out, err, made = self.main()
+        self.assertEqual(rc, 0, out + err)
+        verify = [c for c in made[-1].calls if IV._VERIFY in c]
+        self.assertEqual(len(verify), 2)
+        for c in verify:
+            self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
+        for name in ("web", "ai"):
+            mark = json.loads((self.root / ".venvs" / name / IV.MARK).read_text(encoding="utf-8"))
+            self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
 
-    def test_a_made_for_written_under_both_names_differently_is_refused(self):
-        """撮像側の束が前提にした PDM の束が、旧新の名前の節で違う中身で書いてあれば、どちらを照らすか決められないので止める。"""
-        self.new_name_bundles(("gdm_inspection", "pdm"))
-        self.set_ia_release(pdm={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": self.pdm_sums})
-        self.refuses("2 つの名前（gdm_inspection・pdm）の節で違う中身")
-        self.set_ia_release(gdm_inspection={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": self.pdm_sums})
-        self.refuses("撮像側の束が前提にした PDM の束")                  # 同じ中身でも、versions.yaml と違えば止める
+    def test_the_made_for_is_read_from_the_pdm_node_only(self):
+        """撮像側の束が前提にした PDM の束は、 撮像側の束の release.json の pdm の節（撮像側の束の形のまま）だけを読む。 互換の
+        期間に先に読んだ gdm_inspection の節は読まない（そこにしか書いていなければ止める・違う中身でも見ない。 #281）。"""
+        made_for = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
+        self.set_ia_release(pdm=None, gdm_inspection=made_for)
+        self.refuses("撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の節の tag・sha256sums_sha256）が、"
+                     "versions.yaml の PDM の節（gdm_inspection）と違うか書いてありません")
+        self.set_ia_release(pdm=made_for, gdm_inspection={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": "0" * 64})
+        IV.plan(self.repo, self.wh, self.machine, self.release)
 
-    # ---- versions.yaml の形の版 3 の鍵と、束の置き場の新しい名前（MirumeAI/.github#274・development-docs#687）
+    # ---- versions.yaml の形の版 3 の鍵と、束の置き場の新しい名前（MirumeAI/.github#274・#281・development-docs#687）
 
     def move_bundles(self, new: bool) -> None:
         """両 Core の束を、置き場の新しい名前（new）か前の名前へ移す。"""
@@ -1091,28 +1075,20 @@ class InstallVenvs(unittest.TestCase):
             if src.exists():
                 src.rename(dst)
 
-    def test_the_tables_are_the_decided_names(self):
-        self.assertEqual(IV.VERSIONS_KEYS, {3: {new: old for old, new in NEW_KEYS.items()}, 2: {old: old for old in NEW_KEYS}})
-        self.assertEqual(IV.BUNDLE_DIRS, {"image_acquisition_pdm": (NEW_PLACES["ia"], "ia"), "pdm": (NEW_PLACES["pdm"], "pdm")})
-        self.assertEqual({key: IV.CORES[key] for key in NEW_KEYS}, {"image_acquisition_pdm": "ia", "pdm": "pdm"})
-
-    def test_either_form_and_either_place_are_installed(self):
-        """形の版 2 と 3 の versions.yaml と、前と新しい名前の束の置き場の、どの組でも入れられる。印の鍵（pdm・ia）は前のまま。"""
-        for schema in (2, 3):
-            for new in (False, True):
-                with self.subTest(schema=schema, new_places=new):
-                    self.write_versions(schema=schema)
-                    self.move_bundles(new)
-                    self.assertEqual("schema_version: 3" in (self.repo / "versions.yaml").read_text(encoding="utf-8"),
-                                     schema == 3)
-                    p = IV.plan(self.repo, self.wh, self.machine, self.release)
-                    self.assertEqual(p["bundles"]["pdm"], self.wh / (NEW_PLACES["pdm"] if new else "pdm") / "v2.0.0")
-                    self.assertEqual(p["bundles"]["ia"], self.wh / (NEW_PLACES["ia"] if new else "ia") / "v1.0.0")
-                    shutil.rmtree(self.root / ".venvs", ignore_errors=True)
-                    rc, out, err, _made = self.main()
-                    self.assertEqual(rc, 0, out + err)
-                    mark = json.loads((self.root / ".venvs" / "ai" / IV.MARK).read_text(encoding="utf-8"))
-                    self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
+    def test_either_place_is_installed(self):
+        """前と新しい名前の束の置き場の、どちらでも入れられる（前の名前の置き場は v0.10.0 までの束。 段 6 でも残す）。 印の鍵
+        （pdm・ia）は替えない。"""
+        for new in (False, True):
+            with self.subTest(new_places=new):
+                self.move_bundles(new)
+                p = IV.plan(self.repo, self.wh, self.machine, self.release)
+                self.assertEqual(p["bundles"]["pdm"], self.wh / (NEW_PLACES["pdm"] if new else "pdm") / "v2.0.0")
+                self.assertEqual(p["bundles"]["ia"], self.wh / (NEW_PLACES["ia"] if new else "ia") / "v1.0.0")
+                shutil.rmtree(self.root / ".venvs", ignore_errors=True)
+                rc, out, err, _made = self.main()
+                self.assertEqual(rc, 0, out + err)
+                mark = json.loads((self.root / ".venvs" / "ai" / IV.MARK).read_text(encoding="utf-8"))
+                self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
         self.move_bundles(False)
 
     def test_a_bundle_in_both_places_is_refused(self):
@@ -1142,26 +1118,24 @@ class InstallVenvs(unittest.TestCase):
         shutil.rmtree(self.wh / "pdm" / "v2.0.0")
         self.refuses("pdm v2.0.0 の束がありません（置き場 gdm-inspection/v2.0.0/ か pdm/v2.0.0/ を確かめる）")
 
-    def test_versions_of_unknown_or_mixed_forms_are_refused(self):
-        """知らない形の版・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵の versions.yaml は止める（黙ってどちらかの節を
-        読まない）。"""
+    def test_versions_of_unknown_or_former_forms_are_refused(self):
+        """知らない形の版・互換の期間に受けた前の形（形の版 2 と前の鍵 image_acquisition_pdm・pdm）・前の鍵を書いた
+        versions.yaml は止める（黙って読み飛ばさない。 #281）。"""
         self.write_versions()
-        v2 = (self.repo / "versions.yaml").read_text(encoding="utf-8")
-        v3 = to_v3(v2)
-        unknown = "versions.yaml の schema_version が 3 か 2 ではありません"
+        v3 = (self.repo / "versions.yaml").read_text(encoding="utf-8")
+        v2 = (v3.replace("schema_version: 3", "schema_version: 2")
+              .replace("\ngdm_inspection_engine:\n", "\nimage_acquisition_pdm:\n").replace("\ngdm_inspection:\n", "\npdm:\n"))
+        unknown = "versions.yaml の schema_version が 3 ではありません"
+        former = "versions.yaml に、 前の Core の鍵（{}）があります（段 6 で外しました"
         cases = {
             v3.replace("schema_version: 3\n", ""): unknown,
             v3.replace("schema_version: 3", "schema_version: 4"): unknown,
             v3.replace("schema_version: 3", 'schema_version: "3"'): unknown,
             v3 + "schema_version: 3\n": "versions.yaml に schema_version が 2 つあります",
-            v3 + f"image_acquisition_pdm:\n  commit: {IA_COMMIT}\n":
-                "同じ Core の節が 2 つの鍵（gdm_inspection_engine・image_acquisition_pdm）",
-            v2 + f"gdm_inspection:\n  commit: {PDM_COMMIT}\n": "同じ Core の節が 2 つの鍵（gdm_inspection・pdm）",
-            v2.replace("schema_version: 2", "schema_version: 3"):
-                "形の版 3 に、 ほかの形の版の Core の鍵（image_acquisition_pdm・pdm）",
-            v3.replace("schema_version: 3", "schema_version: 2"):
-                "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine・gdm_inspection）",
-            v3.replace("\ngdm_inspection:\n", "\npdm:\n"): "形の版 3 に、 ほかの形の版の Core の鍵（pdm）",
+            v2: unknown + "（Core の節の鍵を決められません。 形の版 2〔前の鍵 image_acquisition_pdm・pdm〕は段 6 で外しました）",
+            v2.replace("schema_version: 2", "schema_version: 3"): former.format("image_acquisition_pdm・pdm"),
+            v3 + f"image_acquisition_pdm:\n  commit: {IA_COMMIT}\n": former.format("image_acquisition_pdm"),
+            v3 + f"pdm:\n  commit: {PDM_COMMIT}\n": former.format("pdm"),
             v3.replace("gdm_inspection_engine:\n", "gdm_inspection_engine: x\n"): "見出しの行には、 値を書かない",
         }
         for text, says in cases.items():
@@ -1169,38 +1143,25 @@ class InstallVenvs(unittest.TestCase):
                 (self.repo / "versions.yaml").write_text(text, encoding="utf-8")
                 self.refuses(says)
         (self.repo / "versions.yaml").write_text(v3.replace("  tag: v2.0.0\n", "  tag: v2\n"), encoding="utf-8")
-        self.refuses("versions.yaml の gdm_inspection.tag が Product Release のタグ")     # 文は書いた鍵で言う
+        self.refuses("versions.yaml の gdm_inspection.tag が Product Release のタグ")
 
-    def test_part_groups_of_both_heads_are_read(self):
-        """差し込みの群は、GDM の名前に替えた後の頭と前の頭の両方を PDM の群として読む。同じ名前の群を両方の頭で書いた
-        宣言は止める。"""
-        both = FAKE_PYPROJECT.replace('"mirumeai_pdm.extract_methods"', '"mirumeai_gdm_inspection.extract_methods"')
-        (self.repo / "pyproject.toml").write_text(both, encoding="utf-8")
-        self.assertEqual(IV.read_declaration(self.repo)["parts"],
-                         {"mirumeai_pdm.extra_checks": ["check_a"],
-                          "mirumeai_gdm_inspection.extract_methods": ["method_a", "method_b"]})
-        same = both + '\n[project.entry-points."mirumeai_pdm.extract_methods"]\nmethod_c = "x:C"\n'
-        (self.repo / "pyproject.toml").write_text(same, encoding="utf-8")
-        with self.assertRaisesRegex(IV.Stop, "同じ名前の群を 2 つの頭で書いています（mirumeai_gdm_inspection.extract_methods・"
-                                             "mirumeai_pdm.extract_methods"):
-            IV.read_declaration(self.repo)
-        bad = '[project]\nname = "x"\n[project.entry-points."mirumeai_gdm_inspection."]\na = "b"\n'
-        (self.repo / "pyproject.toml").write_text(bad, encoding="utf-8")
-        with self.assertRaisesRegex(IV.Stop, r"\[project.entry-points.\"mirumeai_gdm_inspection.\"\] の形が違います"):
-            IV.read_declaration(self.repo)
-
-    def test_the_verify_script_reads_registrations_under_both_heads(self):
-        """入れた後の照らし（_VERIFY）は、旧新の両方の頭の群の登録を照らす（本物の Python で、偽の dist-info に流す）。"""
+    def test_the_verify_script_refuses_registrations_under_the_former_head(self):
+        """入れた後の照らし（_VERIFY）は、 段 6 で外した前の頭（mirumeai_pdm.）の群への登録も見て、 宣言に無い群の登録として
+        止める（宣言は前の頭の群を持たない。 GDM の v0.10.0 は前の頭の群も読むので、 見逃さない。 #281 の Reviewer A・B）。
+        本物の Python で、 偽の dist-info に流す。 照らしの script に渡す頭は verify が足した物。"""
         site = self.tmp / "site-gdm"
         d = site / "mirumeai_test_product-0.1.0.dist-info"
         d.mkdir(parents=True)
         (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
         new = "[mirumeai_gdm_inspection.extra_checks]\ncheck_a = x.y\n"
         old = "[mirumeai_pdm.extract_methods]\nmethod_a = x:A\n"
+        heads = []
 
         def run(cmd, capture=False, env=None):
             if "check" in cmd or "doctor" in cmd:
                 return ""
+            if IV._VERIFY in cmd:
+                heads.append(json.loads(cmd[-1])["heads"])
             e = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
             return subprocess.run([sys_executable(), "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=e,
                                   capture_output=True, text=True, check=True).stdout
@@ -1211,13 +1172,31 @@ class InstallVenvs(unittest.TestCase):
                     "parts": ["mirumeai-test-product", groups]}
             return [b for b in IV.verify(run, Path("py"), want) if "登録" in b]       # 部品の登録の文だけ
 
-        both = {"mirumeai_gdm_inspection.extra_checks": ["check_a"], "mirumeai_pdm.extract_methods": ["method_a"]}
-        self.assertEqual(registered(new + "\n" + old, both), [])
-        self.assertEqual(registered(new + "\n" + old, {"mirumeai_pdm.extract_methods": ["method_a"]}),
-                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_gdm_inspection.extra_checks に登録しています"])
-        self.assertEqual(registered(new, both),
-                         ["mirumeai-test-product が mirumeai_pdm.extract_methods に method_a だけを 1 つずつ登録していません"])
+        declared = {"mirumeai_gdm_inspection.extra_checks": ["check_a"]}
+        undeclared = ["mirumeai-test-product が、 宣言に無い群 mirumeai_pdm.extract_methods に登録しています"]
+        self.assertEqual(registered(new, declared), [])
+        self.assertEqual(registered(new + "\n" + old, declared), undeclared)
+        self.assertEqual(registered(old, {}), undeclared)                     # 宣言が無いときも
+        self.assertEqual(registered(new + "\n[mirumeai_pdmx.y]\na = b:C\n", declared), [])   # 前の頭でない群は見ない
+        self.assertEqual(heads[0], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
 
+    def test_former_part_groups_are_refused(self):
+        """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_gdm_inspection.）の群を書いた宣言は、 黙って
+        読み飛ばさずに止める（PDM は読まないので、 部品が登録されない。 #281）。"""
+        former = FAKE_PYPROJECT.replace('"mirumeai_gdm_inspection.extract_methods"', '"mirumeai_pdm.extract_methods"')
+        self.assertNotEqual(former, FAKE_PYPROJECT)
+        (self.repo / "pyproject.toml").write_text(former, encoding="utf-8")
+        with self.assertRaisesRegex(IV.Stop, re.escape('[project.entry-points."mirumeai_pdm.extract_methods"] は前の頭の群です'
+                                                       "（段 6 で外しました。 PDM は読まないので、 "
+                                                       "mirumeai_gdm_inspection.extract_methods で書く）")):
+            IV.read_declaration(self.repo)
+        (self.repo / "pyproject.toml").write_text(FAKE_PYPROJECT + '\n[project.entry-points."mirumeai_pdmx.y"]\na = "b"\n',
+                                                  encoding="utf-8")
+        self.assertEqual(IV.read_declaration(self.repo)["parts"], FAKE_PARTS)      # 前の頭でない群は見ない
+        bad = '[project]\nname = "x"\n[project.entry-points."mirumeai_gdm_inspection."]\na = "b"\n'
+        (self.repo / "pyproject.toml").write_text(bad, encoding="utf-8")
+        with self.assertRaisesRegex(IV.Stop, r"\[project.entry-points.\"mirumeai_gdm_inspection.\"\] の形が違います"):
+            IV.read_declaration(self.repo)
 
 try:
     import tomllib                                                  # Python 3.11 から。3.10 では読み手の照らしだけ流す
@@ -1262,7 +1241,7 @@ TOML_GOOD = {
         "z = 1\n"
         "[project]\n"
         "name = \"x\"\n"
-        "[project.entry-points.\"mirumeai_pdm.x\"]\n"
+        "[project.entry-points.\"mirumeai_gdm_inspection.x\"]\n"
         "a = \"b\"\n"
         "[tool.mirumeai]\n"
         "install-set-extra = [\n"
@@ -1361,7 +1340,7 @@ class TomlReader(unittest.TestCase):
         self.assertEqual(got["a"]["sub"], {"x": IV.SCALAR})
         self.assertEqual([e["inner"]["y"] for e in got["arr"]], [IV.SCALAR, IV.SCALAR])
         self.assertEqual(got["arr"][1]["v"], {"z": IV.SCALAR})
-        self.assertEqual(got["project"]["entry-points"], {"mirumeai_pdm.x": {"a": "b"}})
+        self.assertEqual(got["project"]["entry-points"], {"mirumeai_gdm_inspection.x": {"a": "b"}})
         self.assertEqual(got["tool"]["mirumeai"]["install-set-extra"], ["docs", "plugins"])
         self.assertEqual(IV.read_toml(TOML_GOOD["改行が CRLF"]), {"project": {"name": "x"}})
         self.assertEqual(IV.read_toml(""), {})
@@ -1410,7 +1389,7 @@ class CoreRanges(unittest.TestCase):
                     def run(cmd, capture=False, env=None):
                         calls.append([str(c) for c in cmd])
                         if "doctor" in cmd and fails:
-                            raise IV.Stop("落ちました: py -I -m fake_case doctor …（NG: mirumeai-pdm 0.10.0 は、範囲の外）")
+                            raise IV.Stop("落ちました: py -I -m fake_case doctor …（NG: mirumeai-gdm-inspection 0.10.0 は、範囲の外）")
                         return "[]" if capture else ""
 
                     bad = IV.verify(run, Path("py"), {"pins": [], "seed": [], "extras": [], "judge": judge,

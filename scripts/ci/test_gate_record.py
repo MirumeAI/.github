@@ -407,18 +407,17 @@ class RecordLineTest(Base):
     def test_record_of_other_repository(self) -> None:
         self.each(self.w.rv(slug="MirumeAI/PDM"), "Repository が Pull Request と違います")
 
-    def test_a_renamed_core_record_line_names_the_same_repository(self) -> None:
+    def test_a_record_line_of_the_former_core_name_is_another_repository(self) -> None:
         """改名の前の名前の clone で流した記録の行（origin が前の URL のまま）は、 改名の後の Pull Request と同じ
-        Repository として受ける。 もう一方の Core の名前は断る（#268）。"""
+        Repository として受けない（改名の間の受けは段 6 で外した。 #281）。 もう一方の Core の名前も断る。"""
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         w = World(Path(td.name), repo="GDM-inspection")
-        rc, _, err = w.gate(rv=w.rv(slug="MirumeAI/PDM"))
+        rc, _, err = w.gate(rv=w.rv(slug="MirumeAI/GDM-inspection"))
         self.assertEqual(rc, 0, err)
-        for slug in ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine"):
+        for slug in ("MirumeAI/PDM", "MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine"):
             with self.subTest(slug=slug):
                 self.assertStops(w.gate(rv=w.rv(slug=slug)), "Repository が Pull Request と違います")
-        self.assertFalse(G.canon_repo("MirumeAI/development-docs") == G.canon_repo("MirumeAI/PDM"))
 
     def test_failed_or_mixed_logs(self) -> None:
         self.each(self.w.file("結果: FAIL（略）\n"), "FAIL")
@@ -918,24 +917,19 @@ class GateTest(Base):
             with self.subTest(words=words):
                 rc, _, err = self.w.gate(human_required=self.human(words))
                 self.assertEqual(rc, 0, err)
-        # Image-Acquisition-PDM の Pull Request では、 名前の中の `PDM` を別の Repository と読まない
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        ia = World(Path(td.name), repo="Image-Acquisition-PDM")
-        rc, _, err = ia.gate(human_required=self.human(f"Image-Acquisition-PDM #7（head {ia.head[:12]}）を承認します"))
-        self.assertEqual(rc, 0, err)
-        for call in ia.db["calls"]:
-            self.assertEqual(call[:2], ["pr", "view"], call)
+        # 改名の前の名前の `Image-Acquisition-PDM` を書いた言葉は、 中の `PDM` でなく、 その名前で別の Repository と読む
+        self.assertStops(self.w.gate(human_required=self.human(f"Image-Acquisition-PDM #7（head {h12}）を承認します")),
+                         "別の Repository")
 
-    def test_renamed_core_names_in_the_words(self) -> None:
-        """改名の後の Core の Pull Request では、 前の名前と新しい名前のどちらで名指ししても同じ Repository。 もう一方の
-        Core の名前（前後のどちらも）は別の Repository として断る。 `GDM-inspection-engine` の中の `GDM-inspection` は
-        別の名前と読まない（#268）。"""
-        for repo, same, other in (("GDM-inspection", ("PDM", "GDM-inspection", "MirumeAI/PDM", "MirumeAI/GDM-inspection"),
-                                   ("Image-Acquisition-PDM", "GDM-inspection-engine")),
-                                  ("GDM-inspection-engine", ("Image-Acquisition-PDM", "GDM-inspection-engine",
-                                                             "MirumeAI/Image-Acquisition-PDM"),
-                                   ("PDM", "GDM-inspection", "MirumeAI/GDM-inspection"))):
+    def test_core_names_in_the_words(self) -> None:
+        """Core の Pull Request では、 今の名前で名指しした言葉だけを同じ Repository として受ける。 もう一方の Core の名前と、
+        改名の前の名前（どちらの Core の物も。 改名の間の受けは段 6 で外した。 #281）は別の Repository として断る。
+        `GDM-inspection-engine` の中の `GDM-inspection` は別の名前と読まない（#268）。"""
+        for repo, same, other in (("GDM-inspection", ("GDM-inspection", "MirumeAI/GDM-inspection"),
+                                   ("PDM", "MirumeAI/PDM", "Image-Acquisition-PDM", "GDM-inspection-engine")),
+                                  ("GDM-inspection-engine", ("GDM-inspection-engine", "MirumeAI/GDM-inspection-engine"),
+                                   ("Image-Acquisition-PDM", "MirumeAI/Image-Acquisition-PDM", "PDM", "GDM-inspection",
+                                    "MirumeAI/GDM-inspection"))):
             td = tempfile.TemporaryDirectory()
             self.addCleanup(td.cleanup)
             w = World(Path(td.name), repo=repo)
@@ -948,13 +942,13 @@ class GateTest(Base):
                 with self.subTest(repo=repo, other=name):
                     self.assertStops(w.gate(human_required=self.human(f"{name} #7（head {h12}）の merge を承認します")),
                                      "別の Repository")
-            # URL の Repository も、 改名の前後の名前は同じ・もう一方の Core は別（#269 の Reviewer A の所見 2）
-            for name in same[:2]:
+            # URL の Repository も、 今の名前だけが同じ・改名の前の名前ともう一方の Core は別（#269 の Reviewer A の所見 2・#281）
+            for name in [n for n in same if "/" not in n]:
                 with self.subTest(repo=repo, url_same=name):
                     rc, _, err = w.gate(human_required=self.human(
                         f"https://github.com/MirumeAI/{name}/pull/7（head {h12}）の merge を承認します"))
                     self.assertEqual(rc, 0, err)
-            for name in other[:2]:
+            for name in [n for n in other if "/" not in n]:
                 with self.subTest(repo=repo, url_other=name):
                     self.assertStops(w.gate(human_required=self.human(
                         f"https://github.com/MirumeAI/{name}/pull/7（head {h12}）の merge を承認します")),
@@ -1121,17 +1115,15 @@ class MergedAndBodyTest(Base):
                                             "--out", self.w.base / "body.md"), "記録の行が")
 
 
-class RenamedCoreNamesTest(unittest.TestCase):
+class CoreNamesTest(unittest.TestCase):
 
-    def test_names_of_and_canon(self) -> None:
-        """改名の前後の名前は同じ Repository の名前の組。 名前を出してよい Repository に両方が入る（#268）。"""
-        self.assertEqual(G.names_of("PDM"), {"PDM", "GDM-inspection"})
-        self.assertEqual(G.names_of("gdm-inspection"), {"gdm-inspection", "GDM-inspection", "PDM"})
-        self.assertEqual(G.names_of("GDM-inspection-engine"), {"GDM-inspection-engine", "Image-Acquisition-PDM"})
-        self.assertEqual(G.names_of("development-docs"), {"development-docs"})
-        self.assertEqual(G.canon_repo("MirumeAI/Image-Acquisition-PDM"), "MirumeAI/GDM-inspection-engine")
-        self.assertEqual(G.canon_repo("customer-x"), "customer-x")
-        self.assertTrue({"GDM-inspection", "GDM-inspection-engine", "PDM", "Image-Acquisition-PDM"} <= G.KNOWN)
+    def test_the_former_names_are_no_longer_the_same_repository(self) -> None:
+        """改名の前の名前を後の名前にそろえる受け（`RENAMED`・`canon_repo`・`names_of`）は段 6 で外した（#281）。 前の名前は、
+        別の Repository の名前として名前を出してよい Repository に入る（人の判断の言葉の名指しを断るため）。"""
+        for name in ("RENAMED", "canon_repo", "names_of"):
+            self.assertFalse(hasattr(G, name), name)
+        self.assertEqual(G.FORMER, ("PDM", "Image-Acquisition-PDM"))
+        self.assertTrue({"GDM-inspection", "GDM-inspection-engine", *G.FORMER} <= G.KNOWN)
 
 
 class CustomerRepositoryTest(unittest.TestCase):

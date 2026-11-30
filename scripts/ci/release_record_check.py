@@ -17,22 +17,22 @@
     release_id        がファイル名と違う（どちらが正しいか分からない）
 
 根の `versions.yaml`（案件が次の System Release で使う Core の組合せ。選択だけ）も
-見る。schema 2 と 3 は形を確かめ、schema 1 は古い形として読むだけにする（P1-04）。
-schema 3 の Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）、
-schema 2 は前の鍵 `image_acquisition_pdm`・`pdm`（互換の期間だけ受ける。 #274。
-development-docs#687。 前の鍵は段 6 で外す）。
+見る。schema 3 は形を確かめ、schema 1 は古い形として読むだけにする（P1-04）。
+schema 3 の Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）。
+`repository:` は GDM の名前（`MirumeAI/GDM-inspection-engine`・`MirumeAI/GDM-inspection`）。
+PDM→GDM の名前替えの互換の期間に受けた schema 2（前の鍵 `image_acquisition_pdm`・`pdm`）と
+前の Repository の名前は、 段 6 で外した（#281。 development-docs#687。 書けば止める）。
 
-    versions.yaml     選択のほかの項目（配置・検証・移行の経緯）がある
-                      同じ Core の節を旧新の両方の鍵で書いている・schema と違う鍵で書いている
-                      （schema 3 に前の鍵・schema 2 に新しい鍵。 どの節を読むか決められない）
+    versions.yaml     選択のほかの項目（配置・検証・移行の経緯。 前の鍵も）がある
                       tag と commit の片方だけ・形の違う値（未選択は両方 null）
                       撮像側を選ばずに PDM だけを選んでいる
                       配布物の束の hash（sha256sums_sha256）・本体の wheel の sha256（wheel_sha256）が
                       64 桁の小文字の 16 進でない・未選択の Core に書いてある（#204。どちらも任意）
 
 根の `versions.dev.yaml`（任意。開発中に使う Core の commit）も見る（#153）。
-**System Release は参照しない**ので、 開発の版は配置に流れない。 Core の鍵は前の鍵
-（`image_acquisition_pdm`・`pdm`）のまま（versions.yaml の schema 3 の鍵は受けない。 #274）。
+**System Release は参照しない**ので、 開発の版は配置に流れない。 Core の鍵は versions.yaml の
+schema 3 と同じ `gdm_inspection_engine`・`gdm_inspection`（段 6 で前の鍵から替えた。 前の鍵
+`image_acquisition_pdm`・`pdm` は、 黙って読み飛ばさずに断る。 #281）。
 
     versions.dev.yaml Core ごとの 40 桁の commit のほかの項目・形の違う値がある
     release/          software.versions_ref が versions.yaml でない
@@ -43,7 +43,8 @@ development-docs#687。 前の鍵は段 6 で外す）。
 
     python3 release_record_check.py --dev-pin <versions.dev.yaml の道>
 
-    0  形どおり。 標準出力に `<Core の鍵>=<40 桁の commit>` を、 書いてある Core だけ
+    0  形どおり。 標準出力に `<Core の鍵>=<40 桁の commit>`（鍵は `gdm_inspection_engine`・
+       `gdm_inspection`。 #281 で前の鍵から替えた）を、 書いてある Core だけ
        （撮像側・PDM の順に）1 行ずつ出す。 起動の道具はこの値を使い、 自分で読まない
        （YAML の読み方の違いで、 確かめた値と使う値が分かれないように）
     1  形が違う・ファイルが無い（標準出力には何も出さない。 理由は標準エラー）
@@ -57,10 +58,11 @@ System Release と配置の記録から指さない（#156）。 配る道具は
                           `MIRUME_DEV_CONFIG` を、 鍵か値に書いている（`/dev/video0` のような
                           機器の道は見ない。 出すのは欄だけで、 値と決まりの外の鍵は出さない）
 
-Core の写しの道を `CORE_ROOT_IMAGE_ACQUISITION_PDM`・`CORE_ROOT_PDM` に渡した
+Core の写しの道を `CORE_ROOT_GDM_INSPECTION_ENGINE`・`CORE_ROOT_GDM_INSPECTION` に渡した
 ときだけ、タグが注釈つきで書いた commit を指すことと、PDM の行が撮像側のタグの
-commit にある `pdm.lock.json` と同じことも照らす（CI は Private の Core を読めない
-ので、手元の確かめで渡す）。
+commit にある `gdm_inspection.lock.json` と同じことも照らす（CI は Private の Core を読めない
+ので、手元の確かめで渡す）。 前の名前の変数（`CORE_ROOT_IMAGE_ACQUISITION_PDM`・`CORE_ROOT_PDM`。
+段 6 で替えた。 #281）を渡すと、 黙って照らさずに進めずに止める。
 
 `deployment/` の schema 2（P1-05）は機体ごとの記録の並びで見る。 記録の ID は
 `<機体の記号>-<通し番号 4 桁>` で、 通し番号は 1 から抜けも重なりも無く、
@@ -158,24 +160,20 @@ DEPLOYMENT_FIELDS = {
 
 SMOKE_RESULTS = ("PASS", "FAIL")
 
-#: `versions.yaml` の知っている形式。 1 は古い形として読むだけ（選択を確かめない）。 2 と 3 は Core の節の鍵だけが違う
-#: （VERSIONS_KEYS）。
-VERSIONS_SCHEMAS = (1, 2, 3)
-#: Core と、 `repository:` に書いてよい Repository。 **選択のほかの項目は書かない**（配置は deployment/、
-#: 検証は validation/、移行の経緯は Issue）。 両 Core は GitHub で改名する間、 前の名前と新しい名前のどちらも受ける
-#: （MirumeAI/.github#268。 development-docs#687 の段 1。 前の名前は段 6 で外す）。 鍵は道具の中の Core の名前で、
-#: `versions.dev.yaml` の鍵・`--dev-pin` の出力・Core の写しを渡す環境の変数（CORE_ROOT_ENV）にも使う（この段では
-#: 替えない。 versions.yaml の Core の節の鍵は VERSIONS_KEYS）。
+#: `versions.yaml` の知っている形式。 1 は古い形として読むだけ（選択を確かめない）。 Core の選択を確かめるのは 3 だけ
+#: （PDM→GDM の名前替えの互換の期間に受けた 2 は、 段 6 で外した。 #281。 development-docs#687）。
+VERSIONS_SCHEMAS = (1, 3)
+#: Core の節の鍵（撮像側・PDM の順）と、 `repository:` に書く Repository。 **選択のほかの項目は書かない**（配置は
+#: deployment/、 検証は validation/、移行の経緯は Issue）。 鍵は道具の中の Core の名前で、 `versions.dev.yaml` の鍵・
+#: `--dev-pin` の出力・Core の写しを渡す環境の変数（CORE_ROOT_ENV）にも使う。 写しの道具（dev/make_venvs.py・
+#: deploy/bundle/install_venvs.py）の CORES の鍵と同じ（その試験が並べて照らす）
 VERSIONS_CORES = {
-    "image_acquisition_pdm": ("MirumeAI/Image-Acquisition-PDM", "MirumeAI/GDM-inspection-engine"),
-    "pdm": ("MirumeAI/PDM", "MirumeAI/GDM-inspection"),
+    "gdm_inspection_engine": "MirumeAI/GDM-inspection-engine",
+    "gdm_inspection": "MirumeAI/GDM-inspection",
 }
-#: `versions.yaml` の形の版ごとの、 Core の節の鍵 → 道具の中の Core の名前（VERSIONS_CORES の鍵）。 形の版 3 は GDM の名前に
-#: 替えた後の鍵、 形の版 2 は前の鍵（互換の期間だけ受ける。 #274。 development-docs#687。 前の鍵は段 6 で外す）。 同じ Core を
-#: 2 つの形の版の鍵で書いた・形の版と違う鍵で書いた versions.yaml は止める（どの節を読むか決められない）。 写しの道具
-#: （dev/make_venvs.py・deploy/bundle/install_venvs.py）の同じ名前の表と同じ（その試験が並べて照らす）
-VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_inspection": "pdm"},
-                 2: {"image_acquisition_pdm": "image_acquisition_pdm", "pdm": "pdm"}}
+#: 段 6 で替えた前の Core の鍵（versions.yaml の schema 2・versions.dev.yaml の前の鍵。 #281）。 受けず、 書いてあれば
+#: 新しい鍵を知らせて止める（黙って読み飛ばさない）
+FORMER_KEYS = ("image_acquisition_pdm", "pdm")
 #: 開発中に使う Core の commit を置くファイル（任意。#153）。 **System Release は
 #: versions.yaml だけを参照する**（下の `VERSIONS_REF`）ので、 ここの版は配置に流れない。
 VERSIONS_DEV = "versions.dev.yaml"
@@ -189,14 +187,16 @@ VERSIONS_DEV_SCHEMAS = (1,)
 _DEV_REF = re.compile(r"(?<![A-Za-z0-9_./-])(?:\.\.?/){0,16}dev/|(?<![A-Za-z0-9_./-])\.\.?/dev(?![A-Za-z0-9_./-])"
                       r"|(?<![A-Za-z0-9_.-])dev/config(?![A-Za-z0-9_-])"
                       r"|(?<![A-Za-z0-9_])MIRUME_DEV_CONFIG(?![A-Za-z0-9_])")
-#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前。 GDM の名前に替えた後の名前を先に読む（#270。
-#: development-docs#687。 前の名前は段 6 で外す）
-IA_LOCKS = ("gdm_inspection.lock.json", "pdm.lock.json")
+#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前（前の名前 `pdm.lock.json` は段 6 で外した。 #281。 中の
+#: PDM の節の名前は、 撮像側の lock の形のまま `pdm`）
+IA_LOCK = "gdm_inspection.lock.json"
 #: 手元の確かめで Core の写しの道を渡す環境の変数。
 CORE_ROOT_ENV = {
-    "image_acquisition_pdm": "CORE_ROOT_IMAGE_ACQUISITION_PDM",
-    "pdm": "CORE_ROOT_PDM",
+    "gdm_inspection_engine": "CORE_ROOT_GDM_INSPECTION_ENGINE",
+    "gdm_inspection": "CORE_ROOT_GDM_INSPECTION",
 }
+#: 段 6 で替えた前の変数の名前（#281）。 渡してあれば、 黙って照らさずに進めずに止める
+FORMER_CORE_ROOT_ENV = ("CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM")
 TAG_RE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -449,49 +449,36 @@ def _git(root: str, *args: str) -> "str | None":
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def _verify_cores(chosen: dict, roots: dict, errors: list, label: "dict | None" = None) -> None:
-    """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は道具の中の Core の名前
-    （VERSIONS_CORES の鍵）。 label は、 そのうち文で言う versions.yaml の節の鍵（無ければ道具の中の名前のまま）。"""
-    label = label or {}
+def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
+    """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は Core の節の鍵
+    （VERSIONS_CORES の鍵）。"""
     for key, (tag, commit) in chosen.items():
         root = roots[key]
         if _git(root, "cat-file", "-t", f"refs/tags/{tag}") != "tag":
-            errors.append(f"versions.yaml: {label.get(key, key)} の {tag} が Core の写しに注釈つきの"
+            errors.append(f"versions.yaml: {key} の {tag} が Core の写しに注釈つきの"
                           "タグとしてありません（タグを取り直してから流してください）")
         elif _git(root, "rev-parse", f"refs/tags/{tag}^{{commit}}") != commit:
-            errors.append(f"versions.yaml: {label.get(key, key)}.commit が {tag} の指す commit と違います")
-    ia = chosen.get("image_acquisition_pdm")
+            errors.append(f"versions.yaml: {key}.commit が {tag} の指す commit と違います")
+    ia = chosen.get("gdm_inspection_engine")
     if not ia:
         return
     # **組合せの正本は撮像側のタグの commit にある lock。** ここは写しなので、
-    #   lock が無いタグでは組合せを確かめられない。
-    # lock のファイルの名前は、 撮像側が GDM の名前に替えた後の名前を先に、 無ければ前の名前（#270。 development-docs#687。
-    # 古いタグには前の名前しか無い）。 両方あれば、 違う PDM（tag か commit）を選んでいれば止める（写しの make_venvs と
-    # 同じ。 黙ってどちらかを選ばない。 #271 の Reviewer B の MINOR 1）。 同じなら新しい名前を読む
-    found = [(name, t) for name in IA_LOCKS
-             if (t := _git(roots["image_acquisition_pdm"], "show", f"{ia[1]}:{name}")) is not None]
-    if not found:
-        errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に {' も '.join(IA_LOCKS)} も無く、"
+    #   lock が無いタグでは組合せを確かめられない（前の名前 pdm.lock.json は読まない。 #281）
+    text = _git(roots["gdm_inspection_engine"], "show", f"{ia[1]}:{IA_LOCK}")
+    if text is None:
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に {IA_LOCK} が無く、"
                       "組合せを確かめられません")
         return
-    locks = []
-    for lock_name, text in found:
-        try:
-            locks.append(json.loads(text)["pdm"])
-        except (ValueError, KeyError, TypeError):
-            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
-            return
-        if not isinstance(locks[-1], dict):
-            errors.append(f"versions.yaml: 撮像側の {ia[0]} の {lock_name} を読めません")
-            return
-    if len({(x.get("tag"), x.get("commit")) for x in locks}) > 1:
-        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {' と '.join(n for n, _ in found)} が違う PDM を選んでいます"
-                      "（どちらに従うか決められません）")
+    try:
+        lock = json.loads(text)["pdm"]
+    except (ValueError, KeyError, TypeError):
+        lock = None
+    if not isinstance(lock, dict):
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {IA_LOCK} を読めません")
         return
-    lock_name, lock = found[0][0], locks[0]
-    pdm = chosen.get("pdm")
+    pdm = chosen.get("gdm_inspection")
     if pdm and (pdm[0] != lock.get("tag") or pdm[1] != lock.get("commit")):
-        errors.append(f"versions.yaml: {label.get('pdm', 'pdm')} の行が撮像側の {ia[0]} の {lock_name}"
+        errors.append(f"versions.yaml: gdm_inspection の行が撮像側の {ia[0]} の {IA_LOCK}"
                       f"（{lock.get('tag')}）と違います")
 
 
@@ -505,10 +492,9 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
                       f" {', '.join(map(str, VERSIONS_DEV_SCHEMAS))} です")
     unknown = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
     if unknown:
-        # versions.yaml の形の版 3 の鍵は、 ここでは受けない（versions.dev.yaml の鍵と `--dev-pin` の出力は前の鍵のまま。 #274）
-        hint = ("。 versions.dev.yaml の Core の鍵は " + "・".join(VERSIONS_CORES) + " のままです"
-                if any(k in unknown for m in VERSIONS_KEYS.values() for k in m) else "")
-        errors.append(f"{VERSIONS_DEV}: Core の commit のほかの項目があります（{', '.join(unknown)}）{hint}")
+        # 段 6 で替えた前の鍵は受けない（黙って読み飛ばすと、 起動の道具が versions.yaml の版に落ちる。 #281）
+        errors.append(f"{VERSIONS_DEV}: Core の commit のほかの項目があります（{', '.join(unknown)}）"
+                      f"{_former_keys_hint(unknown)}")
     cores = [k for k in VERSIONS_CORES if k in d]
     if not cores:
         errors.append(f"{VERSIONS_DEV}: Core の commit がありません")
@@ -517,6 +503,14 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
             errors.append(f"{VERSIONS_DEV}: {key} は 40 桁の commit SHA にします")
     notes.append(f"{VERSIONS_DEV}: 開発中の固定（System Release と配置には使えません）")
     return d
+
+
+def _former_keys_hint(keys: list) -> str:
+    """前の Core の鍵（FORMER_KEYS）を書いたときに添える文（無ければ空）。"""
+    if not any(k in FORMER_KEYS for k in keys):
+        return ""
+    return ("。 前の鍵 " + "・".join(FORMER_KEYS) + " は段 6 で外しました（Core の鍵は "
+            + "・".join(VERSIONS_CORES) + "）")
 
 
 def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
@@ -528,30 +522,17 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         notes.append("versions.yaml: schema_version 1（古い形。 Core の選択は確かめない）")
         return
     if v not in VERSIONS_SCHEMAS:
+        hint = ("。 schema 2（前の鍵 " + "・".join(FORMER_KEYS) + "）は段 6 で外しました（schema 3 の鍵 "
+                + "・".join(VERSIONS_CORES) + " で書く）") if v == 2 else ""
         errors.append(f"versions.yaml: schema_version の {v!r} は知らない形式です"
-                      f"（知っているのは {', '.join(map(str, VERSIONS_SCHEMAS))}）")
+                      f"（知っているのは {', '.join(map(str, VERSIONS_SCHEMAS))}）{hint}")
         return
-    keys = VERSIONS_KEYS[v]
-    known = [k for m in VERSIONS_KEYS.values() for k in m]
-    extra = sorted(str(k) for k in d if k not in ("schema_version", *known))
+    extra = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
     if extra:
         errors.append(f"versions.yaml: 選択のほかの項目があります（{', '.join(extra)}）。"
-                      " 配置・検証・移行の経緯は書きません")
-    # **同じ Core を旧新の両方の鍵で書かない・形の版と違う鍵で書かない。** どの節を読むか決められず、 道具によって
-    #   読む節が分かれうる（#274。 写しの道具も同じ形で止める）
-    for core in VERSIONS_CORES:
-        both = list(dict.fromkeys(k for m in VERSIONS_KEYS.values() for k, c in m.items() if c == core and k in d))
-        if len(both) > 1:
-            errors.append(f"versions.yaml: 同じ Core の節が 2 つの鍵（{'・'.join(both)}）で書いてあります"
-                          f"（どちらを読むか決められません。 形の版 {v} の鍵だけで書く）")
-    wrong = [str(k) for k in d if k in known and k not in keys]
-    if wrong:
-        errors.append(f"versions.yaml: 形の版 {v} に、 ほかの形の版の Core の鍵（{'・'.join(wrong)}）があります"
-                      f"（形の版 {v} の Core の節の鍵は {'・'.join(keys)}。 形の版 3 は新しい鍵、 2 は前の鍵）")
-    chosen, label = {}, {}
-    for key, core in keys.items():
-        repos = VERSIONS_CORES[core]
-        label[core] = key
+                      f" 配置・検証・移行の経緯は書きません{_former_keys_hint(extra)}")
+    chosen = {}
+    for key, repo in VERSIONS_CORES.items():
         node = d.get(key)
         if not isinstance(node, dict):
             errors.append(f"versions.yaml: {key} の節がありません")
@@ -559,8 +540,8 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         unknown = sorted(str(k) for k in node if k not in ("repository", "tag", "commit", *VERSIONS_HASHES))
         if unknown:
             errors.append(f"versions.yaml: {key} に知らない項目があります（{', '.join(unknown)}）")
-        if node.get("repository") not in repos:
-            errors.append(f"versions.yaml: {key}.repository は {' か '.join(repos)} です")
+        if node.get("repository") != repo:
+            errors.append(f"versions.yaml: {key}.repository は {repo} です")
         tag, commit = node.get("tag"), node.get("commit")
         hashes = [h for h in VERSIONS_HASHES if h in node]
         for h in hashes:
@@ -579,20 +560,26 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
             errors.append(f"versions.yaml: {key}.commit は 40 桁の commit SHA にします"
                           "（未選択なら tag と commit の両方を null）")
         else:
-            chosen[core] = (tag, commit)
-    if "pdm" in chosen and "image_acquisition_pdm" not in chosen:
+            chosen[key] = (tag, commit)
+    if "gdm_inspection" in chosen and "gdm_inspection_engine" not in chosen:
         errors.append("versions.yaml: 撮像側を選ばずに PDM だけを選べません"
-                      "（PDM は撮像側のタグの pdm.lock.json に従います）")
+                      f"（PDM は撮像側のタグの {IA_LOCK} に従います）")
     if not chosen:
         notes.append("versions.yaml: 未選択")
         return
-    names = "・".join(f"{label[k]} {t}" for k, (t, _) in chosen.items())
+    names = "・".join(f"{k} {t}" for k, (t, _) in chosen.items())
+    # 段 6 で替えた前の変数の名前で Core の写しを渡したら、 黙って照らさずに進めない（#281）
+    former = [n for n in FORMER_CORE_ROOT_ENV if os.environ.get(n)]
+    if former:
+        errors.append(f"versions.yaml: Core の写しを前の名前の変数（{'・'.join(former)}）で渡しています。 段 6 で"
+                      f" {'・'.join(CORE_ROOT_ENV.values())} に替えました（前の名前の変数は読みません）")
+        return
     roots = {k: os.environ.get(CORE_ROOT_ENV[k], "") for k in chosen}
     if not all(roots.values()):
         notes.append(f"versions.yaml: {names}（タグ・commit・lock は Core の写しを"
                      f" {'・'.join(CORE_ROOT_ENV[k] for k in chosen)} に渡したときだけ照らす）")
         return
-    _verify_cores(chosen, roots, errors, label)
+    _verify_cores(chosen, roots, errors)
     notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
 
 

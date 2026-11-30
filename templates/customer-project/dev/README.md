@@ -7,7 +7,7 @@ dev/config/gdm-inspection-engine/<案件の名前>.json   撮像側の開発の�
 ```
 
 - ファイルの名前（拡張子を除く）は案件の名前にします（Core が案件を引く鍵）
-- 置き場の名前は、撮像側の `v0.10.0` からの新しい名前です。前の名前 `dev/config/image-acquisition/` は、今ある案件が移る間だけ読みます（`config/` の置き場と同じ形の名前にそろえ、混ぜて置かない。`config/README.md` と同じ）
+- 置き場の名前は、撮像側の `v0.10.0` からの新しい名前です。前の名前 `dev/config/image-acquisition/` は使いません（混入の検査が止める。`config/README.md` と同じ）
 - 混入の検査が `config/` と同じに照らします。`dev/config/` に置けるのは上のファイルと説明の `.md` だけです
 - `MIRUME_DEV_CONFIG` は開発の機体だけで使います（据え付けた機体の起動は `INSPECTION_CONFIG`）
 

@@ -71,8 +71,8 @@ Agent が head を別の欄に書いて、 人が名指ししたことにする�
 （引数・ファイル・git・gh）。
 
 顧客 Repository（下の `KNOWN` に無いもの）の文は画面に出さず、 `--out` のファイルに
-書く。 止まったときの文にも、 Repository の名前と git・gh の出力を出さない。 両 Core は GitHub で改名する間、
-前の名前と新しい名前を同じ Repository として扱う（`RENAMED`。 #268）。
+書く。 止まったときの文にも、 Repository の名前と git・gh の出力を出さない。 両 Core の改名の前の名前（`FORMER`）は、
+もう同じ Repository として受けず、 別の Repository の名前として断る（#281。 development-docs#687 の段 6）。
 
 このリポジトリは **Public**。 顧客名・社内 URL・IP アドレスをここに書かない。
 """
@@ -97,27 +97,13 @@ RECORD = re.compile(
     r"・基準 (?P<base_ref>[^ ]+) (?P<base>[0-9a-f]{12}) を含む: (?P<has>はい|いいえ)"
     r"・正本の道具 [^ ]+ [^ ]+ [0-9a-f]{12}・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
 
-#: 両 Core の前の名前と、 GitHub で改名した後の名前（#268。 development-docs#687）。 改名の間は、 どちらも同じ
-#: Repository として扱う（検査の記録の行の Repository は clone の origin から決まり、 前の名前のままのことがある）
-RENAMED = {"PDM": "GDM-inspection", "Image-Acquisition-PDM": "GDM-inspection-engine"}
+#: 両 Core の GitHub での改名の前の名前（development-docs#687）。 改名の間（#268）は後の名前と同じ Repository として
+#: 受けたが、 段 6 で外した（#281）。 今は別の Repository の名前として扱う: 記録の行の Repository が前の名前なら
+#: （clone の origin が前の URL のまま）Pull Request と違うとして止まり、 人の判断の言葉に書けば別の Repository の
+#: 名指しとして断る（前の名前の言葉を、 今の名前の Repository の判断として引かない）
+FORMER = ("PDM", "Image-Acquisition-PDM")
 #: 名前を出してよい Repository（顧客の名前ではない）。 **ここに無いものは顧客 Repository として扱う**。
-KNOWN = {"development-docs", ".github", ".github-private", *RENAMED, *RENAMED.values()}
-_RENAMED_FOLD = {k.casefold(): v for k, v in RENAMED.items()}
-
-
-def canon_repo(slug: str) -> str:
-    """`owner/名前` か名前の、 改名の前の名前を後の名前にそろえた形（#268）。 前の名前は大小を問わずに後の名前へそろえ、
-    ほかの名前と owner は元のまま（大小を問うかは比べる側が決める）。"""
-    owner, sep, name = slug.rpartition("/")
-    return owner + sep + _RENAMED_FOLD.get(name.casefold(), name)
-
-
-def names_of(repo: str) -> "set[str]":
-    """repo（名前）と同じ Repository の名前（改名の前後。 大小を問わない。 #268）。"""
-    for pair in RENAMED.items():
-        if repo.casefold() in {n.casefold() for n in pair}:
-            return {repo, *pair}
-    return {repo}
+KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GDM-inspection-engine", *FORMER}
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)
@@ -419,7 +405,7 @@ def check_record(ctx: Ctx, m: "re.Match") -> None:
     """記録の行が、 作業ツリーと Pull Request の今の head の、 使える検査であること。"""
     if ctx.pr.get("headRefOid") != ctx.head:
         raise Stop("作業ツリーの head が Pull Request の head と違います（push していない commit か、古い作業ツリー）")
-    if canon_repo(m["slug"]) != canon_repo(ctx.slug):         # 改名の前後の名前は同じ Repository（#268）
+    if m["slug"] != ctx.slug:
         raise Stop("記録の行の Repository が Pull Request と違います")
     if not ctx.head.startswith(m["head"]):
         raise Stop("記録の行の head が今の head と違います（今の head で検査を流し直してください）")
@@ -631,7 +617,7 @@ def named_head(ctx: Ctx, words: str) -> str:
     owner, repo = ctx.slug.split("/", 1)
     for t in texts:
         for o, n in _pull_slugs(t):
-            if canon_repo(f"{o}/{n}" if o else n).casefold() != canon_repo(ctx.slug if o else repo).casefold():
+            if (f"{o}/{n}" if o else n).casefold() != (ctx.slug if o else repo).casefold():
                 raise Stop("人の判断の言葉が、別の Repository を名指ししています（URL の Repository が違います）")
     # 略した書き方（`<owner>/<名前>#7`）と、 この Pull Request の owner の下の名前（`MirumeAI/<名前>`・`MirumeAI / <名前>`・
     # `MirumeAI の <名前>`・`MirumeAI: <名前>`・`MirumeAI <名前> #7`・`MirumeAI <名前> PR 7`）も同じ
@@ -644,15 +630,15 @@ def named_head(ctx: Ctx, words: str) -> str:
         named += [f"{owner}/{n}" for n in re.findall(
             at_owner + r"(?:\s*[:の]\s*|\s+(?=[A-Za-z0-9_.-]+\s*(?::\s*)?(?:の\s*)?" + PR_WORDS + r"))([A-Za-z0-9_.-]+)",
             t, re.ASCII | re.I) if not NOT_A_NAME.fullmatch(n)]
-        if any(canon_repo(s.rstrip(".")).casefold() != canon_repo(ctx.slug).casefold() for s in named):
+        if any(s.rstrip(".").casefold() != ctx.slug.casefold() for s in named):
             raise Stop("人の判断の言葉が、別の Repository を名指ししています（`owner/名前` の Repository が違います）")
     if nums != {ctx.number}:
         raise Stop("人の判断の言葉が、この Pull Request（#番号）だけを名指ししていません（番号だけの答え・別の Pull Request の判断は引かない。"
                    "Pull Request のコメントの形の人の判断は、この道具の外なので決まりの形で手で書く）")
     # 区切りは ASCII で見る（Unicode の \w だと、 名前のすぐ後に和文が続くと見逃す）。 名前の前の `-` は境に数える
-    # （`a-PDM`。 #137 の Reviewer A・B）。 ただし `Image-Acquisition-PDM` の中の `PDM` は除く
-    if any(re.search(rf"(?<![\w.])(?<!Image-Acquisition-){re.escape(n)}(?![\w-])", t, re.ASCII | re.I)
-           for n in KNOWN - names_of(repo) for t in texts):
+    # （`a-PDM`。 #137 の Reviewer A・B）
+    if any(re.search(rf"(?<![\w.]){re.escape(n)}(?![\w-])", t, re.ASCII | re.I)
+           for n in KNOWN - {repo} for t in texts):
         raise Stop("人の判断の言葉が、別の Repository を名指ししています")
     heads = sorted({h for t in texts for h in HEX_TOKEN.findall(t.lower())})
     if not heads:

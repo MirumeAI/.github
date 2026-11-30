@@ -520,7 +520,7 @@ class TheFirstContentTest(unittest.TestCase):
         """**雛形の説明は、 設定の置き場の新しい名前を今の形として先に書く**（#277。 development-docs#687）。
 
         新しく作る Repository は両 Core の v0.10.0 からの版を選ぶので、 前の名前で始める理由が無い。 前の名前は、
-        今ある案件が移る間だけ読む物として後に添える（development-docs の文書と同じ書く順）。
+        使わない物として後に添える（互換の期間に読んだ前の名前の置き場は段 6 で外した。 #281）。
         """
         new = ("config/gdm-inspection-engine/", "config/gdm-inspection/", "dev/config/gdm-inspection-engine/",
                "gdm_guard_policy.json")
@@ -532,7 +532,8 @@ class TheFirstContentTest(unittest.TestCase):
                     self.assertIn(new[i], text)
                     self.assertIn(old[i], text)
                     self.assertLess(text.index(new[i]), text.index(old[i]), new[i])
-                self.assertIn("今ある案件が移る間だけ読", text)
+                self.assertRegex(text, "使(わない|いません)")
+                self.assertNotIn("移る間だけ読", text)
 
     def test_settings_add_only_the_license_rule(self) -> None:
         """`.claude/settings.json` は、 正本に `*.lic` の拒否を足しただけ。
@@ -675,7 +676,7 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
             self.assertEqual(IS.tree_list(declaration), IS.TREE_TOP)
             got = IV.versions_sections(tgt / "versions.yaml")
             self.assertEqual(set(got), set(IV.CORES))
-            self.assertEqual({key for key, _ in got.values()}, {"gdm_inspection_engine", "gdm_inspection"})
+            self.assertEqual(set(got), {"gdm_inspection_engine", "gdm_inspection"})       # 形の版 3 の鍵（#281）
 
     def test_the_workflow_runs_the_install_tool_tests(self) -> None:
         """**呼ばれていなければ意味が無い。** 正本の検査が、 据え付けの道具の試験を道具と同じ形（`-I -B`）で流す。"""
@@ -1371,8 +1372,8 @@ class TheIsolationPathTest(unittest.TestCase):
             self.assertIn("今の決まりでは読めません", out)
             self.assertIn("PROFILE EXPANSION DETECTED", out)
             self.assertNotIn("比べていません", out)
-            # 雛形の説明のとおり、 置き場を新しい名前で置いた形として照らす（#277）
-            self.assertIn("設定の置き場は新しい名前の形", out)
+            # 雛形の説明のとおり、 置き場を新しい名前で置いた形で通る（前の名前の置き場は段 6 で外した。 #277・#281）
+            self.assertNotIn("前の名前の置き場", out)
 
             # 4・5. 人が確かめた後に、 状態の行だけを VERIFIED に直す（値は変えない）
             text = prof.read_text(encoding="utf-8")

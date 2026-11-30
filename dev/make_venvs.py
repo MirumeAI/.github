@@ -18,60 +18,61 @@
                                           が要る）。 版は `src/<Python の名前>/__init__.py` の `__version__`
   [project.optional-dependencies]         名前の全部が、 判定の venv で依存が満たされることを照らす extra（部品の依存。 この
                                           道具は入れない。 製品のパッケージは依存なしで入れ、 PDM の配布物から入った物で満たす）
-  [project.entry-points."mirumeai_gdm_inspection.*"]（前の頭の "mirumeai_pdm.*" も読む。 PARTS_GROUPS）
+  [project.entry-points."mirumeai_gdm_inspection.*"]（PARTS_GROUP）
                                           PDM の差し込みの群ごとの、 製品のパッケージが登録する名前と入口。 venv の記録の、
                                           PDM の群の頭で始まる群の登録が宣言と違えば（宣言に無い群の登録・宣言が無いときの
-                                          登録も）、 製品のパッケージを入れ直す。 同じ名前の群を 2 つの頭で書いた宣言は止める
+                                          登録も。 前の頭 "mirumeai_pdm.*" の群への登録も、 宣言に無い群の登録として見る）、
+                                          製品のパッケージを入れ直す。 段 6 で外した前の頭の群を書いた宣言は止める
+                                          （FORMER_PARTS_GROUP。 黙って読み飛ばさない）
   読み手は据え付けの道具と同じ、 標準の部品だけの小さな TOML の読み手（read_toml。 venv を作る Python 3.10 には tomllib が
   無く、 system の python3 でほかの部品を入れずに流すため。 試験が、 据え付けの道具の物と同じ形かを照らす）。 据え付けの
   道具は照らした一式の木の中の物だけを読むが、 この道具は開発の機体の道具なので、 流した木の物を読む（製品のパッケージも、
   その木から editable で入れる）。
 
 版の選び方: 開発の版は `versions.dev.yaml`（任意）の commit、 無ければ `versions.yaml` の commit。 versions.yaml は、 字のままの
-書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形）。 versions.yaml の Core の節の鍵は、 形の版 3 では
-`gdm_inspection_engine`（撮像側）・`gdm_inspection`（PDM）、 形の版 2 では前の鍵 `image_acquisition_pdm`・`pdm`（互換の期間だけ
-受ける。 MirumeAI/.github#274。 前の鍵は development-docs#687 の段 6 で外す）。 知らない形の版・同じ Core を旧新の両方の鍵で
-書いた・形の版と違う鍵で書いた versions.yaml は、 何も作る前に止める（versions_keys。 記録の検査と据え付けの道具と同じ扱い）。
-versions.dev.yaml の鍵は前の鍵のまま（記録の検査の `--dev-pin` と同じ）。
+書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形）。 versions.yaml は形の版 3 で、 Core の節の鍵は
+`gdm_inspection_engine`（撮像側）・`gdm_inspection`（PDM）。 versions.dev.yaml の鍵も同じ（CORES の鍵。 記録の検査の
+`--dev-pin` と同じ）。 PDM→GDM の名前替えの互換の期間に受けた形の版 2 と前の鍵 `image_acquisition_pdm`・`pdm` は、
+development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の版 3 でない・前の鍵を書いた versions.yaml と、 前の鍵を
+書いた versions.dev.yaml は、 黙って読み飛ばさずに、 何も作る前に止める（versions_schema。 記録の検査と据え付けの道具と同じ扱い）。
 
 作る物（案件のフォルダ = この Repository の親。 この Repository の Git の dir〔作業ツリーなら元の clone の物〕がその中に
 あるときだけ使う）:
 
-  .venvs/src/<撮像側の clone の名前>-<12 桁>/   撮像側の作業ツリー（.venv → ../../web、 .venv-ai → ../../ai のリンクを置く）
-  .venvs/src/<PDM の clone の名前>-<12 桁>/      PDM の作業ツリー（.venv → ../../ai のリンクを置く）
+  .venvs/src/GDM-inspection-engine-<12 桁>/   撮像側の作業ツリー（.venv → ../../web、 .venv-ai → ../../ai のリンクを置く）
+  .venvs/src/GDM-inspection-<12 桁>/          PDM の作業ツリー（.venv → ../../ai のリンクを置く）
   .venvs/web   撮像側の配布物の Web の lock を index なしで → 撮像側・製品のパッケージを依存なしの editable で
   .venvs/ai    PDM の配布物から <PDM の配布物>[web] を index なしで → PDM・撮像側を依存なしの editable で → 撮像側の配布物の
                門番の lock を index なしで → 製品のパッケージを依存なしの editable で
 
-Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687 の名前の対応表。 前の名前を受ける形は段 6 で外す）: 両 Core の
-名前を GDM の名前に替える間は、 旧新どちらの名前も受け、 新しい名前を先に使う。 両方の名前が混ざって食い違えば、 どちらを
-使うか決められないので止める。
-  案件のフォルダの clone       撮像側 GDM-inspection-engine（前 Image-Acquisition-PDM）・PDM GDM-inspection（前 PDM）。 在る方を
-                               使い、 作業ツリーの名前もその名前で作る。 両方が在れば止める（core_clones）
-  import の名前                撮像側 mirumeai_gdm_inspection_engine（前 mirumeai_ia）・PDM mirumeai_gdm_inspection（前
-                               mirumeai_pdm）。 作業ツリーから読まれるかは、 作業ツリーの中に在る名前で照らす（tree_modules）
-  配布物の名前                 撮像側 mirumeai-gdm-inspection-engine（前 mirumeai-image-acquisition）・PDM mirumeai-gdm-inspection
-                               （前 mirumeai-pdm）。 PDM の配布物は、 使う配布物の wheelhouse に在る名前で入れる（両方あれば
-                               止める。 pdm_dist）。 撮像側の配布物の lock は、 どちらかの名前の行を撮像側自身と見る（両方
-                               あれば止める）。 入れた venv に同じ Core の配布物が 2 つの名前で入っていれば、 確かめが落ちる
-  差し込みの群の頭             mirumeai_gdm_inspection.（前 mirumeai_pdm.）。 両方を PDM の群として読む
-  撮像側の lock                gdm_inspection.lock.json（前 pdm.lock.json）。 中の PDM の節は gdm_inspection か pdm。 両方が
-                               あって選ぶ PDM の commit が違えば止める（lock_commit）
-  撮像側の lock を照らす道具   scripts/check_gdm_lock.py（前 scripts/check_pdm_lock.py）。 作業ツリーに在る方（両方あれば新しい
-                               名前。 lock_tool）
-  versions.yaml の Core の節の鍵 形の版 3 の gdm_inspection_engine・gdm_inspection（形の版 2 の前の鍵も。 上の「版の選び方」）
-  配布物の置き場               撮像側 wheelhouse/gdm-inspection-engine/（前 wheelhouse/ia/）・PDM wheelhouse/gdm-inspection/
-                               （前 wheelhouse/pdm/）。 両方の置き場から探す。 同じ Core の同じタグの束が両方に在れば止める
-                               （find_release。 新しい置き場の名前は development-docs#687 の名前の対応表で決めた物で、 BUNDLE_DIRS の 1 か所に持つ。
-                               MirumeAI/.github#274）
-  venv の印の鍵・versions.dev.yaml の鍵は、 この段では替えない（道具の中では前の鍵で Core を呼ぶ）
+Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Core を GDM の名前に替える間（MirumeAI/.github#270・#274）に
+受けた前の名前は、 段 6 で外した（MirumeAI/.github#281）。 今は次の名前だけを使う。
+  案件のフォルダの clone       撮像側 GDM-inspection-engine・PDM GDM-inspection（前の名前の clone は読まない。 作業ツリーの
+                               名前もこの名前で作る）
+  import の名前                撮像側 mirumeai_gdm_inspection_engine・PDM mirumeai_gdm_inspection（作業ツリーから読まれるかを
+                               照らす）
+  配布物の名前                 撮像側 mirumeai-gdm-inspection-engine・PDM mirumeai-gdm-inspection。 PDM の配布物の wheelhouse に
+                               この名前の wheel が無ければ、 何も作る前に止める（pdm_wheel）。 撮像側の配布物の lock は、 この
+                               名前の行を撮像側自身と見る（前の名前の行は Core の配布物として止める。 CORE_DISTS）。 入れた
+                               venv に前の名前の配布物が入っていれば、 確かめが落ちる（FORMER_DISTS）
+  差し込みの群の頭             mirumeai_gdm_inspection.（前の頭 mirumeai_pdm. の群を宣言に書けば止める）
+  撮像側の lock                gdm_inspection.lock.json（前の名前 pdm.lock.json は読まない。 中の PDM の節の名前は、 撮像側の
+                               lock の形のまま pdm。 lock_commit）
+  撮像側の lock を照らす道具   scripts/check_gdm_lock.py（前の名前 scripts/check_pdm_lock.py は使わない）
+  道具の中の Core の名前       gdm_inspection_engine・gdm_inspection（versions.yaml の形の版 3 の鍵・versions.dev.yaml の鍵・
+                               venv の印の鍵。 CORES の鍵）。 前の鍵 image_acquisition_pdm・pdm で書いた venv の印（形の版
+                               SCHEMA の前の印）は読めないので、 作り直しが要ると言って止める（--rebuild で作り直す。 venv_state）
+  配布物の置き場               撮像側 wheelhouse/gdm-inspection-engine/・PDM wheelhouse/gdm-inspection/。 前の名前の置き場
+                               wheelhouse/ia/・wheelhouse/pdm/ も、 そこに置いた v0.10.0 までの束を読むために探す（置いた束は
+                               書き換えない・消さない。 同じ Core の同じタグの束が両方に在れば止める。 find_release。 置き場の
+                               名前は BUNDLE_DIRS の 1 か所に持つ。 MirumeAI/.github#274）
 
 作業ツリーは `git worktree add --detach` で作る（案件のフォルダの clone の checkout は動かさない。 commit が clone に無ければ
 止める。 この道具は取りに行かない）。
 
 入れる前の照らし（どれか 1 つでも外れたら、 何も作らずに止める。 --check でも照らす）:
-  - 撮像側の配布物（`wheelhouse/gdm-inspection-engine/<タグ>/` か `wheelhouse/ia/<タグ>/`）と PDM の配布物
-    （`wheelhouse/gdm-inspection/<タグ>/` か `wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
+  - 撮像側の配布物（`wheelhouse/gdm-inspection-engine/<タグ>/` か、 v0.10.0 までの `wheelhouse/ia/<タグ>/`）と PDM の配布物
+    （`wheelhouse/gdm-inspection/<タグ>/` か、 v0.10.0 までの `wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
     開発中の固定（versions.dev.yaml）で Release していない commit を選んだときだけ、 祖先の commit のいちばん近い配布物の
     依存を使う（Core は作業ツリーから入れる）。 versions.yaml の版・Release のタグの commit は、 配布物が無ければ止める
   - 撮像側の配布物のファイルが `SHA256SUMS` と合う（行は `<sha256>  <道>`。 道は配布物の中の普通のファイル〔絶対の道・`..`・
@@ -82,9 +83,9 @@ Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687 の名前
   - 撮像側の配布物の lock は、 どの行も `名前==版 --hash=sha256:…` の形で、 撮像側自身の行がある（形の違う行・2 度出る名前・
     ほかの Core の名前・オプションの行は止める）。 判定の venv の門番の lock は、 PDM の配布物の wheel と同じ名前を違う版で
     固定しない（PDM の配布物の版を動かさない）
-  - 使う PDM の配布物は、 撮像側の開発の版の lock（Git にある `gdm_inspection.lock.json` か `pdm.lock.json`）が選ぶ物。 判定の
-    venv を作る前に、 撮像側の開発の版の lock を照らす道具（`scripts/check_gdm_lock.py` か `scripts/check_pdm_lock.py`）の
-    `--bundle` で配布物を照らす
+  - 使う PDM の配布物は、 撮像側の開発の版の lock（Git にある `gdm_inspection.lock.json`）が選ぶ物。 判定の venv を作る前に、
+    撮像側の開発の版の lock を照らす道具（`scripts/check_gdm_lock.py`）の `--bundle` で配布物を照らす。 PDM の配布物の
+    wheelhouse に PDM の配布物（`mirumeai-gdm-inspection`）の wheel がある
 
 入れ方（pip は `python -I -m pip`。 venv を作る命令も `-I`。 流すどの命令にも、 `PIP_`・`_PIP_`・`PYTHON` で始まる名前を外し、
 pip の設定のファイルを読まない環境〔`PIP_CONFIG_FILE=os.devnull`〕を渡す。 据え付けの道具の pip_env と同じ形）: Core を名前で
@@ -97,7 +98,7 @@ pip の設定のファイルを読まない環境〔`PIP_CONFIG_FILE=os.devnull`
 開発の版の撮像側の依存〔Web の venv は [web]、 判定の venv は [guard]〕が満たされるか。 判定の venv は、 加えて PDM の配布物の
 wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、 [web] を含む PDM の依存と、 製品の extra の依存。 開発の版が
 配布物と同じ commit のときは、 撮像側の lock と PDM の版〔lock を照らす道具の `--installed`〕も）・Core と製品のパッケージが
-作業ツリーとこの Repository から読まれるか・同じ Core の配布物が 2 つの名前で入っていないか・製品のパッケージの記録（版と
+作業ツリーとこの Repository から読まれるか・Core の前の名前の配布物が入っていないか・製品のパッケージの記録（版と
 部品の登録）が clone の宣言と同じか・製品のパッケージの命令 `doctor`（判定の venv は `--judge-venv`。 Core の版が製品の
 パッケージの組める範囲に入るか）が通るか。
 
@@ -142,44 +143,47 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-#: versions.yaml の節の名前 → 案件のフォルダの clone の名前（作業ツリーの名前の頭にも使う）。 GDM の名前に替えた後の名前を
-#: 先に、 前の名前を後に（MirumeAI/.github#270。 development-docs#687。 前の名前は段 6 で外す）。 在る方を使う（core_clones）
-CORES = {"image_acquisition_pdm": ("GDM-inspection-engine", "Image-Acquisition-PDM"), "pdm": ("GDM-inspection", "PDM")}
-IA_KEY = "image_acquisition_pdm"
-#: versions.yaml の形の版ごとの、 Core の節の鍵 → 道具の中の Core の名前（CORES の鍵。 venv の印の鍵・versions.dev.yaml の鍵にも
-#: 使い、 この段では前の鍵のまま）。 形の版 3 は GDM の名前に替えた後の鍵、 形の版 2 は前の鍵（互換の期間だけ受ける。
-#: MirumeAI/.github#274。 development-docs#687。 前の鍵は段 6 で外す）。 記録の検査（scripts/ci/release_record_check.py）と
-#: 据え付けの道具の同じ名前の表と同じ（この道具の試験が並べて照らす）
-VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_inspection": "pdm"},
-                 2: {"image_acquisition_pdm": "image_acquisition_pdm", "pdm": "pdm"}}
-#: どの形の版の Core の節の鍵も（新しい鍵を先に。 strict の読み方で見出しの行に値を書かせない・形の版と違う鍵を見つける）
-VERSIONS_HEADS = tuple(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k in keys))
+#: 道具の中の Core の名前（versions.yaml の形の版 3 の Core の節の鍵・versions.dev.yaml の鍵・venv の印の鍵）→ 案件のフォルダの
+#: clone の名前（作業ツリーの名前の頭にも使う）。 撮像側・PDM の順。 段 6 で前の名前（鍵 image_acquisition_pdm・pdm、 clone
+#: Image-Acquisition-PDM・PDM）から替えた（MirumeAI/.github#281。 development-docs#687）。 記録の検査
+#: （scripts/ci/release_record_check.py）の VERSIONS_CORES の鍵と、 据え付けの道具の CORES の鍵と同じ（この道具の試験が並べて照らす）
+CORES = {"gdm_inspection_engine": "GDM-inspection-engine", "gdm_inspection": "GDM-inspection"}
+IA_KEY, PDM_KEY = "gdm_inspection_engine", "gdm_inspection"
+#: versions.yaml の形の版（Core の節の鍵は CORES の鍵。 互換の期間に受けた形の版 2 は段 6 で外した）。 記録の検査と据え付けの
+#: 道具と同じ
+VERSIONS_SCHEMA = 3
+#: 段 6 で替えた前の Core の鍵（versions.yaml の形の版 2・versions.dev.yaml の前の鍵）。 受けず、 書いてあれば止める（黙って
+#: 読み飛ばすと、 versions.dev.yaml の固定が versions.yaml の版に落ちる。 versions_schema・_versions_dev_yaml）
+FORMER_KEYS = ("image_acquisition_pdm", "pdm")
 #: 案件のフォルダの `wheelhouse/` の下の、 各 Core の配布物の束の置き場の dir（道具の中の Core の名前 → 新しい名前・前の名前）。
 #: 新しい名前は development-docs#687 の名前の対応表で決めた物（2026-11-30 の人の判断。 v0.11.0 の Release から使う。
-#: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場の束も読み続ける。 同じ Core の同じタグの
-#: 束が両方の置き場に在れば止める（find_release）。 据え付けの道具の同じ名前の表と同じ
-BUNDLE_DIRS = {"image_acquisition_pdm": ("gdm-inspection-engine", "ia"), "pdm": ("gdm-inspection", "pdm")}
-#: 撮像側と PDM の import の名前（作業ツリーから読まれるかを照らす。 読み込まずに場所だけを探す）。 新しい名前を先に。 照らす
-#: のは作業ツリーの中に在る名前（tree_modules）
-IA_PACKAGES = ("mirumeai_gdm_inspection_engine", "mirumeai_ia")
-PDM_PACKAGES = ("mirumeai_gdm_inspection", "mirumeai_pdm")
-#: PDM と撮像側の配布物の名前（正規化した物）。 新しい名前を先に。 PDM_DIST・IA_DIST は前の名前（どちらの名前とも決まらない
-#: ときに使う。 入れる命令と照らしが、 無いと言って落ちる）
-PDM_DISTS = ("mirumeai-gdm-inspection", "mirumeai-pdm")
-IA_DISTS = ("mirumeai-gdm-inspection-engine", "mirumeai-image-acquisition")
-PDM_DIST, IA_DIST = PDM_DISTS[-1], IA_DISTS[-1]
-#: 撮像側の配布物の lock に書いてあれば止める Core の配布物の名前（正規化した物。 撮像側自身の行は外して使う）。 `pdm` は
-#: mirumeai-pdm のさらに前の名前（公開の index に同じ名前の別の物がある）
-CORE_DISTS = (*PDM_DISTS, *IA_DISTS, "pdm")
-#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前と、 その中の PDM の節の名前（新しい名前を先に。 古いタグには
-#: 前の名前しか無い。 lock_commit）
-IA_LOCK_FILES = ("gdm_inspection.lock.json", "pdm.lock.json")
-IA_LOCK_KEYS = ("gdm_inspection", "pdm")
-#: 撮像側の、 PDM の配布物と入った版を lock と照らす道具（作業ツリーの根から。 新しい名前を先に。 lock_tool）
-IA_LOCK_TOOLS = ("scripts/check_gdm_lock.py", "scripts/check_pdm_lock.py")
+#: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場に置いた v0.10.0 までの束も読み続ける（段 6 でも
+#: 残す。 MirumeAI/.github#281）。 同じ Core の同じタグの束が両方の置き場に在れば止める（find_release）。 据え付けの道具の同じ
+#: 名前の表と同じ
+BUNDLE_DIRS = {"gdm_inspection_engine": ("gdm-inspection-engine", "ia"), "gdm_inspection": ("gdm-inspection", "pdm")}
+#: 撮像側と PDM の import の名前（作業ツリーから読まれるかを照らす。 読み込まずに場所だけを探す）
+IA_PACKAGE = "mirumeai_gdm_inspection_engine"
+PDM_PACKAGE = "mirumeai_gdm_inspection"
+#: PDM と撮像側の配布物の名前（正規化した物）
+PDM_DIST = "mirumeai-gdm-inspection"
+IA_DIST = "mirumeai-gdm-inspection-engine"
+#: 段 6 で外した、 両 Core の前の配布物の名前（正規化した物 → 文で言う Core）。 入れた venv に入っていれば合わない（前と新しい
+#: 配布物が両方入った venv は、 同じ import の名前の物を 2 つの配布物が持ちうる。 前の名前だけなら、 開発の版の配布物でない）
+FORMER_DISTS = {"mirumeai-image-acquisition": "撮像側", "mirumeai-pdm": "PDM"}
+#: 撮像側の配布物の lock に書いてあれば止める Core の配布物の名前（正規化した物。 撮像側自身の行は外して使う）。 前の名前と、
+#: `pdm`（mirumeai-pdm のさらに前の名前。 公開の index に同じ名前の別の物がある）も
+CORE_DISTS = (PDM_DIST, IA_DIST, *FORMER_DISTS, "pdm")
+#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前と、 その中の PDM の節の名前（撮像側の lock の形のまま `pdm`。
+#: 撮像側の公開の面。 前の名前のファイル pdm.lock.json は段 6 で読まなくした。 lock_commit）
+IA_LOCK_FILE = "gdm_inspection.lock.json"
+IA_LOCK_KEY = "pdm"
+#: 撮像側の、 PDM の配布物と入った版を lock と照らす道具（作業ツリーの根から）
+IA_LOCK_TOOL = "scripts/check_gdm_lock.py"
 #: venv に置く印（この道具が作った物の目印。 中身が今の計画と同じなら作り直さない）
 MARK = ".mirume-dev-venv.json"
-SCHEMA = 1
+#: 印の形の版。 2 は段 6 で Core の鍵を替えた後の印（MirumeAI/.github#281）。 1 の印（前の鍵）は読めないので、 作り直しが要る
+#: （venv_state の 'former'）
+SCHEMA = 2
 #: venv の Python（PDM の配布物の wheel は cp310）
 PYTHON = (3, 10)
 VENVS = ("web", "ai")
@@ -188,10 +192,11 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 #: Product Release のタグの形（`vX.Y.Z`）
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: 製品のパッケージが判定の venv で部品を登録する、 PDM の公開の面の「差し込みの群」の名前の頭（据え付けの道具と同じ）。
-#: 群と名前は根の pyproject.toml の [project.entry-points."<頭><群の名前>"] から読む（read_declaration）。 GDM の名前に替えた
-#: 後の頭（PARTS_GROUPS の先）と前の頭（PARTS_GROUP）の両方を PDM の群として読む（MirumeAI/.github#270。 前の頭は段 6 で外す）
-PARTS_GROUP = "mirumeai_pdm."
-PARTS_GROUPS = ("mirumeai_gdm_inspection.", PARTS_GROUP)
+#: 群と名前は根の pyproject.toml の [project.entry-points."<頭><群の名前>"] から読む（read_declaration）。 互換の期間に読んだ
+#: 前の頭（FORMER_PARTS_GROUP）は段 6 で外した（MirumeAI/.github#281）。 前の頭の群を宣言に書けば止める（PDM は読まないので、
+#: 黙って読み飛ばすと部品が登録されない）
+PARTS_GROUP = "mirumeai_gdm_inspection."
+FORMER_PARTS_GROUP = "mirumeai_pdm."
 #: 製品のパッケージの配布物の名前（根の pyproject.toml の [project].name）。 英字で始め、 英数字と _- だけ（`-` を `_` に
 #: した物を Python の名前に使う。 据え付けの道具・雛形から案件を作る道具の決まりと同じ）
 PRODUCT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -267,70 +272,58 @@ def strict_line(name: str, n: int, line: str, section: "str | None", heads: "tup
         raise Stop(f"{name} の {n} 行目: {key} の節の見出しの行には、 値を書かないでください（注釈だけ）")
 
 
-def versions_keys(version: "str | None", written: "list[str]") -> "dict[str, str]":
-    """versions.yaml の形の版（一番上の `schema_version:` の後の字のまま。 無ければ None）と、 一番上に書いた鍵の並びから、 その
-    形の版の Core の節の鍵 → 道具の中の Core の名前（VERSIONS_KEYS）。 知らない形の版（引用符で書いた版も。 YAML では文字に
-    なり、 記録の検査が断る）・同じ Core を旧新の両方の鍵で書いた・形の版と違う鍵で書いたときは、 どの節を読むか決められない
-    ので止める（黙ってどちらかを選ばない。 記録の検査と同じ扱い。 MirumeAI/.github#274）。 据え付けの道具の同じ名前の関数と
-    同じ形（変えるときは両方を変える。 この道具の試験が並べて照らす）。"""
+def versions_schema(version: "str | None", written: "list[str]") -> None:
+    """versions.yaml の形の版（一番上の `schema_version:` の後の字のまま。 無ければ None）と、 一番上に書いた鍵の並びを照らす。
+    形の版 3（VERSIONS_SCHEMA）でない（引用符で書いた版も。 YAML では文字になり、 記録の検査が断る）・前の Core の鍵
+    （FORMER_KEYS）を書いたときは、 どの節を読むか決められないので止める（黙って読み飛ばさない。 記録の検査と同じ扱い。
+    MirumeAI/.github#281）。 据え付けの道具の同じ名前の関数と同じ形（変えるときは両方を変える。 この道具の試験が並べて照らす）。"""
     value = (version or "").split("#", 1)[0].strip(" ")
-    schema = next((v for v in VERSIONS_KEYS if str(v) == value), None)
-    if schema is None:
-        raise Stop(f"versions.yaml の schema_version が {' か '.join(map(str, VERSIONS_KEYS))} ではありません（Core の節の鍵を"
-                   "決められません）")
-    keys = VERSIONS_KEYS[schema]
-    for core in dict.fromkeys(keys.values()):
-        both = [k for k in VERSIONS_HEADS if k in written and core in (m.get(k) for m in VERSIONS_KEYS.values())]
-        if len(both) > 1:
-            raise Stop(f"versions.yaml に、 同じ Core の節が 2 つの鍵（{'・'.join(both)}）で書いてあります（どちらを読むか決められ"
-                       f"ません。 形の版 {schema} の鍵だけで書く）")
-    wrong = [k for k in VERSIONS_HEADS if k in written and k not in keys]
-    if wrong:
-        raise Stop(f"versions.yaml の形の版 {schema} に、 ほかの形の版の Core の鍵（{'・'.join(wrong)}）があります（形の版 "
-                   f"{schema} の Core の節の鍵は {'・'.join(keys)}。 形の版 3 は新しい鍵、 2 は前の鍵）")
-    return keys
-
-
-def core_keys(core: str) -> str:
-    """文で言う、 Core（道具の中の名前）の versions.yaml の節の鍵（新しい鍵と前の鍵）。"""
-    return "・".join(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k, c in keys.items() if c == core))
+    if value != str(VERSIONS_SCHEMA):
+        raise Stop(f"versions.yaml の schema_version が {VERSIONS_SCHEMA} ではありません（Core の節の鍵を決められません。 形の版 2"
+                   f"〔前の鍵 {'・'.join(FORMER_KEYS)}〕は段 6 で外しました）")
+    former = [k for k in FORMER_KEYS if k in written]
+    if former:
+        raise Stop(f"versions.yaml に、 前の Core の鍵（{'・'.join(former)}）があります（段 6 で外しました。 形の版 "
+                   f"{VERSIONS_SCHEMA} の Core の節の鍵 {'・'.join(CORES)} だけで書く）")
 
 
 def _versions_yaml_sections(path: Path) -> "dict[str, dict[str, str]]":
-    """versions.yaml（形の版 2 か 3）の各 Core の節の鍵と値（道具の中の Core の名前 → `鍵: 値` の値の側。 値は注釈を外す前の字の
+    """versions.yaml（形の版 3）の各 Core の節の鍵と値（道具の中の Core の名前 → `鍵: 値` の値の側。 値は注釈を外す前の字の
     まま）。 すべての行を strict_line で照らし、 Core の節が 2 つある・Core の節の中で同じ鍵が 2 度ある・schema_version が 2 つ
-    あるときは止める（版を選ぶ所と照らす所が、 別の行を拾いうるため）。 形の版と Core の節の鍵を versions_keys で照らす。"""
+    あるときは止める（版を選ぶ所と照らす所が、 別の行を拾いうるため）。 形の版と前の鍵を versions_schema で照らす。"""
     sections: "dict[str, dict[str, str]]" = {}
+    written: "list[str]" = []
     section = version = None
     for n, line in enumerate(strict_text("versions.yaml", path.read_text(encoding="utf-8")), 1):
         if not line.strip(" ") or line.lstrip(" ").startswith("#"):
             continue
         if "\t" in line[:len(line) - len(line.lstrip(" ")) + 1]:
             raise Stop(f"versions.yaml の {n} 行目: 字下げにタブがあります")
-        strict_line("versions.yaml", n, line, section, VERSIONS_HEADS)
+        strict_line("versions.yaml", n, line, section, tuple(CORES))
         key, _, value = line.strip(" ").partition(":")
         if not line.startswith(" "):
             section = key
+            written.append(key)
             if section == "schema_version":
                 if version is not None:
                     raise Stop("versions.yaml に schema_version が 2 つあります")
                 version = value
-            if section in VERSIONS_HEADS:
+            if section in CORES:
                 if section in sections:
                     raise Stop(f"versions.yaml に {section} の節が 2 つあります")
                 sections[section] = {}
             continue
-        if section not in VERSIONS_HEADS:
+        if section not in CORES:
             continue
         if key in sections[section]:
             raise Stop(f"versions.yaml の {section} の節に {key} が 2 つあります")
         sections[section][key] = value
-    keys = versions_keys(version, list(sections))
-    return {keys[section]: values for section, values in sections.items()}
+    versions_schema(version, written)
+    return sections
 
 
 def _versions_yaml(path: Path) -> "dict[str, str]":
-    """versions.yaml（形の版 2 か 3）の各 Core の節の commit（道具の中の Core の名前 → commit）。 null・無い物は入れない。"""
+    """versions.yaml（形の版 3）の各 Core の節の commit（道具の中の Core の名前 → commit）。 null・無い物は入れない。"""
     return {section: _commit(keys["commit"]) for section, keys in _versions_yaml_sections(path).items()
             if "commit" in keys and _commit(keys["commit"])}
 
@@ -338,17 +331,17 @@ def _versions_yaml(path: Path) -> "dict[str, str]":
 def _versions_dev_yaml(path: Path) -> "dict[str, str]":
     """versions.dev.yaml（schema 1。 一番上の鍵に、 Core ごとの 40 桁の commit だけ。 任意）の commit。 書いた Core の値が
     40 桁の commit でない・同じ鍵が重なるときは、 黙って versions.yaml に落とさずに止める。 字下げした鍵は読まない。 Core の鍵は
-    前の鍵（CORES の鍵）のままで、 versions.yaml の形の版 3 の鍵を書いたときも、 黙って読み飛ばさずに止める（記録の検査の
-    `--dev-pin` も断る。 MirumeAI/.github#274）。"""
+    CORES の鍵（versions.yaml の形の版 3 と同じ）で、 段 6 で替えた前の鍵（FORMER_KEYS）を書いたときも、 黙って読み飛ばさずに
+    止める（記録の検査の `--dev-pin` も断る。 MirumeAI/.github#281）。"""
     pins = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#") or line[0].isspace():
             continue
         key, _, value = line.partition(":")
         key = key.strip()
-        if key in VERSIONS_HEADS and key not in CORES:
-            raise Stop(f"versions.dev.yaml の {key} は読みません（versions.dev.yaml の Core の鍵は {'・'.join(CORES)} のまま。"
-                       " 黙って versions.yaml の版に落とさない）")
+        if key in FORMER_KEYS:
+            raise Stop(f"versions.dev.yaml の {key} は前の鍵なので読みません（段 6 で替えました。 Core の鍵は "
+                       f"{'・'.join(CORES)}。 黙って versions.yaml の版に落とさない）")
         if key not in CORES:
             continue
         if key in pins:
@@ -380,93 +373,42 @@ def read_pins(repo: Path) -> "tuple[dict[str, str], dict[str, str]]":
         elif key in rel:
             pins[key], source[key] = rel[key], "versions.yaml"
         else:
-            raise Stop(f"{key} の commit が versions.dev.yaml にも versions.yaml（{core_keys(key)} の節）にもありません"
+            raise Stop(f"{key} の commit が versions.dev.yaml にも versions.yaml（{key} の節）にもありません"
                        "（Core の版を選んでから流す）")
     return pins, source
 
 
 # ---------------------------------------------------------------- Core の配布物
 
-def core_clones(case: Path) -> "dict[str, Path]":
-    """各 Core の案件のフォルダの clone（CORES の名前のうち在る方。 新しい名前を先に）。 2 つの名前の物が両方在れば、 どちらを
-    読むか決められないので止める。 どちらも無ければ前の名前（clone が要る所で、 無いと言って止まる）。"""
-    out = {}
-    for key, names in CORES.items():
-        found = [case / name for name in names if (case / name).exists() or (case / name).is_symlink()]
-        if len(found) > 1:
-            raise Stop(f"案件のフォルダに、 同じ Core の clone が 2 つの名前で在ります: {'・'.join(p.name for p in found)}"
-                       "（どちらを読むか決められません。 使わない方を人が片付けてから流す）")
-        out[key] = found[0] if found else case / names[-1]
-    return out
+def lock_commit(ia_clone: Path, ia_commit: str) -> str:
+    """撮像側の開発の版の commit の lock（Git にある値。 IA_LOCK_FILE）が選ぶ PDM の commit。 使う配布物の `release.json` の
+    commit を、 これと照らす（配布物の中の記録だけでは、 撮像側と組む版かが分からない）。 前の名前の lock（pdm.lock.json）は
+    読まない（段 6。 MirumeAI/.github#281）。"""
+    text = git(ia_clone, "show", f"{ia_commit}:{IA_LOCK_FILE}", check=False)
+    if not text:
+        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）に {IA_LOCK_FILE} が無く、 PDM の commit を読めません（clone を fetch して"
+                   "から流す。 前の名前の lock しか無い版は、 段 6 の後のこの道具では使えません）")
+    try:
+        commit = json.loads(text)[IA_LOCK_KEY]["commit"]
+    except (ValueError, KeyError, TypeError):
+        commit = None
+    if not isinstance(commit, str) or not HEX40.fullmatch(commit):
+        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {IA_LOCK_FILE} から PDM の commit を読めません")
+    return commit
 
 
-def lock_commit(ia_clone: Path, ia_commit: str) -> "tuple[str, str]":
-    """撮像側の開発の版の commit の lock（Git にある値。 IA_LOCK_FILES のうち在る物）が選ぶ PDM の commit と、 読んだ lock の
-    ファイルの名前。 使う配布物の `release.json` の commit を、 これと照らす（配布物の中の記録だけでは、 撮像側と組む版かが
-    分からない）。 lock の中の PDM の節は IA_LOCK_KEYS のどちらか。 2 つの名前の lock が両方あって選ぶ commit が違う・1 つの
-    lock に 2 つの名前の節があって commit が違うときは、 どちらを使うか決められないので止める（同じなら新しい名前の物）。"""
-    found: "dict[str, str]" = {}
-    for name in IA_LOCK_FILES:
-        text = git(ia_clone, "show", f"{ia_commit}:{name}", check=False)
-        if not text:
-            continue
-        try:
-            data = json.loads(text)
-            commits = {data[key]["commit"] for key in IA_LOCK_KEYS if key in data}
-        except (ValueError, KeyError, TypeError):
-            commits = set()
-        if len(commits) > 1:
-            raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {name} に、 PDM の節が 2 つの名前（{'・'.join(IA_LOCK_KEYS)}）で"
-                       "違う commit を選んでいます（どちらを使うか決められません）")
-        commit = next(iter(commits), None)
-        if not isinstance(commit, str) or not HEX40.fullmatch(commit):
-            raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {name} から PDM の commit を読めません")
-        found[name] = commit
-    if not found:
-        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）に {' も '.join(IA_LOCK_FILES)} も無く、 PDM の commit を読めません"
-                   "（clone を fetch してから流す）")
-    if len(set(found.values())) > 1:
-        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {'・'.join(found)} が、 違う PDM の commit を選んでいます"
-                   "（どちらを使うか決められません）")
-    name = next(iter(found))
-    return found[name], name
+def pdm_wheel(wheelhouse: Path) -> None:
+    """PDM の配布物の wheelhouse に、 PDM の配布物（PDM_DIST）の wheel があること。 無ければ止める（前の名前の配布物
+    mirumeai-pdm の wheel しか無い束は、 段 6 の後のこの道具では入れない。 MirumeAI/.github#281）。"""
+    if PDM_DIST not in wheel_versions(wheelhouse):
+        raise Stop(f"PDM の配布物の wheelhouse に {PDM_DIST} の wheel がありません（前の名前の配布物の束は入れません）: {wheelhouse}")
 
 
-def lock_tool(ia: Path) -> Path:
-    """撮像側の作業ツリーの、 lock を照らす道具（IA_LOCK_TOOLS のうち在る物。 両方あれば新しい名前〔前の名前は薄い入口で
-    残りうる〕。 どちらも無ければ前の名前〔流すと、 無いと言って落ちる〕）。"""
-    for rel in IA_LOCK_TOOLS:
-        if (ia / rel).is_file():
-            return ia / rel
-    return ia / IA_LOCK_TOOLS[-1]
-
-
-def tree_modules(top: Path, names: "tuple[str, ...]") -> "list[str]":
-    """作業ツリー（top。 パッケージの dir の親）の中に在る import の名前（新しい名前を先に。 前の名前は薄い入口で残りうるので、
-    在ればどちらも照らす）。 どちらも無ければ前の名前（読まれないと出る）。"""
-    return [name for name in names if (top / name).is_dir()] or [names[-1]]
-
-
-def pdm_dist(wheelhouse: Path) -> str:
-    """PDM の配布物の wheelhouse に在る、 PDM の配布物の名前（PDM_DISTS のどちらか）。 2 つの名前の wheel が両方在れば、
-    どちらを入れるか決められないので止める。 どちらも無ければ前の名前（入れる命令が、 無いと言って落ちる）。"""
-    have = wheel_versions(wheelhouse)
-    found = [dist for dist in PDM_DISTS if dist in have]
-    if len(found) > 1:
-        raise Stop(f"PDM の配布物の wheelhouse に、 PDM の wheel が 2 つの名前（{'・'.join(found)}）で在ります（どちらを入れるか"
-                   f"決められません）: {wheelhouse}")
-    return found[0] if found else PDM_DIST
-
-
-def installed_as(have: "dict[str, str]", names: "tuple[str, ...]", what: str) -> "tuple[str, list[str]]":
-    """venv に入った配布物（have。 名前は正規化した物）のうち、 Core の配布物の名前（names のどちらか）と、 2 つの名前が両方
-    入っているときの文（旧新の名前が混ざった venv は、 同じ import の名前の物を 2 つの配布物が持ちうる）。 どちらも入って
-    いなければ前の名前（照らしが、 無いと言って落ちる）。"""
-    found = [name for name in names if name in have]
-    if len(found) > 1:
-        return found[0], [f"{what}配布物が 2 つの名前（{'・'.join(found)}）で入っています（名前を替えた前と後の物が"
-                          "混ざっています。 開発の版と配布物の名前をそろえて作り直す）"]
-    return (found[0] if found else names[-1]), []
+def former_dists(have: "dict[str, str]") -> "list[str]":
+    """venv に入った配布物（have。 名前は正規化した物）のうち、 Core の前の名前の配布物（FORMER_DISTS）の文。"""
+    return [f"{what}{' ' if what.isascii() else ''}の前の名前の配布物 {name} が入っています（段 6 で外した名前です。 前と新しい"
+            "配布物が混ざった venv は、 同じ import の名前の物を 2 つの配布物が持ちうるので、 --rebuild で作り直す）"
+            for name, what in FORMER_DISTS.items() if name in have]
 
 
 def bundle_places(wheelhouse: Path, core: str) -> "list[Path]":
@@ -629,7 +571,7 @@ def ia_sums_pin(repo: Path, data: dict, always: bool) -> "str | None":
         return None
     want = versions_yaml_value(path, IA_KEY, "sha256sums_sha256") if path.is_file() else None
     if not want or not HEX64.fullmatch(want):
-        raise Stop(f"versions.yaml の撮像側の節（{core_keys(IA_KEY)}）に、 64 桁の sha256sums_sha256 がありません（撮像側の配布物の"
+        raise Stop(f"versions.yaml の撮像側の節（{IA_KEY}）に、 64 桁の sha256sums_sha256 がありません（撮像側の配布物の"
                    " SHA256SUMS と"
                    "照らす値。 Core の記録 releases/vX.Y.Z.json から写す）")
     return want
@@ -637,8 +579,8 @@ def ia_sums_pin(repo: Path, data: dict, always: bool) -> "str | None":
 
 def bundle_lock(release: Path, name: str, pdm_wheels: "dict[str, str] | None" = None) -> "list[tuple[str, str, str]]":
     """撮像側の配布物の venv の lock（`IA_LOCKS[name]`）を照らし、 撮像側自身の行を外した（配布物の名前・版・行）の並びを返す。
-    どの行も `名前==版 --hash=sha256:…` の形で、 撮像側自身の行（IA_DISTS のどちらかの名前）が 1 つだけあること（無い・2 つの
-    名前で 2 つある・形の違う行・2 度出る名前・ほかの Core の名前・オプションの行は止める）。 判定の venv の門番の lock は、
+    どの行も `名前==版 --hash=sha256:…` の形で、 撮像側自身の行（IA_DIST）が 1 つだけあること（無い・形の違う行・2 度出る名前・
+    ほかの Core の名前〔前の名前の撮像側自身も〕・オプションの行は止める）。 判定の venv の門番の lock は、
     PDM の配布物の wheel と同じ名前を違う版で固定していれば止める（依存なしで入れるので、 PDM の配布物の版を入れ替えてしまう。
     `pdm_wheels` は PDM の配布物の wheel の名前 → 版）。"""
     path = release / IA_LOCKS[name]
@@ -660,7 +602,7 @@ def bundle_lock(release: Path, name: str, pdm_wheels: "dict[str, str] | None" = 
             bad.append(f"{dist} が 2 度ある")
             continue
         seen.add(dist)
-        if dist in IA_DISTS:
+        if dist == IA_DIST:
             own.append(dist)
             continue
         if dist in CORE_DISTS:
@@ -671,9 +613,7 @@ def bundle_lock(release: Path, name: str, pdm_wheels: "dict[str, str] | None" = 
             continue
         out.append((dist, ver, line))
     if not own:
-        bad.append(f"撮像側自身（{' か '.join(IA_DISTS)}）の行が無い")
-    elif len(own) > 1:
-        bad.append(f"撮像側自身の行が 2 つの名前（{'・'.join(own)}）である（名前を替えた前と後の物が混ざっています）")
+        bad.append(f"撮像側自身（{IA_DIST}）の行が無い")
     if bad:
         raise Stop(f"撮像側の配布物の {path.name} を使えません: {'・'.join(bad)}")
     return out
@@ -982,8 +922,8 @@ def read_toml(text: str) -> dict:
 def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録）。 形が違えば止める。 読み手と
     形の決まりは据え付けの道具の read_declaration と同じ（この道具は [tool.mirumeai] を読まない）。 部品の登録は、 群ごとに
-    名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は PARTS_GROUPS のどちらかの頭で
-    始まる物。 同じ名前の群を 2 つの頭で書いた宣言は止める（PDM は両方を同じ群として読むので、 どちらの登録かが決まらない）。"""
+    名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は PARTS_GROUP の頭で始まる物。
+    段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（PDM は読まないので、 黙って読み飛ばさない）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -1010,18 +950,15 @@ def read_declaration(repo: Path) -> dict:
     if not isinstance(groups, dict):
         raise Stop("pyproject.toml の [project.entry-points] の形が違います")
     parts: "dict[str, list[list[str]]]" = {}
-    heads: "dict[str, str]" = {}
     for group, table in groups.items():
-        head = next((h for h in PARTS_GROUPS if group.startswith(h)), None)
-        if head is None:
+        if group.startswith(FORMER_PARTS_GROUP):
+            raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 PDM は読まない"
+                       f"ので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
+        if not group.startswith(PARTS_GROUP):
             continue
-        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(
+        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(
                 not DECL_NAME.fullmatch(k) or not isinstance(v, str) for k, v in table.items()):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] の形が違います（名前ごとに、入口の文字列）")
-        if group[len(head):] in heads:
-            raise Stop(f"pyproject.toml の [project.entry-points] に、同じ名前の群を 2 つの頭で書いています（"
-                       f"{heads[group[len(head):]]}・{group}。PDM は両方を同じ群として読むので、どちらか 1 つにする）")
-        heads[group[len(head):]] = group
         parts[group] = sorted([k, v] for k, v in table.items())
     return {"name": name, "package": name.replace("-", "_"), "extras": sorted(extras), "parts": parts}
 
@@ -1073,7 +1010,9 @@ def _records_shape(found) -> bool:
 def product_problem(py: Path, repo: Path, run) -> "tuple[str, bool] | None":
     """venv の製品のパッケージの記録（版と部品の登録）が、 clone の宣言と合わないとき、 その文と、 入れ直せば直るか。 合えば
     None。 PDM は部品を配布物の登録から読むので、 登録を足した・変えた・外した後に入れ直さないと、 古い登録のまま動く。 照らす
-    群は PARTS_GROUPS のどちらかの頭で始まる群のすべて（宣言に無い群の登録も古いと見る）。 PDM が残す部品の記録には配布物の
+    群は PARTS_GROUP と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）で始まる群のすべて（宣言に無い群の登録も古いと見る。
+    宣言は前の頭の群を持たないので、 前の頭の群への登録は、 いつも古い登録。 GDM の v0.10.0 は前の頭の群も読むので、 照らしを
+    狭めない。 #281 の Reviewer A・B）。 PDM が残す部品の記録には配布物の
     版が入るので、 版を上げた後に入れ直さないと、 古い版の記録を残す。 editable の記録は 2 つの venv と clone の
     `src/*.egg-info` で分け合うので、 版の食い違いは、 2 つの venv で一緒に入れ直せば直る。"""
     try:
@@ -1082,7 +1021,8 @@ def product_problem(py: Path, repo: Path, run) -> "tuple[str, bool] | None":
     except Stop as e:
         return f"製品のパッケージの宣言（根の pyproject.toml と版）を読めません: {e}", False
     try:
-        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], *PARTS_GROUPS], capture=True) or "null")
+        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], PARTS_GROUP, FORMER_PARTS_GROUP], capture=True)
+                           or "null")
     except ValueError:
         found = None
     if not _records_shape(found):
@@ -1166,10 +1106,12 @@ def check_case(case: Path, repo: Path) -> None:
 # ---------------------------------------------------------------- venv の印とリンク
 
 def venv_state(venv: Path, want: dict) -> str:
-    """venv の今: 'none'・'same'（印が今の計画と同じ）・'other'（この道具が別の計画で作った）・'partial'（途中で止まった）。
-    印の無い物（人や別の道具が作った物）は止める（消さない）。 印の製品のパッケージの名前（`product_name`）が今の物と違う
-    venv（同じ案件のフォルダに置いた別の製品の物）も止める（--rebuild でも消さない）。 名前の無い前の形の印は、 ほかが今の
-    計画と同じときだけ受け（流せば finish が名前を書き足す）、 違えば、 どの製品の物かを確かめられないので止める。"""
+    """venv の今: 'none'・'same'（印が今の計画と同じ）・'other'（この道具が別の計画で作った）・'partial'（途中で止まった）・
+    'former'（Core の鍵を段 6 で替える前の印〔形の版が SCHEMA でない〕。 この道具は前の鍵を読めないので、 作り直しが要る。
+    MirumeAI/.github#281）。 印の無い物（人や別の道具が作った物）は止める（消さない）。 印の製品のパッケージの名前
+    （`product_name`）が今の物と違う venv（同じ案件のフォルダに置いた別の製品の物）も止める（--rebuild でも消さない）。 名前の
+    無い前の形の印は、 ほかが今の計画と同じときだけ受け（流せば finish が名前を書き足す）、 違えば、 どの製品の物かを確かめ
+    られないので止める。"""
     if not (venv.exists() or venv.is_symlink()):
         return "none"
     mark = venv / MARK
@@ -1192,6 +1134,8 @@ def venv_state(venv: Path, want: dict) -> str:
         rest = {**rest, "product_name": want["product_name"]}
     if have.get("complete") is not True:
         return "partial"
+    if have.get("schema") != want.get("schema"):
+        return "former"
     return "same" if rest == want else "other"
 
 
@@ -1298,11 +1242,11 @@ def build_ai(venv: Path, ia: Path, pdm: Path, repo: Path, release: Path, version
              run) -> None:
     """作った venv（空）に入れる。 配布物は、 venv を作る前に照らしてある（plan と create）。 順: PDM の配布物 → PDM・撮像側を
     依存なしの editable で → 門番の依存（撮像側の配布物の門番の lock。 PDM の配布物と食い違う物は計画の時に止めてある）→
-    製品のパッケージを依存なしの editable で。 PDM の配布物の名前は、 配布物の wheelhouse に在る名前（pdm_dist）。"""
+    製品のパッケージを依存なしの editable で。 PDM の配布物の wheel が在ることは、 計画の時に照らしてある（pdm_wheel）。"""
     py = venv / "bin" / "python"
     # Core を名前で入れるのはここだけ: 配布物の wheelhouse の wheel だけから入れる（--isolated・--no-index・--only-binary）
     run(_pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links", str(release / "wheelhouse"),
-                                  f"{pdm_dist(release / 'wheelhouse')}[web]=={version}"])
+                                  f"{PDM_DIST}[web]=={version}"])
     run(_pip(py) + ["--no-deps", "-e", str(pdm)])
     run(_pip(py) + ["--no-deps", "-e", str(ia)])
     run(_bundle_install(py, ia_release, lock))
@@ -1374,8 +1318,7 @@ def verify(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Pat
     """入れた後の確かめ。 合わない所の文の一覧（空 = 合う）。 判定の venv の依存は配布物の版のままかを照らす（PDM 自身は
     作業ツリーの editable なので照らさない）。 `exact`（開発の版の PDM が配布物と同じ commit）のときだけ、 PDM の版を
     撮像側の lock と照らす（違う commit のときは開発中の固定で、 版は lock と違ってよい）。 `lock` は撮像側の配布物の lock
-    （撮像側自身の行を外した物）の配布物の名前 → 版。 Core の配布物の名前は venv に入っている方（installed_as。 2 つの名前で
-    入っていれば合わない）、 作業ツリーから読まれるかは作業ツリーの中に在る import の名前で照らす（tree_modules）。"""
+    （撮像側自身の行を外した物）の配布物の名前 → 版。 Core の前の名前の配布物（FORMER_DISTS）が入っていれば合わない。"""
     decl = read_declaration(repo)
     py = venv / "bin" / "python"
     bad = []
@@ -1384,39 +1327,34 @@ def verify(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Pat
     except Stop as e:
         bad.append(f"依存が足りないか合いません（pip check）: {e}")
     have = installed(py, run)
-    ia_dist, mixed = installed_as(have, IA_DISTS, "撮像側の")
-    bad += mixed
+    bad += former_dists(have)
     kind = "web" if name == "web" else "guard"
     for dist, ver in (lock or {}).items():
         if have.get(dist) != ver:
             bad.append(f"撮像側の配布物の {IA_LOCKS[name]} の {dist}=={ver} が、 入っている版（{have.get(dist, '無い')}）と違います")
-    for why in unmet(py, ia_dist, kind, run):
+    for why in unmet(py, IA_DIST, kind, run):
         bad.append(f"開発の版の撮像側の依存（[{kind}]）が、 配布物の lock から入れた物で満たされません: {why}")
     if name != "web":
         assert release is not None
-        pdm_name, mixed = installed_as(have, PDM_DISTS, "PDM の")
-        bad += mixed
         for dist, ver in wheel_versions(release / "wheelhouse").items():
-            if dist not in PDM_DISTS and dist in have and have[dist] != ver:
+            if dist != PDM_DIST and dist in have and have[dist] != ver:
                 bad.append(f"配布物の {dist} {ver} が、 入っている版（{have[dist]}）と違います（lock のままでない）")
-        for why in unmet(py, pdm_name, "web", run):
+        for why in unmet(py, PDM_DIST, "web", run):
             bad.append(f"開発の版の PDM の依存（[web] を含む）が、 配布物から入れた物で満たされません: {why}")
         for extra in decl["extras"]:
             for why in unmet(py, decl["name"], extra, run):
                 bad.append(f"製品のパッケージの extra（[{extra}]）の依存が、 配布物から入れた物で満たされません: {why}")
         if exact:
             try:
-                run([str(py), "-I", "-B", str(lock_tool(ia)), "--installed"], cwd=ia)
+                run([str(py), "-I", "-B", str(ia / IA_LOCK_TOOL), "--installed"], cwd=ia)
             except Stop as e:
                 bad.append(f"PDM の版が撮像側の lock と合いません: {e}")
-        for module in tree_modules(pdm / "src", PDM_PACKAGES):
-            pdm_origin = origin(py, module, run)
-            if not _inside(pdm_origin, pdm / "src"):
-                bad.append(f"PDM のパッケージが作業ツリーの src から読まれません（{module}）: {pdm_origin or '（無い）'}")
-    for module in tree_modules(ia, IA_PACKAGES):
-        ia_origin = origin(py, module, run)
-        if not _inside(ia_origin, ia):
-            bad.append(f"撮像側が作業ツリーから読まれません（{module}）: {ia_origin or '（無い）'}")
+        pdm_origin = origin(py, PDM_PACKAGE, run)
+        if not _inside(pdm_origin, pdm / "src"):
+            bad.append(f"PDM のパッケージが作業ツリーの src から読まれません（{PDM_PACKAGE}）: {pdm_origin or '（無い）'}")
+    ia_origin = origin(py, IA_PACKAGE, run)
+    if not _inside(ia_origin, ia):
+        bad.append(f"撮像側が作業ツリーから読まれません（{IA_PACKAGE}）: {ia_origin or '（無い）'}")
     product = origin(py, decl["package"], run)
     if not _inside(product, repo / "src"):
         bad.append(f"製品のパッケージがこの Repository から読まれません: {product or '（無い）'}")
@@ -1468,8 +1406,8 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
             raise Stop(f"{path} がリンクです（案件のフォルダの中で完結させる。 リンクの先を変えない）")
     if venvs.exists() and not _inside(str(venvs), case):
         raise Stop(f"{venvs} が案件のフォルダの外にあります")
-    # 各 Core の clone は、 旧新の名前のうち在る方（両方在れば止める）。 作業ツリーの名前は、 その clone の名前で作る
-    clones = core_clones(case)
+    # 各 Core の clone（CORES の名前。 前の名前の clone は読まない）。 作業ツリーの名前は、 その clone の名前で作る
+    clones = {key: case / name for key, name in CORES.items()}
     trees = {key: venvs / "src" / f"{clones[key].name}-{pins[key][:12]}" for key in CORES}
     # 撮像側の配布物: 依存は撮像側の Product Release の配布物の lock から入れる。 祖先の配布物へ回るのは、 開発中の固定で
     # 撮像側を選んだときだけ。 配布物のファイルを SHA256SUMS と照らし、 SHA256SUMS を versions.yaml の値と照らす
@@ -1485,22 +1423,23 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
     if "ai" in only:
         # 祖先の配布物へ回るのは、 開発中の固定（versions.dev.yaml）で PDM を選んだときだけ（versions.yaml の出荷の組合せは、
         # その配布物を置いて使う）
-        dev_pin = source["pdm"] == "versions.dev.yaml"
-        release, data, ahead = find_release(bundle_places(case / "wheelhouse", "pdm"), pins["pdm"],
-                                            clones["pdm"] if dev_pin else None)
-        lock, lock_name = lock_commit(clones[IA_KEY], pins[IA_KEY])
+        dev_pin = source[PDM_KEY] == "versions.dev.yaml"
+        release, data, ahead = find_release(bundle_places(case / "wheelhouse", PDM_KEY), pins[PDM_KEY],
+                                            clones[PDM_KEY] if dev_pin else None)
+        lock = lock_commit(clones[IA_KEY], pins[IA_KEY])
         if data["commit"] != lock:
-            raise Stop(f"使う配布物 {release.name}（{data['commit'][:12]}）が、 撮像側の開発の版の lock（{lock_name} の "
+            raise Stop(f"使う配布物 {release.name}（{data['commit'][:12]}）が、 撮像側の開発の版の lock（{IA_LOCK_FILE} の "
                        f"PDM {lock[:12]}）の配布物ではありません（撮像側と PDM の開発の版の組合せを合わせる）")
-        pdm_dist(release / "wheelhouse")       # PDM の wheel が 2 つの名前で在れば、 何も作る前に止める
+        pdm_wheel(release / "wheelhouse")      # PDM の配布物の wheel が無ければ、 何も作る前に止める
     locks = {name: bundle_lock(ia_release, name, wheel_versions(release / "wheelhouse") if name == "ai" else None)
              for name in only}
+    # 印の鍵は道具の中の Core の名前（段 6 で前の鍵 image_acquisition_pdm・ia_*・pdm・pdm_* から替えた。 SCHEMA 2。 #281）
     common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)),
               IA_KEY: pins[IA_KEY], "product": str(repo), "product_name": decl["name"],
-              "ia_release": ia_data.get("tag", ""), "ia_version": ia_data.get("version", "")}
+              f"{IA_KEY}_release": ia_data.get("tag", ""), f"{IA_KEY}_version": ia_data.get("version", "")}
     want = {"web": {**common, "venv": "web"},
-            "ai": {**common, "venv": "ai", "pdm": pins["pdm"], "pdm_release": data.get("tag", ""),
-                   "pdm_version": data.get("version", "")}}
+            "ai": {**common, "venv": "ai", PDM_KEY: pins[PDM_KEY], f"{PDM_KEY}_release": data.get("tag", ""),
+                   f"{PDM_KEY}_version": data.get("version", "")}}
     return {"pins": pins, "source": source, "venvs": venvs, "clones": clones, "trees": trees, "release": release,
             "data": data, "ahead": ahead, "ia_release": ia_release, "ia_data": ia_data, "ia_ahead": ia_ahead, "ia_digest": ia_digest,
             "ia_sums": ia_sums, "locks": locks, "package": decl["package"], "want": {k: want[k] for k in only}}
@@ -1514,7 +1453,7 @@ def create(name: str, venv: Path, python: str, p: dict, ia: Path, pdm: Path, rep
     if check_sums(p["ia_release"]) != p["ia_digest"]:
         raise Stop(f"撮像側の配布物 {p['ia_release']} の SHA256SUMS が、 計画の時から替わりました（配布物を確かめてから流し直す）")
     if name == "ai":
-        run([python, "-I", "-B", str(lock_tool(ia)), "--bundle", str(p["release"])], cwd=ia)
+        run([python, "-I", "-B", str(ia / IA_LOCK_TOOL), "--bundle", str(p["release"])], cwd=ia)
     venv.mkdir(parents=True)
     write_mark(venv, p["want"][name], complete=False)
     run([python, "-I", "-m", "venv", str(venv)])
@@ -1533,7 +1472,10 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
         raise Stop(f".venvs/{name} の確かめが通りません（印を途中に戻しました。 直してから --rebuild で作り直す）")
 
 
-STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった"}
+STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
+              "former": "Core の鍵を替える前の印で作った（この道具は前の印を読めないので、 作り直しが要る）"}
+#: 作り直しが要る venv の今（--rebuild で、 この道具が作った venv だけを消して作り直す）
+REBUILD_STATES = ("other", "partial", "former")
 
 
 def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -> int:
@@ -1571,12 +1513,12 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             if p["ahead"]:
                 say(f"注意: PDM の開発の版は、 配布物 {p['data'].get('tag')} から {p['ahead']} commit 先です。 依存はこの配布物から入れ、"
                     " PDM の版は撮像側の lock と照らしません（開発中の固定。 機体へは配らない）")
-        ia, pdm = p["trees"][IA_KEY], p["trees"]["pdm"]
+        ia, pdm = p["trees"][IA_KEY], p["trees"][PDM_KEY]
         states = {key: worktree_state(p["clones"][key], p["trees"][key], p["pins"][key]) for key in CORES}
         venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
         for name, st in venv_states.items():
             say(f".venvs/{name}: {STATE_TEXT[st]}")
-            if st in ("other", "partial") and not (opts.rebuild or opts.check):
+            if st in REBUILD_STATES and not (opts.rebuild or opts.check):
                 raise Stop(f".venvs/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
         if opts.check:
             ok = True
@@ -1588,7 +1530,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     for b in bad:
                         say(f"  {b}")
                     ok = ok and not bad
-                elif st in ("other", "partial"):
+                elif st in REBUILD_STATES:
                     ok = False
             say("--check なので何も作っていません" + ("" if ok else "（作り直しか直しが要ります）"))
             return 0 if ok else 1
@@ -1625,7 +1567,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                                    "付けずに流して、 2 つの venv で一緒に入れ直します")
         for name in only:
             venv = p["venvs"] / name
-            if venv_states[name] in ("other", "partial"):
+            if venv_states[name] in REBUILD_STATES:
                 remove_venv(venv, p["venvs"])
                 say(f".venvs/{name} を消しました（この道具が作った物）")
             if venv_states[name] != "same":

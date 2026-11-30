@@ -207,7 +207,7 @@ def _yaml(d) -> str:
     return yaml.safe_dump(d, allow_unicode=True, sort_keys=False)
 
 
-IA = "config/image-acquisition/"
+IA = "config/gdm-inspection-engine/"
 SERVICE = "deploy/image-acquisition/example.service"
 
 
@@ -217,10 +217,10 @@ def a_files(profile: "dict | None" = None, config: "dict | None" = None) -> dict
         "customer-profile.yaml": _yaml(profile or a_profile()),
         "config/README.md": "# config/\n",
         IA + "config.json": _json(config or a_config()),
-        IA + "pdm_guard_policy.json": _json({"example_local": ["127.0.0.1"]}),
-        "config/pdm/capture/.gitkeep": "",
-        "config/pdm/bbox_acquire/" + A_TRIGGER + ".json": _json({"bbox": [0, 0, 10, 10]}),
-        SERVICE: ("# 案件の設定は config/image-acquisition/config.json\n"
+        IA + "gdm_guard_policy.json": _json({"example_local": ["127.0.0.1"]}),
+        "config/gdm-inspection/capture/.gitkeep": "",
+        "config/gdm-inspection/bbox_acquire/" + A_TRIGGER + ".json": _json({"bbox": [0, 0, 10, 10]}),
+        SERVICE: ("# 案件の設定は config/gdm-inspection-engine/config.json\n"
                   "ExecStart=/usr/bin/true --host 0.0.0.0\n"),
         "versions.yaml": "schema_version: 1\n",
     }
@@ -232,12 +232,12 @@ def b_files(config: "dict | None" = None) -> dict:
     return {
         "customer-profile.yaml": _yaml(b_profile()),
         IA + "config.json": _json(config or b_config()),
-        "config/pdm/bbox_acquire/" + front + ".json": _json({"bbox": [1, 2, 3, 4]}),
-        "config/pdm/adaptive_mask/" + front + "__region1.json":
+        "config/gdm-inspection/bbox_acquire/" + front + ".json": _json({"bbox": [1, 2, 3, 4]}),
+        "config/gdm-inspection/adaptive_mask/" + front + "__region1.json":
             _json({"of": B_TRIGGERS[0], "tag": front + "__region1"}),
-        "config/pdm/good_pool/" + B_TRIGGERS[2] + "__region1.json":
+        "config/gdm-inspection/good_pool/" + B_TRIGGERS[2] + "__region1.json":
             _json({"images": [B_TRIGGERS[2] + "/0001.png"]}),
-        "config/pdm/align_reference.txt": "EXAMPLE-LOT-0001\n",
+        "config/gdm-inspection/align_reference.txt": "EXAMPLE-LOT-0001\n",
         "versions.yaml": "schema_version: 1\n",
     }
 
@@ -254,7 +254,7 @@ def _with(files: dict, **changes) -> dict:
     return out
 
 
-DEV_IA = "dev/config/image-acquisition/"
+DEV_IA = "dev/config/gdm-inspection-engine/"
 
 
 def a_dev_config(**changes) -> dict:
@@ -437,11 +437,11 @@ def scenarios() -> "list[Scenario]":
     # ---- 指示の 1〜13（起きたことの再現と、 止める場面）
     add("1. 案件 A の正しい設定（一般の値を含む）", a_files(), 0)
     add("2. A に B の構成のファイルをまるごと足す", a_with(**{
-        "config__image-acquisition__" + B_FILE: _json(b_config())}), 1,
+        "config__gdm-inspection-engine__" + B_FILE: _json(b_config())}), 1,
         {"S1-file", "S2-plc", "S2-nas", "S3-profile", "S3-flow", "S3-camera", "S3-face",
          "L1-endpoint", "L1-serial", "L1-plc-endpoint", "L1-plc-address", "L1-trigger"})
     add("2b. 値の無い知らない設定のファイルも黙って通さない", a_with(**{
-        "config__image-acquisition__settings.json": _json({"memo": "x"})}), 1, {"S1-file"})
+        "config__gdm-inspection-engine__settings.json": _json({"memo": "x"})}), 1, {"S1-file"})
     add("3. PLC を使わない A に B の PLC の表（enabled は false）",
         a_files(config=a_cfg(plc=b_plc(False))), 1,
         {"S2-plc", "L1-plc-endpoint", "L1-plc-address", "L1-trigger"})
@@ -455,11 +455,11 @@ def scenarios() -> "list[Scenario]":
         {"S3-profile"})
     add("7. deploy が、 無い設定のファイルに触れる（道）", a_with(**{
         "deploy__image-acquisition__example.service":
-            f"# 案件の設定は config/image-acquisition/{B_FILE}\n"}), 1, {"S4-missing"})
+            f"# 案件の設定は config/gdm-inspection-engine/{B_FILE}\n"}), 1, {"S4-missing"})
     add("7b. deploy が、 許されていない設定のファイルに触れる", a_with(**{
-        "config__image-acquisition__settings.json": _json({"memo": "x"}),
+        "config__gdm-inspection-engine__settings.json": _json({"memo": "x"}),
         "deploy__image-acquisition__example.service":
-            "# 設定は config/image-acquisition/settings.json\n"}), 1,
+            "# 設定は config/gdm-inspection-engine/settings.json\n"}), 1,
         {"S1-file", "S4-not-allowed"})
     add("7c. versions.yaml が、 無い設定のファイルに触れる（名前）", a_with(**{
         "versions.yaml": f"schema_version: 1\n# {B_FILE} を読む\n"}), 1, {"S4-missing"})
@@ -468,8 +468,8 @@ def scenarios() -> "list[Scenario]":
             "ExecStart=/opt/example/config/example.json\n"}), 0)
     add("7f. ./ と ../ で始まる、 この Repository の中の参照も照らす", a_with(**{
         "deploy__image-acquisition__example.service":
-            f"ExecStart=/usr/bin/true --c ./config/image-acquisition/{B_FILE}\n"
-            f"ExecStartPre=/bin/cp ../../config/image-acquisition/{B_FILE} /tmp/x\n"}), 1,
+            f"ExecStart=/usr/bin/true --c ./config/gdm-inspection-engine/{B_FILE}\n"
+            f"ExecStartPre=/bin/cp ../../config/gdm-inspection-engine/{B_FILE} /tmp/x\n"}), 1,
         {"S4-missing"})
     add("7g. deploy そのものがリンク", _with(a_files(), **{
         "deploy__image-acquisition__example.service": None, "deploy": Link("config")}), 1,
@@ -508,21 +508,21 @@ def scenarios() -> "list[Scenario]":
 
     # ---- 層 1 の補い（決まった場所の外）と、 PLC の表の形
     add("11b. 補い: 決まった場所の外の、 別の案件のトリガ（JSON の鍵）", a_with(**{
-        "config__image-acquisition__recipe.json": _json({"faces": {B_TRIGGERS[1]: {"n": 1}}})}),
+        "config__gdm-inspection-engine__recipe.json": _json({"faces": {B_TRIGGERS[1]: {"n": 1}}})}),
         1, {"L1-name"})
     add("11c. 補い: 決まった場所の外の、 別の案件の宛先（JSON の値）", a_with(**{
-        "config__image-acquisition__machine.json": _json({"nas_host": B_IPS[1]})}), 1,
+        "config__gdm-inspection-engine__machine.json": _json({"nas_host": B_IPS[1]})}), 1,
         {"L1-endpoint"})
     add("11d. 補い: .txt の中の、 別の案件のトリガ", a_with(**{
-        "config__pdm__align_reference.txt": B_TRIGGERS[2] + "\n"}), 1, {"L1-name"})
+        "config__gdm-inspection__align_reference.txt": B_TRIGGERS[2] + "\n"}), 1, {"L1-name"})
     add("11e. 補い: JSON の鍵の中の IP", a_with(**{
-        "config__image-acquisition__machine.json": _json({B_IPS[1]: "x"})}), 1,
+        "config__gdm-inspection-engine__machine.json": _json({B_IPS[1]: "x"})}), 1,
         {"L1-endpoint"})
     add("11f. 補い: NUL を含む .txt も読む", a_with(**{
-        "config__pdm__align_reference.txt": "EXAMPLE" + chr(0) + B_TRIGGERS[2] + "\n"}), 1,
+        "config__gdm-inspection__align_reference.txt": "EXAMPLE" + chr(0) + B_TRIGGERS[2] + "\n"}), 1,
         {"L1-name"})
     add("11g. 補い: <名>__<別の名前> は、 前半だけで通さない", a_with(**{
-        "config__image-acquisition__machine.json":
+        "config__gdm-inspection-engine__machine.json":
             _json({"x": A_TRIGGER + "__" + B_TRIGGERS[0]})}), 1, {"L1-name"})
     bc = b_config()
     bc["plc"]["to_pc_example"]["shot_request"][B_TRIGGERS[0]]["trig_example_signal"] = {
@@ -598,12 +598,12 @@ def scenarios() -> "list[Scenario]":
     cfg["camera"]["camera1"]["ip_address"] = _ip(0, 20)
     add("宣言した網の外の IP", a_files(profile=in_net, config=cfg), 1, {"L1-endpoint"})
     add("網の値: 宣言の網の中（/28）は通す", _with(a_files(profile=in_net), **{
-        "config__image-acquisition__machine.json": _json({"allow": _ip(0, 0) + "/28"})}), 0)
+        "config__gdm-inspection-engine__machine.json": _json({"allow": _ip(0, 0) + "/28"})}), 0)
     add("網の値: 宣言の網より広い（/24）は通さない", _with(a_files(profile=in_net), **{
-        "config__image-acquisition__machine.json": _json({"allow": _ip(0, 0) + "/24"})}), 1,
+        "config__gdm-inspection-engine__machine.json": _json({"allow": _ip(0, 0) + "/24"})}), 1,
         {"L1-endpoint"})
     add("端末の書き方（IP/24）と URL の道は、 その IP として照らす", a_with(**{
-        "config__image-acquisition__machine.json":
+        "config__gdm-inspection-engine__machine.json":
             _json({"if": A_IP + "/24", "url": "rtsp://" + A_IP + "/1/stream"})}), 0)
     add("広すぎる網は断る", a_files(profile=dict(p, endpoints=[
         {"network": "192.0.0.0/16", "reason": "広すぎる"}])), 2, error="profile-schema")
@@ -621,32 +621,32 @@ def scenarios() -> "list[Scenario]":
     add("網が多すぎる", a_files(profile=dict(p, endpoints=many)), 2, error="profile-schema")
 
     # ---- S1（ファイル）
-    add("defaults/ に案件の値を置く", a_with(**{"config__pdm__defaults__x.json": _json({})}), 1,
+    add("defaults/ に案件の値を置く", a_with(**{"config__gdm-inspection__defaults__x.json": _json({})}), 1,
         {"S1-defaults"})
     add("defaults/ の空の .gitkeep と説明の README.md は通す", a_with(**{
-        "config__pdm__defaults__.gitkeep": "", "config__pdm__defaults__README.md": "# x\n"}), 0)
+        "config__gdm-inspection__defaults__.gitkeep": "", "config__gdm-inspection__defaults__README.md": "# x\n"}), 0)
     add("align_reference.txt は PDM の置き場の根だけ", a_with(**{
-        "config__pdm__capture__align_reference.txt": "EXAMPLE-LOT-0001\n"}), 1, {"S1-file"})
+        "config__gdm-inspection__capture__align_reference.txt": "EXAMPLE-LOT-0001\n"}), 1, {"S1-file"})
     add("defaults/ は宣言しても許さない", a_files(profile=a_prof(config_files={"extra": [
-        {"path": "config/pdm/defaults/x.json", "reason": "架空"}]})), 2, error="profile-schema")
+        {"path": "config/gdm-inspection/defaults/x.json", "reason": "架空"}]})), 2, error="profile-schema")
     add("config/ の下のリンク", a_with(**{
-        "config__image-acquisition__link.json": Link("../../versions.yaml")}), 1, {"S1-link"})
-    add("中身のある .gitkeep", a_with(**{"config__pdm__capture__.gitkeep": "x\n"}), 1,
+        "config__gdm-inspection-engine__link.json": Link("../../versions.yaml")}), 1, {"S1-link"})
+    add("中身のある .gitkeep", a_with(**{"config__gdm-inspection__capture__.gitkeep": "x\n"}), 1,
         {"S1-file"})
     # 面ごとの置き場の中の、 . で始まるもの（配る道具が黙って飛ばす。 名前も面でない）
-    add("config/pdm の . で始まる部品", a_with(**{
-        "config__pdm__bbox_acquire__.hidden.json": _json({})}), 1, {"S1-file", "S3-face-file"})
-    add("config/pdm の .json・.txt 以外", a_with(**{
-        "config__pdm__bbox_acquire__" + A_TRIGGER + ".yaml": "x: 1\n"}), 1, {"S1-file"})
-    add("config/pdm の知らない名前", a_with(**{"config__pdm__unknown_tool.json": _json({})}),
+    add("config/gdm-inspection の . で始まる部品", a_with(**{
+        "config__gdm-inspection__bbox_acquire__.hidden.json": _json({})}), 1, {"S1-file", "S3-face-file"})
+    add("config/gdm-inspection の .json・.txt 以外", a_with(**{
+        "config__gdm-inspection__bbox_acquire__" + A_TRIGGER + ".yaml": "x: 1\n"}), 1, {"S1-file"})
+    add("config/gdm-inspection の知らない名前", a_with(**{"config__gdm-inspection__unknown_tool.json": _json({})}),
         1, {"S1-file"})
     add("決まった置き場の外（config/ の直下）", a_with(**{"config__x.json": _json({})}), 1,
         {"S1-file"})
     add("撮像側の置き場の下のフォルダ", a_with(**{
-        "config__image-acquisition__sub__config.json": _json(a_config())}), 1, {"S1-file"})
+        "config__gdm-inspection-engine__sub__config.json": _json(a_config())}), 1, {"S1-file"})
     extra = {"config_files": {"extra": [{"path": IA + "extra.json", "reason": "架空の追加"}]}}
     add("宣言した追加のファイル", _with(a_files(profile=a_prof(**extra)), **{
-        "config__image-acquisition__extra.json": _json({"memo": "x"})}), 0)
+        "config__gdm-inspection-engine__extra.json": _json({"memo": "x"})}), 0)
     add("宣言した追加のファイルが無い（注意だけ）", a_files(profile=a_prof(**extra)), 0,
         texts=("宣言して使っていないもの",))
     add("宣言の extra の道の形（..）", a_files(profile=a_prof(config_files={"extra": [
@@ -655,10 +655,10 @@ def scenarios() -> "list[Scenario]":
         {"path": IA + "/x.json", "reason": "架空"}]})), 2, error="profile-schema")
 
     # ---- S2・S3
-    add("宣言に無い面の名前のファイル（config/pdm）", a_with(**{
-        "config__pdm__region_split__" + B_TRIGGERS[2] + ".json": _json({})}), 1, {"S3-face-file"})
+    add("宣言に無い面の名前のファイル（config/gdm-inspection）", a_with(**{
+        "config__gdm-inspection__region_split__" + B_TRIGGERS[2] + ".json": _json({})}), 1, {"S3-face-file"})
     add("宣言に無い面の名前のファイル（撮像側の置き場）", a_with(**{
-        "config__image-acquisition__" + B_TRIGGERS[3] + ".json": _json({})}), 1,
+        "config__gdm-inspection-engine__" + B_TRIGGERS[3] + ".json": _json({})}), 1,
         {"S1-file", "L1-name"})
     cfg = a_config()
     cfg["face_dict"][B_TRIGGERS[3]] = "面"
@@ -696,30 +696,30 @@ def scenarios() -> "list[Scenario]":
     add("PLC を使う宣言なのに plc.enabled が false", b_files(config=bc), 1, {"S2-plc-enabled"})
     add("PLC を使わない宣言に PLC の宛先", a_files(profile=a_prof(
         plc={"endpoints": [f"{B_PLC_HOST}:{B_PLC_PORT}"]})), 2, error="profile-schema")
-    add("主の設定が無い", a_with(**{"config__image-acquisition__config.json": None}), 2,
+    add("主の設定が無い", a_with(**{"config__gdm-inspection-engine__config.json": None}), 2,
         error="config-missing")
     add("主の設定の JSON が壊れている", a_with(**{
-        "config__image-acquisition__config.json": "{\n"}), 2, error="config-json")
+        "config__gdm-inspection-engine__config.json": "{\n"}), 2, error="config-json")
     add("名前に値を含む壊れた JSON でも、 道を伏せる", a_with(**{
-        "config__image-acquisition__" + B_FILE: "{\n"}), 2, error="config-json")
+        "config__gdm-inspection-engine__" + B_FILE: "{\n"}), 2, error="config-json")
     hidden = _json(a_config()).replace(
         '"plc": {', '"plc": ' + json.dumps(b_plc(False)) + ',\n  "plc": {', 1)
     add("設定の JSON の同じ鍵（PLC の表を、 後の enabled: false で隠す）", a_with(**{
-        "config__image-acquisition__config.json": hidden}), 2, error="config-json",
+        "config__gdm-inspection-engine__config.json": hidden}), 2, error="config-json",
         texts=("同じ鍵が 2 回あります（",))
     add("PDM の置き場に置いた撮像側の構成（_profile・plc を持つ）も照らす", a_with(**{
-        "config__pdm__bbox_acquire__" + A_TRIGGER + ".json": _json({
+        "config__gdm-inspection__bbox_acquire__" + A_TRIGGER + ".json": _json({
             "_profile": B_PROFILE,
             "plc": {"enabled": False, "address": {"host": "example-host", "port": 1}}})}), 1,
         {"S2-plc", "S3-profile", "L1-plc-endpoint"})
     add("PDM の置き場に置いた PLC の表（IP も trig_ の語も無い）も照らす", a_with(**{
-        "config__pdm__bbox_acquire__" + A_TRIGGER + ".json": _json({"plc": {
+        "config__gdm-inspection__bbox_acquire__" + A_TRIGGER + ".json": _json({"plc": {
             "enabled": False, "address": {"host": "example-host", "port": 1},
             "to_pc_example": {"shot_request": {"example_trigger_b": {
                 "sig_example": {"bit": 0, "data": "EXAMPLE_ADDR_900"}}}}}})}), 1,
         {"S2-plc", "L1-plc-endpoint", "L1-trigger", "L1-plc-address"})
     add("PDM の JSON の camera の節は、 撮像側の設定とみなさない", a_with(**{
-        "config__pdm__bbox_acquire__" + A_TRIGGER + ".json":
+        "config__gdm-inspection__bbox_acquire__" + A_TRIGGER + ".json":
             _json({"camera": {"cam_example": {}}})}), 0)
 
     # ---- 参考（不合格にしない）と、 報告だけ
@@ -727,7 +727,7 @@ def scenarios() -> "list[Scenario]":
         "deploy__image-acquisition__example.service": f"Environment=HOST={B_IPS[0]}\n"}), 0,
         texts=("参考（強制しません",))
     add("説明の .md の中の値は参考だけ（不合格にしない）", a_with(**{
-        "config__image-acquisition__notes.md": f"{B_IPS[0]} と {B_TRIGGERS[0]}\n"}), 0,
+        "config__gdm-inspection-engine__notes.md": f"{B_IPS[0]} と {B_TRIGGERS[0]}\n"}), 0,
         texts=("参考（強制しません",))
     cfg = a_config()
     cfg["shot"]["camera1"]["triggers"].append(B_TRIGGERS[2])
@@ -809,13 +809,13 @@ def scenarios() -> "list[Scenario]":
         "release__PJ002-R2026.10.1.yaml": "x: 1\n"}), 1, {"S5-project-code"})
 
     # ---- S6: 開発の機体だけの設定（dev/config/。 #156）。 機体へ配らないが、 同じに照らす
-    dev = "dev__config__image-acquisition__"
+    dev = "dev__config__gdm-inspection-engine__"
 
     def a_dev(**changes) -> str:
         return _json(a_dev_config(**changes))
 
     add("S6a. 開発の設定と説明だけなら通る（宣言で使うものを切ってよい）", a_with(**{
-        "dev__README.md": "# dev\n", "dev__config__image-acquisition__.gitkeep": "",
+        "dev__README.md": "# dev\n", "dev__config__gdm-inspection-engine__.gitkeep": "",
         dev + "example.json": a_dev()}), 0, texts=("dev/config/）のファイル 1",))
     add("S6b. 開発の設定に B の構成をまるごと置く", a_with(**{
         dev + "example.json": _json(b_config())}), 1,
@@ -826,7 +826,7 @@ def scenarios() -> "list[Scenario]":
         {"L1-endpoint"})
     add("S6d. 宣言で使わないものを開発の設定で使うのは不合格", a_with(**{
         dev + "example.json": a_dev(nas={"enabled": True})}), 1, {"S2-nas"})
-    for tag, rel, body in (("1", "dev__config__pdm__example.json", _json({})),
+    for tag, rel, body in (("1", "dev__config__gdm-inspection__example.json", _json({})),
                            ("2", dev + "sub__example.json", _json({})),
                            ("3", "dev__config__example.yaml", "x: 1\n"),
                            ("4", dev + ".example.json", _json({})),
@@ -837,7 +837,7 @@ def scenarios() -> "list[Scenario]":
     add("S6f. dev/config/ の説明の .md の中の値は参考だけ", a_with(**{
         "dev__config__README.md": f"例 {B_IPS[1]}\n"}), 0, texts=("参考",))
     add("S6g. dev/config/ の下のリンクは読まずに断る", a_with(**{
-        dev + "example.json": Link("../../../config/image-acquisition/config.json")}), 1,
+        dev + "example.json": Link("../../../config/gdm-inspection-engine/config.json")}), 1,
         {"S6-link"})
     add("S6h. dev そのもののリンクは読まずに断る", a_with(**{"dev": Link("config")}), 1,
         {"S6-link"})
@@ -864,7 +864,7 @@ def scenarios() -> "list[Scenario]":
         return _json(d)
 
     add("D1. 開発の設定だけで宣言と合えば通る（config/ は雛形の説明と空の .gitkeep だけ）", d_files(**{
-        "config__image-acquisition__.gitkeep": ""}), 0,
+        "config__gdm-inspection-engine__.gitkeep": ""}), 0,
         texts=("主の設定の代わりに照らしました", "dev/config/）のファイル 1"))
     add("D1b. config/ がまったく無くても、 開発の設定を照らす", d_files(**{"config__README.md": None}), 0,
         texts=("主の設定の代わりに照らしました",))
@@ -898,21 +898,21 @@ def scenarios() -> "list[Scenario]":
     add("D9. 宣言で使う PLC・NAS を開発の機体で切るのは許す（主の設定の代わりでも）", {
         "customer-profile.yaml": _yaml(b_profile()), DEV_IA + "example.json": _json(bdev)}, 0)
     # config/ に説明のほかがある（据え付けの設定を書きかけた・消し忘れた形）なら、 今どおり止める
-    for tag, key, body in (("", "config__image-acquisition__recipe.json", _json({})),
-                           ("b", "config__pdm__align_reference.txt", "EXAMPLE-LOT-0001\n"),
-                           ("c", "config__pdm__capture__.gitkeep", "x\n"),
-                           ("d", "config__image-acquisition__config.json",
-                            Link("../../dev/config/image-acquisition/example.json")),
+    for tag, key, body in (("", "config__gdm-inspection-engine__recipe.json", _json({})),
+                           ("b", "config__gdm-inspection__align_reference.txt", "EXAMPLE-LOT-0001\n"),
+                           ("c", "config__gdm-inspection__capture__.gitkeep", "x\n"),
+                           ("d", "config__gdm-inspection-engine__config.json",
+                            Link("../../dev/config/gdm-inspection-engine/example.json")),
                            ("f", "config__README.md", Link("../dev/README.md"))):
         add(f"D10{tag}. config/ に説明のほかがあれば、 開発の設定で代えずに止める", d_files(**{key: body}), 2,
             error="config-missing")
     add("D10e. config そのもののリンクも止める", d_files(**{
         "config__README.md": None, "config": Link("dev/config")}), 2, error="config-missing")
     add("D10g. Git の外（.gitignore）に主の設定があれば止める", d_files(**{
-        ".gitignore": "/config/image-acquisition/config.json\n",
-        "config__image-acquisition__config.json": _json(a_config())}), 2, error="config-missing")
+        ".gitignore": "/config/gdm-inspection-engine/config.json\n",
+        "config__gdm-inspection-engine__config.json": _json(a_config())}), 2, error="config-missing")
     # どちらも無い・代わりにできる開発の設定が無いなら、 今どおり止める
-    add("D11. config/image-acquisition/config.json も開発の設定も無ければ止める", d_files(**{
+    add("D11. config/gdm-inspection-engine/config.json も開発の設定も無ければ止める", d_files(**{
         dev + "example.json": None}), 2, error="config-missing")
     for tag, key, body in (("b", dev + "sub__example.json", a_dev()),
                            ("c", dev + ".example.json", a_dev()),
@@ -936,9 +936,9 @@ def scenarios() -> "list[Scenario]":
     # 根の config/・dev/ の大文字小文字の書き違い。 範囲の外に設定を置いたまま、 小文字の置き場で照らして
     # 合格にしない（Reviewer B の所見。 書き違いの置き場の値は出力に出さない）
     add("D16. 根の Config/ に B の構成を置き、 開発の設定だけで照らす形は止める", d_files(**{
-        "Config__image-acquisition__config.json": _json(b_config())}), 2, error="config-missing")
+        "Config__gdm-inspection-engine__config.json": _json(b_config())}), 2, error="config-missing")
     add("D16b. config/ があっても、 根の Dev/ の書き違いがあれば止める", a_with(**{
-        "Dev__config__image-acquisition__example.json": _json(b_config())}), 2, error="config-missing")
+        "Dev__config__gdm-inspection-engine__example.json": _json(b_config())}), 2, error="config-missing")
 
     # ---- S4: 据え付けの設定が、 開発の機体だけの設定を指さない（#156）
     add("S4-dev a. deploy/ が MIRUME_DEV_CONFIG を渡すのは不合格", a_with(**{
@@ -946,7 +946,7 @@ def scenarios() -> "list[Scenario]":
         + "Environment=MIRUME_DEV_CONFIG=/srv/example/x.json\n"}), 1, {"S4-dev"})
     add("S4-dev b. deploy/ が dev/config/ の道を指すのは不合格（配置先の絶対の道も）", a_with(**{
         SERVICE.replace("/", "__"): a_files()[SERVICE]
-        + "ExecStart=/usr/bin/true /srv/example/dev/config/image-acquisition/x.json\n"}), 1,
+        + "ExecStart=/usr/bin/true /srv/example/dev/config/gdm-inspection-engine/x.json\n"}), 1,
         {"S4-dev"})
     add("S4-dev c. versions.yaml が ./dev/config/ を指すのも不合格", a_with(**{
         "versions.yaml": "schema_version: 1\nnote: ./dev/config/x.json\n"}), 1, {"S4-dev"})
@@ -1299,60 +1299,52 @@ def scenarios() -> "list[Scenario]":
     add("N23b. 製品の名前を数で書いたら、 引用符で囲むよう言う", n_files(profile=n_profile(
         products=[int(NUMBER_SERIAL)])), 2, error="profile-schema", texts=("引用符",))
 
-    # 設定の置き場の新しい名前（両 Core の改名。 MirumeAI/.github#270。 development-docs#687）
-    def renamed(files: dict) -> dict:
+    # 段 6 で外した前の名前の置き場（#281。 development-docs#687。 互換の期間〔#270〕は前の名前の形も照らした）。 前の名前の
+    # 置き場が 1 つでも在れば、 前の名前だけでも新しい名前と混ざっていても、 照らさずに止める
+    def former(files: dict) -> dict:
+        """新しい名前の置き場の道を、 前の名前の置き場の道にする（道そのものと、 配置の記録の中の参照）。"""
         out = {}
         for rel, text in files.items():
             if text is None:
                 continue
-            out[move(rel)] = move(text) if isinstance(text, str) and not rel.endswith(".json") else text
+            out[back(rel)] = back(text) if isinstance(text, str) and not rel.endswith(".json") else text
         return out
 
-    def move(text: str) -> str:
-        """前の名前の置き場の道を、 新しい名前の置き場の道にする（道そのものと、 配置の記録の中の参照）。"""
-        return (text.replace("dev/config/image-acquisition/", "dev/config/gdm-inspection-engine/")
-                .replace("config/image-acquisition/", "config/gdm-inspection-engine/")
-                .replace("config/pdm/", "config/gdm-inspection/")
-                .replace("pdm_guard_policy.json", "gdm_guard_policy.json"))
+    def back(text: str) -> str:
+        return (text.replace("dev/config/gdm-inspection-engine/", "dev/config/image-acquisition/")
+                .replace("config/gdm-inspection-engine/", "config/image-acquisition/")
+                .replace("config/gdm-inspection/", "config/pdm/")
+                .replace("gdm_guard_policy.json", "pdm_guard_policy.json"))
 
-    add("R1. 新しい名前の置き場の正しい設定は、 前の名前と同じに通る", renamed(a_files()), 0,
-        texts=("新しい名前の形",))
-    add("R2. 新しい名前の置き場に B の構成のファイルをまるごと足すと、 前の名前と同じに止める", renamed(a_with(**{
-        "config__image-acquisition__" + B_FILE: _json(b_config())})), 1,
-        {"S1-file", "S2-plc", "S2-nas", "S3-profile", "S3-flow", "S3-camera", "S3-face",
-         "L1-endpoint", "L1-serial", "L1-plc-endpoint", "L1-plc-address", "L1-trigger"})
-    add("R3. 新しい名前の置き場で、 前の名前の門番の設定のファイルは決まりの外", {
-        **renamed(a_files()), "config/gdm-inspection-engine/pdm_guard_policy.json": _json({"x": ["127.0.0.1"]})}, 1,
-        {"S1-file"})
-    add("R4. 前の名前と新しい名前の置き場が混ざれば止める", {**a_files(), "config/gdm-inspection/capture/.gitkeep": ""},
-        2, error="layout")
-    add("R5. 開発の機体だけの置き場だけが新しい名前でも、 混ざれば止める", {
-        **a_files(), "dev/config/gdm-inspection-engine/example.json": _json({})}, 2, error="layout")
-    # 開発の機体だけの置き場も新しい名前に替えて照らす（#271 の Reviewer A の所見 2）
-    add("R6. 新しい名前の開発の機体だけの置き場の正しい設定は、 前の名前と同じに通る", renamed(d_files()), 0,
-        texts=("新しい名前の形", "主の設定の代わりに照らしました"))
-    add("R7. 新しい名前の開発の機体だけの置き場で、 B のトリガは前の名前と同じに止める", renamed(d_files(**{
-        dev + "example2.json": a_dev(shot={"camera1": {"camera_type": "area",
-                                                        "triggers": [A_TRIGGER, B_TRIGGERS[2]]}})})),
-        1, {"L1-trigger"})
-    # 所見の説明と宣言の誤りの文の中の置き場の名前は、 照らした形の名前で出す（#277。 前は新しい名前の形でも前の名前を
-    # 出した）。 検出は変えない（符号と終了コードは、 形によらず同じ）
-    defaults = {"config__pdm__defaults__x.json": _json({})}
+    moved = ("前の名前の置き場は段 6 で外しました",
+             "新しい名前の置き場（config/gdm-inspection-engine/・config/gdm-inspection/・dev/config/gdm-inspection-engine/）へ移します")
+    add("F1. 前の名前の置き場だけの Repository は、 照らさずに止める", former(a_files()), 2, error="layout",
+        texts=("前の名前の置き場（config/image-acquisition/・config/pdm/）があります", *moved))
+    add("F2. 前の名前の開発の機体だけの置き場だけの Repository も止める", former(d_files()), 2, error="layout",
+        texts=("前の名前の置き場（dev/config/image-acquisition/）があります",))
+    add("F3. 新しい名前の置き場に、 前の名前の撮像側の置き場が混ざれば止める", {
+        **a_files(), "config/image-acquisition/config.json": _json(a_config())}, 2, error="layout",
+        texts=("前の名前の置き場（config/image-acquisition/）があります",))
+    add("F4. 新しい名前の置き場に、 前の名前の学習・評価側の置き場が混ざれば止める", {
+        **a_files(), "config/pdm/capture/.gitkeep": ""}, 2, error="layout",
+        texts=("前の名前の置き場（config/pdm/）があります",))
+    add("F5. 新しい名前の置き場に、 前の名前の開発の機体だけの置き場が混ざれば止める", {
+        **a_files(), "dev/config/image-acquisition/example.json": _json({})}, 2, error="layout",
+        texts=("前の名前の置き場（dev/config/image-acquisition/）があります",))
+    add("F6. 前の名前の置き場が先の無いリンクでも止める", {**a_files(), "config/pdm": Link("missing")}, 2, error="layout",
+        texts=("前の名前の置き場（config/pdm/）があります",))
+    add("F7. 撮像側の置き場で、 前の名前の門番の設定のファイルは決まりの外", {
+        **a_files(), "config/gdm-inspection-engine/pdm_guard_policy.json": _json({"x": ["127.0.0.1"]})}, 1,
+        {"S1-file"}, texts=("file=config/gdm-inspection-engine/pdm_guard_policy.json",))
+    # 所見の説明と宣言の誤りの文の中の置き場の名前は、 置き場の名前で出す（#277）
+    defaults = {"config__gdm-inspection__defaults__x.json": _json({})}
     outside = {dev + "sub__example.json": _json({})}
-    declared = a_prof(config_files={"extra": [{"path": "config/pdm/defaults/x.json", "reason": "架空"}]})
-    add("R8. 前の名前の置き場の defaults/ の所見は、 前の名前の置き場を言う", a_with(**defaults), 1, {"S1-defaults"},
-        texts=("NG [S1-defaults] config/pdm/defaults/ は",), absent=("gdm-inspection",))
-    add("R9. 新しい名前の置き場の defaults/ の所見は、 新しい名前の置き場を言う", renamed(a_with(**defaults)), 1,
+    declared = a_prof(config_files={"extra": [{"path": "config/gdm-inspection/defaults/x.json", "reason": "架空"}]})
+    add("F8. defaults/ の所見は、 置き場の名前を言う", a_with(**defaults), 1,
         {"S1-defaults"}, texts=("NG [S1-defaults] config/gdm-inspection/defaults/ は",), absent=("config/pdm/",))
-    add("R10. 前の名前の置き場の dev/config/ の決まりの外のファイルの所見は、 前の名前の置き場を言う", a_with(**outside), 1,
-        {"S6-file"}, texts=("置けるのは dev/config/image-acquisition/<名前>.json だけ",), absent=("gdm-inspection",))
-    add("R11. 新しい名前の置き場の dev/config/ の決まりの外のファイルの所見は、 新しい名前の置き場を言う",
-        renamed(a_with(**outside)), 1, {"S6-file"},
+    add("F9. dev/config/ の決まりの外のファイルの所見は、 置き場の名前を言う", a_with(**outside), 1, {"S6-file"},
         texts=("置けるのは dev/config/gdm-inspection-engine/<名前>.json だけ",), absent=("image-acquisition",))
-    add("R12. 前の名前の置き場で defaults/ を宣言した誤りの文は、 前の名前の置き場を言う", a_files(profile=declared), 2,
-        error="profile-schema", texts=("config/pdm/defaults/ は Core の既定の置き場なので",), absent=("gdm-inspection",))
-    add("R13. 新しい名前の置き場で defaults/ を宣言した誤りの文は、 新しい名前の置き場を言う",
-        renamed(a_files(profile=declared)), 2, error="profile-schema",
+    add("F10. defaults/ を宣言した誤りの文は、 置き場の名前を言う", a_files(profile=declared), 2, error="profile-schema",
         texts=("config/gdm-inspection/defaults/ は Core の既定の置き場なので",), absent=("config/pdm/",))
     return s
 
@@ -1547,11 +1539,11 @@ class SyntheticScenariosTest(unittest.TestCase):
         （#182 の Reviewer B の所見。 外さないと `:(icase)` が効かず、 config/ が一覧から消えて黙って通る）。"""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "repo"
-            _build(root, [_with(a_files(), **{"Config__image-acquisition__config.json": _json(b_config())})])
+            _build(root, [_with(a_files(), **{"Config__gdm-inspection-engine__config.json": _json(b_config())})])
             for name in I._PATHSPEC_ENV:
                 with self.subTest(env=name), mock.patch.dict(os.environ, {name: "1"}):
                     files, strays = I.list_files_and_strays(root)
-                    self.assertIn("config/image-acquisition/config.json", files)
+                    self.assertIn("config/gdm-inspection-engine/config.json", files)
                     self.assertEqual(strays, ["Config"])
 
     def test_case_strays_outside_git(self) -> None:
@@ -1570,7 +1562,7 @@ class SyntheticScenariosTest(unittest.TestCase):
         リンクの先（根の外）の設定を照らして通さず、 照らす相手が無いので止める。"""
         with tempfile.TemporaryDirectory() as td:
             outside, root = Path(td) / "outside", Path(td) / "repo"
-            _write(outside, {"image-acquisition/example.json": _json(b_config())})
+            _write(outside, {"gdm-inspection-engine/example.json": _json(b_config())})
             _build(root, [d_files()])
             shutil.rmtree(root / "dev" / "config")         # commit した後に、 置き場をリンクに替える
             os.symlink(outside, root / "dev" / "config")
@@ -1652,11 +1644,11 @@ MUTATIONS = [
      "if not isinstance(k, yaml.ScalarNode):"),
     ("設定: JSON の同じ鍵を通す",
      "                if k in seen:\n", "                if False:\n"),
-    ("S1: config/pdm の . で始まる部品を通す",
+    ("S1: config/gdm-inspection の . で始まる部品を通す",
      'if any(part.startswith(".") for part in parts):', "if False:"),
-    ("S1: config/pdm の .json・.txt 以外を通す",
+    ("S1: config/gdm-inspection の .json・.txt 以外を通す",
      "if not rel.endswith(PDM_SUFFIXES):", "if False:"),
-    ("S1: config/pdm の知らない名前を通す",
+    ("S1: config/gdm-inspection の知らない名前を通す",
      "            if parts[0] in PDM_FACE_DIRS:\n", "            if True:\n"),
     ("S1: 決まった置き場の外を通す",
      'return "S1-file"                                 # 決まった置き場の外', "return None"),
@@ -1998,6 +1990,19 @@ MUTATIONS = [
      "{_place_names(what[f.code])}", "{what[f.code]}"),
     ("#277: 宣言の defaults/ の誤りの文で、 形によらず前の名前の置き場を出す（直す前）",
      'f"{PDM_DIR}defaults/ は Core の既定の置き場なので', '"config/pdm/defaults/ は Core の既定の置き場なので'),
+    # ---- 段 6 で外した前の名前の置き場を、 照らさずに止める（#281）
+    ("#281: 前の名前の置き場が在っても止めない（前の名前の置き場の受けを戻す）",
+     '    if have:\n        raise Stop("layout"', '    if False:\n        raise Stop("layout"'),
+    ("#281: 前の名前の撮像側の置き場を見ない",
+     'FORMER_PLACES = ("config/image-acquisition/", ', 'FORMER_PLACES = ('),
+    ("#281: 前の名前の学習・評価側の置き場を見ない",
+     '"config/pdm/", "dev/config/image-acquisition/")', '"dev/config/image-acquisition/")'),
+    ("#281: 前の名前の開発の機体だけの置き場を見ない",
+     ', "dev/config/image-acquisition/")\n', ')\n'),
+    ("#281: リンクの前の名前の置き場を見ない",
+     "have = [d for d in FORMER_PLACES if os.path.lexists(", "have = [d for d in FORMER_PLACES if os.path.exists("),
+    ("#281: 撮像側の置き場で、 前の名前の門番の設定のファイルを許す",
+     'IA_FIXED = ("config.json", "gdm_guard_policy.json", ', 'IA_FIXED = ("config.json", "gdm_guard_policy.json", "pdm_guard_policy.json", '),
 ]
 
 

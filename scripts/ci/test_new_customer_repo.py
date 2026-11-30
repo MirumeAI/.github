@@ -477,11 +477,10 @@ class TheFirstContentTest(unittest.TestCase):
         前は題名を両方に入れたので、 開発の設定のファイルの名前の例に空白が入った。
         """
         dev = PLAN.tree["dev/README.md"][1].decode("utf-8")
-        self.assertIn("dev/config/image-acquisition/example-part.json", dev)
+        self.assertIn("dev/config/gdm-inspection-engine/example-part.json", dev)
         for rel, (_, data) in PLAN.tree.items():
             with self.subTest(file=rel):
-                self.assertNotIn("image-acquisition/example part.json",
-                                 data.decode("utf-8"))
+                self.assertNotIn("/example part.json", data.decode("utf-8"))
         self.assertTrue(PLAN.tree["README.md"][1].decode("utf-8")
                         .startswith("# example part\n"))
         body = N.pr_body(PLAN)
@@ -510,12 +509,30 @@ class TheFirstContentTest(unittest.TestCase):
                 case = [ln for ln in claude.splitlines() if ln.startswith("案件の名前（")]
                 self.assertEqual(len(case), 1, case)
                 self.assertTrue(case[0].endswith("）は `example-part` です。"), case[0])
-                self.assertIn("`dev/config/image-acquisition/example-part.json`", claude)
+                self.assertIn("`dev/config/gdm-inspection-engine/example-part.json`", claude)
                 self.assertIn("\n製品のパッケージの Python の名前は `example_part` です（`src/example_part/`）。\n", claude)
                 # Repository の説明も題名で作る（`plugins/` を外す前の言い方に戻さない）
                 self.assertEqual(plan.description, f"{title} 向けの顧客固有の設定・記録・開発")
         # 題名を変えたら、 既定の題名はどこにも残らない
         self.assertNotIn("example part", titled.tree["CLAUDE.md"][1].decode("utf-8"))
+
+    def test_template_docs_put_the_new_dir_names_first(self) -> None:
+        """**雛形の説明は、 設定の置き場の新しい名前を今の形として先に書く**（#277。 development-docs#687）。
+
+        新しく作る Repository は両 Core の v0.10.0 からの版を選ぶので、 前の名前で始める理由が無い。 前の名前は、
+        今ある案件が移る間だけ読む物として後に添える（development-docs の文書と同じ書く順）。
+        """
+        new = ("config/gdm-inspection-engine/", "config/gdm-inspection/", "dev/config/gdm-inspection-engine/",
+               "gdm_guard_policy.json")
+        old = ("config/image-acquisition/", "config/pdm/", "dev/config/image-acquisition/", "pdm_guard_policy.json")
+        for rel, which in (("config/README.md", (0, 1, 3)), ("dev/README.md", (2,)), ("CLAUDE.md", (0, 1, 2, 3))):
+            text = PLAN.tree[rel][1].decode("utf-8")
+            with self.subTest(file=rel):
+                for i in which:
+                    self.assertIn(new[i], text)
+                    self.assertIn(old[i], text)
+                    self.assertLess(text.index(new[i]), text.index(old[i]), new[i])
+                self.assertIn("今ある案件が移る間だけ読", text)
 
     def test_settings_add_only_the_license_rule(self) -> None:
         """`.claude/settings.json` は、 正本に `*.lic` の拒否を足しただけ。
@@ -1118,7 +1135,7 @@ class TheIsolationStartsOffTest(unittest.TestCase):
                     self.assertEqual(code, 2, out)
                     self.assertIn("結果: ERROR", out)
             # 設定を書いても、 宣言が初期形のままなら合格にならない
-            cfg = tgt / "config/image-acquisition/config.json"
+            cfg = tgt / "config/gdm-inspection-engine/config.json"
             cfg.parent.mkdir(parents=True)
             cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False), encoding="utf-8")
             code, out = _isolation(tgt)
@@ -1330,7 +1347,7 @@ class TheIsolationPathTest(unittest.TestCase):
             wf_path = tgt / ".github/workflows/basic-checks.yml"
 
             # 1・2. 設定と、 同じ変更で宣言の下書き（状態は確認待ちのまま）
-            cfg = tgt / "config/image-acquisition/config.json"
+            cfg = tgt / "config/gdm-inspection-engine/config.json"
             cfg.parent.mkdir(parents=True)
             cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
@@ -1354,6 +1371,8 @@ class TheIsolationPathTest(unittest.TestCase):
             self.assertIn("今の決まりでは読めません", out)
             self.assertIn("PROFILE EXPANSION DETECTED", out)
             self.assertNotIn("比べていません", out)
+            # 雛形の説明のとおり、 置き場を新しい名前で置いた形として照らす（#277）
+            self.assertIn("設定の置き場は新しい名前の形", out)
 
             # 4・5. 人が確かめた後に、 状態の行だけを VERIFIED に直す（値は変えない）
             text = prof.read_text(encoding="utf-8")

@@ -60,12 +60,12 @@
           `release/` の System Release の ID の記号（`<記号>-R<年>.<月>.<番号>.yaml`）と同じか
           （宣言には案件の記号の欄が無いので、 同じ Repository の記録どうしで照らす）
     S6    開発の機体だけの設定（`dev/config/`。 #156）。 置けるのは撮像側の
-          `dev/config/image-acquisition/<名前>.json` と、 説明の .md と空の .gitkeep だけ。
+          `dev/config/gdm-inspection-engine/<名前>.json` と、 説明の .md と空の .gitkeep だけ。
           機体へは配らないが、 案件の値が入るので、 撮像側の設定と同じに照らす（層 1・S2・
           S3）。 ただし S2 は、 宣言で使うものを開発の機体で切る（`enabled: false`）のは
           許す。 開発の機体では主の設定として読まれるので、 plc・nas・ai の節を書いたら、
           enabled を true か false で書く（無いのも断る）。 dev/config/ の外の dev/ は照らさない。 下のリンクは読まずに断る
-          **前の形で主の設定 `config/image-acquisition/config.json` が無く、 `config/` に説明（.md と
+          **前の形で主の設定 `config/gdm-inspection-engine/config.json` が無く、 `config/` に説明（.md と
           空の .gitkeep）のほかが無い**（据え付けの計画が無く、 開発の機体だけの設定だけを置く案件。 #182）
           ときは、 ここに置いた設定のそれぞれを主の設定の代わりに照らす（plc・nas・ai の節と、 flow か
           inspection の一方が無ければ止める。 宣言で使うものを切るのは、 PLC も含めて許す）。 `config/` に
@@ -74,10 +74,16 @@
           止める（新しい clone で流す Required Verification には無い。 Git に入らないので混入の道でない）。
           前の形で、 根に config/・dev/ の大文字小文字の書き違いの置き場があれば、 範囲の外なので止める
 
+置き場の名前は、 両 Core の v0.10.0 からの新しい名前（`config/gdm-inspection-engine/`・`config/gdm-inspection/`・
+`dev/config/gdm-inspection-engine/`・門番の設定 `gdm_guard_policy.json`）で書く。 前の名前（`config/image-acquisition/`・
+`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場の Repository も、 今ある案件が移る間だけ
+同じに照らす。 新しい名前の置き場が 1 つでもあれば新しい名前で照らし、 前の名前の置き場と混ざっていれば止める（終了
+コード 2。 `layout`。 #270）。 所見の説明の中の置き場の名前も、 照らした形の名前で出す（#277）。
+
 新しい形（`recipes/case.yaml` がある Repository。 #171）では、 レシピ（`recipes/`）と機体の
 設定（`machines/`）にも、 同じ照らしを当てる（当て先の正本は development-docs の
 `03_customer_development/recipes_and_machines.md` の「混入の検査と宣言」）。 前の形の撮像側の
-設定 `config/image-acquisition/config.json` は無くてよい（あれば、 前の形と同じに照らす）。
+設定 `config/gdm-inspection-engine/config.json` は無くてよい（あれば、 前の形と同じに照らす）。
 **前の形（`recipes/case.yaml` が無い）の照らしは変えない**（`recipes/`・`machines/` は照らさない）。 ただし、
 `recipes/case.yaml` が無いのに `machines/`・`recipes/products/` にファイルがある（説明の .md と空の .gitkeep を
 除く）か、 `recipes/case.yml` のような書き違いがあれば、 照らせないので止める（終了コード 2）。
@@ -305,11 +311,12 @@ SHOWN_PARTS = frozenset({
 SHOWN_SUFFIXES = (".json", ".txt", ".md", ".yaml", ".yml", ".service", ".sh",
                   ".py", ".conf", ".ini", ".toml", ".cfg", ".env")
 
-#: 所見の種類。 `NG [<符号>] <説明>` の形で出す（試験は符号で見る）。
+#: 所見の種類。 `NG [<符号>] <説明>` の形で出す（試験は符号で見る）。 説明の中の `{PDM_DIR}`・`{DEV_IA_DIR}` は、
+#: 出すときに照らした形の置き場の名前に替える（`_place_names`。 #277）。
 WHAT = {
     "S1-file": "決まりの外の設定のファイル（Core が読む名前でも、 宣言した追加のファイルでもない）",
     "S1-link": "config/ の下のリンク（読まずに断る）",
-    "S1-defaults": "config/pdm/defaults/ は Core が配る既定の置き場（案件の値を置かない）",
+    "S1-defaults": "{PDM_DIR}defaults/ は Core が配る既定の置き場（案件の値を置かない）",
     "S2-plc": 'PLC を使わない宣言なのに、 plc が {"enabled": false} だけではない（PLC の表が残っている）',
     "S2-plc-enabled": "PLC を使う宣言なのに、 plc.enabled が true ではない",
     "S2-nas": "nas.enabled が宣言（capabilities.nas）と違う",
@@ -324,7 +331,7 @@ WHAT = {
     "S4-link": "deploy/ か versions.yaml がリンク（読まずに断る）",
     "S4-dev": "deploy/ か versions.yaml が、 開発の機体だけの設定（dev/config/・MIRUME_DEV_CONFIG。 新しい形では"
               " versions.dev.yaml・見本 machines/dev.example.yaml・Git に無い machines/ の設定も）を指している",
-    "S6-file": "dev/config/ の決まりの外のファイル（置けるのは dev/config/image-acquisition/<名前>.json だけ）",
+    "S6-file": "dev/config/ の決まりの外のファイル（置けるのは {DEV_IA_DIR}<名前>.json だけ）",
     "S6-link": "dev/ か dev/config/ の下のリンク（読まずに断る）",
     "S6-enabled": "開発の機体だけの設定の plc・nas・ai の節の enabled が true か false で書かれていない（開発の機体では主の設定として読まれる）",
     "S5-endpoint": "記録（deployment/・validation/）の中の、 宣言に無い IP（記録には値を書かない）",
@@ -778,7 +785,7 @@ def parse_profile(text: str, yaml) -> Profile:
             bad(at + ("path",), "config/ か、 新しい形の recipes/・machines/ の下の、 そのままの道"
                 "（.. や // を使わない）にしてください")
         if path.startswith(PDM_DIR + "defaults/"):
-            bad(at + ("path",), "config/pdm/defaults/ は Core の既定の置き場なので、 宣言できません")
+            bad(at + ("path",), f"{PDM_DIR}defaults/ は Core の既定の置き場なので、 宣言できません")
         add("config_files.extra", at + ("path",), path)
     return p
 
@@ -1306,9 +1313,9 @@ class Checker:
 
     def _dev_mains(self) -> "list[str]":
         """主の設定の代わりに照らす、 開発の機体だけの設定（S6 で置いてよい
-        `dev/config/image-acquisition/<名前>.json`。 置いてあるものすべて）。
+        `DEV_IA_DIR` の `<名前>.json`。 置いてあるものすべて）。
 
-        置き場の途中（`dev`・`dev/config`・`dev/config/image-acquisition`）がリンクなら、 代わりにしない
+        置き場の途中（`dev`・`dev/config`・`DEV_IA_DIR`）がリンクなら、 代わりにしない
         （Git の一覧にあるファイルを、 リンクの先で読まない）。
         """
         root = self.root
@@ -1895,9 +1902,15 @@ class Masks:
         return "/".join(out)
 
 
+def _place_names(text: str) -> str:
+    """知らせの文の中の置き場の名前の印（`{PDM_DIR}`・`{DEV_IA_DIR}`）を、 照らした形（`use_layout`）の置き場の名前に
+    替える（#277。 前は新しい名前の形でも前の名前を出した）。 **出す文だけを替え、 照らし方は替えない。**"""
+    return text.replace("{PDM_DIR}", PDM_DIR).replace("{DEV_IA_DIR}", DEV_IA_DIR)
+
+
 def _show(f: Finding, masks: Masks, label: str, what: dict) -> str:
     line = "-" if f.line is None else str(f.line)
-    return (f"{label} [{f.code}] {what[f.code]}  file={masks.path(f.rel)}"
+    return (f"{label} [{f.code}] {_place_names(what[f.code])}  file={masks.path(f.rel)}"
             f"  line={line}  field={_field_text(f.field)}")
 
 

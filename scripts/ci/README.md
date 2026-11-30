@@ -90,7 +90,7 @@ faces: [trig_example_top, trig_example_side]
 products: [example_product]      # 新しい形の recipes/products/<製品>.yaml のファイルの名前と product
 config_files:
   extra:                         # Core が読む決まった名前の外に置くファイル。理由を書く
-    - {path: config/image-acquisition/example_extra.json, reason: 架空の例}
+    - {path: config/gdm-inspection-engine/example_extra.json, reason: 架空の例}   # 前の名前の置き場の案件は config/image-acquisition/ の下
 extensions: []                   # 差し込む部品の名前（今は数えて増減を出すだけで、照らさない）
 ```
 

@@ -26,8 +26,9 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 顧客要求は実装前に二段階で分類する（対象Component・実装分類）。この案件だけで成り立つならこの Repository、一般製品機能として成立するなら Core へ実装する。判断できなければ Architecture Review にする（正本: `03_customer_development/customer_specific_development.md`）。
 
 - 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
-- 案件の値は `config/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
-- 開発の機体だけの設定は `dev/config/image-acquisition/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
+- 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
+- 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
+- 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）は今ある案件が移る間だけ読み、新しい名前と混ぜて置かない（`config/README.md`）
 
 ## 顧客の間の混入の検査（customer-profile.yaml）
 

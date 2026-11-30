@@ -1335,6 +1335,25 @@ def scenarios() -> "list[Scenario]":
         dev + "example2.json": a_dev(shot={"camera1": {"camera_type": "area",
                                                         "triggers": [A_TRIGGER, B_TRIGGERS[2]]}})})),
         1, {"L1-trigger"})
+    # 所見の説明と宣言の誤りの文の中の置き場の名前は、 照らした形の名前で出す（#277。 前は新しい名前の形でも前の名前を
+    # 出した）。 検出は変えない（符号と終了コードは、 形によらず同じ）
+    defaults = {"config__pdm__defaults__x.json": _json({})}
+    outside = {dev + "sub__example.json": _json({})}
+    declared = a_prof(config_files={"extra": [{"path": "config/pdm/defaults/x.json", "reason": "架空"}]})
+    add("R8. 前の名前の置き場の defaults/ の所見は、 前の名前の置き場を言う", a_with(**defaults), 1, {"S1-defaults"},
+        texts=("NG [S1-defaults] config/pdm/defaults/ は",), absent=("gdm-inspection",))
+    add("R9. 新しい名前の置き場の defaults/ の所見は、 新しい名前の置き場を言う", renamed(a_with(**defaults)), 1,
+        {"S1-defaults"}, texts=("NG [S1-defaults] config/gdm-inspection/defaults/ は",), absent=("config/pdm/",))
+    add("R10. 前の名前の置き場の dev/config/ の決まりの外のファイルの所見は、 前の名前の置き場を言う", a_with(**outside), 1,
+        {"S6-file"}, texts=("置けるのは dev/config/image-acquisition/<名前>.json だけ",), absent=("gdm-inspection",))
+    add("R11. 新しい名前の置き場の dev/config/ の決まりの外のファイルの所見は、 新しい名前の置き場を言う",
+        renamed(a_with(**outside)), 1, {"S6-file"},
+        texts=("置けるのは dev/config/gdm-inspection-engine/<名前>.json だけ",), absent=("image-acquisition",))
+    add("R12. 前の名前の置き場で defaults/ を宣言した誤りの文は、 前の名前の置き場を言う", a_files(profile=declared), 2,
+        error="profile-schema", texts=("config/pdm/defaults/ は Core の既定の置き場なので",), absent=("gdm-inspection",))
+    add("R13. 新しい名前の置き場で defaults/ を宣言した誤りの文は、 新しい名前の置き場を言う",
+        renamed(a_files(profile=declared)), 2, error="profile-schema",
+        texts=("config/gdm-inspection/defaults/ は Core の既定の置き場なので",), absent=("config/pdm/",))
     return s
 
 
@@ -1971,6 +1990,14 @@ MUTATIONS = [
      "elif main and not dev and enabled is not True:", "elif main and enabled is not True:"),
     ("#182: 主の設定の代わりにする開発の設定に節が無くても止めない",
      "            if main and cap not in d:\n", "            if False:\n"),
+    # ---- 知らせの文の置き場の名前を、 照らした形の名前で出す（#277）
+    ("#277: 所見の説明の置き場の名前を、 形によらず前の名前で出す（直す前）",
+     '    return text.replace("{PDM_DIR}", PDM_DIR).replace("{DEV_IA_DIR}", DEV_IA_DIR)\n',
+     '    return text.replace("{PDM_DIR}", "config/pdm/").replace("{DEV_IA_DIR}", "dev/config/image-acquisition/")\n'),
+    ("#277: 所見の説明の置き場の名前の印を替えずに出す",
+     "{_place_names(what[f.code])}", "{what[f.code]}"),
+    ("#277: 宣言の defaults/ の誤りの文で、 形によらず前の名前の置き場を出す（直す前）",
+     'f"{PDM_DIR}defaults/ は Core の既定の置き場なので', '"config/pdm/defaults/ は Core の既定の置き場なので'),
 ]
 
 

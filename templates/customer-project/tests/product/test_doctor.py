@@ -140,14 +140,24 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(cli.main([]), 2)
 
 
+#: `versions.yaml` の形の版ごとの Core の節の鍵（撮像側・GDM）。 形の版 3 は新しい鍵、 2 は前の鍵（正本の道具が互換の期間だけ
+#: 受ける。 MirumeAI/.github#274）
+VERSIONS_KEYS = {3: (("gdm_inspection_engine", IA), ("gdm_inspection", PDM)),
+                 2: (("image_acquisition_pdm", IA), ("pdm", PDM))}
+
+
 class VersionsTest(unittest.TestCase):
 
     def test_the_ranges_hold_the_chosen_versions(self) -> None:
-        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。"""
+        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 Core の節の鍵は形の版のとおりで、 ほかの形の版の
+        鍵を混ぜない。"""
         self.assertIsNotNone(yaml, "PyYAML がありません（製品のパッケージの依存）")
         data = yaml.safe_load((ROOT / "versions.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(data["schema_version"], 2)
-        for key, dist in (("image_acquisition_pdm", IA), ("pdm", PDM)):
+        self.assertIn(data["schema_version"], VERSIONS_KEYS)
+        keys = VERSIONS_KEYS[data["schema_version"]]
+        others = {k for v, pairs in VERSIONS_KEYS.items() if v != data["schema_version"] for k, _ in pairs}
+        self.assertEqual(others & set(data), set(), "ほかの形の版の Core の鍵があります")
+        for key, dist in keys:
             tag = data[key]["tag"]
             if tag is None:
                 continue

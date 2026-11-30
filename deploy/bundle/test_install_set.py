@@ -382,6 +382,24 @@ class InstallSet(unittest.TestCase):
         shutil.rmtree(self.wh / "ia" / "v1.0.0")
         self.refuses("ia v1.0.0 の束がありません")
 
+    def test_bundles_in_the_new_places_are_copied_under_the_same_names(self):
+        """束の置き場の新しい名前（gdm-inspection-engine/・gdm-inspection/）の束も、形の版 3 の versions.yaml でも、見つけた
+        置き場の名前のまま一式に写し、一式で入れる前の照らしが通る（MirumeAI/.github#274）。版の印の鍵（pdm・ia）は前のまま。"""
+        text = (self.repo / "versions.yaml").read_text(encoding="utf-8")
+        (self.repo / "versions.yaml").write_text(TV.to_v3(text), encoding="utf-8")
+        self.commit = self.to_main("形の版 3")                                # 製品の wheel の入力は変えない
+        (self.wh / "pdm").rename(self.wh / TV.NEW_PLACES["pdm"])              # PDM だけ新しい名前・撮像側は前の名前
+        self.made()
+        self.assertTrue((self.out / "wheelhouse" / TV.NEW_PLACES["pdm"] / "v2.0.0" / "SHA256SUMS").is_file())
+        self.assertTrue((self.out / "wheelhouse" / "ia" / "v1.0.0" / "SHA256SUMS").is_file())
+        self.assertFalse((self.out / "wheelhouse" / "pdm").exists())
+        mark = json.loads((self.out / "install-set.json").read_text(encoding="utf-8"))
+        self.assertEqual((mark["cores"]["pdm"]["tag"], mark["cores"]["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
+
+    def test_refuses_a_core_bundle_in_both_places(self):
+        shutil.copytree(self.wh / "ia" / "v1.0.0", self.wh / TV.NEW_PLACES["ia"] / "v1.0.0")
+        self.refuses("ia v1.0.0 の束が、 置き場の前の名前と新しい名前の両方に在ります")
+
     def test_camera_wheels_the_person_placed_are_copied_and_recorded(self):
         (self.wh / "camera").mkdir()
         data = TV.InstallVenvs.wheel()

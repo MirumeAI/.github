@@ -22,7 +22,9 @@ MirumeAI/development-docs の `03_customer_development/core_verification_status.
                                （顧客案件の雛形の根の物のうち、開発の機体だけの物を除いた物。正本の試験が雛形と照らす）の
                                うち木にある物と、案件が根の pyproject.toml の [tool.mirumeai].install-set-extra（根の物の
                                名前の並び）に書いて足した物（tree_list）
-  <一式>/wheelhouse/           ia/<タグ>/・pdm/<タグ>/（versions.yaml が選んだ両 Core の Product Release の束）・
+  <一式>/wheelhouse/           両 Core の束の置き場の <タグ>/（versions.yaml が選んだ両 Core の Product Release の束。置き場の
+                               名前は、束の置き場で見つけた名前のまま: 撮像側 gdm-inspection-engine/〔前 ia/〕・PDM
+                               gdm-inspection/〔前 pdm/〕。両方に在れば止める。入れる道具の find_bundle。MirumeAI/.github#274）・
                                <製品の名前>/<製品の版>/（製品のパッケージの束。木の commit と製品のファイルが同じ物）・
                                camera/（人が束の置き場の camera/ に置いたカメラの部品の wheel。置いたときだけ）。
                                束は、束の SHA256SUMS に書いた物と SHA256SUMS・release.json だけを写す
@@ -390,7 +392,13 @@ def make(repo: Path, out: Path, label: str, rev: str, wheelhouse: Path, test: bo
             cores = {}
             for key, short in iv.CORES.items():
                 v = versions[key]
-                copy_bundle(wheelhouse / short / v["tag"], wh / short / v["tag"], f"{short} {v['tag']} の束")
+                # 束は、 置き場の新しい名前と前の名前の両方から探し（両方に在れば止める）、 見つけた置き場の名前のまま写す
+                # （一式の木の入れる道具も両方の名前から探す。 MirumeAI/.github#274）
+                try:
+                    src = iv.find_bundle(wheelhouse, key, v["tag"], f"{short} {v['tag']}")
+                except iv.Stop as e:
+                    raise Stop(str(e)) from None
+                copy_bundle(src, wh / src.parent.name / v["tag"], f"{short} {v['tag']} の束")
                 cores[short] = {k: v[k] for k in ("tag", "commit", "sha256sums_sha256", "wheel_sha256")}
             name, version, bundle, release = product_bundle(repo, pb, iv, tree, commit, wheelhouse)
             copy_bundle(bundle, wh / iv.normalize(name) / version, f"製品の束 {version}")

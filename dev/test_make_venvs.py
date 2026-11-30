@@ -36,6 +36,9 @@ NOT_IN_CASE = "案件の Repository でない（正本では、新しい案件�
 #: 据え付けの道具（読み方を同じにする相手。案件の Repository は持たないことがある）
 INSTALL_VENVS = REPO / "deploy" / "bundle" / "install_venvs.py"
 NO_INSTALL = "据え付けの道具（deploy/bundle/install_venvs.py）を持たない Repository"
+#: 記録の検査（versions.yaml の形の版ごとの Core の節の鍵を同じ表で持つ相手）
+RECORD_CHECK = REPO / "scripts" / "ci" / "release_record_check.py"
+NO_RECORD_CHECK = "記録の検査（scripts/ci/release_record_check.py）を持たない Repository"
 
 
 def _load(name, path):
@@ -57,6 +60,18 @@ OLD = {"ia_clone": "Image-Acquisition-PDM", "pdm_clone": "PDM", "ia_package": "m
        "ia_dist": "mirumeai-image-acquisition", "pdm_dist": "mirumeai-pdm", "head": "mirumeai_pdm.",
        "lock": "pdm.lock.json", "lock_key": "pdm", "lock_tool": "scripts/check_pdm_lock.py"}
 _HASH = " --hash=sha256:" + "a" * 64
+#: versions.yaml の形の版 3 の Core の節の鍵と、 配布物の束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は
+#: development-docs#687 の名前の対応表で決めた物）。 道具の定数をこの表と照らす
+NEW_KEYS = {"image_acquisition_pdm": "gdm_inspection_engine", "pdm": "gdm_inspection"}
+NEW_PLACES = {"ia": "gdm-inspection-engine", "pdm": "gdm-inspection"}
+
+
+def to_v3(text):
+    """形の版 2 の versions.yaml（Tmp.versions の形）を、 形の版 3 の Core の節の鍵で書いた物。"""
+    text = text.replace("schema_version: 2", "schema_version: 3")
+    for old, new in NEW_KEYS.items():
+        text = re.sub(rf"(?m)^{old}:", f"{new}:", text)
+    return text
 
 #: 偽の案件の製品のパッケージ（部品と extra を宣言する形。PDM の差し込みの群でない群の登録は照らさない）
 PARTS_PYPROJECT = """\
@@ -191,19 +206,20 @@ class Tmp(unittest.TestCase):
         self.write("repo/pyproject.toml", SHAPES[self.shape][2])
         self.write(f"repo/src/{self.package}/__init__.py", f'"""偽物。"""\n\n__version__ = "{version}"\n')
 
-    def versions(self, ia=_A, pdm=_B, dev=None, ia_sums=None):
+    def versions(self, ia=_A, pdm=_B, dev=None, ia_sums=None, schema=2):
+        """この Repository の versions.yaml（schema は形の版。 3 は新しい鍵で書く）。"""
         sums = f'  sha256sums_sha256: "{ia_sums}"  # 束の SHA256SUMS の sha256\n' if ia_sums else ""
-        self.write("repo/versions.yaml",
-                   "schema_version: 2\n# 注釈 commit: " + _C + "\n"
-                   f"image_acquisition_pdm:\n  repository: MirumeAI/Image-Acquisition-PDM\n  tag: v1\n  commit: {ia}\n{sums}"
-                   f"pdm:\n  repository: MirumeAI/PDM\n  tag: v2\n  commit: {pdm}\n")
+        text = ("schema_version: 2\n# 注釈 commit: " + _C + "\n"
+                f"image_acquisition_pdm:\n  repository: MirumeAI/Image-Acquisition-PDM\n  tag: v1\n  commit: {ia}\n{sums}"
+                f"pdm:\n  repository: MirumeAI/PDM\n  tag: v2\n  commit: {pdm}\n")
+        self.write("repo/versions.yaml", to_v3(text) if schema == 3 else text)
         if dev is not None:
             self.write("repo/versions.dev.yaml", dev)
         return self.repo
 
-    def release(self, tag, commit, version="1.0.0"):
-        self.write(f"wheelhouse/pdm/{tag}/release.json", json.dumps({"tag": tag, "commit": commit, "version": version}))
-        return self.tmp / "wheelhouse" / "pdm" / tag
+    def release(self, tag, commit, version="1.0.0", place="pdm"):
+        self.write(f"wheelhouse/{place}/{tag}/release.json", json.dumps({"tag": tag, "commit": commit, "version": version}))
+        return self.tmp / "wheelhouse" / place / tag
 
     def clone(self, name, n=1):
         """仮の clone（n 個の commit）と、その commit の並び。"""
@@ -259,7 +275,9 @@ def top_defs(path, names):
 #: 据え付けの道具と同じ形でなければならない物（読み手・versions.yaml の strict の読み方・pip の環境・宣言の名前の決まり）
 SAME_AS_INSTALL = ("TomlError", "_TOML_BARE", "_TOML_CTRL", "_TOML_ESCAPES", "_TOML_TIME", "_TOML_SCALAR", "SCALAR", "_Toml",
                    "read_toml", "PLAIN_KEY", "STRICT_VALUE", "STRICT_CHARS", "strict_text", "strict_line", "pip_env",
-                   "normalize", "PARTS_GROUP", "PARTS_GROUPS", "PRODUCT_NAME", "DECL_NAME")
+                   "normalize", "PARTS_GROUP", "PARTS_GROUPS", "PRODUCT_NAME", "DECL_NAME",
+                   # versions.yaml の形の版ごとの Core の節の鍵と、 配布物の束の置き場の旧新の名前（MirumeAI/.github#274）
+                   "VERSIONS_KEYS", "VERSIONS_HEADS", "versions_keys", "BUNDLE_DIRS", "bundle_places", "tagged_bundles")
 
 
 class Declaration(Tmp):
@@ -490,13 +508,13 @@ class Releases(Tmp):
     def test_the_release_is_found_by_commit_and_none_or_two_stop(self):
         self.release("v1", _A, "1.0.0")
         self.release("v2", _B, "2.0.0")
-        rel, data, ahead = MV.find_release(self.tmp / "wheelhouse" / "pdm", _B)
+        rel, data, ahead = MV.find_release([self.tmp / "wheelhouse" / "pdm"], _B)
         self.assertEqual((rel.name, data["version"], ahead), ("v2", "2.0.0", 0))
         with self.assertRaisesRegex(MV.Stop, "配布物の無い版は入れない"):
-            MV.find_release(self.tmp / "wheelhouse" / "pdm", _C)
+            MV.find_release([self.tmp / "wheelhouse" / "pdm"], _C)
         self.release("v1-copy", _A)
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
-            MV.find_release(self.tmp / "wheelhouse" / "pdm", _A)
+            MV.find_release([self.tmp / "wheelhouse" / "pdm"], _A)
 
     def test_the_nearest_ancestor_release_is_used_for_an_unreleased_commit(self):
         """同じ commit の配布物が無ければ、祖先の commit の配布物のうち、いちばん近い物を使う（clone を渡したときだけ。
@@ -509,15 +527,15 @@ class Releases(Tmp):
         self.release("v0", commits[0], "0.0.0")
         self.release("v1", commits[1], "1.0.0")
         self.release("vside", side, "9.0.0")
-        rel, data, ahead = MV.find_release(wh, commits[3], clone)
+        rel, data, ahead = MV.find_release([wh], commits[3], clone)
         self.assertEqual((rel.name, data["version"], ahead), ("v1", "1.0.0", 2))
-        self.assertEqual(MV.find_release(wh, commits[1], clone)[2], 0)
+        self.assertEqual(MV.find_release([wh], commits[1], clone)[2], 0)
         with self.assertRaisesRegex(MV.Stop, "配布物の無い版は入れない"):
-            MV.find_release(wh, commits[3])                 # clone を渡さなければ、同じ commit だけ
+            MV.find_release([wh], commits[3])                 # clone を渡さなければ、同じ commit だけ
         for d in ("v0", "v1"):
             shutil.rmtree(wh / d)
         with self.assertRaisesRegex(MV.Stop, "祖先の commit"):
-            MV.find_release(wh, commits[3], clone)
+            MV.find_release([wh], commits[3], clone)
 
     def test_missing_tagged_or_equally_near_stop(self):
         """clone に commit が無い（fetch の案内）・Release のタグの commit なのに配布物が無い・同じ近さの物が 2 つ、で止める。"""
@@ -525,14 +543,14 @@ class Releases(Tmp):
         wh = self.tmp / "wheelhouse" / "pdm"
         self.release("v0", commits[0], "0.0.0")
         with self.assertRaisesRegex(MV.Stop, "fetch"):
-            MV.find_release(wh, _A, clone)
+            MV.find_release([wh], _A, clone)
         git("tag", "v0.2.0", commits[2], cwd=clone)
         with self.assertRaisesRegex(MV.Stop, r"Release（v0\.2\.0）"):
-            MV.find_release(wh, commits[2], clone)
-        self.assertEqual(MV.find_release(wh, commits[1], clone)[2], 1)
+            MV.find_release([wh], commits[2], clone)
+        self.assertEqual(MV.find_release([wh], commits[1], clone)[2], 1)
         self.release("v0-copy", commits[0], "0.0.0")
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
-            MV.find_release(wh, commits[1], clone)
+            MV.find_release([wh], commits[1], clone)
 
     def test_a_malformed_or_unknown_release_commit(self):
         """release.json の commit は 40 桁の hex だけを受ける（末尾に改行のある値は選ばない）。clone に無い commit の配布物は、
@@ -541,20 +559,20 @@ class Releases(Tmp):
         wh = self.tmp / "wheelhouse" / "pdm"
         self.write("wheelhouse/pdm/v1/release.json", json.dumps({"tag": "v1", "commit": head + "\n", "version": "1.0.0"}))
         with self.assertRaisesRegex(MV.Stop, "祖先の commit の Product Release の配布物"):
-            MV.find_release(wh, head, clone)
+            MV.find_release([wh], head, clone)
         self.release("v0", _A, "0.0.0")
         with self.assertRaisesRegex(MV.Stop, "確かめられません"):
-            MV.find_release(wh, head, clone)
+            MV.find_release([wh], head, clone)
         self.write("wheelhouse/pdm/v0/release.json", json.dumps({"tag": "v0", "commit": _A}))
         with self.assertRaisesRegex(MV.Stop, "版がありません"):
-            MV.find_release(wh, _A)
+            MV.find_release([wh], _A)
 
     def test_the_ia_release_is_found_like_the_pdm_one(self):
         ia_bundle(self.tmp / "wheelhouse" / "ia" / "v1", _A)
-        rel, _data, ahead = MV.find_release(self.tmp / "wheelhouse" / "ia", _A, what="撮像側")
+        rel, _data, ahead = MV.find_release([self.tmp / "wheelhouse" / "ia"], _A, what="撮像側")
         self.assertEqual((rel.name, ahead), ("v1", 0))
         with self.assertRaisesRegex(MV.Stop, "撮像側の版.*配布物の無い版は入れない"):
-            MV.find_release(self.tmp / "wheelhouse" / "ia", _B, what="撮像側")
+            MV.find_release([self.tmp / "wheelhouse" / "ia"], _B, what="撮像側")
 
     def test_wheel_versions(self):
         wh = self.tmp / "wh2"
@@ -563,6 +581,194 @@ class Releases(Tmp):
                      "PyYAML-6.0.3-cp310-cp310-manylinux2014_x86_64.whl", "notes.txt"):
             (wh / name).write_bytes(b"")
         self.assertEqual(MV.wheel_versions(wh), {"torch": "2.10.0+cu128", "pyyaml": "6.0.3"})
+
+
+class VersionsKeys(Tmp):
+    """versions.yaml の形の版と Core の節の鍵（MirumeAI/.github#274。 development-docs#687）: 形の版 3 は新しい鍵、 形の版 2 は
+    前の鍵で、 道具の中ではどちらも同じ Core（前の鍵の名前）として読む。 知らない形の版・同じ Core を旧新の両方の鍵で書いた・
+    形の版と違う鍵は、 黙ってどちらかを読まずに止める。"""
+
+    def test_the_tables_are_the_decided_names(self):
+        self.assertEqual(MV.VERSIONS_KEYS, {3: {new: old for old, new in NEW_KEYS.items()},
+                                            2: {old: old for old in NEW_KEYS}})
+        self.assertEqual(MV.VERSIONS_HEADS, (*NEW_KEYS.values(), *NEW_KEYS))
+        self.assertEqual(set(MV.CORES), set(NEW_KEYS))
+
+    def test_both_forms_give_the_same_pins(self):
+        for schema in (2, 3):
+            with self.subTest(schema=schema):
+                (self.repo / "versions.dev.yaml").unlink(missing_ok=True)
+                repo = self.versions(schema=schema, ia_sums="c" * 64)
+                self.assertEqual("schema_version: 3" in (repo / "versions.yaml").read_text(encoding="utf-8"), schema == 3)
+                pins, source = MV.read_pins(repo)
+                self.assertEqual(pins, {"image_acquisition_pdm": _A, "pdm": _B})
+                self.assertEqual(set(source.values()), {"versions.yaml"})
+                self.assertEqual(MV.versions_yaml_value(repo / "versions.yaml", "image_acquisition_pdm", "sha256sums_sha256"),
+                                 "c" * 64)
+                self.assertEqual(MV.versions_yaml_value(repo / "versions.yaml", "pdm", "repository"), "MirumeAI/PDM")
+                # 開発の固定は前の鍵のまま、 どちらの形の版の versions.yaml にも重ねられる
+                repo = self.versions(schema=schema, dev=f"schema_version: 1\npdm: {_C}\n")
+                self.assertEqual(MV.read_pins(repo)[0], {"image_acquisition_pdm": _A, "pdm": _C})
+        (self.repo / "versions.dev.yaml").unlink()
+        with self.assertRaisesRegex(MV.Stop, "pdm の commit が versions.dev.yaml にも versions.yaml（gdm_inspection・pdm の節）"):
+            MV.read_pins(self.versions(schema=3, pdm="null"))
+
+    def bad_forms(self):
+        """形の版と Core の節の鍵が決まらない versions.yaml と、 止めたときの文。"""
+        repo = self.versions()
+        v2 = (repo / "versions.yaml").read_text(encoding="utf-8")
+        v3 = to_v3(v2)
+        unknown = "versions.yaml の schema_version が 3 か 2 ではありません"
+        return {
+            "形の版が無い": (v3.replace("schema_version: 3\n", ""), unknown),
+            "知らない形の版": (v3.replace("schema_version: 3", "schema_version: 4"), unknown),
+            "古い形の版": (v3.replace("schema_version: 3", "schema_version: 1"), unknown),
+            "引用符の形の版": (v3.replace("schema_version: 3", 'schema_version: "3"'), unknown),
+            "空の形の版": (v3.replace("schema_version: 3", "schema_version:"), unknown),
+            "形の版が 2 つ": (v3 + "schema_version: 3\n", "schema_version が 2 つ"),
+            "撮像側を旧新の両方の鍵で": (v3 + f"image_acquisition_pdm:\n  commit: {_C}\n",
+                                       "同じ Core の節が 2 つの鍵（gdm_inspection_engine・image_acquisition_pdm）"),
+            "PDM を旧新の両方の鍵で": (v2 + f"gdm_inspection:\n  commit: {_C}\n", "同じ Core の節が 2 つの鍵（gdm_inspection・pdm）"),
+            "形の版 3 に前の鍵": (v2.replace("schema_version: 2", "schema_version: 3"),
+                                 "形の版 3 に、 ほかの形の版の Core の鍵（image_acquisition_pdm・pdm）"),
+            "形の版 2 に新しい鍵": (v3.replace("schema_version: 3", "schema_version: 2"),
+                                   "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine・gdm_inspection）"),
+            "形の版 3 に新しい鍵と前の鍵": (v3.replace("\ngdm_inspection:\n", "\npdm:\n"),
+                                          "形の版 3 に、 ほかの形の版の Core の鍵（pdm）"),
+            "形の版 2 に前の鍵と新しい鍵": (v2.replace("\npdm:\n", "\ngdm_inspection:\n"),
+                                          "形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection）"),
+            "新しい鍵の見出しの行の値": (v3.replace("gdm_inspection_engine:\n", "gdm_inspection_engine: x\n"),
+                                        "見出しの行には、 値を書かない"),
+        }
+
+    def test_unknown_or_mixed_forms_stop(self):
+        repo = self.versions()
+        path = repo / "versions.yaml"
+        for label, (text, words) in self.bad_forms().items():
+            with self.subTest(label):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(MV.Stop, re.escape(words)):
+                    MV.read_pins(repo)
+                with self.assertRaisesRegex(MV.Stop, re.escape(words)):
+                    MV.versions_yaml_value(path, "image_acquisition_pdm", "sha256sums_sha256")
+
+    def test_new_keys_in_versions_dev_yaml_stop(self):
+        """開発の固定の鍵は前の鍵のまま。 形の版 3 の鍵を書けば、 黙って読み飛ばして versions.yaml の版に落とさずに止める。"""
+        for schema in (2, 3):
+            for key in NEW_KEYS.values():
+                with self.subTest(schema=schema, key=key):
+                    repo = self.versions(schema=schema, dev=f"schema_version: 1\n{key}: {_C}\n")
+                    with self.assertRaisesRegex(MV.Stop, f"versions.dev.yaml の {key} は読みません"):
+                        MV.read_pins(repo)
+
+    @unittest.skipUnless(INSTALL_VENVS.is_file(), NO_INSTALL)
+    def test_the_two_tools_read_the_forms_alike(self):
+        """据え付けの道具も、 どちらの形の版も同じ Core の節として読み、 同じ書き方を同じ文で止める。"""
+        iv = _load("install_venvs_for_keys", INSTALL_VENVS)
+        repo = self.versions()
+        path = repo / "versions.yaml"
+        for schema in (2, 3):
+            with self.subTest(schema=schema):
+                self.versions(schema=schema, ia_sums="c" * 64)
+                mv_got = {core: {k: MV.versions_yaml_value(path, core, k) for k in keys}
+                          for core, keys in MV._versions_yaml_sections(path).items()}
+                iv_got = {core: dict(keys) for core, (_key, keys) in iv.versions_sections(path).items()}
+                self.assertEqual(mv_got, iv_got)
+                self.assertEqual({core: key for core, (key, _) in iv.versions_sections(path).items()},
+                                 NEW_KEYS if schema == 3 else {k: k for k in NEW_KEYS})
+        for label, (text, words) in self.bad_forms().items():
+            with self.subTest(label):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(MV.Stop) as mv_stop:
+                    MV._versions_yaml_sections(path)
+                with self.assertRaises(iv.Stop) as iv_stop:
+                    iv.versions_sections(path)
+                self.assertIn(words, str(mv_stop.exception))
+                self.assertIn(words, str(iv_stop.exception))
+
+    @unittest.skipUnless(RECORD_CHECK.is_file(), NO_RECORD_CHECK)
+    def test_the_keys_are_the_ones_of_the_record_check(self):
+        """記録の検査と同じ表（記録の検査が受ける versions.yaml を、 この道具も同じ Core の節として読む）。"""
+        rr = _load("release_record_check_for_keys", RECORD_CHECK)
+        self.assertEqual(rr.VERSIONS_KEYS, MV.VERSIONS_KEYS)
+        self.assertEqual(set(rr.VERSIONS_CORES), set(MV.CORES))
+        self.assertEqual(set(rr.VERSIONS_SCHEMAS) - {1}, set(MV.VERSIONS_KEYS))
+
+
+class BundlePlaces(Tmp):
+    """配布物の束の置き場は、 新しい名前と前の名前の両方（MirumeAI/.github#274）。 同じ Core の同じタグの束が両方に在れば、
+    どちらを使うか決められないので止める。"""
+
+    def places(self, core="pdm"):
+        return MV.bundle_places(self.tmp / "wheelhouse", core)
+
+    def test_the_places_are_the_new_and_the_old_names(self):
+        self.assertEqual(MV.BUNDLE_DIRS, {"image_acquisition_pdm": (NEW_PLACES["ia"], "ia"), "pdm": (NEW_PLACES["pdm"], "pdm")})
+        wh = self.tmp / "wheelhouse"
+        self.assertEqual(self.places(), [wh / NEW_PLACES["pdm"], wh / "pdm"])
+        self.assertEqual(self.places("image_acquisition_pdm"), [wh / NEW_PLACES["ia"], wh / "ia"])
+
+    def test_a_release_in_either_place_is_found(self):
+        old = self.release("v1", _A, "1.0.0")
+        new = self.release("v2", _B, "2.0.0", place=NEW_PLACES["pdm"])
+        self.assertEqual(MV.find_release(self.places(), _A)[:2], (old, {"tag": "v1", "commit": _A, "version": "1.0.0"}))
+        self.assertEqual(MV.find_release(self.places(), _B)[0], new)
+        ia = ia_bundle(self.tmp / "wheelhouse" / NEW_PLACES["ia"] / "v1", _C)
+        self.assertEqual(MV.find_release(self.places("image_acquisition_pdm"), _C, what="撮像側")[0], ia)
+        with self.assertRaisesRegex(MV.Stop, "配布物の無い版は入れない"):
+            MV.find_release(self.places(), _C)                  # ほかの Core の置き場は見ない
+
+    def test_the_nearest_ancestor_is_found_across_the_places(self):
+        clone, commits = self.clone("PDM", 4)
+        self.release("v1", commits[0])
+        self.release("v2", commits[1], place=NEW_PLACES["pdm"])
+        rel, _data, ahead = MV.find_release(self.places(), commits[3], clone)
+        self.assertEqual((rel, ahead), (self.tmp / "wheelhouse" / NEW_PLACES["pdm"] / "v2", 2))
+        shutil.rmtree(rel)
+        self.release("v2", commits[1])
+        self.release("v3", commits[2], place=NEW_PLACES["pdm"])
+        rel, _data, ahead = MV.find_release(self.places(), commits[3], clone)
+        self.assertEqual((rel, ahead), (self.tmp / "wheelhouse" / NEW_PLACES["pdm"] / "v3", 1))
+
+    def test_the_same_tag_in_both_places_stops(self):
+        """使う配布物と同じタグの dir がほかの置き場にも在れば止める（同じ中身でも・違う commit でも・読めなくても・リンクでも）。
+        ほかのタグが在るのは止めない。"""
+        new = self.release("v2", _B, place=NEW_PLACES["pdm"])
+        self.release("v1", _A)                                  # ほかのタグは止めない
+        self.assertEqual(MV.find_release(self.places(), _B)[0], new)
+        twin = self.release("v2", _B)
+        with self.assertRaisesRegex(MV.Stop, "配布物 v2 が、 置き場の前の名前と新しい名前の両方に在ります"):
+            MV.find_release(self.places(), _B)
+        self.release("v2", _C)
+        with self.assertRaisesRegex(MV.Stop, "配布物 v2 が、 置き場の前の名前と新しい名前の両方に在ります"):
+            MV.find_release(self.places(), _B)
+        (twin / "release.json").unlink()
+        with self.assertRaisesRegex(MV.Stop, "両方に在ります"):
+            MV.find_release(self.places(), _B)
+        twin.rmdir()
+        twin.symlink_to(new)
+        with self.assertRaisesRegex(MV.Stop, "両方に在ります"):
+            MV.find_release(self.places(), _B)
+        twin.unlink()
+        twin.symlink_to(self.tmp / "nowhere")
+        with self.assertRaisesRegex(MV.Stop, "両方に在ります"):
+            MV.find_release(self.places(), _B)
+        twin.unlink()
+        # 前の名前の置き場の物を使うときも同じ
+        shutil.rmtree(new)
+        old = self.release("v2", _B)
+        (new).mkdir()
+        with self.assertRaisesRegex(MV.Stop, "両方に在ります"):
+            MV.find_release(self.places(), _B)
+        new.rmdir()
+        self.assertEqual(MV.find_release(self.places(), _B)[0], old)
+
+    def test_the_same_tag_in_both_places_stops_the_ancestor_search_too(self):
+        clone, commits = self.clone("PDM", 3)
+        self.release("v1", commits[0], place=NEW_PLACES["pdm"])
+        self.release("v1", commits[1])
+        with self.assertRaisesRegex(MV.Stop, "両方に在ります"):
+            MV.find_release(self.places(), commits[2], clone)
 
 
 class IaBundle(Tmp):
@@ -2101,6 +2307,87 @@ class NewNamesMain(CaseTmp):
         ahead = commit_all(clone, "前の名前の lock")
         self.write("repo/versions.dev.yaml", f"schema_version: 1\nimage_acquisition_pdm: {ahead}\n")
         stops("違う PDM の commit を選んでいます")
+
+
+class NewKeysAndPlacesMain(NewNamesMain):
+    """入口（main）を、 versions.yaml の形の版 3 の鍵と、 配布物の束の新しい名前の置き場で通す（MirumeAI/.github#274）。 同じ
+    タグの束が前の名前の置き場にも在る・versions.yaml の旧新の鍵が混ざるときは、 何も作る前に止まる。"""
+
+    def to_new_form(self):
+        """偽の案件の versions.yaml を形の版 3 の鍵にし、 両 Core の配布物を新しい名前の置き場へ移す。"""
+        path = self.repo / "versions.yaml"
+        path.write_text(to_v3(path.read_text(encoding="utf-8")), encoding="utf-8")
+        wh = self.tmp / "wheelhouse"
+        for old, new in NEW_PLACES.items():
+            (wh / old).rename(wh / new)
+
+    def stops(self, words, *only):
+        py = self.fake_python()
+        for extra in ((), ("--check",)):
+            rc, out, err = self.main("--python", py, *only, *extra, run=self.runner()[0])
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn(words, err)
+            self.assertFalse((self.tmp / ".venvs").exists())
+            self.assertEqual(self.worktrees_new(), [1, 1])
+
+    def test_making_with_the_new_keys_and_places(self):
+        """形の版 3 の鍵と新しい名前の置き場で作れる。 印の鍵は前のまま。 --check も合う。"""
+        ia, pdm = self.case_new()
+        self.to_new_form()
+        make, _made = self.runner()
+        rc, out, err = self.main("--python", self.fake_python(), run=make)
+        self.assertEqual(rc, 0, out + err)
+        wh = self.tmp / "wheelhouse"
+        self.assertIn(f"撮像側の配布物: {wh / NEW_PLACES['ia'] / 'v1'}（v1。", out)
+        self.assertIn(f"PDM の配布物: {wh / NEW_PLACES['pdm'] / 'v2'}（v2）", out)
+        self.assertIn("versions.yaml の sha256sums_sha256 と照らしました", out)
+        self.assertEqual((self.mark("ai")["image_acquisition_pdm"], self.mark("ai")["pdm"]), (ia, pdm))
+        rc, out, err = self.main("--python", self.fake_python(), "--check", run=self.runner()[0])
+        self.assertEqual(rc, 0, out + err)
+
+    def test_either_form_with_either_place(self):
+        """形の版 2 と 3 の versions.yaml と、 前と新しい名前の置き場の、 どの組でも同じ計画になる。"""
+        ia, pdm = self.case_new()
+        path, wh = self.repo / "versions.yaml", self.tmp / "wheelhouse"
+        v2 = path.read_text(encoding="utf-8")
+        for schema in (2, 3):
+            for new_places in (False, True):
+                with self.subTest(schema=schema, new_places=new_places):
+                    path.write_text(to_v3(v2) if schema == 3 else v2, encoding="utf-8")
+                    for old, new in NEW_PLACES.items():
+                        src, dst = (wh / old, wh / new) if new_places else (wh / new, wh / old)
+                        if src.exists():
+                            src.rename(dst)
+                    plan = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+                    self.assertEqual(plan["pins"], {"image_acquisition_pdm": ia, "pdm": pdm})
+                    self.assertEqual(plan["ia_release"], wh / (NEW_PLACES["ia"] if new_places else "ia") / "v1")
+                    self.assertEqual(plan["release"], wh / (NEW_PLACES["pdm"] if new_places else "pdm") / "v2")
+                    self.assertEqual(plan["ia_sums"], plan["ia_digest"])
+
+    def test_a_release_in_both_places_stops_before_anything(self):
+        self.case_new()
+        self.to_new_form()
+        wh = self.tmp / "wheelhouse"
+        for short, words in (("pdm", "PDM の配布物 v2 が、 置き場の前の名前と新しい名前の両方に在ります"),
+                             ("ia", "撮像側の配布物 v1 が、 置き場の前の名前と新しい名前の両方に在ります")):
+            with self.subTest(short):
+                tag = "v2" if short == "pdm" else "v1"
+                shutil.copytree(wh / NEW_PLACES[short] / tag, wh / short / tag)
+                self.stops(words)
+                shutil.rmtree(wh / short)
+                (wh / short / tag).mkdir(parents=True)             # 中身の無い同じタグの dir も
+                self.stops(words)
+                shutil.rmtree(wh / short)
+
+    def test_mixed_keys_stop_before_anything(self):
+        self.case_new()
+        self.to_new_form()
+        path = self.repo / "versions.yaml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text + "pdm:\n  tag: v2\n", encoding="utf-8")
+        self.stops("同じ Core の節が 2 つの鍵（gdm_inspection・pdm）", "--only", "web")
+        path.write_text(text.replace("schema_version: 3", "schema_version: 2"), encoding="utf-8")
+        self.stops("形の版 2 に、 ほかの形の版の Core の鍵（gdm_inspection_engine・gdm_inspection）", "--only", "web")
 
 
 class PlanParts(PlanTests, CaseTmp):

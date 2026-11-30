@@ -91,22 +91,23 @@ class InstallSet(unittest.TestCase):
         (self.repo / "deploy" / "notes" / "x.txt").write_text("x\n", encoding="utf-8")
         pdm_sums, pdm_wheel = TV.make_bundle(
             self.wh / "pdm" / "v2.0.0",
-            {"mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np"},
-            "mirumeai_pdm-2.0.0-cp310-cp310-linux_x86_64.whl",
-            {"product": "pdm", "version": "2.0.0", "tag": "v2.0.0", "commit": TV.PDM_COMMIT})
+            {"mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm",
+             "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np"},
+            "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl",
+            {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": TV.PDM_COMMIT})
         lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
         ia_sums, ia_wheel = TV.make_bundle(
             self.wh / "ia" / "v1.0.0",
-            {"mirumeai_image_acquisition-1.0.0-py3-none-any.whl": b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"},
-            "mirumeai_image_acquisition-1.0.0-py3-none-any.whl",
-            {"product": "image-acquisition-pdm", "version": "1.0.0", "tag": "v1.0.0", "commit": TV.IA_COMMIT,
+            {"mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl": b"ia", "fastapi-0.128.0-py3-none-any.whl": b"fa"},
+            "mirumeai_gdm_inspection_engine-1.0.0-py3-none-any.whl",
+            {"product": "gdm-inspection-engine", "version": "1.0.0", "tag": "v1.0.0", "commit": TV.IA_COMMIT,
              "pdm": {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": pdm_sums}},
             files={"requirements-web.lock": lock, "requirements-guard.lock": lock})
         (self.repo / "versions.yaml").write_text(
-            "schema_version: 2\n"
-            f"image_acquisition_pdm:\n  tag: v1.0.0\n  commit: {TV.IA_COMMIT}\n  sha256sums_sha256: {ia_sums}\n"
+            "schema_version: 3\n"
+            f"gdm_inspection_engine:\n  tag: v1.0.0\n  commit: {TV.IA_COMMIT}\n  sha256sums_sha256: {ia_sums}\n"
             f"  wheel_sha256: {ia_wheel}\n"
-            f"pdm:\n  tag: v2.0.0\n  commit: {TV.PDM_COMMIT}\n  sha256sums_sha256: {pdm_sums}\n"
+            f"gdm_inspection:\n  tag: v2.0.0\n  commit: {TV.PDM_COMMIT}\n  sha256sums_sha256: {pdm_sums}\n"
             f"  wheel_sha256: {pdm_wheel}\n", encoding="utf-8")
         self.commit = self.to_main("一式の試験")
         self.make_product(self.commit)
@@ -383,11 +384,9 @@ class InstallSet(unittest.TestCase):
         self.refuses("ia v1.0.0 の束がありません")
 
     def test_bundles_in_the_new_places_are_copied_under_the_same_names(self):
-        """束の置き場の新しい名前（gdm-inspection-engine/・gdm-inspection/）の束も、形の版 3 の versions.yaml でも、見つけた
-        置き場の名前のまま一式に写し、一式で入れる前の照らしが通る（MirumeAI/.github#274）。版の印の鍵（pdm・ia）は前のまま。"""
-        text = (self.repo / "versions.yaml").read_text(encoding="utf-8")
-        (self.repo / "versions.yaml").write_text(TV.to_v3(text), encoding="utf-8")
-        self.commit = self.to_main("形の版 3")                                # 製品の wheel の入力は変えない
+        """束の置き場の新しい名前（gdm-inspection-engine/・gdm-inspection/）の束も、前の名前の置き場（ia/・pdm/。 v0.10.0
+        までの束。 段 6 でも残す。 MirumeAI/.github#281）の束も、見つけた置き場の名前のまま一式に写し、一式で入れる前の照らしが
+        通る（MirumeAI/.github#274）。版の印の鍵（pdm・ia）は替えない。"""
         (self.wh / "pdm").rename(self.wh / TV.NEW_PLACES["pdm"])              # PDM だけ新しい名前・撮像側は前の名前
         self.made()
         self.assertTrue((self.out / "wheelhouse" / TV.NEW_PLACES["pdm"] / "v2.0.0" / "SHA256SUMS").is_file())

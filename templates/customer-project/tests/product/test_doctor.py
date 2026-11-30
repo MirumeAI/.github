@@ -98,24 +98,20 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("範囲が未選択", out)
 
-    def test_the_names_before_the_rename_are_read(self) -> None:
-        """改名の前の配布物の名前で入っていても版を読む。 前後の両方の名前で入っていれば、 どちらを使うか決められないので
-        止める（MirumeAI/development-docs#687。 MirumeAI/.github#270）。"""
-        write_dist(self.site, cores.OLD_NAMES[IA], "0.6.1")
-        write_dist(self.site, cores.OLD_NAMES[PDM], "0.7.0")
+    def test_only_the_current_names_are_read(self) -> None:
+        """版は今の配布物の名前で読む。 改名の前の名前（mirumeai-image-acquisition・mirumeai-pdm）で入った物は読まない
+        （互換の期間〔MirumeAI/.github#270〕に読んだ形は段 6 で外した。 MirumeAI/.github#281）。"""
+        self.assertFalse(hasattr(cores, "OLD_NAMES"))
+        write_dist(self.site, "mirumeai-image-acquisition", "0.6.1")
+        write_dist(self.site, "mirumeai-pdm", "0.7.0")
+        code, out = self.doctor(judge=True)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"NG: {IA} が入っていません", out)
+        self.assertIn(f"NG: {PDM} が入っていません", out)
+        write_dist(self.site, IA, "0.6.1")
+        write_dist(self.site, PDM, "0.7.0")
         code, out = self.doctor(judge=True)
         self.assertEqual(code, 0, out)
-        self.assertIn(f"{IA} 0.6.1（範囲 >=0.6.0,<0.7）", out)
-        self.assertIn(f"{PDM} 0.7.0（範囲 >=0.7.0,<0.8）", out)
-        write_dist(self.site, PDM, "0.7.0")
-        code, out = self.doctor()               # --judge-venv が無くても照らす
-        self.assertEqual(code, 1, out)
-        self.assertIn(f"NG: {PDM} が前の名前 {cores.OLD_NAMES[PDM]} でも入っています", out)
-        d = write_dist(self.site, IA, "0.6.2", dirname="mirumeai_image_acquisition-0.6.2.dist-info")
-        (d / "METADATA").write_text(f"Name: {IA}\nVersion: 0.6.2\n\n", encoding="utf-8")
-        with self.assertRaises(cores.CoreVersionError) as e:
-            cores.installed_version(self.site, IA)
-        self.assertIn(f"{cores.OLD_NAMES[IA]} の記録（dist-info）が 2 つあります", str(e.exception))
 
     def test_judge_venv_needs_pdm(self) -> None:
         write_dist(self.site, IA, "0.6.0")
@@ -140,24 +136,23 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(cli.main([]), 2)
 
 
-#: `versions.yaml` の形の版ごとの Core の節の鍵（撮像側・GDM）。 形の版 3 は新しい鍵、 2 は前の鍵（正本の道具が互換の期間だけ
-#: 受ける。 MirumeAI/.github#274）
-VERSIONS_KEYS = {3: (("gdm_inspection_engine", IA), ("gdm_inspection", PDM)),
-                 2: (("image_acquisition_pdm", IA), ("pdm", PDM))}
+#: `versions.yaml` の形の版と Core の節の鍵（撮像側・GDM）。 互換の期間に正本の道具が受けた形の版 2 の前の鍵
+#: （FORMER_KEYS）は段 6 で外した（MirumeAI/.github#281。 書けば正本の道具が止める）
+VERSIONS_SCHEMA = 3
+VERSIONS_KEYS = (("gdm_inspection_engine", IA), ("gdm_inspection", PDM))
+FORMER_KEYS = ("image_acquisition_pdm", "pdm")
 
 
 class VersionsTest(unittest.TestCase):
 
     def test_the_ranges_hold_the_chosen_versions(self) -> None:
-        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 Core の節の鍵は形の版のとおりで、 ほかの形の版の
-        鍵を混ぜない。"""
+        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 形の版 3 の Core の節の鍵で書き、 前の鍵を
+        書かない。"""
         self.assertIsNotNone(yaml, "PyYAML がありません（製品のパッケージの依存）")
         data = yaml.safe_load((ROOT / "versions.yaml").read_text(encoding="utf-8"))
-        self.assertIn(data["schema_version"], VERSIONS_KEYS)
-        keys = VERSIONS_KEYS[data["schema_version"]]
-        others = {k for v, pairs in VERSIONS_KEYS.items() if v != data["schema_version"] for k, _ in pairs}
-        self.assertEqual(others & set(data), set(), "ほかの形の版の Core の鍵があります")
-        for key, dist in keys:
+        self.assertEqual(data["schema_version"], VERSIONS_SCHEMA)
+        self.assertEqual(set(FORMER_KEYS) & set(data), set(), "前の Core の鍵があります")
+        for key, dist in VERSIONS_KEYS:
             tag = data[key]["tag"]
             if tag is None:
                 continue

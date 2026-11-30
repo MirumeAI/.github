@@ -6,13 +6,12 @@
 # 移行の経緯はここに書かない（deployment/・validation/・Issue）。
 #
 # - 形の版 3。 Core の節の鍵は gdm_inspection_engine（撮像側）・gdm_inspection（GDM）。
-#   形の版 2 の前の鍵（image_acquisition_pdm・pdm）は、 道具が互換の期間だけ受ける。
-#   旧新の鍵を混ぜない（形の版と違う鍵・同じ Core を 2 つの鍵で書くと、 道具が止める）
+#   形の版 2 と前の鍵（image_acquisition_pdm・pdm）は使わない（道具が止める）
 # - 使う Core を決めるまでは、 tag と commit の両方を null（未選択）にする
 # - 選んだら、 同じ Pull Request で src/case_package/cores.py の組める版の範囲も書く（選んだ版を含める）
 # - gdm_inspection の行は、 撮像側のタグの commit にある GDM の組合せの lock
-#   （gdm_inspection.lock.json。 前の版のタグでは pdm.lock.json）と同じにする（組合せの
-#   正本は撮像側の lock で、 ここは写し）。 撮像側を選ばずに gdm_inspection だけを選ばない
+#   （gdm_inspection.lock.json）と同じにする（組合せの正本は撮像側の lock で、 ここは
+#   写し）。 撮像側を選ばずに gdm_inspection だけを選ばない
 # - 開発中に Core の commit を固定するときは、 このファイルでなく versions.dev.yaml
 #   （任意）に書く。 System Release はこのファイルだけを参照するので、 そこに書いた版は
 #   機体に配置できない

@@ -56,8 +56,8 @@ python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out mer
 - `review` の `--look`・`--fixed`・`--human` には、人の判断・人の確認の言葉に触れるだけの文を書けます。記録の形（印の言葉の後に `:` などの区切りや、`PASS`・`承認` などの結果の言葉が来る形）は止まります。止まったら `が完了したかを確かめる`・`の完了を待つか` のように言い直します
 - `gate` は、機械で確かめられる門の条件（head と検査の記録・main の進み・Reviewer の結果・In-PR の残り・人の判断の言葉がこの PR と今の head を名指ししているか）が 1 つでも外れたら止まります。通れば、門の記録と head を固定した merge の命令を作ります。`--record` の形は道具の冒頭にあります
 - 道具が見ない門の条件と、人の確認（Human Verification）が要るかは、Agent が確かめてから merge します。base が main でない PR と、人の確認が要る PR は、この道具の外です
-- 両 Core（`PDM`・`Image-Acquisition-PDM`）は、GitHub で `GDM-inspection`・`GDM-inspection-engine` に改名する間、前の名前と新しい名前を同じ Repository として扱います（記録の行・人の判断の言葉・名前を出してよい Repository）。写しの同期（`sync_copies.py`）と記録の検査（`release_record_check.py` の `versions.yaml` の `repository:`）も同じです。前の名前は改名の段 6 で外します（development-docs#687）
-- 顧客 Repository の `versions.yaml` の Core の節の鍵は、形の版 3 で `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です。形の版 2 の前の鍵 `image_acquisition_pdm`・`pdm` も互換の期間だけ受けます（記録の検査・開発の venv の道具 `dev/make_venvs.py`・据え付けの道具 `deploy/bundle/install_venvs.py`・`install_set.py`）。同じ Core を旧新の両方の鍵で書く・形の版と違う鍵で書くと、どの道具も止めます。`versions.dev.yaml` の鍵と `--dev-pin` の出力は前の鍵のままです。配布物の束の置き場は、新しい名前 `wheelhouse/gdm-inspection-engine/`・`wheelhouse/gdm-inspection/`（development-docs#687 の名前の対応表で決めた物。v0.11.0 の Release から使います。道具の定数 `BUNDLE_DIRS` の 1 か所に持ちます）と前の名前 `wheelhouse/ia/`・`wheelhouse/pdm/` の両方から探し、同じタグの束が両方にあれば止めます（#274）
+- 両 Core の GitHub での改名の前の名前（`PDM`・`Image-Acquisition-PDM`）は、改名の間（#268）は新しい名前と同じ Repository として扱いましたが、名前替えの段 6 で外しました（#281。development-docs#687）。記録の行の Repository が前の名前（clone の origin が前の URL のまま）なら止まり、人の判断の言葉に前の名前を書くと、別の Repository の名指しとして断ります。写しの同期（`sync_copies.py`）は、origin が前の名前の URL の clone を受けません（状態の置き場の clone を消すか、origin を今の URL に直してから流す）。記録の検査（`release_record_check.py`）は、`versions.yaml` の `repository:` の前の名前を受けません
+- 顧客 Repository の `versions.yaml` は形の版 3 で、Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です。`versions.dev.yaml` の鍵・`--dev-pin` の出力・開発の機体の venv の印の鍵・Core の写しを渡す環境の変数（`CORE_ROOT_GDM_INSPECTION_ENGINE`・`CORE_ROOT_GDM_INSPECTION`）も同じ名前です。互換の期間に受けた形の版 2・前の鍵`image_acquisition_pdm`・`pdm`・前の変数の名前（`CORE_ROOT_IMAGE_ACQUISITION_PDM`・`CORE_ROOT_PDM`）は段 6 で外し、書く・渡すと止まります（記録の検査・開発の venv の道具 `dev/make_venvs.py`・据え付けの道具 `deploy/bundle/install_venvs.py`・`install_set.py`。#281）。前の鍵の印で作った開発の venv は、作り直しが要ると言って止まります（`--rebuild` で作り直す）。配布物の束の置き場は、新しい名前 `wheelhouse/gdm-inspection-engine/`・`wheelhouse/gdm-inspection/`（development-docs#687 の名前の対応表で決めた物。v0.11.0 の Release から使います。道具の定数 `BUNDLE_DIRS` の 1 か所に持ちます）と、v0.10.0 までの束を置いた前の名前 `wheelhouse/ia/`・`wheelhouse/pdm/` の両方から探し、同じタグの束が両方にあれば止めます（#274）。据え付けの印の節の名前（`pdm`・`ia`）は機体に残るので替えません
 
 ## 顧客の間の混入の検査（`customer-profile.yaml`）
 
@@ -90,7 +90,7 @@ faces: [trig_example_top, trig_example_side]
 products: [example_product]      # 新しい形の recipes/products/<製品>.yaml のファイルの名前と product
 config_files:
   extra:                         # Core が読む決まった名前の外に置くファイル。理由を書く
-    - {path: config/gdm-inspection-engine/example_extra.json, reason: 架空の例}   # 前の名前の置き場の案件は config/image-acquisition/ の下
+    - {path: config/gdm-inspection-engine/example_extra.json, reason: 架空の例}
 extensions: []                   # 差し込む部品の名前（今は数えて増減を出すだけで、照らさない）
 ```
 

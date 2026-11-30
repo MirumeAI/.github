@@ -75,10 +75,11 @@
           前の形で、 根に config/・dev/ の大文字小文字の書き違いの置き場があれば、 範囲の外なので止める
 
 置き場の名前は、 両 Core の v0.10.0 からの新しい名前（`config/gdm-inspection-engine/`・`config/gdm-inspection/`・
-`dev/config/gdm-inspection-engine/`・門番の設定 `gdm_guard_policy.json`）で書く。 前の名前（`config/image-acquisition/`・
-`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場の Repository も、 今ある案件が移る間だけ
-同じに照らす。 新しい名前の置き場が 1 つでもあれば新しい名前で照らし、 前の名前の置き場と混ざっていれば止める（終了
-コード 2。 `layout`。 #270）。 所見の説明の中の置き場の名前も、 照らした形の名前で出す（#277）。
+`dev/config/gdm-inspection-engine/`・門番の設定 `gdm_guard_policy.json`）で書く。 PDM→GDM の名前替えの互換の期間に
+受けた前の名前の置き場（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`）は、 段 6 で外した
+（#281。 development-docs#687）。 前の名前の置き場が 1 つでも在れば、 前の名前だけでも新しい名前と混ざっていても、
+照らさずに止める（終了コード 2。 `layout`。 配る道具が黙って配らない置き場に設定を置かない）。 前の名前の門番の設定
+`pdm_guard_policy.json` は、 撮像側の置き場の決まりの外のファイル（S1）。
 
 新しい形（`recipes/case.yaml` がある Repository。 #171）では、 レシピ（`recipes/`）と機体の
 設定（`machines/`）にも、 同じ照らしを当てる（当て先の正本は development-docs の
@@ -177,16 +178,16 @@ MAX_NETWORKS = 32
 #: 出力する所見の行の上限（数は必ず全部出す）。
 MAX_SHOWN = 200
 
-#: 撮像側（Image-Acquisition-PDM）の設定の置き場。 配る道具（撮像側の
+#: 撮像側（GDM-inspection-engine）の設定の置き場。 配る道具（撮像側の
 #: `scripts/setup_customer.sh`）が読む名前だけを許す。 ほかの名前は、 配る道具が
 #: **黙って配らない**ので、 置いてあっても誰も気づかない。
-IA_DIR = "config/image-acquisition/"
+IA_DIR = "config/gdm-inspection-engine/"
 IA_MAIN = IA_DIR + "config.json"
-IA_FIXED = ("config.json", "pdm_guard_policy.json", "recipe.json", "machine.json")
-#: 学習・評価側（PDM）の設定の置き場。 配る道具は、 ここの .json と .txt を同じ
+IA_FIXED = ("config.json", "gdm_guard_policy.json", "recipe.json", "machine.json")
+#: 学習・評価側（GDM-inspection）の設定の置き場。 配る道具は、 ここの .json と .txt を同じ
 #: 並びのまま配る（`defaults/` と `.` で始まるものは配らない）。 **配られても、
 #: PDM が読む名前とは限らない**ので、 許すのは PDM が読む決まった名前だけ。
-PDM_DIR = "config/pdm/"
+PDM_DIR = "config/gdm-inspection/"
 PDM_SUFFIXES = (".json", ".txt")
 #: 面ごとの設定の置き場。 ファイルの名前は `<面>` か `<面>__region...`。 面は、
 #: 面の名前か、 その末尾の `_<数字>` を落とした基の名前（配る道具と同じ）。
@@ -196,30 +197,21 @@ PDM_FIXED = ("align_reference.txt",)
 #: S6 の、 開発の機体だけの設定の置き場（#156）。 撮像側の `MIRUME_DEV_CONFIG` に渡す。
 #: 配る道具（`setup_customer.sh`）は `config/` だけを配るので、 機体へ届かない。
 DEV_DIR = "dev/config/"
-DEV_IA_DIR = DEV_DIR + "image-acquisition/"
-#: 設定の置き場の名前の 2 つの形（#270。 development-docs#687）。 両 Core の改名の後の形（新しい名前）の置き場が 1 つでも
-#: 在れば新しい形として照らす（`use_layout`）。 前の名前の置き場と混ざっていれば止める（配る道具がどちらを配るか決められない）。
-#: 前の形は段 6 で外す。 撮像側の門番の設定のファイルの名前も形と一緒に替わる
-LAYOUTS = {
-    "前の名前": ("config/image-acquisition/", "config/pdm/", "dev/config/image-acquisition/", "pdm_guard_policy.json"),
-    "新しい名前": ("config/gdm-inspection-engine/", "config/gdm-inspection/", "dev/config/gdm-inspection-engine/",
-                 "gdm_guard_policy.json"),
-}
+DEV_IA_DIR = DEV_DIR + "gdm-inspection-engine/"
+#: 段 6 で外した、 前の名前の設定の置き場（#281。 development-docs#687。 互換の期間〔#270〕は前の名前の形も照らした）。
+#: 1 つでも在れば照らさずに止める（`use_layout`。 両 Core は新しい名前の置き場だけを読み、 配る道具は前の名前の置き場を
+#: 黙って配らない。 新しい名前と混ざっていれば、 どちらを配るかも決められない）
+FORMER_PLACES = ("config/image-acquisition/", "config/pdm/", "dev/config/image-acquisition/")
 
 
-def use_layout(root: Path) -> str:
-    """root の顧客 Repository の置き場の形を決め、 置き場の名前（`IA_DIR`・`IA_MAIN`・`IA_FIXED`・`PDM_DIR`・`DEV_IA_DIR`）を
-    その形にする。 形の名前を返す。 前の名前と新しい名前の置き場が混ざっていれば Stop。"""
-    global IA_DIR, IA_MAIN, IA_FIXED, PDM_DIR, DEV_IA_DIR
-    have = {name: [d for d in dirs[:3] if os.path.lexists(root / d.rstrip("/"))] for name, dirs in LAYOUTS.items()}
-    if have["前の名前"] and have["新しい名前"]:
-        raise Stop("layout", "設定の置き場に、 前の名前の置き場（" + "・".join(have["前の名前"]) + "）と新しい名前の置き場（"
-                   + "・".join(have["新しい名前"]) + "）が混ざっています。 どちらか一方の形にそろえます")
-    name = "新しい名前" if have["新しい名前"] else "前の名前"
-    IA_DIR, PDM_DIR, DEV_IA_DIR, policy = LAYOUTS[name]
-    IA_MAIN = IA_DIR + "config.json"
-    IA_FIXED = ("config.json", policy, "recipe.json", "machine.json")
-    return name
+def use_layout(root: Path) -> None:
+    """root の顧客 Repository の置き場の形を照らす。 前の名前の置き場（FORMER_PLACES。 リンクも在ると数える）が在れば
+    Stop（`layout`）。"""
+    have = [d for d in FORMER_PLACES if os.path.lexists(root / d.rstrip("/"))]
+    if have:
+        raise Stop("layout", "設定の置き場に、 前の名前の置き場（" + "・".join(have) + "）があります。 前の名前の置き場は段 6 で"
+                   "外しました（両 Core は読まず、 配る道具は配らない）。 新しい名前の置き場（" + "・".join(
+                       (IA_DIR, PDM_DIR, DEV_IA_DIR)) + "）へ移します")
 
 #: 新しい形の置き場（#171）。 形の正本は development-docs の `03_customer_development/recipes_and_machines.md`。
 #: **`recipes/case.yaml` があれば新しい形**として照らす（無ければ前の形のまま。 recipes/・machines/ は照らさない）。
@@ -305,14 +297,16 @@ SHOWN_KEYS = frozenset({
     *(p[-1] for p in PRODUCT_PATHS)})
 #: 出力にそのまま出すファイルの道の部品。 ほかは `<伏せ#n>`。
 SHOWN_PARTS = frozenset({
-    "config", "image-acquisition", "pdm", "gdm-inspection-engine", "gdm-inspection", "gdm_guard_policy.json", "deploy",
+    # 前の名前の置き場と門番の設定（段 6 で外した。 #281）も、 止めるときと決まりの外の所見の道で名前を出す
+    "config", "image-acquisition", "pdm", "pdm_guard_policy.json", "gdm-inspection-engine", "gdm-inspection",
+    "gdm_guard_policy.json", "deploy",
     "defaults", "versions.yaml", "dev", PROFILE, "README.md", ".gitkeep", *IA_FIXED, *PDM_FACE_DIRS, *PDM_FIXED,
     *NEW_DIRS, "products", "capture", "case.yaml", "dev.example.yaml"})
 SHOWN_SUFFIXES = (".json", ".txt", ".md", ".yaml", ".yml", ".service", ".sh",
                   ".py", ".conf", ".ini", ".toml", ".cfg", ".env")
 
 #: 所見の種類。 `NG [<符号>] <説明>` の形で出す（試験は符号で見る）。 説明の中の `{PDM_DIR}`・`{DEV_IA_DIR}` は、
-#: 出すときに照らした形の置き場の名前に替える（`_place_names`。 #277）。
+#: 出すときに置き場の名前に替える（`_place_names`。 #277）。
 WHAT = {
     "S1-file": "決まりの外の設定のファイル（Core が読む名前でも、 宣言した追加のファイルでもない）",
     "S1-link": "config/ の下のリンク（読まずに断る）",
@@ -1903,8 +1897,8 @@ class Masks:
 
 
 def _place_names(text: str) -> str:
-    """知らせの文の中の置き場の名前の印（`{PDM_DIR}`・`{DEV_IA_DIR}`）を、 照らした形（`use_layout`）の置き場の名前に
-    替える（#277。 前は新しい名前の形でも前の名前を出した）。 **出す文だけを替え、 照らし方は替えない。**"""
+    """知らせの文の中の置き場の名前の印（`{PDM_DIR}`・`{DEV_IA_DIR}`）を、 置き場の名前に替える（#277。 置き場の名前を
+    1 か所に持つ）。 **出す文だけを替え、 照らし方は替えない。**"""
     return text.replace("{PDM_DIR}", PDM_DIR).replace("{DEV_IA_DIR}", DEV_IA_DIR)
 
 
@@ -2049,8 +2043,7 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
         if not root.is_dir():
             raise Stop("usage", "--root がフォルダではありません")
         yaml = _yaml()
-        if use_layout(root) == "新しい名前":
-            print(f"設定の置き場は新しい名前の形（{IA_DIR}・{PDM_DIR}）として照らします")
+        use_layout(root)
         prof = _load_profile(root, yaml)
         print(_summary(prof))
         ck = Checker(root, prof)

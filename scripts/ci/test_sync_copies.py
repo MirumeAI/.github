@@ -321,8 +321,8 @@ class SyncTest(unittest.TestCase):
             **old, "CLAUDE.md": claude_md(178), "README.md": b"docs\n",
             "00_management/current_github_operation.md": b"\xef\xbb\xbf# \xe9\x81\x8b\xe7\x94\xa8\n\n"
             + OPS_ROW.format(178).encode()})
-        # PDM: 写しの一部だけを持つ
-        self.w.add_repo("PDM", {S.GUARD_TEST: v(S.GUARD_TEST, 1), ".claude/hooks/guard-main.sh":
+        # GDM-inspection: 写しの一部だけを持つ
+        self.w.add_repo("GDM-inspection", {S.GUARD_TEST: v(S.GUARD_TEST, 1), ".claude/hooks/guard-main.sh":
                                 v(".claude/hooks/guard-main.sh", 1), "CLAUDE.md": claude_md(178)})
         # 顧客 Repository 1: もう正本と同じ（差が無い）
         self.w.add_repo(SECRET[0], {**new, "CLAUDE.md": claude_md(257)})
@@ -354,11 +354,11 @@ class SyncTest(unittest.TestCase):
         db = self.w.db
         self.assertEqual(db["issues"], {})
         self.assertEqual(db["prs"], {})
-        self.assertEqual(set(self.w.remote_heads("PDM")), {"refs/heads/main"})
+        self.assertEqual(set(self.w.remote_heads("GDM-inspection")), {"refs/heads/main"})
 
     # ------------------------------------------------------------ apply
     def test_apply_opens_draft_prs_on_work_branches_only(self) -> None:
-        mains = {n: self.w.remote_heads(n)["refs/heads/main"] for n in ("development-docs", "PDM", *SECRET)}
+        mains = {n: self.w.remote_heads(n)["refs/heads/main"] for n in ("development-docs", "GDM-inspection", *SECRET)}
         code, out = self.w.main("apply", "--source", "97", "--trailer", "Co-Authored-By: x <x@example.invalid>",
                                 "--pr-footer", "🤖 generated")
         self.assertEqual(code, 0, out)
@@ -369,7 +369,7 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(self.w.remote_heads(n)["refs/heads/main"], sha, n)
         self.assertNotIn(f"{S.ORG}/{SECRET[0]}", db["issues"])
         self.assertEqual(set(self.w.remote_heads(SECRET[0])), {"refs/heads/main"})
-        for name in ("development-docs", "PDM", SECRET[1]):
+        for name in ("development-docs", "GDM-inspection", SECRET[1]):
             repo = f"{S.ORG}/{name}"
             (issue, title), = db["issues"][repo]
             self.assertEqual(title, f"[Feature] {S.DEFAULT_SUBJECT}（MirumeAI/.github#97）")
@@ -398,9 +398,9 @@ class SyncTest(unittest.TestCase):
         self.assertIn(OPS_ROW.format(257).encode(), ops)
         changed = git("--git-dir", self.w.remotes / f"{dd}.git", "diff", "--name-only", f"main...{br}").split()
         self.assertEqual(set(changed), set(S.SHARED) | {"CLAUDE.md", "00_management/current_github_operation.md"})
-        # PDM は持っている写しだけ
-        br = self.w.db["prs"][f"{S.ORG}/PDM"][0]["head"]
-        changed = git("--git-dir", self.w.remotes / "PDM.git", "diff", "--name-only", f"main...{br}").split()
+        # GDM-inspection は持っている写しだけ
+        br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
+        changed = git("--git-dir", self.w.remotes / "GDM-inspection.git", "diff", "--name-only", f"main...{br}").split()
         self.assertEqual(set(changed), {S.GUARD_TEST, ".claude/hooks/guard-main.sh", "CLAUDE.md"})
         # 意図して違えた写しは触らない
         repo2 = SECRET[1]
@@ -426,7 +426,7 @@ class SyncTest(unittest.TestCase):
         (self.w.state / "runs" / "github-97" / "state.json").unlink()
         code, out = self.w.main("apply", "--source", "97")
         self.assertEqual(code, 0, out)
-        for name in ("development-docs", "PDM", SECRET[1]):
+        for name in ("development-docs", "GDM-inspection", SECRET[1]):
             self.assertEqual(len(self.w.db["issues"][f"{S.ORG}/{name}"]), 1, name)
             self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/{name}"]), 1, name)
 
@@ -437,7 +437,7 @@ class SyncTest(unittest.TestCase):
         self.assertNoSecret(out)
         self.assertRegex(out, r"c2 .*顧客 Repository 2: 止まりました — Required Verification が PASS しませんでした")
         self.assertNotIn(f"{S.ORG}/{SECRET[1]}", self.w.db["prs"])
-        self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/PDM"]), 1)
+        self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/GDM-inspection"]), 1)
         # 直して流し直すと、 同じ Issue のまま続きから
         self.w.rv_fail = set()
         code, out = self.w.main("apply", "--source", "97")
@@ -446,23 +446,23 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"]), 1)
 
     def test_failed_exit_code_stops_even_with_record_line(self) -> None:
-        self.w.rv_fail_rc_only = {"PDM"}
+        self.w.rv_fail_rc_only = {"GDM-inspection"}
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("Required Verification が PASS しませんでした", out)
-        self.assertNotIn(f"{S.ORG}/PDM", self.w.db["prs"])
+        self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
 
     def test_main_moved_brings_it_in_and_updates_record(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97")[0], 0)
-        repo = f"{S.ORG}/PDM"
+        repo = f"{S.ORG}/GDM-inspection"
         old_body = self.w.db["prs"][repo][0]["body"]
-        self.w.push_main("PDM", "README.md", b"new\n")
+        self.w.push_main("GDM-inspection", "README.md", b"new\n")
         code, out = self.w.main("apply", "--source", "97")
         self.assertEqual(code, 0, out)
         br = self.w.db["prs"][repo][0]["head"]
-        head = self.w.remote_heads("PDM")[f"refs/heads/{br}"]
-        main = self.w.remote_heads("PDM")["refs/heads/main"]
-        self.assertEqual(git("--git-dir", self.w.remotes / "PDM.git", "merge-base", main, head), main)
+        head = self.w.remote_heads("GDM-inspection")[f"refs/heads/{br}"]
+        main = self.w.remote_heads("GDM-inspection")["refs/heads/main"]
+        self.assertEqual(git("--git-dir", self.w.remotes / "GDM-inspection.git", "merge-base", main, head), main)
         body = self.w.db["prs"][repo][0]["body"]
         self.assertNotEqual(body, old_body)
         self.assertIn(f"head {head[:12]}", body)
@@ -470,16 +470,16 @@ class SyncTest(unittest.TestCase):
 
     def test_unknown_content_is_not_overwritten_without_flag(self) -> None:
         rel = ".claude/hooks/guard-main.sh"
-        self.w.push_main("PDM", rel, b"# hand edit\n")
+        self.w.push_main("GDM-inspection", rel, b"# hand edit\n")
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("正本の履歴に無い中身", out)
-        self.assertNotIn(f"{S.ORG}/PDM", self.w.db["issues"])
+        self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["issues"])
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm", "--overwrite-unknown")
         self.assertEqual(code, 0, out)
-        (pr,) = self.w.db["prs"][f"{S.ORG}/PDM"]
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
         self.assertIn("正本の履歴に無い中身を置き換えた", pr["body"])
-        self.assertEqual(self.w.remote_show("PDM", pr["head"], rel), v(rel, 2))
+        self.assertEqual(self.w.remote_show("GDM-inspection", pr["head"], rel), v(rel, 2))
 
     def test_errors_do_not_show_customer_names(self) -> None:
         self.w.db["fail_issue"] = [f"{S.ORG}/{SECRET[1]}"]
@@ -518,14 +518,14 @@ class SyncTest(unittest.TestCase):
 
     def test_remote_branch_with_unknown_commit_stops(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
-        br = self.w.db["prs"][f"{S.ORG}/PDM"][0]["head"]
+        br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
         other = self.w.base / "other-pdm"
-        git("clone", "-q", "-b", br, self.w.remotes / "PDM.git", other)
+        git("clone", "-q", "-b", br, self.w.remotes / "GDM-inspection.git", other)
         (other / "x.txt").write_text("x\n", encoding="utf-8")
         git("-C", other, "add", "-A")
         git("-C", other, "commit", "-q", "-m", "ほかの人の commit")
         git("-C", other, "push", "-q", "origin", f"HEAD:{br}")
-        self.w.push_main("PDM", "README.md", b"new\n")          # 手元の head が変わり、 push が要る
+        self.w.push_main("GDM-inspection", "README.md", b"new\n")          # 手元の head が変わり、 push が要る
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("手元に無い commit", out)
@@ -533,11 +533,11 @@ class SyncTest(unittest.TestCase):
     def test_record_must_contain_main_and_canonical_tools(self) -> None:
         for variant, msg in ((("いいえ", "正本と同じ"), "main を含みません"),
                              (("はい", "正本と違う"), "正本の main と違います")):
-            self.w.rv_line = {"PDM": variant}
+            self.w.rv_line = {"GDM-inspection": variant}
             code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
             self.assertEqual(code, 1, variant)
             self.assertIn(msg, out)
-            self.assertNotIn(f"{S.ORG}/PDM", self.w.db["prs"])
+            self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
 
     def test_clone_origin_must_match(self) -> None:
         self.assertEqual(self.w.main("plan")[0], 0)
@@ -547,71 +547,58 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("clone の origin が違います", out)
 
-    def test_a_renamed_core_keeps_its_alias_and_clone(self) -> None:
-        """GitHub で Core を改名した後も、 同じ別名（pdm）で前の clone を使い、 名前を伏せない。 clone の origin は前の
-        名前と新しい名前のどちらの URL も受け、 ほかの Repository の URL は断る（#268）。"""
+    def test_a_clone_with_the_former_core_url_stops(self) -> None:
+        """状態の置き場の clone の origin が、 改名の前の名前（`PDM`）の URL のままなら、 同じ Repository として受けずに
+        止める（改名の間の受け〔#268〕は段 6 で外した。 #281）。 plan・apply・cleanup のどれも。"""
         self.assertEqual(self.w.main("plan")[0], 0)
         clone = self.w.state / "clones" / "pdm"
-        old = git("-C", clone, "remote", "get-url", "origin")
-        for r in self.w.db["repos"]:
-            if r["name"] == "PDM":
-                r["name"] = "GDM-inspection"
-        shutil.copytree(self.w.remotes / "PDM.git", self.w.remotes / "GDM-inspection.git")
-        code, out = self.w.main("plan", "--only", "pdm")
-        self.assertEqual(code, 0, out)
-        self.assertIn("GDM-inspection", out)
-        self.assertNotIn("そのほかの Repository", out)
-        self.assertEqual(git("-C", clone, "remote", "get-url", "origin"), old, "前の URL の clone をそのまま使う")
-        self.assertFalse((self.w.state / "clones" / "o1").exists(), "別の clone を作らない")
-        git("-C", clone, "remote", "set-url", "origin", str(self.w.remotes / "GDM-inspection.git"))
-        self.assertEqual(self.w.main("plan", "--only", "pdm")[0], 0, "新しい URL に直した後も受ける")
-        git("-C", clone, "remote", "set-url", "origin", str(self.w.remotes / "development-docs.git"))
-        code, out = self.w.main("plan", "--only", "pdm")
-        self.assertEqual(code, 1)
-        self.assertIn("clone の origin が違います", out)
+        shutil.copytree(self.w.remotes / "GDM-inspection.git", self.w.remotes / "PDM.git")
+        git("-C", clone, "remote", "set-url", "origin", str(self.w.remotes / "PDM.git"))
+        for cmd in (("plan",), ("apply", "--source", "97"), ("cleanup", "--source", "97")):
+            with self.subTest(cmd=cmd[0]):
+                code, out = self.w.main(*cmd, "--only", "pdm")
+                self.assertEqual(code, 1, out)
+                self.assertIn("clone の origin が違います", out)
+        self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
 
-    def test_apply_and_cleanup_after_the_rename_accept_the_old_url_clone(self) -> None:
-        """改名の後も、 push の直前と片付けの origin の照らしは、 前の URL の clone を受ける（#269 の Reviewer A の所見 2）。"""
+    def test_apply_checks_the_push_url_against_the_current_name(self) -> None:
+        """push の直前の origin の照らしも、 改名の前の名前の URL を受けない（#281）。"""
         self.assertEqual(self.w.main("plan")[0], 0)
-        for r in self.w.db["repos"]:
-            if r["name"] == "PDM":
-                r["name"] = "GDM-inspection"
-        shutil.copytree(self.w.remotes / "PDM.git", self.w.remotes / "GDM-inspection.git")
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
-        self.assertTrue(self.w.db["prs"].get(f"{S.ORG}/GDM-inspection"), "新しい名前の Repository に Pull Request を作る")
-        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
-        self.assertEqual(code, 0, out)
-        self.assertIn("まだ merge されていない", out)
-        git("-C", self.w.wt("pdm"), "remote", "set-url", "--push", "origin", str(self.w.remotes / "development-docs.git"))
+        self.assertTrue(self.w.db["prs"].get(f"{S.ORG}/GDM-inspection"))
+        shutil.copytree(self.w.remotes / "GDM-inspection.git", self.w.remotes / "PDM.git")
+        git("-C", self.w.wt("pdm"), "remote", "set-url", "--push", "origin", str(self.w.remotes / "PDM.git"))
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1, out)
         self.assertIn("origin が違います", out)
 
-    def test_both_names_of_a_renamed_core_stop(self) -> None:
-        """一覧に改名の前後の名前が両方在れば（前の名前で新しく作られ、 転送が切れた）、 どちらも写さずに止める。 前の URL の
-        clone が別の Repository を指しうるため（#268 の Reviewer B の MINOR-1）。"""
-        self.w.add_repo("GDM-inspection", {"CLAUDE.md": claude_md(178)})
+    def test_a_repository_of_a_former_core_name_is_another_repository(self) -> None:
+        """一覧に改名の前の名前の Repository が在っても、 Core の別名（pdm）にせず、 名前を伏せたほかの Repository として
+        扱う（#281）。"""
+        self.w.add_repo("PDM", {"CLAUDE.md": claude_md(178)})
         code, out = self.w.main("plan")
-        self.assertEqual(code, 2, out)
-        self.assertIn("同じ別名（pdm）の Repository が 2 つあります（GDM-inspection・PDM）", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("そのほかの Repository 1", out)
+        self.assertNotRegex(out, r"(?<![\w-])PDM(?![\w-])")
+        self.assertEqual(json.loads((self.w.state / "aliases.json").read_text(encoding="utf-8")).get("PDM"), "o1")
 
     def test_canonical_origin_must_match(self) -> None:
-        git("-C", self.w.canon, "remote", "set-url", "origin", self.w.remotes / "PDM.git")
+        git("-C", self.w.canon, "remote", "set-url", "origin", self.w.remotes / "GDM-inspection.git")
         code, out = self.w.main("plan")
         self.assertEqual(code, 2)
         self.assertIn("正本の clone", out)
 
     def test_closed_pr_stops_when_state_is_lost(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
-        self.w.db["prs"][f"{S.ORG}/PDM"][0]["state"] = "CLOSED"
+        self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["state"] = "CLOSED"
         self.w.state_file().unlink()
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("既に閉じています", out)
 
     def test_non_work_branch_in_state_is_refused(self) -> None:
-        self.w.rv_fail = {"PDM"}
+        self.w.rv_fail = {"GDM-inspection"}
         self.w.main("apply", "--source", "97", "--only", "pdm")       # 作業ツリーと commit まで（push しない）
         st = json.loads(self.w.state_file().read_text(encoding="utf-8"))
         st["targets"]["pdm"]["branch"] = "main"
@@ -620,7 +607,7 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("作業 Branch の形", out)
-        self.assertEqual(set(self.w.remote_heads("PDM")), {"refs/heads/main"})
+        self.assertEqual(set(self.w.remote_heads("GDM-inspection")), {"refs/heads/main"})
 
     def test_bad_issue_body_stops_before_creating(self) -> None:
         self.w.form_ng_expected = True
@@ -639,7 +626,7 @@ class SyncTest(unittest.TestCase):
 
     def test_symlink_copy_is_refused(self) -> None:
         other = self.w.base / "sym-pdm"
-        git("clone", "-q", self.w.remotes / "PDM.git", other)
+        git("clone", "-q", self.w.remotes / "GDM-inspection.git", other)
         rel = ".claude/hooks/guard-main.sh"
         (other / rel).unlink()
         os.symlink("../../outside.txt", other / rel)
@@ -649,7 +636,7 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm", "--overwrite-unknown")
         self.assertEqual(code, 1)
         self.assertIn("普通のファイルではありません", out)
-        self.assertNotIn(f"{S.ORG}/PDM", self.w.db["issues"])
+        self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["issues"])
 
     # ------------------------------------------------------------ 続け方
     def test_lost_state_dir_resumes_from_pushed_branch(self) -> None:
@@ -657,7 +644,7 @@ class SyncTest(unittest.TestCase):
         shutil.rmtree(self.w.state)
         code, out = self.w.main("apply", "--source", "97")
         self.assertEqual(code, 0, out)
-        for name in ("development-docs", "PDM", SECRET[1]):
+        for name in ("development-docs", "GDM-inspection", SECRET[1]):
             self.assertEqual(len(self.w.db["issues"][f"{S.ORG}/{name}"]), 1, name)
             self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/{name}"]), 1, name)
 
@@ -668,8 +655,8 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
         self.assertIn("正本が進みました", out)
-        (pr,) = self.w.db["prs"][f"{S.ORG}/PDM"]
-        self.assertEqual(self.w.remote_show("PDM", pr["head"], rel), v(rel, 3))
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
+        self.assertEqual(self.w.remote_show("GDM-inspection", pr["head"], rel), v(rel, 3))
         self.assertIn("同期を始めた後に正本の main が進んだ", pr["body"])
 
     def test_footer_and_trailer_are_kept_on_rerun(self) -> None:
@@ -679,9 +666,9 @@ class SyncTest(unittest.TestCase):
         self.w.canon_commit(rel, v(rel, 3))                     # 新しい commit が要る形にする
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")    # 終わりの行を付け忘れる
         self.assertEqual(code, 0, out)
-        (pr,) = self.w.db["prs"][f"{S.ORG}/PDM"]
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
         self.assertTrue(pr["body"].rstrip().endswith("🤖 印"))
-        msg = git("--git-dir", self.w.remotes / "PDM.git", "log", "-1", "--format=%B", pr["head"])
+        msg = git("--git-dir", self.w.remotes / "GDM-inspection.git", "log", "-1", "--format=%B", pr["head"])
         self.assertIn("Co-Authored-By: x <x@example.invalid>", msg)
 
     def test_logs_hide_names_and_state_dir_is_private(self) -> None:
@@ -698,7 +685,7 @@ class SyncTest(unittest.TestCase):
     # ------------------------------------------------------------ #102 で足した守り
     def test_symlink_in_worktree_is_refused(self) -> None:
         # 作業ツリーの写しが symlink なら、 リンクの先（作業ツリーの外）へ書かずに止まる
-        self.w.rv_fail = {"PDM"}
+        self.w.rv_fail = {"GDM-inspection"}
         self.w.main("apply", "--source", "97", "--only", "pdm")          # 作業ツリーと commit まで
         wt, rel = self.w.wt("pdm"), ".claude/hooks/guard-main.sh"
         outside = self.w.base / "outside.txt"
@@ -725,7 +712,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("clone の origin が違います", out)
         self.assertEqual(self.w.remote_heads("development-docs"), dd_before)
-        self.assertEqual(set(self.w.remote_heads("PDM")), {"refs/heads/main"})
+        self.assertEqual(set(self.w.remote_heads("GDM-inspection")), {"refs/heads/main"})
 
     def test_known_is_limited_to_canonical_main(self) -> None:
         # 正本の main の履歴に無い中身（別の Branch にだけある）は、 前の正本として置き換えない
@@ -734,7 +721,7 @@ class SyncTest(unittest.TestCase):
         (self.w.canon / rel).write_bytes(v(rel, 9))
         git("-C", self.w.canon, "commit", "-q", "-am", "main に入っていない案")
         git("-C", self.w.canon, "switch", "-q", "main")
-        self.w.push_main("PDM", rel, v(rel, 9))
+        self.w.push_main("GDM-inspection", rel, v(rel, 9))
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("正本の履歴に無い中身", out)
@@ -780,9 +767,9 @@ class SyncTest(unittest.TestCase):
 
     def test_scope_names_the_kinds_of_copies_changed(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97")[0], 0)
-        bodies = {n: self.w.db["prs"][f"{S.ORG}/{n}"][0]["body"] for n in ("development-docs", "PDM")}
+        bodies = {n: self.w.db["prs"][f"{S.ORG}/{n}"][0]["body"] for n in ("development-docs", "GDM-inspection")}
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・回帰テストの件数の行）。",
-                      bodies["PDM"])
+                      bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
                       "Issue Form の道具・共通の command・据え付けの道具・開発の venv の道具・回帰テストの件数の行）。",
                       bodies["development-docs"])
@@ -797,7 +784,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm,dd")[0], 0)
         clone = self.w.state / "clones" / "pdm"
         def pdm_pr() -> dict:                      # main() の後は gh の記録を読み直すので、 その都度引く
-            return self.w.db["prs"][f"{S.ORG}/PDM"][0]
+            return self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
         pdm_br = pdm_pr()["head"]
         # まだ merge されていない Pull Request には触らない
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
@@ -811,7 +798,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn("merge された head と違います", out)
         self.assertTrue(self.w.wt("pdm").exists())
         # commit していない変更があれば、 片付けない
-        pdm_pr()["headRefOid"] = self.w.remote_heads("PDM")[f"refs/heads/{pdm_br}"]
+        pdm_pr()["headRefOid"] = self.w.remote_heads("GDM-inspection")[f"refs/heads/{pdm_br}"]
         (self.w.wt("pdm") / "scratch.txt").write_text("x\n", encoding="utf-8")
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
@@ -824,15 +811,15 @@ class SyncTest(unittest.TestCase):
         self.assertNoSecret(out)
         self.assertFalse(self.w.wt("pdm").exists())
         self.assertEqual(git("-C", clone, "branch", "--list", pdm_br), "")
-        self.assertIn(f"refs/heads/{pdm_br}", self.w.remote_heads("PDM"))
+        self.assertIn(f"refs/heads/{pdm_br}", self.w.remote_heads("GDM-inspection"))
         self.assertTrue(self.w.wt("dd").exists(), "merge されていない development-docs は残す")
 
     def test_cleanup_sees_untracked_files_whatever_the_git_config(self) -> None:
         # status.showUntrackedFiles=no でも、 追跡していないファイルのある作業ツリーは片付けない
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         git("-C", clone, "config", "status.showUntrackedFiles", "no")
         (self.w.wt("pdm") / "notes.txt").write_text("x\n", encoding="utf-8")
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
@@ -843,15 +830,15 @@ class SyncTest(unittest.TestCase):
     def test_cleanup_checks_the_origin_and_the_branch_shape(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         # clone の push 先が違えば、 片付けない
         git("-C", clone, "remote", "set-url", "--push", "origin", self.w.remotes / "development-docs.git")
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("clone の origin が違います", out)
         self.assertTrue(self.w.wt("pdm").exists())
-        git("-C", clone, "remote", "set-url", "--push", "origin", self.w.remotes / "PDM.git")
+        git("-C", clone, "remote", "set-url", "--push", "origin", self.w.remotes / "GDM-inspection.git")
         # 状態の Branch が作業 Branch の形でなければ、 片付けない
         st = json.loads(self.w.state_file().read_text(encoding="utf-8"))
         st["targets"]["pdm"]["branch"] = "main"
@@ -864,32 +851,32 @@ class SyncTest(unittest.TestCase):
     def test_apply_does_not_touch_a_closed_or_cleaned_sync(self) -> None:
         # merge 済み（閉じた）同期の Pull Request に、 流し直しで push・本文の書き換えをしない
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
         br = pr["head"]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{br}"])
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{br}"])
         body = pr["body"]
         rel = ".claude/hooks/guard-main.sh"
         self.w.canon_commit(rel, v(rel, 3))                     # 正本が進み、 新しい commit が要る形
-        heads = self.w.remote_heads("PDM")
+        heads = self.w.remote_heads("GDM-inspection")
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("もう開いていません", out)
-        self.assertEqual(self.w.remote_heads("PDM"), heads)
-        self.assertEqual(self.w.db["prs"][f"{S.ORG}/PDM"][0]["body"], body)
+        self.assertEqual(self.w.remote_heads("GDM-inspection"), heads)
+        self.assertEqual(self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["body"], body)
         # 片付けた後も同じ
         self.assertEqual(self.w.main("cleanup", "--source", "97", "--only", "pdm")[0], 0)
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1)
         self.assertIn("片付け済み", out)
-        self.assertEqual(self.w.remote_heads("PDM"), heads)
+        self.assertEqual(self.w.remote_heads("GDM-inspection"), heads)
 
     def test_cleanup_keeps_a_local_branch_that_moved(self) -> None:
         # 作業ツリーが無くても、 ローカルの作業 Branch の先頭が merge された head と違えば消さない
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
         br = pr["head"]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{br}"])
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{br}"])
         git("-C", clone, "worktree", "remove", self.w.wt("pdm"))
         git("-C", clone, "branch", "-f", br, "origin/main")
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
@@ -905,20 +892,20 @@ class SyncTest(unittest.TestCase):
         (self.w.wt("pdm") / "notes.txt").write_text("x\n", encoding="utf-8")
         rel = ".claude/hooks/guard-main.sh"
         self.w.canon_commit(rel, v(rel, 3))                     # 正本が進み、 新しい commit が要る形
-        heads = self.w.remote_heads("PDM")
+        heads = self.w.remote_heads("GDM-inspection")
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1, out)
         self.assertIn("commit していない変更", out)
-        self.assertEqual(self.w.remote_heads("PDM"), heads)
+        self.assertEqual(self.w.remote_heads("GDM-inspection"), heads)
         self.assertTrue((self.w.wt("pdm") / "notes.txt").exists())
 
     def test_cleanup_prunes_a_worktree_removed_by_hand(self) -> None:
         # 作業ツリーの dir を手で消しても（登録は残る）、 登録を外してから作業 Branch を消す（#118）
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
         br = pr["head"]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{br}"])
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{br}"])
         shutil.rmtree(self.w.wt("pdm"))
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
@@ -942,8 +929,8 @@ class SyncTest(unittest.TestCase):
         for a in ("pdm", "dd"):
             (work_root / names[a][0] / "job-01").mkdir()
             (work_root / names[a][0] / "job-01" / "step.log").write_text("伏せていない記録\n", encoding="utf-8")
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         code, out = self.w.main("cleanup", "--source", "97")
         self.assertEqual(code, 0, out)
         self.assertFalse((work_root / names["pdm"][0]).exists())
@@ -975,8 +962,8 @@ class SyncTest(unittest.TestCase):
         st = json.loads(self.w.state_file().read_text(encoding="utf-8"))
         st["targets"]["pdm"]["rv_work"] += ["link", 7, None]
         self.w.state_file().write_text(json.dumps(st), encoding="utf-8")
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
         self.assertTrue((outside / "x").is_dir(), "リンクの先は消さない")
@@ -988,8 +975,8 @@ class SyncTest(unittest.TestCase):
         real = self.w.base / "real-w"
         self.w.work.rename(real)
         self.w.work.symlink_to(real)
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 2, out)
         self.assertIn("止まりました: 検査の作業の置き場（--work-dir）がリンクです", out)
@@ -1018,8 +1005,8 @@ class SyncTest(unittest.TestCase):
     def test_cleanup_stops_cleanly_when_rv_work_cannot_be_removed(self) -> None:
         # 消せないときは、 traceback でなく伏せた文で止まり、 流し直すと続きから片付ける（#123 の Reviewer A・B）
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         with mock.patch.object(S.shutil, "rmtree", side_effect=PermissionError("x")):
             code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1, out)
@@ -1035,7 +1022,7 @@ class SyncTest(unittest.TestCase):
 
     def test_cleanup_removes_rv_work_of_a_sync_that_stopped_before_its_pr(self) -> None:
         # 検査が FAIL して Pull Request を作る前に止まった同期も、 検査の作業の置き場だけを片付ける（#125）
-        self.w.rv_fail = {"PDM"}
+        self.w.rv_fail = {"GDM-inspection"}
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm,dd")[0], 1)
         names = self._rv_work("pdm")
         self.assertEqual(len(names), 1)
@@ -1058,14 +1045,14 @@ class SyncTest(unittest.TestCase):
         self.w.rv_fail = set()
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/PDM"]), 1)
+        self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/GDM-inspection"]), 1)
 
     def test_cleanup_removes_rv_work_of_a_closed_sync(self) -> None:
         # merge されずに閉じた同期も、 検査の作業の置き場だけを片付ける。 作業ツリーと作業 Branch は残す（#125）
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         names = self._rv_work("pdm")
         clone = self.w.state / "clones" / "pdm"
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
         pr["state"] = "CLOSED"
         outside = self.w.base / "outside"
         outside.mkdir()
@@ -1101,7 +1088,7 @@ class SyncTest(unittest.TestCase):
         # ほかの Repository は片付き、 流し直すと続きから片付ける（#125）
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "dd,pdm,c2")[0], 0)
         names = {a: self._rv_work(a) for a in ("dd", "pdm", "c2")}
-        for a, repo in (("dd", "development-docs"), ("pdm", "PDM"), ("c2", SECRET[1])):
+        for a, repo in (("dd", "development-docs"), ("pdm", "GDM-inspection"), ("c2", SECRET[1])):
             pr = self.w.db["prs"][f"{S.ORG}/{repo}"][0]
             pr.update(state="MERGED", headRefOid=self.w.remote_heads(repo)[f"refs/heads/{pr['head']}"])
         real = shutil.rmtree
@@ -1115,7 +1102,7 @@ class SyncTest(unittest.TestCase):
             code, out = self.w.main("cleanup", "--source", "97")
         self.assertEqual(code, 1, out)
         self.assertNoSecret(out)
-        self.assertRegex(out, r"pdm +PDM: 止まりました — 検査の作業の置き場を消せません")
+        self.assertRegex(out, r"pdm +GDM-inspection: 止まりました — 検査の作業の置き場を消せません")
         st = json.loads(self.w.state_file().read_text(encoding="utf-8"))["targets"]
         self.assertEqual(st["pdm"].get("rv_work"), names["pdm"], "止まった Repository の置き場の名前は残る")
         self.assertNotIn("cleaned", st["pdm"])
@@ -1131,7 +1118,7 @@ class SyncTest(unittest.TestCase):
 
     def test_apply_and_cleanup_do_not_run_at_the_same_time(self) -> None:
         # 同じ --source の apply か cleanup が流れている間は、 もう一方は何もせずに止まる（#125）
-        self.w.rv_fail = {"PDM"}
+        self.w.rv_fail = {"GDM-inspection"}
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 1)
         names = self._rv_work("pdm")
         run_dir = self.w.state / "runs" / "github-97"
@@ -1168,8 +1155,8 @@ class SyncTest(unittest.TestCase):
         held = []
         self.w.on_rv = lambda wt: held.append(("apply", self._lock_is_held()))
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         real = shutil.rmtree
 
         def rmtree(p, *a, **k):
@@ -1202,8 +1189,8 @@ class SyncTest(unittest.TestCase):
                     self.assertIn("同じ --source の apply か cleanup が流れています", out)
 
     def _merge_pdm(self) -> None:
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
 
     def test_rv_work_is_under_the_work_dir_whatever_the_state_dir(self) -> None:
         # 状態の置き場の道が長くても（#226 では 44 バイトで落ちた。 前の目安の 50 バイトも超える道にする）、
@@ -1262,7 +1249,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn("検査の作業の置き場（--work-dir）が dir ではありません", out)
         self.assertNotIn("Traceback", out)
         self.assertEqual(self.w.rv_calls, [])
-        self.assertNotIn(f"{S.ORG}/PDM", self.w.db["prs"])
+        self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
 
     def test_cleanup_removes_rv_work_left_in_the_state_dir_by_older_versions(self) -> None:
         # #226 より前の版は、 作業の場所を状態の置き場の w/ の下に作り、 名前だけを状態に残した（置き場の根は残さない）。
@@ -1294,8 +1281,8 @@ class SyncTest(unittest.TestCase):
         st = json.loads(self.w.state_file().read_text(encoding="utf-8"))
         st["targets"]["pdm"]["rv_work"] += ["../../keep", str(keep), ".."]
         self.w.state_file().write_text(json.dumps(st), encoding="utf-8")
-        pr = self.w.db["prs"][f"{S.ORG}/PDM"][0]
-        pr.update(state="MERGED", headRefOid=self.w.remote_heads("PDM")[f"refs/heads/{pr['head']}"])
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
         self.assertTrue(keep.exists())
@@ -1446,25 +1433,23 @@ class CheckOriginTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "r"
             git("init", "-q", repo)
-            git("-C", repo, "remote", "add", "origin", "/x/PDM.git")
+            git("-C", repo, "remote", "add", "origin", "/x/GDM-inspection.git")
             run = S.Runner(Path(td) / "log", lambda s: None)
-            S.check_origin(run, repo, "/x/PDM.git")
+            S.check_origin(run, repo, "/x/GDM-inspection.git")
             git("-C", repo, "remote", "set-url", "--push", "origin", "/x/other.git")
             with self.assertRaises(S.Stop):
-                S.check_origin(run, repo, "/x/PDM.git")
+                S.check_origin(run, repo, "/x/GDM-inspection.git")
 
 
-class OriginUrlsTest(unittest.TestCase):
+class FormerCoreNamesTest(unittest.TestCase):
 
-    def test_renamed_cores_accept_both_urls(self) -> None:
-        """両 Core は改名の前後のどちらの URL も受け、 ほかの Repository は自分の URL だけ（#268）。"""
-        both = {"/x/PDM.git", "/x/GDM-inspection.git"}
-        self.assertEqual(S.origin_urls("/x", "PDM"), both)
-        self.assertEqual(S.origin_urls("/x", "GDM-inspection"), both)
-        self.assertEqual(S.origin_urls("/x", "Image-Acquisition-PDM"),
-                         {"/x/Image-Acquisition-PDM.git", "/x/GDM-inspection-engine.git"})
-        self.assertEqual(S.origin_urls("/x", "development-docs"), {"/x/development-docs.git"})
-        self.assertEqual(S.origin_urls("/x", "customer-x"), {"/x/customer-x.git"})
+    def test_the_former_names_are_not_known(self) -> None:
+        """改名の前の名前と、 その URL を同じ Repository として受ける形（`origin_urls`）は段 6 で外した（#281）。 両 Core の
+        別名（pdm・ia）は今の名前に付ける。"""
+        self.assertFalse(hasattr(S, "origin_urls"))
+        self.assertEqual({n: a for n, a in S.KNOWN.items() if a in ("pdm", "ia")},
+                         {"GDM-inspection": "pdm", "GDM-inspection-engine": "ia"})
+        self.assertFalse({"PDM", "Image-Acquisition-PDM"} & set(S.KNOWN))
 
 
 class MaskerTest(unittest.TestCase):

@@ -45,7 +45,7 @@
                                           置き場 pdm/<PDM のタグ>/ も探す
     gdm-inspection-engine/<撮像側のタグ>/ 撮像側の束（同じ並びに、 根の requirements-web.lock・requirements-guard.lock）。
                                           前の名前の置き場 ia/<撮像側のタグ>/ も探す
-                                          （置き場の新しい名前は人の判断を待っている提案で、 BUNDLE_DIRS の 1 か所で替える。
+                                          （置き場の新しい名前は development-docs#687 の名前の対応表で決めた物で、 BUNDLE_DIRS の 1 か所に持つ。
                                           同じ Core の同じタグの束が前の名前と新しい名前の両方に在れば止める。 find_bundle。
                                           MirumeAI/.github#274）
     <製品の名前>/<製品の版>/              製品のパッケージの束（make_product_bundle.py が作る）
@@ -147,7 +147,7 @@ VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_insp
 #: どの形の版の Core の節の鍵も（新しい鍵を先に。 strict の読み方で見出しの行に値を書かせない・形の版と違う鍵を見つける）
 VERSIONS_HEADS = tuple(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k in keys))
 #: 束の置き場（--wheelhouse）の下の、 各 Core の束の置き場の dir（道具の中の Core の名前 → 新しい名前・前の名前）。
-#: **新しい名前は、 人の判断を待っている提案**（development-docs#687 の名前の対応表への追加。 判断が違えば、 ここだけを直す。
+#: 新しい名前は development-docs#687 の名前の対応表で決めた物（2026-11-30 の人の判断。 v0.11.0 の Release から使う。
 #: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場の束も読み続ける。 同じ Core の同じタグの
 #: 束が両方の置き場に在れば止める（find_bundle）。 開発の機体の venv の道具の同じ名前の表と同じ
 BUNDLE_DIRS = {"image_acquisition_pdm": ("gdm-inspection-engine", "ia"), "pdm": ("gdm-inspection", "pdm")}

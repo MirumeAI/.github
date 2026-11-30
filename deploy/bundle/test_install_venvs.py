@@ -75,8 +75,8 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-#: versions.yaml の形の版 3 の Core の節の鍵と、 束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は人の判断を待って
-#: いる提案）。 道具の定数をこの表と照らす
+#: versions.yaml の形の版 3 の Core の節の鍵と、 束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は development-docs#687
+#: の名前の対応表で決めた物）。 道具の定数をこの表と照らす
 NEW_KEYS = {"image_acquisition_pdm": "gdm_inspection_engine", "pdm": "gdm_inspection"}
 NEW_PLACES = {"ia": "gdm-inspection-engine", "pdm": "gdm-inspection"}
 

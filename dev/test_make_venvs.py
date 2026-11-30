@@ -60,8 +60,8 @@ OLD = {"ia_clone": "Image-Acquisition-PDM", "pdm_clone": "PDM", "ia_package": "m
        "ia_dist": "mirumeai-image-acquisition", "pdm_dist": "mirumeai-pdm", "head": "mirumeai_pdm.",
        "lock": "pdm.lock.json", "lock_key": "pdm", "lock_tool": "scripts/check_pdm_lock.py"}
 _HASH = " --hash=sha256:" + "a" * 64
-#: versions.yaml の形の版 3 の Core の節の鍵と、 配布物の束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は人の判断を
-#: 待っている提案）。 道具の定数をこの表と照らす
+#: versions.yaml の形の版 3 の Core の節の鍵と、 配布物の束の置き場の新しい名前（MirumeAI/.github#274。 置き場の名前は
+#: development-docs#687 の名前の対応表で決めた物）。 道具の定数をこの表と照らす
 NEW_KEYS = {"image_acquisition_pdm": "gdm_inspection_engine", "pdm": "gdm_inspection"}
 NEW_PLACES = {"ia": "gdm-inspection-engine", "pdm": "gdm-inspection"}
 

@@ -62,7 +62,7 @@ Core の名前（MirumeAI/.github#270。 MirumeAI/development-docs#687 の名前
   versions.yaml の Core の節の鍵 形の版 3 の gdm_inspection_engine・gdm_inspection（形の版 2 の前の鍵も。 上の「版の選び方」）
   配布物の置き場               撮像側 wheelhouse/gdm-inspection-engine/（前 wheelhouse/ia/）・PDM wheelhouse/gdm-inspection/
                                （前 wheelhouse/pdm/）。 両方の置き場から探す。 同じ Core の同じタグの束が両方に在れば止める
-                               （find_release。 新しい置き場の名前は人の判断を待つ提案で、 BUNDLE_DIRS の 1 か所で替える。
+                               （find_release。 新しい置き場の名前は development-docs#687 の名前の対応表で決めた物で、 BUNDLE_DIRS の 1 か所に持つ。
                                MirumeAI/.github#274）
   venv の印の鍵・versions.dev.yaml の鍵は、 この段では替えない（道具の中では前の鍵で Core を呼ぶ）
 
@@ -155,7 +155,7 @@ VERSIONS_KEYS = {3: {"gdm_inspection_engine": "image_acquisition_pdm", "gdm_insp
 #: どの形の版の Core の節の鍵も（新しい鍵を先に。 strict の読み方で見出しの行に値を書かせない・形の版と違う鍵を見つける）
 VERSIONS_HEADS = tuple(dict.fromkeys(k for keys in VERSIONS_KEYS.values() for k in keys))
 #: 案件のフォルダの `wheelhouse/` の下の、 各 Core の配布物の束の置き場の dir（道具の中の Core の名前 → 新しい名前・前の名前）。
-#: **新しい名前は、 人の判断を待っている提案**（development-docs#687 の名前の対応表への追加。 判断が違えば、 ここだけを直す。
+#: 新しい名前は development-docs#687 の名前の対応表で決めた物（2026-11-30 の人の判断。 v0.11.0 の Release から使う。
 #: MirumeAI/.github#274）。 置いた束は書き換えない・消さないので、 前の名前の置き場の束も読み続ける。 同じ Core の同じタグの
 #: 束が両方の置き場に在れば止める（find_release）。 据え付けの道具の同じ名前の表と同じ
 BUNDLE_DIRS = {"image_acquisition_pdm": ("gdm-inspection-engine", "ia"), "pdm": ("gdm-inspection", "pdm")}

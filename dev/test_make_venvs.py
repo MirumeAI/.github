@@ -33,6 +33,9 @@ REPO = HERE.parent
 #: この Repository が案件の Repository か（根に versions.yaml と pyproject.toml がある。正本〔MirumeAI/.github〕には無い）
 IN_CASE = (REPO / "versions.yaml").is_file() and (REPO / "pyproject.toml").is_file()
 NOT_IN_CASE = "案件の Repository でない（正本では、新しい案件を作る道具の試験が雛形から作った中身を照らす）"
+#: 試験が読む versions.yaml（案件の Repository ではその物。 正本では雛形の物を読み、 案件の中でだけ流れる試験にしない。
+#: #282 で戻り値の形を替えたのに、 案件の中でだけ流れた試験の読み方が前の形のまま残った。 #285）
+VERSIONS_YAML = REPO / "versions.yaml" if IN_CASE else REPO / "templates" / "customer-project" / "versions.yaml"
 #: 据え付けの道具（読み方を同じにする相手。案件の Repository は持たないことがある）
 INSTALL_VENVS = REPO / "deploy" / "bundle" / "install_venvs.py"
 NO_INSTALL = "据え付けの道具（deploy/bundle/install_venvs.py）を持たない Repository"
@@ -490,11 +493,13 @@ class Pins(Tmp):
         self.assertEqual(mv_got, iv_got)
         self.assertEqual(mv_got["gdm_inspection"]["repository"], "MirumeAI/GDM-inspection")
 
-    @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_versions_yaml_is_read_in_the_strict_form(self):
-        """この Repository の versions.yaml は、字のままの書き方だけを受ける読み方で、両 Core の節が読める。"""
-        got = MV._versions_yaml_sections(REPO / "versions.yaml")
+        """この Repository の versions.yaml（正本では雛形の物）は、字のままの書き方だけを受ける読み方で、両 Core の節が読める
+        （正本でも流す。#285）。"""
+        self.assertTrue(VERSIONS_YAML.is_file(), VERSIONS_YAML)
+        got = MV._versions_yaml_sections(VERSIONS_YAML)
         self.assertEqual(set(got), set(MV.CORES))
+        self.assertTrue(all(got.values()), "Core の節がありません")
 
 
 class Releases(Tmp):

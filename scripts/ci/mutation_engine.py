@@ -105,6 +105,13 @@ class Table(NamedTuple):
 
 
 # ---------------------------------------------------------------- 検査を流す
+def git_free_env() -> "dict[str, str]":
+    """流す人の環境から `GIT_` で始まる変数（`GIT_DIR`・`GIT_WORK_TREE`・`GIT_INDEX_FILE` など）を外した写し（#289）。
+    hook や `git rebase -x` から流すと受け継いだ `GIT_DIR` が渡り、 写しを作る git と、 写しの中で流す検査の git が、
+    ほかの Repository を読み書きする（HEAD・index が動く）。"""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def run(tmp: Path, check: str) -> "tuple[bool, str]":
     """`(その検査が通ったか, 出力の末尾)`。 tmp（写し）を作業の場所にして流す。
 
@@ -133,7 +140,7 @@ def run(tmp: Path, check: str) -> "tuple[bool, str]":
     # **バイトコード（.pyc）を書かせない。** 変異は同じ写しの中で次々に入れては戻すので、 前の実行が書いた .pyc が
     # 残る。 Python は .pyc を「元の大きさ」と「秒単位の更新時刻」で確かめるので、 同じ大きさの書き換えを同じ 1 秒の
     # 中で入れると、 前の中身の .pyc を使って変異が効かず、 「通ってしまった」と出た（両 Core で実際に起きた）
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**git_free_env(), "PYTHONDONTWRITEBYTECODE": "1"}
     env.update({WORK_MARK: str(work), "MIRUME_WORK_ROOT": str(work), "MIRUME_DATA_ROOT": str(work / "data")})
     try:
         r = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, env=env)
@@ -416,7 +423,7 @@ def copy_repo(table: Table, dst: Path) -> None:
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, check=True).stdout
+            capture_output=True, check=True, env=git_free_env()).stdout
     except (OSError, subprocess.CalledProcessError):
         shutil.copytree(root, dst, ignore=shutil.ignore_patterns(*table.fallback_ignore))
         return
@@ -429,7 +436,7 @@ def copy_repo(table: Table, dst: Path) -> None:
     # `git ls-files` を使う検査があるので、 写しも git として読めるようにする
     # （元の .git は worktree だとファイルなので、 そのままでは写せない）
     for cmd in (["git", "init", "-q"], ["git", "add", "-A"]):
-        subprocess.run(cmd, cwd=str(dst), check=False, capture_output=True)
+        subprocess.run(cmd, cwd=str(dst), check=False, capture_output=True, env=git_free_env())
 
 
 # ---------------------------------------------------------------- 分けて流す
@@ -874,7 +881,7 @@ ENGINE_MUTATIONS = (
      "            finally:\n                pass\n",
      f"{_T}.BaselineTest.test_each_row_starts_from_the_original"),
     ("変異の仕組み: 検査にバイトコードを書かせる（前の変異の .pyc を使って、 変異が効かない）",
-     ENGINE_FILE, '    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}\n', "    env = dict(os.environ)\n",
+     ENGINE_FILE, '    env = {**git_free_env(), "PYTHONDONTWRITEBYTECODE": "1"}\n', "    env = git_free_env()\n",
      f"{_T}.BaselineTest.test_no_bytecode_is_written"),
     ("変異の仕組み: 検査に、 流す人の環境の作業ルートとデータの起点をそのまま渡す",
      ENGINE_FILE,
@@ -1106,6 +1113,18 @@ ENGINE_MUTATIONS = (
     ("workflow の照らし: ほかの引数が付く流し方を通す",
      ENGINE_FILE, "        if m is None:\n            raise ValueError(", "        if False:\n            raise ValueError(",
      f"{_T}.WorkflowTest.test_unusual_ways_to_run_the_tool_are_not_let_through"),
+    ("変異の仕組み（#289）: 検査に、 流す人の環境の GIT_ の変数（GIT_DIR など）をそのまま渡す",
+     ENGINE_FILE, '    env = {**git_free_env(), "PYTHONDONTWRITEBYTECODE": "1"}\n',
+     '    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}\n',
+     f"{_T}.BaselineTest.test_the_checks_do_not_get_the_git_variables"),
+    ("変異の仕組み（#289）: 写しを git にするとき、 受け継いだ GIT_DIR の Repository に書く",
+     ENGINE_FILE, '        subprocess.run(cmd, cwd=str(dst), check=False, capture_output=True, env=git_free_env())\n',
+     '        subprocess.run(cmd, cwd=str(dst), check=False, capture_output=True)\n',
+     f"{_T}.CopyTest.test_an_inherited_git_dir_is_neither_read_nor_written"),
+    ("変異の仕組み（#289）: 写す物を、 受け継いだ GIT_DIR の Repository の一覧から決める",
+     ENGINE_FILE, '            capture_output=True, check=True, env=git_free_env()).stdout\n',
+     '            capture_output=True, check=True).stdout\n',
+     f"{_T}.CopyTest.test_an_inherited_git_dir_is_neither_read_nor_written"),
 )
 del _T
 

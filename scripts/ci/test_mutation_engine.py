@@ -40,6 +40,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
+# ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE / "mutation_engine.py"
 _spec = importlib.util.spec_from_file_location("mutation_engine_under_test", ENGINE)
@@ -185,6 +191,24 @@ class BaselineTest(_Repo, unittest.TestCase):
         self.assertTrue(ok, tail)
         self.assertEqual(sorted(self.repo.rglob("*.pyc")), [], "検査がバイトコードを書いた")
 
+    def test_the_checks_do_not_get_the_git_variables(self) -> None:
+        """検査（unittest の名前と `script:` の行）に、 流す人の環境の `GIT_` の変数を渡さない（#289。 受け継いだ
+        `GIT_DIR` があると、 写しの中で流す検査の git が、 ほかの Repository を読み書きする）。"""
+        record = self.tmp / "git_seen.txt"
+        self.write("test_gitenv.py",
+                   "import os\nimport unittest\n\n\n"
+                   "class T(unittest.TestCase):\n"
+                   "    def test_record(self):\n"
+                   f"        with open({str(record)!r}, 'a', encoding='utf-8') as f:\n"
+                   "            f.write(','.join(sorted(n for n in os.environ if n.startswith('GIT_'))) + '\\n')\n")
+        self.write("gitenv.sh", f"env | grep -c '^GIT_' >> {shlex.quote(str(record))} || true\n")
+        other = self.tmp / "other"
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            for check in ("test_gitenv", "script:gitenv.sh"):
+                ok, tail = E.run(self.repo, check)
+                self.assertTrue(ok, tail)
+        self.assertEqual(record.read_text(encoding="utf-8").splitlines(), ["", "0"], "検査に GIT_ の変数を渡した")
+
     def test_each_run_gets_its_own_work_root(self) -> None:
         """検査ごとに、 作業ルートとデータの起点を新しい一時のフォルダに向け、 流し終えたら消す。
 
@@ -270,6 +294,52 @@ class RowSecondsTest(_Repo, unittest.TestCase):
         self.assertEqual(self.report([]), "")
 
 
+#: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す
+GIT_WRITING_TESTS = (
+    "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
+    "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
+    "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
+    "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",
+    "deploy/bundle/test_install_set.py", "deploy/bundle/test_install_venvs.py", "dev/test_make_venvs.py",
+    "scripts/ci/test_guard_main.sh")
+
+
+class GitVariablesTest(unittest.TestCase):
+    """正本の試験のうち git に書き込む物は、 読み込みの頭で、 流す人の環境の `GIT_` の変数を外す（#289。 hook や
+    `git rebase -x` から流すと、 受け継いだ `GIT_DIR` で、 ほかの Repository の HEAD・index・Branch が動く）。 写しの
+    Repository では、 写していない物を飛ばす。"""
+
+    PY = 'for _name in [n for n in os.environ if n.startswith("GIT_")]:\n    os.environ.pop(_name, None)\n'
+    SH = 'for _v in $(compgen -e); do case "$_v" in GIT_*) unset "$_v" ;; esac; done\n'
+
+    def test_every_git_writing_test_drops_the_git_variables_first(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        seen = 0
+        for rel in GIT_WRITING_TESTS:
+            path = root / rel
+            if not path.is_file():
+                continue
+            seen += 1
+            with self.subTest(test=rel):
+                text = path.read_text(encoding="utf-8")
+                drop = self.SH if rel.endswith(".sh") else self.PY
+                self.assertIn(drop, text, "GIT_ の変数を外していない")
+                first = min((i for i in (text.find('"git"'), text.find("git -C"), text.find("git init"),
+                                         text.find("git commit")) if i >= 0), default=len(text))
+                self.assertLess(text.index(drop), first, "GIT_ の変数を外す前に git を使っている")
+        self.assertGreater(seen, 0)
+
+    def test_the_module_dropped_them_on_import(self) -> None:
+        """この試験のファイルも、 読み込みの頭で外した（子の処理にも渡らない）。"""
+        env = dict(os.environ, GIT_DIR="/nonexistent/.git", GIT_WORK_TREE="/nonexistent")
+        code = ("import runpy, os, sys; sys.argv = ['x']; "
+                f"runpy.run_path({str(Path(__file__).resolve())!r}, run_name='not_main'); "
+                "print(sorted(n for n in os.environ if n.startswith('GIT_')))")
+        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]")
+
+
 class CopyTest(_Repo, unittest.TestCase):
     """壊すための写し。"""
 
@@ -291,6 +361,25 @@ class CopyTest(_Repo, unittest.TestCase):
         listed = self.git("ls-files", cwd=dst)
         self.assertEqual(listed.returncode, 0, "写しが git になっていない")
         self.assertIn("new.py", listed.stdout.split())
+
+    def test_an_inherited_git_dir_is_neither_read_nor_written(self) -> None:
+        """写しを作るとき、 流す人の環境の `GIT_DIR`・`GIT_WORK_TREE` の指すほかの Repository を、 写す物の一覧に読まず、
+        写しを git にする所で書かない（#289）。"""
+        other = self.tmp / "other"
+        other.mkdir()
+        self.assertEqual(self.git("init", "-q", cwd=other).returncode, 0)
+        (other / "victim.txt").write_text("ほかの Repository\n", encoding="utf-8")
+        self.assertEqual(self.git("add", "victim.txt", cwd=other).returncode, 0)
+        before = self.git("ls-files", "--stage", cwd=other).stdout
+        self.write("new.py", "X = 1\n")
+        self.assertEqual(self.git("init", "-q", cwd=self.repo).returncode, 0)
+        dst = self.tmp / "copy"
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            E.copy_repo(self.table([]), dst)
+        self.assertTrue((dst / "new.py").is_file(), "写す物の一覧を、 受け継いだ GIT_DIR の Repository から読んだ")
+        self.assertFalse((dst / "victim.txt").exists(), "受け継いだ GIT_DIR の Repository のファイルを写した")
+        self.assertTrue((dst / ".git").is_dir(), "写しが git になっていない（受け継いだ GIT_DIR に書いた）")
+        self.assertEqual(self.git("ls-files", "--stage", cwd=other).stdout, before, "ほかの Repository の index を書き換えた")
 
     def test_without_git_the_core_fallback_is_used(self) -> None:
         self.write("results/x.txt", "学習の結果\n")

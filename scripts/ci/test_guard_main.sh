@@ -8,6 +8,10 @@
 #
 # 終了コード 0 で全件期待どおり、 1 で不一致あり。
 set -uo pipefail
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試しの Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
+# ほかの Repository に効く（Branch の切り替え・commit）
+for _v in $(compgen -e); do case "$_v" in GIT_*) unset "$_v" ;; esac; done
 
 # 検証する hook の場所。 **`CI_ROOT` があればそちらを見る。**
 #

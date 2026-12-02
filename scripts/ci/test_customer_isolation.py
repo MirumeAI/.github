@@ -42,6 +42,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
+# ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
 HERE = Path(__file__).resolve().parent
 CHECKER = HERE / "customer_isolation_check.py"
 README = HERE / "README.md"  # 宣言の書き方と例の正本（道具の README。 #232 で根の README から移した）

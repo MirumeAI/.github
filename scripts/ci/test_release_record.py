@@ -221,6 +221,19 @@ class ItFindsTheMismatchesTest(_Records):
         self.assertEqual(code, 1)
         self.assertIn("知らない形式", out)
 
+    def test_a_schema_version_that_only_equals_1_is_refused(self) -> None:
+        """**真偽・小数・文字の版を、 等しいだけで版 1 として通さないこと**（`True == 1`・`1.0 == 1`。 #230）。"""
+        for value in ("true", "yes", "1.0", '"1"'):
+            for path, text in ((self.new, RELEASE_NEW), (self.dep, DEPLOYMENT)):
+                with self.subTest(value=value, record=path.parent.name):
+                    self.new.write_text(RELEASE_NEW, encoding="utf-8")
+                    self.dep.write_text(DEPLOYMENT, encoding="utf-8")
+                    path.write_text(text.replace("schema_version: 1", f"schema_version: {value}"),
+                                    encoding="utf-8")
+                    code, out = self.run_check()
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("知らない形式", out)
+
     def test_a_missing_field_inside_a_section(self) -> None:
         self.new.write_text(
             RELEASE_NEW.replace(", calibration: 良品100枚", ""),
@@ -437,6 +450,13 @@ class VersionsYamlTest(unittest.TestCase):
         h1 = "1" * 64
         cases = {
             "schema_version: 4\n": "知らない形式",
+            # 等しいだけの版は受けない（版 1 として選択を確かめずに通す・版 3 として読む のどちらも。 #230）
+            "schema_version: true\n": "知らない形式",
+            "schema_version: yes\n": "知らない形式",
+            "schema_version: 1.0\n": "知らない形式",
+            "schema_version: \"1\"\n": "知らない形式",
+            _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: 3.0\n"): "知らない形式",
+            _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: '3'\n"): "知らない形式",
             "schema_version: 3\n": "versions.yaml: gdm_inspection_engine の節がありません",
             _versions(extra="migration: {status: x}\n"): "選択のほかの項目",
             _versions(("v1.2.3", None)): "gdm_inspection_engine.commit は 40 桁",
@@ -475,6 +495,11 @@ BAD_DEV_PINS = {
     "Core が無い": "schema_version: 1\n",
     "schema が無い": f"gdm_inspection: {_B40}\n",
     "知らない schema": f"schema_version: 2\ngdm_inspection: {_B40}\n",
+    # 等しいだけの版は受けない（#230）
+    "schema が真偽": f"schema_version: true\ngdm_inspection: {_B40}\n",
+    "schema が yes": f"schema_version: yes\ngdm_inspection: {_B40}\n",
+    "schema が小数": f"schema_version: 1.0\ngdm_inspection: {_B40}\n",
+    "schema が文字": f"schema_version: \"1\"\ngdm_inspection: {_B40}\n",
     "空": "",
     "list": "[]\n",
     "読めない YAML": "schema_version: 1\ngdm_inspection: [\n",
@@ -797,6 +822,8 @@ class DeploymentV2AndVerificationTest(unittest.TestCase):
             "machine は中立の機体の記号": [dict(self.legacy, machine="line-1", record_id="line-1-0001", _file="line-1-0001")],
             "recorded_by に role と account": [dict(self.legacy, recorded_by={"role": "x"}), self.active],
             "rolled_back_from は同じ機体の前の記録": [self.legacy, dict(self.active, rolled_back_from="M09-0001")],
+            # 等しいだけの版 2 は schema 2 として読まない（#230）
+            "schema_version の 2.0 は知らない形式": [self.legacy, dict(self.active, schema_version=2.0)],
         }
         for needle, deps in cases.items():
             with self.subTest(needle=needle):
@@ -821,6 +848,7 @@ class DeploymentV2AndVerificationTest(unittest.TestCase):
             "verifier に role と account": [dict(self.vr, verifier={"account": "someone"})],
             "protocol に id と version": [dict(self.vr, protocol={"id": "SMOKE"})],
             "date は YYYY-MM-DD": [dict(self.vr, date="20 Oct")],
+            "schema_version は 1 にします": [dict(self.vr, schema_version=True)],
         }
         for needle, vrs in cases.items():
             with self.subTest(needle=needle):

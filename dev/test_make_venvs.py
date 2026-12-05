@@ -455,6 +455,15 @@ class Pins(Tmp):
                             (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
                             (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
                             (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
+                            # 形の版は字のままの 1 だけ（無い・真偽・小数・引用符・別の版・別の書き方を止める。
+                            # versions.yaml の版と同じ字のままの読み方で、 記録の検査より厳しい側。 MirumeAI/.github#300）
+                            (f"gdm_inspection: {_C}\n", "schema_version がありません"),
+                            (f"schema_version: true\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version: 1.0\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f'schema_version: "1"\ngdm_inspection: {_C}\n', "schema_version が 1 ではありません"),
+                            (f"schema_version: 2\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version: 0x1\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version:\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
                             (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
                             ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字")):
             with self.subTest(text=text):

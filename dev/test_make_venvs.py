@@ -470,8 +470,8 @@ class Pins(Tmp):
                 dev.write_text(text, encoding="utf-8")
                 with self.assertRaisesRegex(MV.Stop, words):
                     MV.read_pins(self.repo)
-        # 字のままの書き方は読む（注釈・空の行・引用符で閉じた値・注釈つきの値）
-        dev.write_text(f"# 開発中の固定\nschema_version: 1\n\ngdm_inspection: \"{_C}\"  # 注釈\n", encoding="utf-8")
+        # 字のままの書き方は読む（注釈・空の行・引用符で閉じた値・注釈つきの値・注釈つきの形の版）
+        dev.write_text(f"# 開発中の固定\nschema_version: 1  # 形の版\n\ngdm_inspection: \"{_C}\"  # 注釈\n", encoding="utf-8")
         self.assertEqual(MV.read_pins(self.repo)[0]["gdm_inspection"], _C)
 
     def test_versions_yaml_value(self):
@@ -710,6 +710,7 @@ class VersionsForm(Tmp):
         self.assertEqual(rr.VERSIONS_CORES, {k: f"MirumeAI/{n}" for k, n in MV.CORES.items()})
         self.assertEqual(rr.FORMER_KEYS, MV.FORMER_KEYS)
         self.assertEqual(set(rr.VERSIONS_SCHEMAS) - {1}, {MV.VERSIONS_SCHEMA})
+        self.assertEqual(rr.VERSIONS_DEV_SCHEMAS, (MV.VERSIONS_DEV_SCHEMA,))     # versions.dev.yaml の形の版（#300）
 
 
 class BundlePlaces(Tmp):

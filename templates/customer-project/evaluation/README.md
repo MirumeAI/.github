@@ -6,6 +6,7 @@
 
 - 毎回変わるデータでの結果（比べられない）
 - 画像・Dataset・モデルの本体、データの manifest そのもの、データの置き場の実際の道（データの置き場に置く。ここには ID・ファイルの数・大きさ・manifest の sha256 だけを書く）
-- ほかの案件の値・秘密・資格情報・顧客データ（混入の検査は照らさないので、Pull Request で Reviewer B が見る）
+- 顧客データ（画像を含む）・個人情報・秘密・資格情報・Model Weight（この案件の物も置かない。データとモデルは置き場に置き、ここには ID と数と sha256 だけを書く）
+- ほかの案件の値（混入の検査は照らさないので、Pull Request で Reviewer B が見る）
 
 正本: `MirumeAI/development-docs` の `03_customer_development/data_and_models.md` と `customer_specific_development.md` の「顧客 Repository での開発」

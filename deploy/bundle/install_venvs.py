@@ -163,8 +163,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 IA_LOCKS = {"web": "requirements-web.lock", "guard": "requirements-guard.lock"}
 #: 製品のパッケージが判定の venv で部品を登録する、 PDM の公開の面の「差し込みの群」の名前の頭。 群と名前は根の
 #: pyproject.toml の [project.entry-points."<頭><群の名前>"] から読む（read_declaration）。 互換の期間に読んだ前の頭
-#: （FORMER_PARTS_GROUP）は段 6 で外した（MirumeAI/.github#281）。 前の頭の群を宣言に書けば止める（PDM は読まないので、 黙って
-#: 読み飛ばすと部品が登録されない）
+#: （FORMER_PARTS_GROUP）は段 6 で外した（MirumeAI/.github#281）。 前の頭の群を宣言に書けば止める（GDM は段 6〔v0.11.0〕から
+#: 前の頭の群を読まないので、 黙って読み飛ばすと部品が登録されない。 v0.10.0 は読んだ。 #284）
 PARTS_GROUP = "mirumeai_gdm_inspection."
 FORMER_PARTS_GROUP = "mirumeai_pdm."
 #: 撮像側の束の release.json で、 撮像側の束が前提にした PDM の束を書く節の名前（撮像側の束の形のまま。 撮像側の公開の面。
@@ -689,7 +689,8 @@ def read_toml(text: str) -> dict:
 def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録・一式に足す根の物・組み立ての道具）。 形が違えば
     止める。 読むのは repo の根の物だけ（据え付けた機体では、 一式の道具が照らした一式の木）。 部品の登録の群は PARTS_GROUP の
-    頭で始まる物。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（PDM は読まないので、 黙って読み飛ばさない）。"""
+    頭で始まる物。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って
+    読み飛ばさない。 #284）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -716,8 +717,8 @@ def read_declaration(repo: Path) -> dict:
     parts: "dict[str, list[str]]" = {}
     for group, table in groups.items():
         if group.startswith(FORMER_PARTS_GROUP):
-            raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 PDM は読まない"
-                       f"ので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
+            raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 GDM は段 6"
+                       f"〔v0.11.0〕から前の頭の群を読まないので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
         if not group.startswith(PARTS_GROUP):
             continue
         if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(

@@ -234,6 +234,19 @@ class ItFindsTheMismatchesTest(_Records):
                     self.assertEqual(code, 1, out)
                     self.assertIn("知らない形式", out)
 
+    def test_other_spellings_of_the_integer_version_are_that_version(self) -> None:
+        """YAML が整数の 1 と読む書き方（`01`・`0x1`）は、 版 1 と同じに受ける（値が同じ版を指し、 型の取り違えが起きないため。
+        Issue の変更内容の「真偽でない int」のとおりの決め。 #230 の Reviewer A・B の Backlog）。"""
+        for value in ("01", "0x1"):
+            for path, text in ((self.new, RELEASE_NEW), (self.dep, DEPLOYMENT)):
+                with self.subTest(value=value, record=path.parent.name):
+                    self.new.write_text(RELEASE_NEW, encoding="utf-8")
+                    self.dep.write_text(DEPLOYMENT, encoding="utf-8")
+                    path.write_text(text.replace("schema_version: 1", f"schema_version: {value}"),
+                                    encoding="utf-8")
+                    code, out = self.run_check()
+                    self.assertEqual(code, 0, out)
+
     def test_a_missing_field_inside_a_section(self) -> None:
         self.new.write_text(
             RELEASE_NEW.replace(", calibration: 良品100枚", ""),
@@ -518,6 +531,8 @@ GOOD_DEV_PINS = {
                          f"gdm_inspection_engine={_A40}\n"),
     "書いた順が逆": (f"gdm_inspection: {_B40}\ngdm_inspection_engine: {_A40}\nschema_version: 1\n",
                 f"gdm_inspection_engine={_A40}\ngdm_inspection={_B40}\n"),
+    # YAML が整数の 1 と読む別の書き方は、 版 1 と同じに受ける（#230）
+    "版の 16 進の書き方": (f"schema_version: 0x1\ngdm_inspection: {_B40}\n", f"gdm_inspection={_B40}\n"),
 }
 
 

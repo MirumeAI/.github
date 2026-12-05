@@ -29,8 +29,8 @@
   道具は照らした一式の木の中の物だけを読むが、 この道具は開発の機体の道具なので、 流した木の物を読む（製品のパッケージも、
   その木から editable で入れる）。
 
-版の選び方: 開発の版は `versions.dev.yaml`（任意）の commit、 無ければ `versions.yaml` の commit。 versions.yaml は、 字のままの
-書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形）。 versions.yaml は形の版 3 で、 Core の節の鍵は
+版の選び方: 開発の版は `versions.dev.yaml`（任意）の commit、 無ければ `versions.yaml` の commit。 どちらも、 字のままの
+書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形。 versions.dev.yaml は MirumeAI/.github#283 から）。 versions.yaml は形の版 3 で、 Core の節の鍵は
 `gdm_inspection_engine`（撮像側）・`gdm_inspection`（PDM）。 versions.dev.yaml の鍵も同じ（CORES の鍵。 記録の検査の
 `--dev-pin` と同じ）。 PDM→GDM の名前替えの互換の期間に受けた形の版 2 と前の鍵 `image_acquisition_pdm`・`pdm` は、
 development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の版 3 でない・前の鍵を書いた versions.yaml と、 前の鍵を
@@ -193,8 +193,8 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: 製品のパッケージが判定の venv で部品を登録する、 PDM の公開の面の「差し込みの群」の名前の頭（据え付けの道具と同じ）。
 #: 群と名前は根の pyproject.toml の [project.entry-points."<頭><群の名前>"] から読む（read_declaration）。 互換の期間に読んだ
-#: 前の頭（FORMER_PARTS_GROUP）は段 6 で外した（MirumeAI/.github#281）。 前の頭の群を宣言に書けば止める（PDM は読まないので、
-#: 黙って読み飛ばすと部品が登録されない）
+#: 前の頭（FORMER_PARTS_GROUP）は段 6 で外した（MirumeAI/.github#281）。 前の頭の群を宣言に書けば止める（GDM は段 6〔v0.11.0〕から
+#: 前の頭の群を読まないので、 黙って読み飛ばすと部品が登録されない。 v0.10.0 は読んだ。 #284）
 PARTS_GROUP = "mirumeai_gdm_inspection."
 FORMER_PARTS_GROUP = "mirumeai_pdm."
 #: 製品のパッケージの配布物の名前（根の pyproject.toml の [project].name）。 英字で始め、 英数字と _- だけ（`-` を `_` に
@@ -329,23 +329,32 @@ def _versions_yaml(path: Path) -> "dict[str, str]":
 
 
 def _versions_dev_yaml(path: Path) -> "dict[str, str]":
-    """versions.dev.yaml（schema 1。 一番上の鍵に、 Core ごとの 40 桁の commit だけ。 任意）の commit。 書いた Core の値が
-    40 桁の commit でない・同じ鍵が重なるときは、 黙って versions.yaml に落とさずに止める。 字下げした鍵は読まない。 Core の鍵は
-    CORES の鍵（versions.yaml の形の版 3 と同じ）で、 段 6 で替えた前の鍵（FORMER_KEYS）を書いたときも、 黙って読み飛ばさずに
-    止める（記録の検査の `--dev-pin` も断る。 MirumeAI/.github#281）。"""
+    """versions.dev.yaml（schema 1。 一番上の鍵に、 Core ごとの 40 桁の commit だけ。 任意）の commit。 すべての行を versions.yaml
+    と同じ strict の読み方（strict_text・strict_line）で照らし、 字下げした行・字のままでない鍵（引用符・`?` など。 YAML では
+    同じ鍵になりうる）・知らない鍵（schema_version と Core の鍵のほか。 書き違えた Core の鍵も）・Core の値が 40 桁の commit で
+    ない・同じ鍵が重なるときは、 黙って読み飛ばして versions.yaml の版に落とさずに止める（記録の検査の `--dev-pin` も、 知らない
+    鍵と Core の値でない形を断る。 MirumeAI/.github#283）。 Core の鍵は CORES の鍵（versions.yaml の形の版 3 と同じ）で、 段 6 で
+    替えた前の鍵（FORMER_KEYS）を書いたときも止める（MirumeAI/.github#281）。"""
     pins = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or line[0].isspace():
+    seen = set()
+    for n, line in enumerate(strict_text("versions.dev.yaml", path.read_text(encoding="utf-8")), 1):
+        if not line.strip() or line.lstrip(" ").startswith("#"):
             continue
+        if line[0].isspace():
+            raise Stop(f"versions.dev.yaml の {n} 行目: 字下げした行は書けません（一番上の鍵と値だけ。 黙って読み飛ばさない）")
+        strict_line("versions.dev.yaml", n, line, None, ())
         key, _, value = line.partition(":")
-        key = key.strip()
         if key in FORMER_KEYS:
             raise Stop(f"versions.dev.yaml の {key} は前の鍵なので読みません（段 6 で替えました。 Core の鍵は "
                        f"{'・'.join(CORES)}。 黙って versions.yaml の版に落とさない）")
-        if key not in CORES:
-            continue
-        if key in pins:
+        if key != "schema_version" and key not in CORES:
+            raise Stop(f"versions.dev.yaml の {n} 行目: 知らない鍵 {key} です（書けるのは schema_version と Core の鍵 "
+                       f"{'・'.join(CORES)}。 黙って versions.yaml の版に落とさない）")
+        if key in seen:
             raise Stop(f"versions.dev.yaml に {key} が 2 つあります")
+        seen.add(key)
+        if key == "schema_version":
+            continue
         if not _commit(value):
             raise Stop(f"versions.dev.yaml の {key} が 40 桁の commit ではありません")
         pins[key] = _commit(value)
@@ -923,7 +932,8 @@ def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録）。 形が違えば止める。 読み手と
     形の決まりは据え付けの道具の read_declaration と同じ（この道具は [tool.mirumeai] を読まない）。 部品の登録は、 群ごとに
     名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は PARTS_GROUP の頭で始まる物。
-    段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（PDM は読まないので、 黙って読み飛ばさない）。"""
+    段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って
+    読み飛ばさない。 #284）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -952,8 +962,8 @@ def read_declaration(repo: Path) -> dict:
     parts: "dict[str, list[list[str]]]" = {}
     for group, table in groups.items():
         if group.startswith(FORMER_PARTS_GROUP):
-            raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 PDM は読まない"
-                       f"ので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
+            raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 GDM は段 6"
+                       f"〔v0.11.0〕から前の頭の群を読まないので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
         if not group.startswith(PARTS_GROUP):
             continue
         if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(

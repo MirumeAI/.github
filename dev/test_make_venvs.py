@@ -442,8 +442,28 @@ class Pins(Tmp):
         dev.write_text(f"gdm_inspection: {_C}\ngdm_inspection: {_A}\n", encoding="utf-8")
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
             MV.read_pins(self.repo)
-        dev.write_text(f"other:\n  gdm_inspection: {_C}\n  pdm: {_C}\n", encoding="utf-8")      # 字下げした鍵は読まない
-        self.assertEqual(MV.read_pins(self.repo)[0]["gdm_inspection"], _B)
+        # 黙って読み飛ばして versions.yaml の版に落とさない形（#283。 記録の検査の `--dev-pin` も断る）
+        for text, words in ((f"other:\n  gdm_inspection: {_C}\n", "知らない鍵 other"),
+                            (f"schema_version: 1\n  gdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+                            (f"schema_version: 1\n\tgdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+                            (f'"gdm_inspection": {_C}\n', "1 行目: 鍵は字のまま"),
+                            (f"'gdm_inspection': {_C}\n", "1 行目: 鍵は字のまま"),
+                            (f"gdm_inspection : {_C}\n", "1 行目: 鍵は字のまま"),
+                            (f"? gdm_inspection\n: {_C}\n", "1 行目: 鍵は字のまま"),
+                            (f"{{gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
+                            (f"gdm_inspecton: {_C}\n", "知らない鍵 gdm_inspecton"),
+                            (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
+                            (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
+                            (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
+                            (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
+                            ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字")):
+            with self.subTest(text=text):
+                dev.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(MV.Stop, words):
+                    MV.read_pins(self.repo)
+        # 字のままの書き方は読む（注釈・空の行・引用符で閉じた値・注釈つきの値）
+        dev.write_text(f"# 開発中の固定\nschema_version: 1\n\ngdm_inspection: \"{_C}\"  # 注釈\n", encoding="utf-8")
+        self.assertEqual(MV.read_pins(self.repo)[0]["gdm_inspection"], _C)
 
     def test_versions_yaml_value(self):
         repo = self.versions(ia_sums="c" * 64)
@@ -639,7 +659,7 @@ class VersionsForm(Tmp):
 
     def test_former_keys_in_versions_dev_yaml_stop(self):
         """開発の固定の鍵も今の鍵。 前の鍵を書けば、 黙って読み飛ばして versions.yaml の版に落とさずに止める（今の鍵と一緒に
-        書いても）。 字下げした鍵は、 前の鍵でも読まない。"""
+        書いても）。 字下げした行は、 前の鍵でも止める（#283）。"""
         for text in (f"schema_version: 1\n{FORMER['pdm_key']}: {_C}\n", f"schema_version: 1\n{FORMER['ia_key']}: {_C}\n",
                      f"schema_version: 1\n{NEW['pdm_key']}: {_C}\n{FORMER['ia_key']}: {_A}\n"):
             with self.subTest(text=text):
@@ -647,8 +667,9 @@ class VersionsForm(Tmp):
                 with self.assertRaisesRegex(MV.Stop, "versions.dev.yaml の (image_acquisition_pdm|pdm) は前の鍵なので読みません"
                                                      "（段 6 で替えました。 Core の鍵は gdm_inspection_engine・gdm_inspection"):
                     MV.read_pins(repo)
-        repo = self.versions(dev=f"schema_version: 1\nother:\n  {FORMER['pdm_key']}: {_C}\n")
-        self.assertEqual(MV.read_pins(repo)[0], {NEW["ia_key"]: _A, NEW["pdm_key"]: _B})
+        repo = self.versions(dev=f"schema_version: 1\n  {FORMER['pdm_key']}: {_C}\n")
+        with self.assertRaisesRegex(MV.Stop, "2 行目: 字下げした行は書けません"):
+            MV.read_pins(repo)
 
     @unittest.skipUnless(INSTALL_VENVS.is_file(), NO_INSTALL)
     def test_the_two_tools_read_the_forms_alike(self):
@@ -2077,7 +2098,8 @@ class FormerNames(Tmp):
 
     def test_former_part_groups_stop(self):
         """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_pdm.）の群を書いた宣言は、 黙って
-        読み飛ばさずに止める（PDM は読まないので、 部品が登録されない。 据え付けの道具も同じ）。"""
+        読み飛ばさずに止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 部品が登録されない。 据え付けの道具も同じ。
+        #284）。"""
         self.product()
         iv = _load("install_venvs_for_groups", INSTALL_VENVS) if INSTALL_VENVS.is_file() else None
         for text, group in ((PARTS_PYPROJECT.replace(f'"{_METHODS}"', f'"{FORMER["head"]}extract_methods"'), "extract_methods"),
@@ -2085,7 +2107,7 @@ class FormerNames(Tmp):
                              "web_extensions")):
             with self.subTest(group=group):
                 self.write("repo/pyproject.toml", text)
-                words = (f'"{FORMER["head"]}{group}"] は前の頭の群です（段 6 で外しました。 PDM は読まないので、 '
+                words = (f'"{FORMER["head"]}{group}"] は前の頭の群です（段 6 で外しました。 GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 '
                          f'{NEW["head"]}{group} で書く）')
                 with self.assertRaisesRegex(MV.Stop, re.escape(words)):
                     MV.read_declaration(self.repo)

@@ -1190,13 +1190,13 @@ class InstallVenvs(unittest.TestCase):
         self.assertEqual(heads[0], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
 
     def test_former_part_groups_are_refused(self):
-        """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_gdm_inspection.）の群を書いた宣言は、 黙って
-        読み飛ばさずに止める（PDM は読まないので、 部品が登録されない。 #281）。"""
+        """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_pdm.）の群を書いた宣言は、 黙って
+        読み飛ばさずに止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 部品が登録されない。 #281・#284）。"""
         former = FAKE_PYPROJECT.replace('"mirumeai_gdm_inspection.extract_methods"', '"mirumeai_pdm.extract_methods"')
         self.assertNotEqual(former, FAKE_PYPROJECT)
         (self.repo / "pyproject.toml").write_text(former, encoding="utf-8")
         with self.assertRaisesRegex(IV.Stop, re.escape('[project.entry-points."mirumeai_pdm.extract_methods"] は前の頭の群です'
-                                                       "（段 6 で外しました。 PDM は読まないので、 "
+                                                       "（段 6 で外しました。 GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 "
                                                        "mirumeai_gdm_inspection.extract_methods で書く）")):
             IV.read_declaration(self.repo)
         (self.repo / "pyproject.toml").write_text(FAKE_PYPROJECT + '\n[project.entry-points."mirumeai_pdmx.y"]\na = "b"\n',

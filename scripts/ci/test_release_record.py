@@ -335,7 +335,7 @@ gdm_inspection: {repository: MirumeAI/GDM-inspection, tag: null, commit: null}
 """
 #: Core の写しを渡す環境の変数（今の名前と、 段 6 で替えた前の名前。 #281）。 試験の外の環境から持ち込まない
 CORE_ROOT_NAMES = ("CORE_ROOT_GDM_INSPECTION_ENGINE", "CORE_ROOT_GDM_INSPECTION",
-                   "CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM")
+                   "CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM", "CORE_ROOT_GDM_MACHINE_VISION")
 
 
 def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
@@ -344,6 +344,16 @@ def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
     return ("schema_version: 3\n"
             f"gdm_inspection_engine: {{repository: MirumeAI/GDM-inspection-engine, tag: {v(ia[0])}, commit: {v(ia[1])}}}\n"
             f"gdm_inspection: {{repository: MirumeAI/GDM-inspection, tag: {v(pdm[0])}, commit: {v(pdm[1])}}}\n" + extra)
+
+
+def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="") -> str:
+    """schema 4 のマシンビジョンの組の versions.yaml（#317）。"""
+    def v(x):
+        return "null" if x is None else x
+    return ("schema_version: 4\n"
+            f"core_set: {core_set}\n"
+            f"gdm_machine_vision: {{repository: MirumeAI/GDM-machine-vision, tag: {v(tag)}, commit: {v(commit)}"
+            f"{extra_node}}}\n" + extra)
 
 
 def _v2(text: str) -> str:
@@ -505,7 +515,7 @@ class VersionsYamlTest(unittest.TestCase):
     def test_bad_selections_are_rejected(self) -> None:
         h1 = "1" * 64
         cases = {
-            "schema_version: 4\n": "知らない形式",
+            "schema_version: 5\n": "知らない形式",   # 4 は schema 4（#317）
             # 等しいだけの版は受けない（版 1 として選択を確かめずに通す・版 3 として読む のどちらも。 #230）
             "schema_version: true\n": "知らない形式",
             "schema_version: yes\n": "知らない形式",
@@ -714,6 +724,107 @@ class DevConfigIsNotReferencedTest(_Records):
         self.assertEqual(code, 0, out)
 
 
+@unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
+class VersionsSchema4Test(unittest.TestCase):
+    """schema 4: 製品が使う Core の組を宣言し、 その組の節だけを書く（#317）。"""
+
+    A40 = "a" * 40
+
+    def _run(self, text: str, env_extra: "dict | None" = None) -> tuple:
+        return VersionsYamlTest._run(self, text, env_extra)
+
+    def test_machine_vision_unselected_and_selected(self) -> None:
+        code, out = self._run(_mv())
+        self.assertEqual(code, 0, out)
+        self.assertIn("versions.yaml: 未選択", out)
+        code, out = self._run(_mv("v1.0.0", self.A40, f", wheel_sha256: {'ab' * 32}"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_machine_vision v1.0.0", out)
+        self.assertIn("CORE_ROOT_GDM_MACHINE_VISION に渡したときだけ照らす", out)
+
+    def test_the_inspection_set_reads_like_schema_3(self) -> None:
+        text = _versions(("v1.2.3", self.A40), ("v0.4.0", "b" * 40)).replace(
+            "schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n")
+        code, out = self._run(text)
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_inspection_engine v1.2.3・gdm_inspection v0.4.0", out)
+        code, out = self._run(text.replace("gdm_inspection: ", "gdm_inspection_x: "))
+        self.assertEqual(code, 1, out)
+        self.assertIn("gdm_inspection の節がありません", out)
+
+    def test_refusals(self) -> None:
+        ia = "gdm_inspection_engine: {repository: MirumeAI/GDM-inspection-engine, tag: null, commit: null}\n"
+        cases = {
+            _mv(core_set="both"): "schema 4 は core_set に Core の組（inspection / machine_vision）を書きます",
+            _mv().replace("core_set: machine_vision\n", ""): "schema 4 は core_set に",
+            _mv(core_set="[machine_vision]"): "schema 4 は core_set に",
+            _mv(extra=ia): "gdm_inspection_engine はこの Core の組の節ではありません",
+            _mv().replace("gdm_machine_vision:", "gdm_machine_visio:"): "gdm_machine_vision の節がありません",
+            _mv().replace("MirumeAI/GDM-machine-vision", "MirumeAI/GDM-inspection"):
+                "gdm_machine_vision.repository は MirumeAI/GDM-machine-vision です",
+            _mv("v1.0.0", None): "gdm_machine_vision.commit は 40 桁の commit SHA にします",
+            _mv("1.0.0", self.A40): "gdm_machine_vision.tag は Product Release のタグ",
+            _mv(extra_node=f", wheel_sha256: {'ab' * 32}"): "未選択の gdm_machine_vision に wheel_sha256 は書けません",
+            _mv("v1.0.0", self.A40, ", lock: x"): "gdm_machine_vision に知らない項目があります（lock）",
+            _versions().replace("schema_version: 3\n", "schema_version: 3\ncore_set: inspection\n"):
+                "core_set は schema 4 だけに書きます",
+            _mv().replace("schema_version: 4", "schema_version: 0x4"): "字のままの 4 で書きます",
+        }
+        for text, needle in cases.items():
+            with self.subTest(needle=needle):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
+
+
+@unittest.skipIf(_needs_yaml() or shutil.which("git") is None, "PyYAML か git が無い")
+class MachineVisionAgainstCoreCopyTest(unittest.TestCase):
+    """schema 4 のマシンビジョンの組を Core の写しと照らす: タグ・commit と、 書いた hash を Core の記録と（#317）。"""
+
+    def git(self, root: Path, *args: str) -> str:
+        return VersionsAgainstCoreCopiesTest.git(self, root, *args)
+
+    def commit(self, root: Path, name: str, body: str) -> str:
+        return VersionsAgainstCoreCopiesTest.commit(self, root, name, body)
+
+    def setUp(self) -> None:
+        self.GIT_ENV = VersionsAgainstCoreCopiesTest.GIT_ENV
+        self._tmp = tempfile.TemporaryDirectory()
+        self.mv = Path(self._tmp.name) / "mv"
+        self.mv.mkdir()
+        self.git(self.mv, "init", "-q")
+        self.c1 = self.commit(self.mv, "a.txt", "1\n")
+        self.git(self.mv, "tag", "-a", "v1.0.0", "-m", "Product Release v1.0.0")
+        rec = {"tag": "v1.0.0", "commit": self.c1, "wheel_sha256": "ab" * 32, "sha256sums_sha256": "cd" * 32}
+        (self.mv / "releases").mkdir()
+        self.commit(self.mv, "releases/v1.0.0.json", json.dumps(rec))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_mv(self, text: str) -> tuple:
+        return VersionsYamlTest._run(self, text, {"CORE_ROOT_GDM_MACHINE_VISION": str(self.mv)})
+
+    def test_a_matching_selection_passes(self) -> None:
+        code, out = self.run_mv(_mv("v1.0.0", self.c1, f", wheel_sha256: {'ab' * 32}, sha256sums_sha256: {'cd' * 32}"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_machine_vision v1.0.0（タグ・commit を Core の写しで照らした）", out)
+        self.assertIn("gdm_machine_vision の配布物の hash（sha256sums_sha256・wheel_sha256）を Core の記録（HEAD）と照らした", out)
+
+    def test_mismatches_are_rejected(self) -> None:
+        cases = {
+            _mv("v1.0.0", "f" * 40): "gdm_machine_vision.commit が v1.0.0 の指す commit と違います",
+            _mv("v1.0.1", self.c1): "gdm_machine_vision の v1.0.1 が Core の写しに注釈つきの",
+            _mv("v1.0.0", self.c1, f", wheel_sha256: {'ef' * 32}"):
+                "gdm_machine_vision.wheel_sha256 が Core の記録 releases/v1.0.0.json の wheel_sha256 と違います",
+        }
+        for text, needle in cases.items():
+            with self.subTest(needle=needle):
+                code, out = self.run_mv(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
+
+
 @unittest.skipIf(_needs_yaml() or shutil.which("git") is None, "PyYAML か git が無い")
 class VersionsAgainstCoreCopiesTest(unittest.TestCase):
     """Core の写しを渡したとき、 タグ・commit と、 PDM の行と撮像側の lock を照らす。"""
@@ -778,6 +889,17 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         # 前の名前の lock が違う PDM を選んでいても、 読まない（今の名前の lock に従う。 #281）
         code, out = self.run_with_cores(_versions(("v0.5.0", self.i5), ("v1.2.3", self.p1)))
         self.assertEqual(code, 0, out)
+
+    def test_the_inspection_set_of_schema_4_checks_the_lock_too(self) -> None:
+        """形の版 4 の外観検査の組も、 形の版 3 と同じにタグ・commit・撮像側の lock を照らす（#317）。"""
+        def v4(text: str) -> str:
+            return text.replace("schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n")
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("（タグ・commit・lock を Core の写しで照らした）", out)
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.4", self.p2))))
+        self.assertEqual(code, 1, out)
+        self.assertIn("gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います", out)
 
     def test_mismatches_are_rejected(self) -> None:
         cases = {

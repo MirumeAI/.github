@@ -484,6 +484,10 @@ def scenarios() -> "list[Scenario]":
         "deploy__image-acquisition__link.service": Link("../../versions.yaml")}), 1,
         {"S4-link"})
     add("8. 宣言が無い", a_with(**{"customer-profile.yaml": None}), 2, error="profile-missing")
+    # 宣言の形の版は、 真偽でない整数の知っている版だけ（MirumeAI/.github#300）
+    for label, value in (("小数", 1.0), ("真偽", True), ("文字", "1"), ("知らない版", 2)):
+        add(f"8b. 宣言の形の版が{label}", a_files(profile=a_prof(schema_version=value)), 2,
+            error="profile-schema")
     add("9. 宣言が YAML として読めない", a_with(**{
         "customer-profile.yaml": "schema_version: [1\n"}), 2, error="profile-yaml")
     # 生の制御文字（safe_dump は \a の書き方に直すので、 文字で足す）

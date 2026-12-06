@@ -691,7 +691,8 @@ def parse_profile(text: str, yaml) -> Profile:
     p = Profile()
     top = mapping((), data, _TOP_KEYS, ("schema_version", "project", "capabilities"))
     sv = top["schema_version"]
-    if isinstance(sv, bool) or sv not in SCHEMA_VERSIONS:
+    # 真偽でない整数の、 知っている版だけ（`True == 1`・`1.0 == 1` が成り立つので、 等しいかだけで照らさない。 MirumeAI/.github#300）
+    if not (isinstance(sv, int) and not isinstance(sv, bool) and sv in SCHEMA_VERSIONS):
         bad(("schema_version",), "知らない形です（知っているのは "
             + ", ".join(map(str, SCHEMA_VERSIONS)) + "）")
 

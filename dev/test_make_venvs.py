@@ -455,14 +455,23 @@ class Pins(Tmp):
                             (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
                             (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
                             (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
+                            # 形の版は字のままの 1 だけ（無い・真偽・小数・引用符・別の版・別の書き方を止める。
+                            # versions.yaml の版と同じ字のままの読み方で、 記録の検査より厳しい側。 MirumeAI/.github#300）
+                            (f"gdm_inspection: {_C}\n", "schema_version がありません"),
+                            (f"schema_version: true\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version: 1.0\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f'schema_version: "1"\ngdm_inspection: {_C}\n', "schema_version が 1 ではありません"),
+                            (f"schema_version: 2\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version: 0x1\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            (f"schema_version:\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
                             (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
                             ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字")):
             with self.subTest(text=text):
                 dev.write_text(text, encoding="utf-8")
                 with self.assertRaisesRegex(MV.Stop, words):
                     MV.read_pins(self.repo)
-        # 字のままの書き方は読む（注釈・空の行・引用符で閉じた値・注釈つきの値）
-        dev.write_text(f"# 開発中の固定\nschema_version: 1\n\ngdm_inspection: \"{_C}\"  # 注釈\n", encoding="utf-8")
+        # 字のままの書き方は読む（注釈・空の行・引用符で閉じた値・注釈つきの値・注釈つきの形の版）
+        dev.write_text(f"# 開発中の固定\nschema_version: 1  # 形の版\n\ngdm_inspection: \"{_C}\"  # 注釈\n", encoding="utf-8")
         self.assertEqual(MV.read_pins(self.repo)[0]["gdm_inspection"], _C)
 
     def test_versions_yaml_value(self):
@@ -701,6 +710,7 @@ class VersionsForm(Tmp):
         self.assertEqual(rr.VERSIONS_CORES, {k: f"MirumeAI/{n}" for k, n in MV.CORES.items()})
         self.assertEqual(rr.FORMER_KEYS, MV.FORMER_KEYS)
         self.assertEqual(set(rr.VERSIONS_SCHEMAS) - {1}, {MV.VERSIONS_SCHEMA})
+        self.assertEqual(rr.VERSIONS_DEV_SCHEMAS, (MV.VERSIONS_DEV_SCHEMA,))     # versions.dev.yaml の形の版（#300）
 
 
 class BundlePlaces(Tmp):

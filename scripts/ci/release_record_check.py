@@ -292,6 +292,12 @@ def _check_fields(name: str, data: dict, spec: dict, errors: list) -> None:
                 errors.append(f"{name}: {section}.{k} がありません")
 
 
+def _is_version(v, known: tuple) -> bool:
+    """形式の版（`schema_version`）が、 知っている版のどれかの整数か。 **真偽・小数・文字は受けない**（`True == 1`・
+    `1.0 == 1` が成り立つので、 等しいかだけで照らすと `true`・`1.0` を版 1 として通す。 #230）。"""
+    return isinstance(v, int) and not isinstance(v, bool) and v in known
+
+
 def _count(v, least: int) -> bool:
     """ファイルの数・大きさ（整数。 真偽は数として読まない）。"""
     return isinstance(v, int) and not isinstance(v, bool) and v >= least
@@ -438,7 +444,7 @@ def _dev_refs(name: str, node, errors: list, at: str = "") -> None:
 
 def _check_schema(name: str, data: dict, errors: list) -> None:
     v = data.get("schema_version")
-    if v is not None and v not in SCHEMA_VERSIONS:
+    if v is not None and not _is_version(v, SCHEMA_VERSIONS):
         errors.append(
             f"{name}: schema_version の {v!r} は知らない形式です"
             f"（知っているのは {', '.join(map(str, SCHEMA_VERSIONS))}）")
@@ -487,7 +493,7 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
     d = _load(p, errors, yaml)
     if d is None:
         return None
-    if d.get("schema_version") not in VERSIONS_DEV_SCHEMAS:
+    if not _is_version(d.get("schema_version"), VERSIONS_DEV_SCHEMAS):
         errors.append(f"{VERSIONS_DEV}: schema_version は"
                       f" {', '.join(map(str, VERSIONS_DEV_SCHEMAS))} です")
     unknown = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
@@ -518,12 +524,12 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
     if d is None:
         return
     v = d.get("schema_version")
-    if v == 1:
+    if _is_version(v, (1,)):
         notes.append("versions.yaml: schema_version 1（古い形。 Core の選択は確かめない）")
         return
-    if v not in VERSIONS_SCHEMAS:
+    if not _is_version(v, VERSIONS_SCHEMAS):
         hint = ("。 schema 2（前の鍵 " + "・".join(FORMER_KEYS) + "）は段 6 で外しました（schema 3 の鍵 "
-                + "・".join(VERSIONS_CORES) + " で書く）") if v == 2 else ""
+                + "・".join(VERSIONS_CORES) + " で書く）") if _is_version(v, (2,)) else ""
         errors.append(f"versions.yaml: schema_version の {v!r} は知らない形式です"
                       f"（知っているのは {', '.join(map(str, VERSIONS_SCHEMAS))}）{hint}")
         return
@@ -738,7 +744,7 @@ def _check_verifications(recs: list, root: Path, known_ids: set, deployments: di
             continue
         if p.stem != vid:
             errors.append(f"{name}: ファイル名は verification_id と同じ {vid}.yaml にします")
-        if d.get("schema_version") != 1:
+        if not _is_version(d.get("schema_version"), (1,)):
             errors.append(f"{name}: schema_version は 1 にします")
             continue
         scope, tgt, key = d.get("scope"), d.get("target"), None
@@ -942,7 +948,7 @@ def _check_against_base(root: Path, tree: dict, rel_by_file: dict, dep_by_name: 
     if changed:
         ids = {str(d.get("release_id")) for _, d in changed}
         for n, d in added_deps:
-            if not (d.get("schema_version") == 2 and d.get("status") == "ACTIVE"
+            if not (_is_version(d.get("schema_version"), (2,)) and d.get("status") == "ACTIVE"
                     and str(d.get("deployed_release")) in ids):
                 errors.append(f"{n}: System Release を足す・書き換える Pull Request に足せる配置の記録は、その System Release を"
                               "配った記録だけです（ずれの確かめや、機体の状態を変える記録は、前の Pull Request で入れる）")
@@ -1119,7 +1125,7 @@ def main(argv: "list | None" = None) -> int:
             continue
         _dev_refs(p.name, d, errors)
         dep_by_name[p.name] = d
-        if d.get("schema_version") == 2:
+        if _is_version(d.get("schema_version"), (2,)):
             # **schema 2（P1-05）は機体ごとの記録の並びで見る**（下でまとめて）
             dep2.append((p, d))
             continue

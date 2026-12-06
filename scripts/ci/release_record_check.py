@@ -23,7 +23,8 @@ schema 3 の Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_
 PDM→GDM の名前替えの互換の期間に受けた schema 2（前の鍵 `image_acquisition_pdm`・`pdm`）と
 前の Repository の名前は、 段 6 で外した（#281。 development-docs#687。 書けば止める）。
 
-    versions.yaml     選択のほかの項目（配置・検証・移行の経緯。 前の鍵も）がある
+    versions.yaml     schema_version が字のままの版の数字でない（YAML が同じ数と読む別の書き方も。 #276）
+                      選択のほかの項目（配置・検証・移行の経緯。 前の鍵も）がある
                       tag と commit の片方だけ・形の違う値（未選択は両方 null）
                       撮像側を選ばずに PDM だけを選んでいる
                       配布物の束の hash（sha256sums_sha256）・本体の wheel の sha256（wheel_sha256）が
@@ -35,6 +36,7 @@ schema 3 と同じ `gdm_inspection_engine`・`gdm_inspection`（段 6 で前の�
 `image_acquisition_pdm`・`pdm` は、 黙って読み飛ばさずに断る。 #281）。
 
     versions.dev.yaml Core ごとの 40 桁の commit のほかの項目・形の違う値がある
+                      schema_version が字のままの 1 でない（#276）
     release/          software.versions_ref が versions.yaml でない
 
 `versions.dev.yaml` の 1 ファイルだけを、 同じ決まりで確かめる入口もある（#166）。 顧客案件の
@@ -300,6 +302,28 @@ def _is_version(v, known: tuple) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v in known
 
 
+#: 一番上の `schema_version` の鍵の行（字下げ・引用符・`?` の鍵を除く）。 `:` の前の空白も拾って 2 度書きに数え、 照らす行では
+#: 断る（写しの道具の strict_line と同じ。 #305 の Reviewer B の MINOR 3）。 値の側は注釈を含む字のまま
+_TOP_SCHEMA_LINE = re.compile(r"schema_version([ \t]*):(.*)")
+
+
+def _literal_version(text: str, v) -> bool:
+    """`schema_version` を、 YAML の読み（`_is_version` で照らした整数 `v`）に加えて字のままでも照らす: 一番上の
+    `schema_version:` の行が 1 つだけで、 その値（注釈と空白を外した字）が版の数字そのもの（`str(v)`）か。
+
+    YAML は `0x3`・`+3`・`03`・`3_`・`!!int 3` などを整数の 3 と読むが、 写しの道具（dev/make_venvs.py・
+    deploy/bundle/install_venvs.py）は字のままの数字しか受けず、 これらで止まる。 記録の検査が受けて道具が止める
+    食い違いを無くす（#276）。 同じ鍵を 2 度書いた（YAML は黙って後の値を読む）・流れの形・引用符や `?` の鍵で書いた
+    ときも、 道具と同じく受けない。"""
+    found = [m for line in text.splitlines() if (m := _TOP_SCHEMA_LINE.fullmatch(line))]
+    if len(found) != 1 or found[0].group(1):
+        return False
+    value = found[0].group(2)
+    if value.find(" #") >= 0:
+        value = value[:value.find(" #")]
+    return value.strip(" \t") == str(v)
+
+
 def _count(v, least: int) -> bool:
     """ファイルの数・大きさ（整数。 真偽は数として読まない）。"""
     return isinstance(v, int) and not isinstance(v, bool) and v >= least
@@ -553,6 +577,9 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
     if not _is_version(d.get("schema_version"), VERSIONS_DEV_SCHEMAS):
         errors.append(f"{VERSIONS_DEV}: schema_version は"
                       f" {', '.join(map(str, VERSIONS_DEV_SCHEMAS))} です")
+    elif not _literal_version(p.read_text(encoding="utf-8"), d["schema_version"]):
+        errors.append(f"{VERSIONS_DEV}: schema_version は、 一番上の行に 1 度だけ、 字のままの {d['schema_version']} で"
+                      f"書きます（YAML が同じ数と読む別の書き方〔0x1・+1・!!int など〕は、 開発の venv の道具が読みません。 #276）")
     unknown = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
     if unknown:
         # 段 6 で替えた前の鍵は受けない（黙って読み飛ばすと、 起動の道具が versions.yaml の版に落ちる。 #281）
@@ -581,6 +608,11 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
     if d is None:
         return
     v = d.get("schema_version")
+    if _is_version(v, VERSIONS_SCHEMAS) and not _literal_version(p.read_text(encoding="utf-8"), v):
+        # 古い形の 1 も同じ（別の書き方の 1 を、 選択を確かめない古い形として通さない。 #230・#276）
+        errors.append(f"versions.yaml: schema_version は、 一番上の行に 1 度だけ、 字のままの {v} で書きます"
+                      f"（YAML が同じ数と読む別の書き方〔0x{v}・+{v}・!!int など〕は、 写しの道具が読みません。 #276）")
+        return
     if _is_version(v, (1,)):
         notes.append("versions.yaml: schema_version 1（古い形。 Core の選択は確かめない）")
         return

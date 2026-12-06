@@ -4,7 +4,7 @@
 
 - 範囲はこの表だけに持つ。 `pyproject.toml` に Core の名前を書かない（`tests/product/test_pyproject.py`）
 - 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は出荷の組合せの版、
-  上限は次の 2 つ目の数。 `tests/product/test_doctor.py` が照らす）。 書くまでは未選択（None）で、 照らしは通さない
+  上限は次の 2 つ目の数。 範囲を広げる Pull Request だけ上限をその次の数まで。 `tests/product/test_doctor.py` が照らす）。 書くまでは未選択（None）で、 照らしは通さない
 - 版は site-packages の dist-info の `METADATA` を文字として読む（Core を読み込まない）。 無い・2 つ以上・読めない・
   版の形が分からないときは止める。 比べ方は PEP 440（`<H` は H の開発の版と前の版を入れない）
 - 照らしを飛ばす引数や環境変数は作らない

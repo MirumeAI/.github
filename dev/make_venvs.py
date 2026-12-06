@@ -152,6 +152,8 @@ IA_KEY, PDM_KEY = "gdm_inspection_engine", "gdm_inspection"
 #: versions.yaml の形の版（Core の節の鍵は CORES の鍵。 互換の期間に受けた形の版 2 は段 6 で外した）。 記録の検査と据え付けの
 #: 道具と同じ
 VERSIONS_SCHEMA = 3
+#: versions.dev.yaml の形の版（字のままの `1` だけを受ける。 記録の検査の VERSIONS_DEV_SCHEMAS と同じ版。 MirumeAI/.github#300）
+VERSIONS_DEV_SCHEMA = 1
 #: 段 6 で替えた前の Core の鍵（versions.yaml の形の版 2・versions.dev.yaml の前の鍵）。 受けず、 書いてあれば止める（黙って
 #: 読み飛ばすと、 versions.dev.yaml の固定が versions.yaml の版に落ちる。 versions_schema・_versions_dev_yaml）
 FORMER_KEYS = ("image_acquisition_pdm", "pdm")
@@ -334,7 +336,8 @@ def _versions_dev_yaml(path: Path) -> "dict[str, str]":
     同じ鍵になりうる）・知らない鍵（schema_version と Core の鍵のほか。 書き違えた Core の鍵も）・Core の値が 40 桁の commit で
     ない・同じ鍵が重なるときは、 黙って読み飛ばして versions.yaml の版に落とさずに止める（記録の検査の `--dev-pin` も、 知らない
     鍵と Core の値でない形を断る。 MirumeAI/.github#283）。 Core の鍵は CORES の鍵（versions.yaml の形の版 3 と同じ）で、 段 6 で
-    替えた前の鍵（FORMER_KEYS）を書いたときも止める（MirumeAI/.github#281）。"""
+    替えた前の鍵（FORMER_KEYS）を書いたときも止める（MirumeAI/.github#281）。 形の版（schema_version）は字のままの `1`
+    （VERSIONS_DEV_SCHEMA）だけを受け、 無い・ほかの字（真偽・小数・引用符・別の版）なら止める（MirumeAI/.github#300）。"""
     pins = {}
     seen = set()
     for n, line in enumerate(strict_text("versions.dev.yaml", path.read_text(encoding="utf-8")), 1):
@@ -354,10 +357,15 @@ def _versions_dev_yaml(path: Path) -> "dict[str, str]":
             raise Stop(f"versions.dev.yaml に {key} が 2 つあります")
         seen.add(key)
         if key == "schema_version":
+            if value.split("#", 1)[0].strip(" ") != str(VERSIONS_DEV_SCHEMA):
+                raise Stop(f"versions.dev.yaml の schema_version が {VERSIONS_DEV_SCHEMA} ではありません（字のままの "
+                           f"{VERSIONS_DEV_SCHEMA} だけを受けます。 黙って versions.yaml の版に落とさない）")
             continue
         if not _commit(value):
             raise Stop(f"versions.dev.yaml の {key} が 40 桁の commit ではありません")
         pins[key] = _commit(value)
+    if "schema_version" not in seen:
+        raise Stop(f"versions.dev.yaml に schema_version がありません（形の版 {VERSIONS_DEV_SCHEMA} を書きます）")
     return pins
 
 

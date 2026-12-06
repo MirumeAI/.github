@@ -88,6 +88,15 @@ import sys
 import unicodedata
 from pathlib import Path
 
+# 流す人の環境の、 Repository の場所を決める git の変数（`git rev-parse --local-env-vars` の名前）を外す
+# （MirumeAI/.github#292）。 hook や `git rebase -x` から流すと、 名指しした Repository でなく、 受け継いだ
+# GIT_DIR の指すほかの Repository を読み書きする。 認証と名前の変数（GIT_SSH_COMMAND・GIT_ASKPASS など）は残す
+for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+              "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+              "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+              "GIT_COMMON_DIR"):
+    os.environ.pop(_name, None)
+
 RECORD_PASS = "GitHub Actions unavailable — canonical verification PASS"
 
 #: 正本の検査の道具（`run_required_verification.py`）が出す記録の行の形

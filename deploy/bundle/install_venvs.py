@@ -249,7 +249,11 @@ def strict_line(name: str, n: int, line: str, section: "str | None", heads: "tup
     字のまま、 `:` の後は空か空白、 値は 1 行で閉じ（STRICT_VALUE）、 heads の節の見出しの行は値を持たないことを照らす。 ほかの
     書き方（引用符・`?`・タグ・アンカー・エスケープ・`:` の前の空白・ASCII でない空白・違う字下げ・流れの形・複数行の値）は、
     YAML では同じ鍵・別の深さ・文字列の中になりうるので止める（照らす値と YAML の読み手が読む値が食い違わないように）。
+    文書の区切りの印（一番上の `---`・`...` の行）は、 印だと名指して止める（MirumeAI/.github#296）。
     開発の機体の venv を作る道具の同じ名前の関数と同じ形（変えるときは両方を変える。 その道具の試験が並べて照らす）。"""
+    if line.rstrip(" ") in ("---", "...") or line.startswith(("--- ", "... ")):
+        raise Stop(f"{name} の {n} 行目: 文書の区切りの印（`---`・`...`）は書けません（1 つのファイルに 1 つの文書だけ。"
+                   " 印の行を消してください）")
     if not line.startswith(" "):
         body = line
     elif line.startswith("  ") and line[2:3] not in (" ", "\t") and section is not None:

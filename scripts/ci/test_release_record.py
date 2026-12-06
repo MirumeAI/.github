@@ -475,6 +475,7 @@ class VersionsYamlTest(unittest.TestCase):
             "流れの形": "{" + ", ".join(chosen.strip().split("\n")) + "}\n",
             "引用符の鍵": chosen.replace("schema_version: 3\n", '"schema_version": 3\n'),
             "? の鍵": chosen.replace("schema_version: 3\n", "? schema_version\n: 3\n"),
+            ": の前の空白": chosen.replace("schema_version: 3\n", "schema_version : 3\n"),
             "頭の BOM": "\ufeff" + chosen,
         }
         for label, text in others.items():
@@ -551,6 +552,7 @@ BAD_DEV_PINS = {
     "版の符号つきの書き方": f"schema_version: +1\ngdm_inspection: {_B40}\n",
     "版の型の印つきの書き方": f"schema_version: !!int 1\ngdm_inspection: {_B40}\n",
     "版の 2 度書き": f"schema_version: 2\ngdm_inspection: {_B40}\nschema_version: 1\n",
+    "版の鍵の後の空白": f"schema_version : 1\ngdm_inspection: {_B40}\n",
     "空": "",
     "list": "[]\n",
     "読めない YAML": "schema_version: 1\ngdm_inspection: [\n",

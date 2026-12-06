@@ -300,8 +300,9 @@ def _is_version(v, known: tuple) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v in known
 
 
-#: 一番上の `schema_version:` の行（字下げ・引用符・`?` の鍵を除く）。 値の側は注釈を含む字のまま
-_TOP_SCHEMA_LINE = re.compile(r"schema_version[ \t]*:(.*)")
+#: 一番上の `schema_version:` の行（字下げ・引用符・`?` の鍵・`:` の前の空白を除く。 写しの道具の strict_line と同じ）。
+#: 値の側は注釈を含む字のまま
+_TOP_SCHEMA_LINE = re.compile(r"schema_version:(.*)")
 
 
 def _literal_version(text: str, v) -> bool:

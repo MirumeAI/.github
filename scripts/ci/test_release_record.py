@@ -372,10 +372,15 @@ def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="
 
 def _v2(text: str) -> str:
     """_versions の形の versions.yaml を、 段 6 で外した前の形（形の版 2 の前の鍵と前の Repository の名前）で書いた物（#281）。"""
-    return (text.replace("schema_version: 3\n", "schema_version: 2\n")
-            .replace("\ngdm_inspection_engine: ", "\nimage_acquisition_pdm: ").replace("\ngdm_inspection: ", "\npdm: ")
-            .replace("MirumeAI/GDM-inspection-engine", "MirumeAI/Image-Acquisition-PDM")
-            .replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/PDM\n"))
+    # 置き換える所がそれぞれ 1 つあることを確かめる（材料の書き方を変えて、 黙って前の鍵が入らなくならないように。
+    # #327 の Reviewer A の所見 1）
+    for old, new in (("schema_version: 3\n", "schema_version: 2\n"),
+                     ("\ngdm_inspection_engine:\n", "\nimage_acquisition_pdm:\n"), ("\ngdm_inspection:\n", "\npdm:\n"),
+                     ("repository: MirumeAI/GDM-inspection-engine\n", "repository: MirumeAI/Image-Acquisition-PDM\n"),
+                     ("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/PDM\n")):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
 
 
 #: 前の形の Core の節（未選択。 段 6 で外した前の鍵と前の Repository の名前。 #281）

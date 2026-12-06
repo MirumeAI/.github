@@ -493,12 +493,18 @@ def origin_lines(a: Analysis) -> list:
     """写すファイルごとに、 写しの中身を変えた正本の Pull Request を並べる（#315）。 `--source` の Pull Request が
     そのファイルに触れていないときも、 Reviewer と門の記録が中身の出どころの門の記録をたどれるように。"""
     lines = []
+    state = dict(a.files)
     for rel in a.changes():
         items = a.origins.get(rel)
         if items:
             lines.append(f"  - `{rel}`: {'・'.join(_origin(i) for i in items)}")
-        else:
+        elif state.get(rel) == "unknown":
             lines.append(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い（出どころを求められない）")
+        else:
+            # 正本の履歴にある中身だが、 この道の main の first-parent の履歴の版ではない（ほかの道の中身か、 main に
+            # 入っていない commit の中身。 #320。 #319 の Reviewer A の MINOR 2）
+            lines.append(f"  - `{rel}`: 前の写しの中身は正本の履歴にあるが、 この道の正本の main の版ではない"
+                         "（出どころを求められない）")
     return (["- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順）:", *lines]
             if lines else [])
 
@@ -545,6 +551,12 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
     related = f"`{ORG}/{CANONICAL}#{source}`"
+    # Reviewer には、 名指しした `--source` だけでなく、 中身を入れた正本の Pull Request をそれぞれ確かめてもらう
+    # （#320。 #319 の Reviewer A の MINOR 3）
+    named = sorted(set(origin_numbers(a)) | {source})
+    gates = f"中身を入れた正本の Pull Request（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in named)}）それぞれの門の記録がある"
+    if any(not a.origins.get(rel) for rel in a.changes()):
+        gates += "・出どころを求められない写しは、 置き換える前の中身との差が説明できる"
     others = [n for n in origin_numbers(a) if n != source]
     if others:
         # 同期の Pull Request は写しを持つ Repository に作るので、 番号には正本の Repository の名前を付ける（裸の `#番号`
@@ -583,7 +595,7 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         "- Architecture Review: なし", "",
         "## Reviewerに確認してほしい点", "",
         "- 正本の中身をそのまま写す同期の Pull Request か（差が写しと決まった行〔回帰テストの件数の行。数だけ〕だけ・"
-        f"中身が正本の main と同じ・写しの道が `{ALLOW_FILE}` に無い・正本の Pull Request の門の記録がある）", "",
+        f"中身が正本の main と同じ・写しの道が `{ALLOW_FILE}` に無い・{gates}）", "",
     ]
     if footer:
         body += [footer, ""]

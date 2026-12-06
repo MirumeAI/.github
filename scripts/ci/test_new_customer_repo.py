@@ -638,6 +638,53 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
                              ["test_doctor.py", "test_no_core_import.py", "test_pyproject.py"])
 
+    def test_the_range_test_holds_both_ends(self) -> None:
+        """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版・上限が次の 2 つ目の数かも照らす**（#246）。
+
+        作った Repository で Core を選び（`versions.yaml`）、 `cores.py` の範囲をいくつかの形に書いて、 雛形の
+        `tests/product/test_doctor.py` の `VersionsTest` を流す。 広すぎる範囲・下限か上限がずれた範囲を落とし、 範囲を
+        広げる Pull Request の形（上限を 1 段だけ上げる）は受ける。
+        """
+        _need_yaml(self)
+        a40 = "a" * 40
+        chosen = ("schema_version: 3\n"
+                  "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n"
+                  f"  tag: v0.12.0\n  commit: {a40}\n"
+                  "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n"
+                  f"  tag: v1.3.2\n  commit: {a40}\n")
+        unset = "    DIST_IA: None,\n    DIST_PDM: None,\n"
+        cases = {
+            (("0.12.0", "0.13"), ("1.3.2", "1.4")): None,
+            (("0.1.0", "1.0"), ("1.3.2", "1.4")): "の範囲の下限は、 選んだ版 0.12.0 にします",
+            (("0.12.0", "1.0"), ("1.3.2", "1.4")): "の範囲の上限は、 次の 2 つ目の数 0.13（範囲を広げる Pull Request ではその次の 0.14）にします",
+            # 範囲を広げる Pull Request（versions.yaml は前の版のまま。 上限を 1 段だけ上げる）は受ける。 2 段は落とす
+            (("0.12.0", "0.14"), ("1.3.2", "1.5")): None,
+            (("0.12.0", "0.15"), ("1.3.2", "1.4")): "の範囲の上限は、 次の 2 つ目の数 0.13（範囲を広げる Pull Request ではその次の 0.14）にします",
+            (("0.12.0", "0.13"), ("1.3.0", "1.4")): "の範囲の下限は、 選んだ版 1.3.2 にします",
+            (("0.12.0", "0.13"), ("1.3.2", "1.3.3")): "の範囲の上限は、 次の 2 つ目の数 1.4（範囲を広げる Pull Request ではその次の 1.5）にします",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            _materialize(PLAN.tree, tgt)
+            cores = tgt / "src/example_part/cores.py"
+            text = cores.read_text(encoding="utf-8")
+            self.assertEqual(text.count(unset), 1)
+            (tgt / "versions.yaml").write_text(chosen, encoding="utf-8")
+            for (ia, pdm), needle in cases.items():
+                with self.subTest(ia=ia, pdm=pdm):
+                    cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n    DIST_PDM: {pdm!r},\n"),
+                                     encoding="utf-8")
+                    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v",
+                                        "tests.product.test_doctor.VersionsTest"], cwd=str(tgt),
+                                       capture_output=True, text=True)
+                    out = r.stdout + r.stderr
+                    self.assertIn("Ran 1 test", out)
+                    if needle is None:
+                        self.assertEqual(r.returncode, 0, out[-2000:])
+                    else:
+                        self.assertNotEqual(r.returncode, 0, out[-2000:])
+                        self.assertIn(needle, out)
+
 
 def _load_install_tool(name: str):
     """据え付けの道具（`deploy/bundle/`。 案件の写しの正本）を名前を指して読む。"""

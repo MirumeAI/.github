@@ -300,9 +300,9 @@ def _is_version(v, known: tuple) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v in known
 
 
-#: 一番上の `schema_version:` の行（字下げ・引用符・`?` の鍵・`:` の前の空白を除く。 写しの道具の strict_line と同じ）。
-#: 値の側は注釈を含む字のまま
-_TOP_SCHEMA_LINE = re.compile(r"schema_version:(.*)")
+#: 一番上の `schema_version` の鍵の行（字下げ・引用符・`?` の鍵を除く）。 `:` の前の空白も拾って 2 度書きに数え、 照らす行では
+#: 断る（写しの道具の strict_line と同じ。 #305 の Reviewer B の MINOR 3）。 値の側は注釈を含む字のまま
+_TOP_SCHEMA_LINE = re.compile(r"schema_version([ \t]*):(.*)")
 
 
 def _literal_version(text: str, v) -> bool:
@@ -313,10 +313,10 @@ def _literal_version(text: str, v) -> bool:
     deploy/bundle/install_venvs.py）は字のままの数字しか受けず、 これらで止まる。 記録の検査が受けて道具が止める
     食い違いを無くす（#276）。 同じ鍵を 2 度書いた（YAML は黙って後の値を読む）・流れの形・引用符や `?` の鍵で書いた
     ときも、 道具と同じく受けない。"""
-    found = [m.group(1) for line in text.splitlines() if (m := _TOP_SCHEMA_LINE.fullmatch(line))]
-    if len(found) != 1:
+    found = [m for line in text.splitlines() if (m := _TOP_SCHEMA_LINE.fullmatch(line))]
+    if len(found) != 1 or found[0].group(1):
         return False
-    value = found[0]
+    value = found[0].group(2)
     if value.find(" #") >= 0:
         value = value[:value.find(" #")]
     return value.strip(" \t") == str(v)

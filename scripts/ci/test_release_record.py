@@ -476,6 +476,10 @@ class VersionsYamlTest(unittest.TestCase):
             "引用符の鍵": chosen.replace("schema_version: 3\n", '"schema_version": 3\n'),
             "? の鍵": chosen.replace("schema_version: 3\n", "? schema_version\n: 3\n"),
             ": の前の空白": chosen.replace("schema_version: 3\n", "schema_version : 3\n"),
+            # `:` の前に空白を入れた行も 2 度書きに数える（YAML は後の値を読む。 #305 の Reviewer B の MINOR 3）
+            ": の前の空白の行との 2 度書き": "schema_version : 4\n" + chosen,
+            ": の前の空白の別の書き方との 2 度書き": chosen.replace("schema_version: 3\n", "schema_version : 0x3\n")
+                + "schema_version: 3\n",
             "頭の BOM": "\ufeff" + chosen,
         }
         for label, text in others.items():
@@ -484,6 +488,11 @@ class VersionsYamlTest(unittest.TestCase):
                 self.assertEqual(code, 1, (label, out))
                 self.assertIn("字のままの 3 で書きます", out)
         code, out = self._run("schema_version: 0x1\npdm: {repository: MirumeAI/PDM}\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("字のままの 1 で書きます", out)
+        self.assertNotIn("古い形", out)
+        # 古い形の 1 を、 `:` の前に空白を入れた 2 度書きで通さない（YAML は後の 1 を読む。 #305 の Reviewer B の MINOR 3）
+        code, out = self._run("schema_version : 3\nschema_version: 1\npdm: {repository: MirumeAI/PDM}\n")
         self.assertEqual(code, 1, out)
         self.assertIn("字のままの 1 で書きます", out)
         self.assertNotIn("古い形", out)
@@ -553,6 +562,7 @@ BAD_DEV_PINS = {
     "版の型の印つきの書き方": f"schema_version: !!int 1\ngdm_inspection: {_B40}\n",
     "版の 2 度書き": f"schema_version: 2\ngdm_inspection: {_B40}\nschema_version: 1\n",
     "版の鍵の後の空白": f"schema_version : 1\ngdm_inspection: {_B40}\n",
+    "版の鍵の後の空白の行との 2 度書き": f"schema_version : 2\ngdm_inspection: {_B40}\nschema_version: 1\n",
     "空": "",
     "list": "[]\n",
     "読めない YAML": "schema_version: 1\ngdm_inspection: [\n",

@@ -380,7 +380,8 @@ class Declaration(Tmp):
 # ---------------------------------------------------------------- 版の選び方
 
 #: versions.yaml の strict の読み方が止めたときの文（どの照らしで止めたか）
-_STRICT_STOP = "字下げは 2 つの空白|鍵は字のまま|値は `:` の後に空白|見出しの行には、 値を書かない|字下げにタブ|使えない字"
+_STRICT_STOP = ("字下げは 2 つの空白|鍵は字のまま|値は `:` の後に空白|見出しの行には、 値を書かない|字下げにタブ|使えない字"
+                "|文書の区切りの印")
 
 
 def strict_bad(text):
@@ -421,6 +422,13 @@ class Pins(Tmp):
         self.assertEqual(pins, {"gdm_inspection_engine": _A, "gdm_inspection": _B})
         self.assertEqual(set(source.values()), {"versions.yaml"})
 
+    def test_lines_of_ascii_spaces_are_skipped_in_versions_dev_yaml(self):
+        """versions.dev.yaml の空の行と ASCII の空白だけの行は、 versions.yaml の読み方と同じに読み飛ばす（MirumeAI/.github#296）。"""
+        repo = self.versions(dev=f"schema_version: 1\n   \n\ngdm_inspection: {_C}\n  \n")
+        pins, source = MV.read_pins(repo)
+        self.assertEqual(pins["gdm_inspection"], _C)
+        self.assertEqual(source["gdm_inspection"], "versions.dev.yaml")
+
     def test_dev_pins_win_and_a_missing_one_falls_back(self):
         repo = self.versions(dev=f"schema_version: 1\ngdm_inspection: {_C}  # 試す直し\n")
         pins, source = MV.read_pins(repo)
@@ -442,7 +450,8 @@ class Pins(Tmp):
         dev.write_text(f"gdm_inspection: {_C}\ngdm_inspection: {_A}\n", encoding="utf-8")
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
             MV.read_pins(self.repo)
-        # 黙って読み飛ばして versions.yaml の版に落とさない形（#283。 記録の検査の `--dev-pin` も断る）
+        # 黙って読み飛ばして versions.yaml の版に落とさない形（#283）。 この道具はどれも止める。 記録の検査の `--dev-pin` は
+        # YAML の読み方で読むので、 同じ中身になる書き方（引用符の鍵など）を受けることがあり、 この道具の方が厳しい側（#296）
         for text, words in ((f"other:\n  gdm_inspection: {_C}\n", "知らない鍵 other"),
                             (f"schema_version: 1\n  gdm_inspection: {_C}\n", "2 行目: 字下げした行"),
                             (f"schema_version: 1\n\tgdm_inspection: {_C}\n", "2 行目: 字下げした行"),
@@ -464,6 +473,13 @@ class Pins(Tmp):
                             (f"schema_version: 2\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
                             (f"schema_version: 0x1\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
                             (f"schema_version:\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+                            # タブ・ASCII でない空白だけの行は読み飛ばさない（YAML の読み手が断る・字として読む。 #296）
+                            (f"schema_version: 1\n\t\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+                            (f"schema_version: 1\n\xa0\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+                            (f"schema_version: 1\n\u3000\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+                            # 文書の区切りの印は、 印だと名指して止める（#296）
+                            (f"---\nschema_version: 1\ngdm_inspection: {_C}\n", "1 行目: 文書の区切りの印"),
+                            (f"schema_version: 1\ngdm_inspection: {_C}\n...\n", "3 行目: 文書の区切りの印"),
                             (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
                             ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字")):
             with self.subTest(text=text):
@@ -527,6 +543,30 @@ class Pins(Tmp):
         iv_got = {sec: dict(keys) for sec, keys in iv.sections(path, strict=tuple(iv.CORES)).items() if sec in iv.CORES}
         self.assertEqual(mv_got, iv_got)
         self.assertEqual(mv_got["gdm_inspection"]["repository"], "MirumeAI/GDM-inspection")
+
+    def test_document_markers_are_named_by_both_tools(self):
+        """一番上の `---`・`...` の行（文書の区切りの印）は、 どちらの道具も印だと名指して止める（MirumeAI/.github#296）。 字下げ
+        した `...` と、 印に続く字は印でない（ほかの形の照らしが止める）。"""
+        iv = _load("install_venvs_for_marks", INSTALL_VENVS) if INSTALL_VENVS.is_file() else None
+        repo = self.versions()
+        path = repo / "versions.yaml"
+        text = path.read_text(encoding="utf-8")
+        for bad, n in (("---\n" + text, 1), ("--- # 頭\n" + text, 1), ("---   \n" + text, 1), (text + "...\n", None),
+                       (text + "... # 終わり\n", None)):
+            n = n or len(bad.splitlines())
+            with self.subTest(bad=bad[:12] + "…" + bad[-12:]):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(MV.Stop, f"{n} 行目: 文書の区切りの印"):
+                    MV._versions_yaml_sections(path)
+                if iv is not None:
+                    with self.assertRaisesRegex(iv.Stop, f"{n} 行目: 文書の区切りの印"):
+                        iv.sections(path, strict=tuple(iv.CORES))
+        for bad in ("---x\n" + text, text.replace("  commit:", "  ...\n  commit:", 1)):
+            with self.subTest(not_a_mark=bad[:12]):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaises(MV.Stop) as cm:
+                    MV._versions_yaml_sections(path)
+                self.assertNotIn("文書の区切りの印", str(cm.exception))
 
     def test_the_repository_versions_yaml_is_read_in_the_strict_form(self):
         """この Repository の versions.yaml（正本では雛形の物）は、字のままの書き方だけを受ける読み方で、両 Core の節が読める

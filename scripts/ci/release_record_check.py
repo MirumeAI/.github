@@ -617,8 +617,11 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         notes.append(f"versions.yaml: {names}（タグ・commit・lock は Core の写しを"
                      f" {'・'.join(CORE_ROOT_ENV[k] for k in chosen)} に渡したときだけ照らす）")
         return
+    before = len(errors)
     _verify_cores(chosen, roots, errors)
-    notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
+    if len(errors) == before:
+        # 照らして合ったときだけ言う（lock を読めない・タグが無いときに「照らした」と言わない。 #272）
+        notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
 
 
 def _person(name: str, d: dict, key: str, errors: list) -> None:

@@ -254,8 +254,12 @@ def strict_line(name: str, n: int, line: str, section: "str | None", heads: "tup
     字のまま、 `:` の後は空か空白、 値は 1 行で閉じ（STRICT_VALUE）、 heads の節の見出しの行は値を持たないことを照らす。 ほかの
     書き方（引用符・`?`・タグ・アンカー・エスケープ・`:` の前の空白・ASCII でない空白・違う字下げ・流れの形・複数行の値）は、
     YAML では同じ鍵・別の深さ・文字列の中になりうるので止める（照らす値と YAML の読み手が読む値が食い違わないように）。
+    文書の区切りの印（一番上の `---`・`...` の行）は、 印だと名指して止める（MirumeAI/.github#296）。
     据え付けの道具（deploy/bundle/install_venvs.py）の同じ名前の関数と同じ形（変えるときは両方を変える。 この道具の試験が、
     両方がある Repository で並べて照らす）。"""
+    if line.rstrip(" ") in ("---", "...") or line.startswith(("--- ", "... ")):
+        raise Stop(f"{name} の {n} 行目: 文書の区切りの印（`---`・`...`）は書けません（1 つのファイルに 1 つの文書だけ。"
+                   " 印の行を消してください）")
     if not line.startswith(" "):
         body = line
     elif line.startswith("  ") and line[2:3] not in (" ", "\t") and section is not None:
@@ -341,10 +345,13 @@ def _versions_dev_yaml(path: Path) -> "dict[str, str]":
     pins = {}
     seen = set()
     for n, line in enumerate(strict_text("versions.dev.yaml", path.read_text(encoding="utf-8")), 1):
-        if not line.strip() or line.lstrip(" ").startswith("#"):
+        # 読み飛ばすのは空の行と ASCII の空白だけの行（versions.yaml の読み方と同じ。 タブ・ASCII でない空白だけの行は、
+        # YAML の読み手が断る・字として読むので、 下で止める。 MirumeAI/.github#296）
+        if not line.strip(" ") or line.lstrip(" ").startswith("#"):
             continue
         if line[0].isspace():
-            raise Stop(f"versions.dev.yaml の {n} 行目: 字下げした行は書けません（一番上の鍵と値だけ。 黙って読み飛ばさない）")
+            raise Stop(f"versions.dev.yaml の {n} 行目: 字下げした行は書けません（タブ・ASCII でない空白で始まる行も。 一番上の"
+                       "鍵と値だけ。 黙って読み飛ばさない）")
         strict_line("versions.dev.yaml", n, line, None, ())
         key, _, value = line.partition(":")
         if key in FORMER_KEYS:

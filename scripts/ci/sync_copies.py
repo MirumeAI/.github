@@ -57,6 +57,9 @@ Pull Request ができる前に止まった同期と、 merge されずに閉じ
     状態に残し、 流し直しで付け忘れても消さない
   ・正本の履歴に無い中身の写し（手で直したもの）は、 置き換えずに止まる
     （`--overwrite-unknown` で置き換え、 本文に書く）
+  ・Issue と Pull Request の本文には、 写すファイルごとに、 前の写しの版から正本の main までに
+    そのファイルを変えた正本の Pull Request を並べる（`--source` の Pull Request がそのファイルに
+    触れていなくても、 Reviewer と門の記録が中身の出どころをたどれるように。 #315）
   ・`.ci-copy-allow` に書かれた写しは触らない
   ・正本の main に入っていない Pull Request（`--source`）からは同期しない
 
@@ -162,6 +165,8 @@ KINDS = (
     ("開発の venv の道具", "dev/"),
 )
 RECORD = "GitHub Actions unavailable — canonical verification PASS"
+#: Squash and merge の commit の題の終わりの Pull Request の番号
+PR_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
 
 
 class Stop(Exception):
@@ -269,6 +274,24 @@ class Canonical:
     def contains(self, oid: str) -> bool:
         return self.run(["git", "-C", self.root, "merge-base", "--is-ancestor", oid, self.commit],
                         check=False).rc == 0
+
+    def origins(self, rel: str, oid: str) -> "list | None":
+        """写しの中身（blob の oid）の版の後に、 正本の main でそのファイルを変えた commit を古い順に並べる
+        （(正本の Pull Request の番号か None, commit)。 #315）。 main の first-parent の履歴を新しい方からたどり、
+        そのファイルの中身が oid と同じ commit で止まる。 main は Squash and merge なので、 commit の題の終わりの
+        `(#番号)` が Pull Request の番号。 履歴にその版が無ければ None。"""
+        log = self.run(["git", "-C", self.root, "log", "--first-parent", "--format=%H%x00%s", self.commit,
+                        "--", rel]).out
+        found = []
+        for ln in log.splitlines():
+            commit, _, subject = ln.partition("\0")
+            cur = self.run(["git", "-C", self.root, "rev-parse", "--verify", "-q", f"{commit}:{rel}"],
+                           check=False).out.strip()
+            if cur == oid:
+                return list(reversed(found))
+            m = PR_SUFFIX.search(subject)
+            found.append((int(m.group(1)) if m else None, commit))
+        return None
 
 
 def guard_cases(canon: Canonical, run: Runner, given: "int | None") -> int:
@@ -387,6 +410,7 @@ class Analysis:
     main: str
     files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow
     counts: list = field(default_factory=list)      # (道, 今の数, 合わせる数)
+    origins: dict = field(default_factory=dict)     # 道 → 写しの中身を変えた正本の commit（Canonical.origins）
 
     def changes(self) -> list:
         return [rel for rel, st in self.files if st in ("old", "unknown")]
@@ -420,7 +444,9 @@ def analyze(t: Target, canon: Canonical, cases: int, run: Runner) -> Analysis:
             a.files.append((rel, "same"))
             continue
         oid = run(["git", "-C", t.clone, "rev-parse", f"{main}:{rel}"]).out.strip()
-        a.files.append((rel, "old" if canon.known(oid) else "unknown"))
+        known = canon.known(oid)
+        a.files.append((rel, "old" if known else "unknown"))
+        a.origins[rel] = canon.origins(rel, oid) if known else None
     held = dict(a.files)
     if held.get(GUARD_TEST) in ("same", "old", "unknown"):
         lines = [("CLAUDE.md", CASES, 1)] + [(rel, pat, 2) for rel, pat in EXTRA_COUNT_LINES.get(t.name, ())]
@@ -458,9 +484,34 @@ def _list(paths) -> str:
     return ", ".join(f"`{p}`" for p in paths)
 
 
+def _origin(item) -> str:
+    number, commit = item
+    return f"`{ORG}/{CANONICAL}#{number}`" if number else f"正本の commit `{commit[:12]}`"
+
+
+def origin_lines(a: Analysis) -> list:
+    """写すファイルごとに、 写しの中身を変えた正本の Pull Request を並べる（#315）。 `--source` の Pull Request が
+    そのファイルに触れていないときも、 Reviewer と門の記録が中身の出どころの門の記録をたどれるように。"""
+    lines = []
+    for rel in a.changes():
+        items = a.origins.get(rel)
+        if items:
+            lines.append(f"  - `{rel}`: {'・'.join(_origin(i) for i in items)}")
+        else:
+            lines.append(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い（出どころを求められない）")
+    return (["- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順）:", *lines]
+            if lines else [])
+
+
+def origin_numbers(a: Analysis) -> list:
+    """写しの中身を変えた正本の Pull Request の番号（重ねず、 小さい順）。"""
+    return sorted({number for rel in a.changes() for number, _ in a.origins.get(rel) or () if number})
+
+
 def issue_body(a: Analysis, canon: Canonical, source: int, cases: int) -> str:
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
+    change += origin_lines(a)
     change += [f"- `{rel}` の回帰テストの件数の行を {cases} にする" for rel, _, _ in a.count_changes()]
     return "\n".join([
         "### 目的", "", f"共通のファイルの写しを、正本（{ref}）に合わせる。", "",
@@ -494,6 +545,9 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
     related = f"`{ORG}/{CANONICAL}#{source}`"
+    others = [n for n in origin_numbers(a) if n != source]
+    if others:
+        related += f"（写しの中身を変えた正本の Pull Request: {'・'.join(f'#{n}' for n in others)}）"
     if first and first != canon.commit:
         # 同期の途中で正本が進んだ。 写す中身には、 その間に main に入った変更も含まれる
         purpose += (f"同期を始めた後に正本の main が進んだ（{first[:12]} → {canon.commit[:12]}）ので、"
@@ -501,6 +555,7 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         related += f"と、正本の main の {first[:12]}..{canon.commit[:12]} の変更"
     change = ([f"- この Repository が持つ写し（{_list(a.changes())}）を正本の中身に置き換えた（バイトで同じ）"]
               if a.changes() else [])
+    change += origin_lines(a)
     change += [f"- `{rel}` の回帰テストの件数の行を {cases} にした" for rel, _, _ in a.count_changes()]
     if overwritten:
         change.append(f"- **正本の履歴に無い中身を置き換えた**: {_list(overwritten)}（`--overwrite-unknown`）")

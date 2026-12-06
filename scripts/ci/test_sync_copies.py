@@ -196,10 +196,10 @@ class World:
         git("clone", "-q", bare, self.canon)
         self.canon_head = git("-C", self.canon, "rev-parse", "HEAD")
 
-    def canon_commit(self, rel: str, data: bytes) -> None:
+    def canon_commit(self, rel: str, data: bytes, msg: str = "正本を変える") -> None:
         (self.canon / rel).write_bytes(data)
         git("-C", self.canon, "add", "-A")
-        git("-C", self.canon, "commit", "-q", "-m", "正本を変える")
+        git("-C", self.canon, "commit", "-q", "-m", msg)
         git("-C", self.canon, "push", "-q", "origin", "HEAD:main")
 
     # ---- 写しを持つ Repository
@@ -485,7 +485,45 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
         self.assertIn("正本の履歴に無い中身を置き換えた", pr["body"])
+        self.assertIn(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い（出どころを求められない）", pr["body"])
         self.assertEqual(self.w.remote_show("GDM-inspection", pr["head"], rel), v(rel, 2))
+
+    def test_bodies_name_the_canonical_prs_that_changed_each_copy(self) -> None:
+        # 写しの中身を変えた正本の Pull Request を、 ファイルごとに古い順に並べる。 `--source` の Pull Request が
+        # そのファイルに触れていなくても、 触れた Pull Request が並ぶ（#315）
+        second = git("-C", self.w.canon, "rev-parse", "HEAD")[:12]        # 第 2 版（題に番号が無い）
+        hook = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(hook, v(hook, 3), "ガードを変える (#98)")
+        self.w.canon_commit(S.GUARD_TEST, v(S.GUARD_TEST, 3), "ガードの試験を変える (#100)")
+        self.w.canon_commit(hook, v(hook, 4), "ガードをまた変える (#99)")
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        repo = f"{S.ORG}/GDM-inspection"
+        (pr,) = self.w.db["prs"][repo]
+        (issue, _), = self.w.db["issues"][repo]
+        lines = ["- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順）:",
+                 f"  - `{hook}`: 正本の commit `{second}`・`MirumeAI/.github#98`・`MirumeAI/.github#99`",
+                 f"  - `{S.GUARD_TEST}`: 正本の commit `{second}`・`MirumeAI/.github#100`"]
+        for text in (pr["body"], self.w.db["issue_bodies"][f"{repo}#{issue}"]):
+            for line in lines:
+                self.assertIn(line, text)
+        self.assertIn("- 関連Issue・PR・Release: `MirumeAI/.github#97`（写しの中身を変えた正本の Pull Request: "
+                      "#98・#99・#100）", pr["body"])
+        # 正本と同じ写しには並べない
+        self.assertNotIn("`scripts/ci/basic_checks.py`:", pr["body"])
+
+    def test_origins_stop_at_the_version_of_the_copy(self) -> None:
+        # 前の写しの版で止まり、 その前の変更は並べない。 main の履歴に無い中身は None
+        hook = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(hook, v(hook, 3), "ガードを変える (#98)")
+        self.w.canon_commit(hook, v(hook, 4), "ガードをまた変える (#99)")
+        canon = S.Canonical(self.w.canon, S.Runner(Path(self.w.base / "o.log"), lambda s: None))
+        oid = lambda data: subprocess.run(["git", "hash-object", "--stdin"], input=data, capture_output=True,
+                                          check=True).stdout.decode().strip()
+        self.assertEqual([n for n, _ in canon.origins(hook, oid(v(hook, 3)))], [99])
+        self.assertEqual([n for n, _ in canon.origins(hook, oid(v(hook, 2)))], [98, 99])
+        self.assertEqual(canon.origins(hook, oid(v(hook, 4))), [])
+        self.assertIsNone(canon.origins(hook, oid(b"# hand edit\n")))
 
     def test_errors_do_not_show_customer_names(self) -> None:
         self.w.db["fail_issue"] = [f"{S.ORG}/{SECRET[1]}"]

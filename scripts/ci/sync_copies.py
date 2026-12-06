@@ -547,7 +547,9 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     related = f"`{ORG}/{CANONICAL}#{source}`"
     others = [n for n in origin_numbers(a) if n != source]
     if others:
-        related += f"（写しの中身を変えた正本の Pull Request: {'・'.join(f'#{n}' for n in others)}）"
+        # 同期の Pull Request は写しを持つ Repository に作るので、 番号には正本の Repository の名前を付ける（裸の `#番号`
+        # はその Repository の Issue と Pull Request を指し、 関係の無い物に参照の印が付く。 #319 の Reviewer A の MINOR 1）
+        related += f"（写しの中身を変えた正本の Pull Request: {'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）"
     if first and first != canon.commit:
         # 同期の途中で正本が進んだ。 写す中身には、 その間に main に入った変更も含まれる
         purpose += (f"同期を始めた後に正本の main が進んだ（{first[:12]} → {canon.commit[:12]}）ので、"

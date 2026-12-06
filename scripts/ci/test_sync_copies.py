@@ -508,7 +508,9 @@ class SyncTest(unittest.TestCase):
             for line in lines:
                 self.assertIn(line, text)
         self.assertIn("- 関連Issue・PR・Release: `MirumeAI/.github#97`（写しの中身を変えた正本の Pull Request: "
-                      "#98・#99・#100）", pr["body"])
+                      "`MirumeAI/.github#98`・`MirumeAI/.github#99`・`MirumeAI/.github#100`）", pr["body"])
+        # 裸の `#番号` を書かない（同期の Pull Request を置く Repository の Issue と Pull Request を指すため。 `Closes` の行は除く）
+        self.assertNotRegex(pr["body"].split("## 変更目的")[1].split("## Reviewer")[0], r"(?<![\w/.-])#(98|99|100)\b")
         # 正本と同じ写しには並べない
         self.assertNotIn("`scripts/ci/basic_checks.py`:", pr["body"])
 

@@ -106,7 +106,7 @@ RECORD = re.compile(
     re.escape(RECORD_PASS)
     + r"（(?P<slug>[^ （）]+) head (?P<head>[0-9a-f]{12})"
     r"・基準 (?P<base_ref>[^ ]+) (?P<base>[0-9a-f]{12}) を含む: (?P<has>はい|いいえ)"
-    r"・正本の道具 [^ ]+ [^ ]+ [0-9a-f]{12}・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
+    r"・正本の道具 (?P<canon_slug>[^ ]+) [^ ]+ (?P<canon>[0-9a-f]{12})・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
 
 #: 両 Core の GitHub での改名の前の名前（development-docs#687）。 改名の間（#268）は後の名前と同じ Repository として
 #: 受けたが、 段 6 で外した（#281）。 今は別の Repository の名前として扱う: 記録の行の Repository が前の名前なら
@@ -235,6 +235,10 @@ HEX_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{12,40}(?![0-9A-Za-z])")
 SHORT_HEX = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,11}(?![0-9A-Za-z])")
 #: 記録の行の、 飛ばした試験の件数
 SKIPPED = re.compile(r"・飛ばした試験 ([0-9]+) 件・")
+#: 正本（共通の検査の道具の置き場）。 記録の行の正本の commit を、 merge の前の今の正本の main と照らす
+#: （RV の後に正本が進んだら、 その記録は門に使わない。 development-docs#762 の 2-a。 #311）
+CANONICAL = "MirumeAI/.github"
+CANONICAL_MAIN = ("api", f"repos/{CANONICAL}/commits/main", "--jq", ".sha")
 
 FOLLOW = (("in_pr", "In-PR Required Fix"), ("post_merge", "Post-Merge"),
           ("external", "External Task"), ("backlog", "Backlog"))
@@ -426,6 +430,17 @@ def check_record(ctx: Ctx, m: "re.Match") -> None:
         raise Stop("記録の行の head が基準を含みません（main を取り込んで流し直してください）")
     if m["same"] != "正本と同じ":
         raise Stop("記録の行の道具が正本と違います（正本の clone を最新にして流し直してください）")
+    if m["canon_slug"] != CANONICAL:
+        raise Stop(f"記録の行の正本が {CANONICAL} ではありません")
+
+
+def canonical_main(wt: Path) -> str:
+    """今の正本の main の commit（40 桁）。 読めなければ止める（照らせないまま門を通さない）。"""
+    r = _run(["gh", *CANONICAL_MAIN], wt)
+    sha = r.stdout.strip() if r.returncode == 0 else ""
+    if not FULL.match(sha):
+        raise Fatal(f"今の正本（{CANONICAL} の main）を gh で読めません")
+    return sha
 
 
 def check_human_verification(ctx: Ctx, rv_log: str) -> None:
@@ -692,6 +707,11 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         raise Stop("main が検査の基準から進みました（main を取り込み、検査を流し直し、Reviewer に確かめ直してもらってください）")
     if _run(["git", "merge-base", "--is-ancestor", main, ctx.head], ctx.wt).returncode != 0:
         raise Stop("head が main を含みません")
+    # 正本が検査の後に進んでいないか（進んでいたら、 正本の clone を最新にして流し直す。 #311）
+    canon = canonical_main(ctx.wt)
+    if not canon.startswith(m["canon"]):
+        raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、検査を流し直し、"
+                   "Reviewer に確かめ直してもらってください）")
     check_human_verification(ctx, a.rv_log)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること
@@ -738,7 +758,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                 "（判断の後に head は変わっていない）。"]
     else:
         out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}"]
-    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・Reviewer A・B の最後の結果・In-PR の残り・"
+    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
             "人の判断が要る変更の読み）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
@@ -749,6 +769,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     ready = f"gh pr ready {ctx.number} && " if ctx.pr.get("isDraft") else ""
     cmd = (f"cd {shlex.quote(str(ctx.wt))} && git {' '.join(FETCH_MAIN)}"
            f" && [ \"$(git rev-parse origin/main)\" = \"{main}\" ]"
+           f" && [ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{canon}\" ]"
            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head}")
     return ctx, "\n".join(out) + "\n", cmd
 

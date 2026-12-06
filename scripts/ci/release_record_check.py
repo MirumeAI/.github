@@ -60,7 +60,9 @@ System Release と配置の記録から指さない（#156）。 配る道具は
 
 Core の写しの道を `CORE_ROOT_GDM_INSPECTION_ENGINE`・`CORE_ROOT_GDM_INSPECTION` に渡した
 ときだけ、タグが注釈つきで書いた commit を指すことと、PDM の行が撮像側のタグの
-commit にある `gdm_inspection.lock.json` と同じことも照らす（CI は Private の Core を読めない
+commit にある `gdm_inspection.lock.json` と同じことと、 `versions.yaml` に書いた配布物の hash が
+Core の記録 `releases/vX.Y.Z.json`（写しの `origin/main`、 無ければ `HEAD` から読む）と、 GDM は撮像側の
+lock とも同じことも照らす（記録が無い・違うときは止める。 #246。 CI は Private の Core を読めない
 ので、手元の確かめで渡す）。 前の名前の変数（`CORE_ROOT_IMAGE_ACQUISITION_PDM`・`CORE_ROOT_PDM`。
 段 6 で替えた。 #281）を渡すと、 黙って照らさずに進めずに止める。
 
@@ -455,9 +457,43 @@ def _git(root: str, *args: str) -> "str | None":
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
+#: Core の記録（Product Release の後に Core の main へ置く。 タグの commit には、 その版の記録はまだ無い）
+CORE_RECORD = "releases/{tag}.json"
+#: Core の記録を読む写しの ref（Core の main。 無い写しでは HEAD）
+CORE_RECORD_REFS = ("refs/remotes/origin/main", "HEAD")
+
+
+def _verify_hashes(key: str, tag: str, commit: str, want: dict, root: str, errors: list) -> None:
+    """`versions.yaml` の Core の節に書いた配布物の hash を、 Core の記録 `releases/<tag>.json` の同じ名前の鍵と照らす
+    （#246）。 記録は写しの Core の main（`origin/main`。 無ければ `HEAD`）から読む。 記録が無い・読めない・タグか
+    commit が選択と違う・hash が違うときは止める。 hash を書いていない Core では記録を求めない（hash は任意）。"""
+    ref = next((r for r in CORE_RECORD_REFS if _git(root, "rev-parse", "-q", "--verify", f"{r}^{{commit}}")), None)
+    path = CORE_RECORD.format(tag=tag)
+    text = _git(root, "show", f"{ref}:{path}") if ref else None
+    if text is None:
+        errors.append(f"versions.yaml: {key} に {'・'.join(want)} を書いたのに、 Core の写しの"
+                      f" {ref or 'origin/main・HEAD'} に記録 {path} がありません（写しの main を取り直してから流してください）")
+        return
+    try:
+        rec = json.loads(text)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict):
+        errors.append(f"versions.yaml: Core の写しの {ref} の記録 {path} を読めません")
+        return
+    if rec.get("tag") != tag or rec.get("commit") != commit:
+        errors.append(f"versions.yaml: Core の写しの {ref} の記録 {path} のタグか commit が、 {key} の選択と違います")
+        return
+    for h, v in want.items():
+        if rec.get(h) != v:
+            errors.append(f"versions.yaml: {key}.{h} が Core の記録 {path} の {h} と違います（記録から写す）")
+
+
+def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None" = None) -> None:
     """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は Core の節の鍵
-    （VERSIONS_CORES の鍵）。"""
+    （VERSIONS_CORES の鍵）。 hashes は Core の節の鍵 → `versions.yaml` に書いた配布物の hash（形の合う物だけ）で、
+    タグと commit が合った Core について、 Core の記録と（GDM は撮像側の lock とも）照らす（#246）。"""
+    hashes = hashes or {}
     for key, (tag, commit) in chosen.items():
         root = roots[key]
         if _git(root, "cat-file", "-t", f"refs/tags/{tag}") != "tag":
@@ -465,6 +501,8 @@ def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
                           "タグとしてありません（タグを取り直してから流してください）")
         elif _git(root, "rev-parse", f"refs/tags/{tag}^{{commit}}") != commit:
             errors.append(f"versions.yaml: {key}.commit が {tag} の指す commit と違います")
+        elif hashes.get(key):
+            _verify_hashes(key, tag, commit, hashes[key], root, errors)
     ia = chosen.get("gdm_inspection_engine")
     if not ia:
         return
@@ -486,6 +524,13 @@ def _verify_cores(chosen: dict, roots: dict, errors: list) -> None:
     if pdm and (pdm[0] != lock.get("tag") or pdm[1] != lock.get("commit")):
         errors.append(f"versions.yaml: gdm_inspection の行が撮像側の {ia[0]} の {IA_LOCK}"
                       f"（{lock.get('tag')}）と違います")
+        return
+    # GDM の配布物の hash は、 組合せの正本の lock の同じ名前の鍵とも照らす（lock がその鍵を持つとき。 #246）
+    if not pdm:
+        return
+    for h, v in (hashes.get("gdm_inspection") or {}).items():
+        if h in lock and lock[h] != v:
+            errors.append(f"versions.yaml: gdm_inspection.{h} が撮像側の {ia[0]} の {IA_LOCK} の {h} と違います")
 
 
 def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | None":
@@ -537,7 +582,7 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
     if extra:
         errors.append(f"versions.yaml: 選択のほかの項目があります（{', '.join(extra)}）。"
                       f" 配置・検証・移行の経緯は書きません{_former_keys_hint(extra)}")
-    chosen = {}
+    chosen, chosen_hashes = {}, {}
     for key, repo in VERSIONS_CORES.items():
         node = d.get(key)
         if not isinstance(node, dict):
@@ -567,6 +612,7 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
                           "（未選択なら tag と commit の両方を null）")
         else:
             chosen[key] = (tag, commit)
+            chosen_hashes[key] = {h: node[h] for h in hashes if _sha256_ok(node[h])}
     if "gdm_inspection" in chosen and "gdm_inspection_engine" not in chosen:
         errors.append("versions.yaml: 撮像側を選ばずに PDM だけを選べません"
                       f"（PDM は撮像側のタグの {IA_LOCK} に従います）")
@@ -585,8 +631,11 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         notes.append(f"versions.yaml: {names}（タグ・commit・lock は Core の写しを"
                      f" {'・'.join(CORE_ROOT_ENV[k] for k in chosen)} に渡したときだけ照らす）")
         return
-    _verify_cores(chosen, roots, errors)
+    _verify_cores(chosen, roots, errors, chosen_hashes)
     notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
+    checked = [f"{k}.{h}" for k, hs in chosen_hashes.items() for h in hs]
+    if checked:
+        notes.append(f"versions.yaml: 配布物の hash（{'・'.join(checked)}）を Core の記録と照らした（#246）")
 
 
 def _person(name: str, d: dict, key: str, errors: list) -> None:

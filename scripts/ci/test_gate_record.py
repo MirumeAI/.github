@@ -999,7 +999,7 @@ class GateTest(Base):
                  # 前に並べた番号の長い並び（文の頭から探し直すと、 並べた数と長さの積で遅くなる）
                  "1・" * 30000 + "8 番の PR", "1 to " * 20000 + "8 番の PR"]
         try:
-            r = subprocess.run([sys.executable, "-c", code, *words], capture_output=True, text=True, timeout=20)
+            r = subprocess.run([sys.executable, "-B", "-c", code, *words], capture_output=True, text=True, timeout=20)
         except subprocess.TimeoutExpired:
             self.fail("長い空白で、 番号の照らしが 20 秒で終わらない")
         self.assertEqual(r.returncode, 0, r.stderr)

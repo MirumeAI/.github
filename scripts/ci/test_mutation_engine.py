@@ -306,10 +306,10 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_guard_main.sh")
 #: 正本で、 git を字で書く試験を探す置き場（試験は `test_*.py`・`test_*.sh`。 #292）
 GIT_TEST_DIRS = ("scripts/ci", "deploy/bundle", "dev")
-#: 試験が git を使う字（`"git"`・`'git'` の引数と、 シェルの `git -C`・`git init` などの副命令。 #292）
-GIT_USE = re.compile(r"""["']git["']|(?<![\w./-])git[ \t]+(?:-C|init|clone|commit|add|config|worktree|checkout|"""
-                     r"""switch|branch|tag|push|fetch|rev-parse|update-ref|reset|merge|rebase|apply|am|show|log|"""
-                     r"""status|diff|ls-files|remote)\b""")
+#: 試験が git を使う字（`"git"`・`'git'` の引数と、 シェルで `git`〔道つきの `/usr/bin/git` も〕・`$GIT` の後に、
+#: 旗〔`-C`・`-c`・`--git-dir` など〕か副命令の小文字の語が続く形。 副命令は並べずに全部を数える。 #292。 ほかの名前の
+#: 変数〔`"$G" init`〕で呼ぶ形は拾わない）
+GIT_USE = re.compile(r"""["']git["']|(?:\$\{?GIT\}?["']?|(?<![\w.-])(?:[\w.-]*/)*git)[ \t]+(?:-|[a-z])""")
 #: Repository の場所の git の変数を外す正本の道具（人と Agent が流し、 git に書き込むか git で読む物。 #292）
 GIT_LOCATION_TOOLS = ("scripts/ci/sync_copies.py", "scripts/ci/new_customer_repo.py", "scripts/ci/gate_record.py",
                       "scripts/ci/run_required_verification.py")
@@ -394,12 +394,17 @@ class GitVariablesTest(unittest.TestCase):
         self.assertEqual(sorted(GIT_WRITING_TESTS), found)
 
     def test_the_scan_sees_git_in_the_forms_the_tests_write(self) -> None:
+        """走査は、 試験が書く git の形を拾い、 git に似た別の字を拾わない（#292。 2 回目の Reviewer A・B の MINOR で、
+        旗が先の形・道つきの形・変数で呼ぶ形・並べていなかった副命令を足した。 git の後に小文字の語が続く英語の文も
+        拾うが、 拾い過ぎは並びに足す向きにしか働かない）。"""
         for text in ('run(["git", "-C", d])', "subprocess.run(['git', 'init'])", "git -C \"$d\" commit -q",
-                     "  git init -q x", "(cd x && git commit -m y)", "git\tworktree add"):
+                     "  git init -q x", "(cd x && git commit -m y)", "git\tworktree add", "git -c k=v init",
+                     "git --git-dir=x log", "/usr/bin/git -C x", "/usr/bin/git init", '"$GIT" -C x', "${GIT} commit",
+                     "git symbolic-ref HEAD", "git stash", "(cd x && git update-index --add y)"):
             with self.subTest(text=text):
                 self.assertIsNotNone(GIT_USE.search(text))
-        for text in ("GIT_DIR", ".gitignore", "a git repository", "digit -C", "my-git -C", "/usr/bin/git_x",
-                     "github", "legit commit"):
+        for text in ("GIT_DIR", ".gitignore", "digit -C", "my-git -C", "/usr/bin/git_x", "github", "legit commit",
+                     "git\n", "$GITX -C", "git に書き込む"):
             with self.subTest(text=text):
                 self.assertIsNone(GIT_USE.search(text))
 

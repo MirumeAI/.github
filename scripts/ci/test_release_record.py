@@ -749,6 +749,22 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 code, out = self.run_with_cores(text)
                 self.assertEqual(code, 1, out)
                 self.assertIn(needle, out)
+                self.assertNotIn("照らした", out)          # 合わないときは「照らした」と言わない（#272）
+
+    def test_a_lock_without_the_gdm_section_is_not_read(self) -> None:
+        """撮像側のタグの lock に、 GDM の組合せの節（`pdm`。 lock の中の鍵の名前は Core が決める）が辞書で無ければ、 組合せを
+        確かめられないので止める（#272。 #271 の Reviewer A の INFO）。"""
+        forms = {"節が無い": '{"schema_version": 1}\n', "節が文字": '{"schema_version": 1, "pdm": "v1.2.3"}\n',
+                 "節が null": '{"schema_version": 1, "pdm": null}\n', "一覧": '[{"pdm": {}}]\n', "JSON でない": "pdm: x\n"}
+        for n, (label, body) in enumerate(forms.items()):
+            with self.subTest(form=label):
+                tag = f"v0.6.{n}"
+                commit = self.commit(self.ia, "gdm_inspection.lock.json", body)
+                self.git(self.ia, "tag", "-a", tag, "-m", f"Product Release {tag}")
+                code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"versions.yaml: 撮像側の {tag} の gdm_inspection.lock.json を読めません", out)
+                self.assertNotIn("照らした", out)
 
     def test_the_former_variable_names_stop(self) -> None:
         """段 6 で替えた前の変数の名前（CORE_ROOT_IMAGE_ACQUISITION_PDM・CORE_ROOT_PDM）で Core の写しを渡すと、 黙って

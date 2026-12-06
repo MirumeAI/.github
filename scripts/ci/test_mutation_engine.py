@@ -25,6 +25,7 @@ Verification と各 Core の試験の段で流し、 各 Core の変異の job �
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -294,7 +295,8 @@ class RowSecondsTest(_Repo, unittest.TestCase):
         self.assertEqual(self.report([]), "")
 
 
-#: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す
+#: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す。 正本では、
+#: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
     "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
@@ -302,18 +304,67 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",
     "deploy/bundle/test_install_set.py", "deploy/bundle/test_install_venvs.py", "dev/test_make_venvs.py",
     "scripts/ci/test_guard_main.sh")
+#: 正本で、 git を字で書く試験を探す置き場（試験は `test_*.py`・`test_*.sh`。 #292）
+GIT_TEST_DIRS = ("scripts/ci", "deploy/bundle", "dev")
+#: 試験が git を使う字（`"git"`・`'git'`〔道つきの `"/usr/bin/git"` も〕の字と、 シェルで `git`〔道つきも〕・`$GIT` の
+#: 後に、 旗〔`-C`・`-c`・`--git-dir` など〕・副命令の小文字の語・引用・変数・行の継ぎが続く形。 副命令は並べずに全部を
+#: 数える。 #292。 ほかの名前の変数〔`"$G" init`〕で呼ぶ形は拾わない）
+GIT_USE = re.compile(r"""["'](?:[\w./-]*/)?git["']|"""
+                     r"""(?:\$\{?GIT\}?["']?|(?<![\w.-])(?:[\w.-]*/)*git)[ \t]+(?:-|[a-z"'$\\])""")
+#: Repository の場所の git の変数を外す正本の道具（人と Agent が流し、 git に書き込むか git で読む物。 #292）
+GIT_LOCATION_TOOLS = ("scripts/ci/sync_copies.py", "scripts/ci/new_customer_repo.py", "scripts/ci/gate_record.py",
+                      "scripts/ci/run_required_verification.py")
+
+
+def _is_canonical(root: Path) -> bool:
+    """正本の Repository か（写しの照らしの道具は正本だけにある）。"""
+    return (root / "scripts" / "ci" / "copy_sync_check.py").is_file()
+
+
+def _first_git_use(text: str, shell: bool) -> int:
+    """git を使う字の最初の位置（無ければ文の長さ）。 頭の説明の文（Python の module の docstring）と注釈の行
+    （`#` で始まる行）の字は数えない。"""
+    start = 0
+    if not shell:
+        body = ast.parse(text).body
+        if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            start = sum(len(line) for line in text.splitlines(keepends=True)[:body[0].end_lineno])
+    pos = start
+    for line in text[start:].splitlines(keepends=True):
+        if not line.lstrip().startswith("#"):
+            use = GIT_USE.search(line)
+            if use:
+                return pos + use.start()
+        pos += len(line)
+    return len(text)
 
 
 class GitVariablesTest(unittest.TestCase):
     """正本の試験のうち git に書き込む物は、 読み込みの頭で、 流す人の環境の `GIT_` の変数を外す（#289。 hook や
     `git rebase -x` から流すと、 受け継いだ `GIT_DIR` で、 ほかの Repository の HEAD・index・Branch が動く）。 写しの
-    Repository では、 写していない物を飛ばす。"""
+    Repository では、 写していない物を飛ばす。 正本では、 git を字で書く試験が並びから漏れていないことと、 正本の
+    道具が Repository の場所の変数を外すことも照らす（#292。 git を字で書かず、 git を使う道具を流すだけの試験は
+    拾わない。 その道具が自分で外す）。"""
 
     PY = 'for _name in [n for n in os.environ if n.startswith("GIT_")]:\n    os.environ.pop(_name, None)\n'
     SH = 'for _v in $(compgen -e); do case "$_v" in GIT_*) unset "$_v" ;; esac; done\n'
+    #: 正本の道具が外す、 Repository の場所の変数（`git rev-parse --local-env-vars` の名前。 認証と名前の変数は残す）
+    TOOL = ('for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",\n'
+            '              "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",\n'
+            '              "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",\n'
+            '              "GIT_COMMON_DIR"):\n'
+            '    os.environ.pop(_name, None)\n')
+
+    def root(self) -> Path:
+        return Path(__file__).resolve().parents[2]
+
+    def assert_dropped_first(self, text: str, drop: str, shell: bool = False) -> None:
+        self.assertIn(drop, text, "GIT_ の変数を外していない")
+        self.assertLess(text.index(drop), _first_git_use(text, shell), "GIT_ の変数を外す前に git を使っている")
 
     def test_every_git_writing_test_drops_the_git_variables_first(self) -> None:
-        root = Path(__file__).resolve().parents[2]
+        root = self.root()
         seen = 0
         for rel in GIT_WRITING_TESTS:
             path = root / rel
@@ -322,22 +373,82 @@ class GitVariablesTest(unittest.TestCase):
             seen += 1
             with self.subTest(test=rel):
                 text = path.read_text(encoding="utf-8")
-                drop = self.SH if rel.endswith(".sh") else self.PY
-                self.assertIn(drop, text, "GIT_ の変数を外していない")
-                first = min((i for i in (text.find('"git"'), text.find("git -C"), text.find("git init"),
-                                         text.find("git commit")) if i >= 0), default=len(text))
-                self.assertLess(text.index(drop), first, "GIT_ の変数を外す前に git を使っている")
+                shell = rel.endswith(".sh")
+                self.assert_dropped_first(text, self.SH if shell else self.PY, shell)
         self.assertGreater(seen, 0)
 
+    def test_the_list_names_every_canonical_test_that_uses_git(self) -> None:
+        """正本の試験の置き場の試験で git を字で書く物は、 どれも並びにある（並びに足し忘れると、 外す行の照らしが
+        その試験を見ない。 #292）。 並びの物は正本にあり、 git を字で書く。"""
+        root = self.root()
+        if not _is_canonical(root):
+            self.skipTest("正本だけで照らす（写しの Repository は自分の試験を並びに持たない）")
+        found = []
+        for d in GIT_TEST_DIRS:
+            for p in sorted((root / d).glob("test_*")):
+                if p.suffix in (".py", ".sh") and p.is_file():
+                    text = p.read_text(encoding="utf-8")
+                    if _first_git_use(text, p.suffix == ".sh") < len(text):
+                        found.append(str(p.relative_to(root)))
+        found.sort()
+        self.assertEqual([rel for rel in found if rel not in GIT_WRITING_TESTS], [], "並びに無い")
+        self.assertEqual(sorted(GIT_WRITING_TESTS), found)
+
+    def test_the_scan_sees_git_in_the_forms_the_tests_write(self) -> None:
+        """走査は、 試験が書く git の形を拾い、 git に似た別の字を拾わない（#292。 2 回目の Reviewer A・B の MINOR で、
+        旗が先の形・道つきの形・変数で呼ぶ形・並べていなかった副命令を足した。 git の後に小文字の語が続く英語の文も
+        拾うが、 拾い過ぎは並びに足す向きにしか働かない。 3 回目に、 道つきの字・引用・変数・行の継ぎの形を足した）。"""
+        for text in ('run(["git", "-C", d])', "subprocess.run(['git', 'init'])", "git -C \"$d\" commit -q",
+                     "  git init -q x", "(cd x && git commit -m y)", "git\tworktree add", "git -c k=v init",
+                     "git --git-dir=x log", "/usr/bin/git -C x", "/usr/bin/git init", '"$GIT" -C x', "${GIT} commit",
+                     "git symbolic-ref HEAD", "git stash", "(cd x && git update-index --add y)",
+                     'GIT = "/usr/bin/git"', "run(['/usr/local/bin/git', 'init'])", "git \\\n  init",
+                     'git "${args[@]}"', "git $flags init", "git 'init'"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(GIT_USE.search(text))
+        for text in ("GIT_DIR", ".gitignore", "digit -C", "my-git -C", "/usr/bin/git_x", "github", "legit commit",
+                     "git\n", "$GITX -C", "git に書き込む", '".git"', '"repo/.git"', '"gitx"', "'git-lfs'"):
+            with self.subTest(text=text):
+                self.assertIsNone(GIT_USE.search(text))
+
+    def test_the_canonical_tools_drop_the_repository_location_first(self) -> None:
+        """人と Agent が流す正本の道具は、 読み込みの頭で Repository の場所の変数を外す（#292。 hook や
+        `git rebase -x` から流すと、 名指しした Repository でなく受け継いだ GIT_DIR の物を読み書きする）。 外す名前は、
+        この機体の git の `--local-env-vars` を欠かない。 認証の変数は残す。"""
+        root = self.root()
+        if not _is_canonical(root):
+            self.skipTest("正本の道具は正本だけにある")
+        for rel in GIT_LOCATION_TOOLS:
+            with self.subTest(tool=rel):
+                self.assert_dropped_first((root / rel).read_text(encoding="utf-8"), self.TOOL)
+        names = set(re.findall(r'"(GIT_[A-Z_]+)"', self.TOOL))
+        git = shutil.which("git")
+        if git:
+            r = subprocess.run([git, "rev-parse", "--local-env-vars"], capture_output=True, text=True, timeout=60,
+                               cwd=tempfile.gettempdir())
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(set(r.stdout.split()) - names, set(), "この機体の git の場所の変数を欠いている")
+        planted = {n: "/nonexistent" for n in names}
+        planted.update(GIT_SSH_COMMAND="ssh", GIT_ASKPASS="/bin/false")
+        for rel in GIT_LOCATION_TOOLS:
+            with self.subTest(tool=rel, run="import"):
+                code = ("import runpy, os, sys; sys.argv = ['x']; "
+                        f"runpy.run_path({str(root / rel)!r}, run_name='not_main'); "
+                        "print(sorted(n for n in os.environ if n.startswith('GIT_')))")
+                r = subprocess.run([sys.executable, "-B", "-c", code], env=dict(os.environ, **planted),
+                                   capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip().splitlines()[-1], "['GIT_ASKPASS', 'GIT_SSH_COMMAND']")
+
     def test_the_module_dropped_them_on_import(self) -> None:
-        """この試験のファイルも、 読み込みの頭で外した（子の処理にも渡らない）。"""
+        """この試験のファイルも、 読み込みの頭で外した（子の処理にも渡らない）。 子にもバイトコードを書かせない。"""
         env = dict(os.environ, GIT_DIR="/nonexistent/.git", GIT_WORK_TREE="/nonexistent")
         code = ("import runpy, os, sys; sys.argv = ['x']; "
                 f"runpy.run_path({str(Path(__file__).resolve())!r}, run_name='not_main'); "
-                "print(sorted(n for n in os.environ if n.startswith('GIT_')))")
-        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+                "print(sys.dont_write_bytecode, sorted(n for n in os.environ if n.startswith('GIT_')))")
+        r = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]")
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "True []")
 
 
 class CopyTest(_Repo, unittest.TestCase):

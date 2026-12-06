@@ -675,9 +675,12 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         notes.append(f"versions.yaml: {names}（タグ・commit・lock は Core の写しを"
                      f" {'・'.join(CORE_ROOT_ENV[k] for k in chosen)} に渡したときだけ照らす）")
         return
+    before = len(errors)
     matched = _verify_cores(chosen, roots, errors, chosen_hashes)
-    notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
-    # 照らして合った物だけを出す（止めた Core は出さない）。 記録を読んだ ref も出す（HEAD を読んだかが見える。 #246）
+    if len(errors) == before:
+        # 照らして合ったときだけ言う（lock を読めない・タグが無いときに「照らした」と言わない。 #272）
+        notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
+    # hash は照らして合った Core だけを出す（止めた Core は出さない）。 記録を読んだ ref も出す（HEAD を読んだかが見える。 #246）
     for k, ref in matched.items():
         notes.append(f"versions.yaml: {k} の配布物の hash（{'・'.join(chosen_hashes[k])}）を Core の記録（{ref}）と照らした（#246）")
 

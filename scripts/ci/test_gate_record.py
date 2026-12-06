@@ -510,6 +510,9 @@ class GateTest(Base):
         # 記録の行の正本は a…a。 検査の後に正本の main が進んだ（development-docs#762 の 2-a。 #311）
         self.w.db["canonical"] = "c" * 40
         self.assertStops(self.w.gate(), "正本（MirumeAI/.github の main）が検査の後に進みました")
+        # 頼むのは同じ head での流し直しだけ（Reviewer の確かめ直しは頼まない。 #325）
+        self.assertStops(self.w.gate(), "同じ head で検査を流し直してください")
+        self.assertStops(self.w.gate(), "Reviewer の確かめ直しは要りません")
 
     def test_canonical_unreadable(self) -> None:
         self.w.db["canonical"] = None

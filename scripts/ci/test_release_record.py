@@ -724,7 +724,6 @@ class DevConfigIsNotReferencedTest(_Records):
         self.assertEqual(code, 0, out)
 
 
-@unittest.skipIf(_needs_yaml() or shutil.which("git") is None, "PyYAML か git が無い")
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
 class VersionsSchema4Test(unittest.TestCase):
     """schema 4: 製品が使う Core の組を宣言し、 その組の節だけを書く（#317）。"""
@@ -778,6 +777,7 @@ class VersionsSchema4Test(unittest.TestCase):
                 self.assertIn(needle, out)
 
 
+@unittest.skipIf(_needs_yaml() or shutil.which("git") is None, "PyYAML か git が無い")
 class MachineVisionAgainstCoreCopyTest(unittest.TestCase):
     """schema 4 のマシンビジョンの組を Core の写しと照らす: タグ・commit と、 書いた hash を Core の記録と（#317）。"""
 
@@ -825,6 +825,7 @@ class MachineVisionAgainstCoreCopyTest(unittest.TestCase):
                 self.assertIn(needle, out)
 
 
+@unittest.skipIf(_needs_yaml() or shutil.which("git") is None, "PyYAML か git が無い")
 class VersionsAgainstCoreCopiesTest(unittest.TestCase):
     """Core の写しを渡したとき、 タグ・commit と、 PDM の行と撮像側の lock を照らす。"""
 
@@ -888,6 +889,17 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         # 前の名前の lock が違う PDM を選んでいても、 読まない（今の名前の lock に従う。 #281）
         code, out = self.run_with_cores(_versions(("v0.5.0", self.i5), ("v1.2.3", self.p1)))
         self.assertEqual(code, 0, out)
+
+    def test_the_inspection_set_of_schema_4_checks_the_lock_too(self) -> None:
+        """形の版 4 の外観検査の組も、 形の版 3 と同じにタグ・commit・撮像側の lock を照らす（#317）。"""
+        def v4(text: str) -> str:
+            return text.replace("schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n")
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("（タグ・commit・lock を Core の写しで照らした）", out)
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.4", self.p2))))
+        self.assertEqual(code, 1, out)
+        self.assertIn("gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います", out)
 
     def test_mismatches_are_rejected(self) -> None:
         cases = {

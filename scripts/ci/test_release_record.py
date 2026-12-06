@@ -796,17 +796,26 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         code, out = self.run_with_cores(self.with_hashes(ia=ia_h))
         self.assertEqual(code, 1, out)
         self.assertIn("記録 releases/v0.3.0.json のタグか commit が、 gdm_inspection_engine の選択と違います", out)
+        self.assertNotIn("を Core の記録", out)                      # 止めた Core は「照らした」と出さない
+        # 記録のタグだけが選択と違う（commit は同じ）
+        self.commit(self.ia, "releases/v0.3.0.json",
+                    json.dumps({"schema_version": 1, "tag": "v0.3.1", "commit": self.i3, **ia_h}) + "\n")
+        code, out = self.run_with_cores(self.with_hashes(ia=ia_h))
+        self.assertEqual(code, 1, out)
+        self.assertIn("記録 releases/v0.3.0.json のタグか commit が、 gdm_inspection_engine の選択と違います", out)
         # 合う記録（GDM の記録は lock と同じ値）
         self.record(self.ia, "v0.3.0", self.i3, **ia_h)
         self.record(self.pdm, "v1.2.3", self.p1, **lock_h)
         code, out = self.run_with_cores(self.with_hashes(ia=ia_h, pdm=lock_h))
         self.assertEqual(code, 0, out)
-        self.assertIn("配布物の hash（gdm_inspection_engine.sha256sums_sha256・gdm_inspection_engine.wheel_sha256・"
-                      "gdm_inspection.sha256sums_sha256・gdm_inspection.wheel_sha256）を Core の記録と照らした", out)
+        self.assertIn("gdm_inspection_engine の配布物の hash（sha256sums_sha256・wheel_sha256）を Core の記録（HEAD）と照らした",
+                      out)
+        self.assertIn("gdm_inspection の配布物の hash（sha256sums_sha256・wheel_sha256）を Core の記録（HEAD）と照らした", out)
         # hash を書かない Core は照らさない（片方だけ書いても通る）
         code, out = self.run_with_cores(self.with_hashes(ia={"wheel_sha256": "b" * 64}))
         self.assertEqual(code, 0, out)
-        self.assertIn("配布物の hash（gdm_inspection_engine.wheel_sha256）を Core の記録と照らした", out)
+        self.assertIn("gdm_inspection_engine の配布物の hash（wheel_sha256）を Core の記録（HEAD）と照らした", out)
+        self.assertNotIn("gdm_inspection の配布物の hash", out)
         # 記録と違う hash
         cases = {
             self.with_hashes(ia={**ia_h, "wheel_sha256": "c" * 64}):
@@ -819,6 +828,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 code, out = self.run_with_cores(text)
                 self.assertEqual(code, 1, out)
                 self.assertIn(needle, out)
+                self.assertNotIn("を Core の記録（", out)
         # GDM の記録が lock と違う値でも、 lock と違う hash は止める（組合せの正本は撮像側の lock）
         self.record(self.pdm, "v1.2.3", self.p1, **{**lock_h, "wheel_sha256": "f" * 64})
         code, out = self.run_with_cores(self.with_hashes(pdm={**lock_h, "wheel_sha256": "f" * 64}))
@@ -826,6 +836,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         self.assertIn("gdm_inspection.wheel_sha256 が撮像側の v0.3.0 の gdm_inspection.lock.json の wheel_sha256 と違います",
                       out)
         self.assertNotIn("Core の記録 releases/v1.2.3.json の wheel_sha256 と違います", out)
+        self.assertNotIn("gdm_inspection の配布物の hash", out)          # lock と違えば「照らした」と出さない
         # 写しに origin/main があれば、 HEAD でなく origin/main の記録を読む（記録を置く前の commit を指すと、 無い）
         self.git(self.ia, "update-ref", "refs/remotes/origin/main", self.i5)
         code, out = self.run_with_cores(self.with_hashes(ia=ia_h))
@@ -834,6 +845,8 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         self.git(self.ia, "update-ref", "refs/remotes/origin/main", "HEAD")
         code, out = self.run_with_cores(self.with_hashes(ia=ia_h))
         self.assertEqual(code, 0, out)
+        self.assertIn("gdm_inspection_engine の配布物の hash（sha256sums_sha256・wheel_sha256）を Core の記録"
+                      "（refs/remotes/origin/main）と照らした", out)
 
 
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")

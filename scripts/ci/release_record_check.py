@@ -463,37 +463,41 @@ CORE_RECORD = "releases/{tag}.json"
 CORE_RECORD_REFS = ("refs/remotes/origin/main", "HEAD")
 
 
-def _verify_hashes(key: str, tag: str, commit: str, want: dict, root: str, errors: list) -> None:
+def _verify_hashes(key: str, tag: str, commit: str, want: dict, root: str, errors: list) -> "str | None":
     """`versions.yaml` の Core の節に書いた配布物の hash を、 Core の記録 `releases/<tag>.json` の同じ名前の鍵と照らす
     （#246）。 記録は写しの Core の main（`origin/main`。 無ければ `HEAD`）から読む。 記録が無い・読めない・タグか
-    commit が選択と違う・hash が違うときは止める。 hash を書いていない Core では記録を求めない（hash は任意）。"""
+    commit が選択と違う・hash が違うときは止める。 hash を書いていない Core では記録を求めない（hash は任意）。
+    全部が合ったときだけ、 読んだ ref を返す（止めたときは None）。"""
     ref = next((r for r in CORE_RECORD_REFS if _git(root, "rev-parse", "-q", "--verify", f"{r}^{{commit}}")), None)
     path = CORE_RECORD.format(tag=tag)
     text = _git(root, "show", f"{ref}:{path}") if ref else None
     if text is None:
         errors.append(f"versions.yaml: {key} に {'・'.join(want)} を書いたのに、 Core の写しの"
                       f" {ref or 'origin/main・HEAD'} に記録 {path} がありません（写しの main を取り直してから流してください）")
-        return
+        return None
     try:
         rec = json.loads(text)
     except ValueError:
         rec = None
     if not isinstance(rec, dict):
         errors.append(f"versions.yaml: Core の写しの {ref} の記録 {path} を読めません")
-        return
+        return None
     if rec.get("tag") != tag or rec.get("commit") != commit:
         errors.append(f"versions.yaml: Core の写しの {ref} の記録 {path} のタグか commit が、 {key} の選択と違います")
-        return
-    for h, v in want.items():
-        if rec.get(h) != v:
-            errors.append(f"versions.yaml: {key}.{h} が Core の記録 {path} の {h} と違います（記録から写す）")
+        return None
+    bad = [h for h, v in want.items() if rec.get(h) != v]
+    for h in bad:
+        errors.append(f"versions.yaml: {key}.{h} が Core の記録 {path} の {h} と違います（記録から写す）")
+    return None if bad else ref
 
 
-def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None" = None) -> None:
+def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None" = None) -> dict:
     """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は Core の節の鍵
     （VERSIONS_CORES の鍵）。 hashes は Core の節の鍵 → `versions.yaml` に書いた配布物の hash（形の合う物だけ）で、
-    タグと commit が合った Core について、 Core の記録と（GDM は撮像側の lock とも）照らす（#246）。"""
+    タグと commit が合った Core について、 Core の記録と（GDM は撮像側の lock とも）照らす（#246）。 hash の照らしが
+    全部合った Core の節の鍵 → 記録を読んだ ref を返す（知らせの行に使う。 止めた Core は入れない）。"""
     hashes = hashes or {}
+    matched: dict = {}
     for key, (tag, commit) in chosen.items():
         root = roots[key]
         if _git(root, "cat-file", "-t", f"refs/tags/{tag}") != "tag":
@@ -502,35 +506,43 @@ def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None"
         elif _git(root, "rev-parse", f"refs/tags/{tag}^{{commit}}") != commit:
             errors.append(f"versions.yaml: {key}.commit が {tag} の指す commit と違います")
         elif hashes.get(key):
-            _verify_hashes(key, tag, commit, hashes[key], root, errors)
+            ref = _verify_hashes(key, tag, commit, hashes[key], root, errors)
+            if ref:
+                matched[key] = ref
     ia = chosen.get("gdm_inspection_engine")
     if not ia:
-        return
+        matched.pop("gdm_inspection", None)
+        return matched
     # **組合せの正本は撮像側のタグの commit にある lock。** ここは写しなので、
     #   lock が無いタグでは組合せを確かめられない（前の名前 pdm.lock.json は読まない。 #281）
     text = _git(roots["gdm_inspection_engine"], "show", f"{ia[1]}:{IA_LOCK}")
     if text is None:
         errors.append(f"versions.yaml: 撮像側の {ia[0]} の commit に {IA_LOCK} が無く、"
                       "組合せを確かめられません")
-        return
+        matched.pop("gdm_inspection", None)
+        return matched
     try:
         lock = json.loads(text)["pdm"]
     except (ValueError, KeyError, TypeError):
         lock = None
     if not isinstance(lock, dict):
         errors.append(f"versions.yaml: 撮像側の {ia[0]} の {IA_LOCK} を読めません")
-        return
+        matched.pop("gdm_inspection", None)
+        return matched
     pdm = chosen.get("gdm_inspection")
     if pdm and (pdm[0] != lock.get("tag") or pdm[1] != lock.get("commit")):
         errors.append(f"versions.yaml: gdm_inspection の行が撮像側の {ia[0]} の {IA_LOCK}"
                       f"（{lock.get('tag')}）と違います")
-        return
+        matched.pop("gdm_inspection", None)
+        return matched
     # GDM の配布物の hash は、 組合せの正本の lock の同じ名前の鍵とも照らす（lock がその鍵を持つとき。 #246）
     if not pdm:
-        return
+        return matched
     for h, v in (hashes.get("gdm_inspection") or {}).items():
         if h in lock and lock[h] != v:
             errors.append(f"versions.yaml: gdm_inspection.{h} が撮像側の {ia[0]} の {IA_LOCK} の {h} と違います")
+            matched.pop("gdm_inspection", None)
+    return matched
 
 
 def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | None":
@@ -631,11 +643,11 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         notes.append(f"versions.yaml: {names}（タグ・commit・lock は Core の写しを"
                      f" {'・'.join(CORE_ROOT_ENV[k] for k in chosen)} に渡したときだけ照らす）")
         return
-    _verify_cores(chosen, roots, errors, chosen_hashes)
+    matched = _verify_cores(chosen, roots, errors, chosen_hashes)
     notes.append(f"versions.yaml: {names}（タグ・commit・lock を Core の写しで照らした）")
-    checked = [f"{k}.{h}" for k, hs in chosen_hashes.items() for h in hs]
-    if checked:
-        notes.append(f"versions.yaml: 配布物の hash（{'・'.join(checked)}）を Core の記録と照らした（#246）")
+    # 照らして合った物だけを出す（止めた Core は出さない）。 記録を読んだ ref も出す（HEAD を読んだかが見える。 #246）
+    for k, ref in matched.items():
+        notes.append(f"versions.yaml: {k} の配布物の hash（{'・'.join(chosen_hashes[k])}）を Core の記録（{ref}）と照らした（#246）")
 
 
 def _person(name: str, d: dict, key: str, errors: list) -> None:

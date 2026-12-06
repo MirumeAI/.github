@@ -329,10 +329,25 @@ sys.meta_path.insert(0, _B())
         self.assertEqual(code, 0, out[-400:])
 
 
-VERSIONS_UNSELECTED = """schema_version: 3
-gdm_inspection_engine: {repository: MirumeAI/GDM-inspection-engine, tag: null, commit: null}
-gdm_inspection: {repository: MirumeAI/GDM-inspection, tag: null, commit: null}
-"""
+def _node(key: str, repo: str, tag="null", commit="null", more: str = "") -> str:
+    """versions.yaml の Core の節を、 写しの道具の strict の読み方で読めるブロックの形で書く（#306。 前は流れの形で書いた）。
+    more は節に足す項目を `, 鍵: 値` で続けた字（節の中の 2 つの空白で字下げした行にする）。"""
+    lines = [f"{key}:", f"  repository: {repo}", f"  tag: {tag}", f"  commit: {commit}"]
+    for item in filter(None, (i.strip() for i in more.split(","))):
+        k, _, v = item.partition(":")
+        lines.append(f"  {k.strip()}: {v.strip()}")
+    return "\n".join(lines) + "\n"
+
+
+def _more(text: str, commit: str, more: str) -> str:
+    """text の `commit: <commit>` の節に、 項目（`, 鍵: 値` で続けた字）を足す。"""
+    old = f"  commit: {commit}\n"
+    assert text.count(old) == 1, old
+    return text.replace(old, _node("x", "r", commit=commit, more=more).split("\n", 3)[3])
+
+
+VERSIONS_UNSELECTED = ("schema_version: 3\n" + _node("gdm_inspection_engine", "MirumeAI/GDM-inspection-engine")
+                       + _node("gdm_inspection", "MirumeAI/GDM-inspection"))
 #: Core の写しを渡す環境の変数（今の名前と、 段 6 で替えた前の名前。 #281）。 試験の外の環境から持ち込まない
 CORE_ROOT_NAMES = ("CORE_ROOT_GDM_INSPECTION_ENGINE", "CORE_ROOT_GDM_INSPECTION",
                    "CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM", "CORE_ROOT_GDM_MACHINE_VISION")
@@ -342,8 +357,8 @@ def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
     def v(x):
         return "null" if x is None else x
     return ("schema_version: 3\n"
-            f"gdm_inspection_engine: {{repository: MirumeAI/GDM-inspection-engine, tag: {v(ia[0])}, commit: {v(ia[1])}}}\n"
-            f"gdm_inspection: {{repository: MirumeAI/GDM-inspection, tag: {v(pdm[0])}, commit: {v(pdm[1])}}}\n" + extra)
+            + _node("gdm_inspection_engine", "MirumeAI/GDM-inspection-engine", v(ia[0]), v(ia[1]))
+            + _node("gdm_inspection", "MirumeAI/GDM-inspection", v(pdm[0]), v(pdm[1])) + extra)
 
 
 def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="") -> str:
@@ -352,8 +367,7 @@ def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="
         return "null" if x is None else x
     return ("schema_version: 4\n"
             f"core_set: {core_set}\n"
-            f"gdm_machine_vision: {{repository: MirumeAI/GDM-machine-vision, tag: {v(tag)}, commit: {v(commit)}"
-            f"{extra_node}}}\n" + extra)
+            + _node("gdm_machine_vision", "MirumeAI/GDM-machine-vision", v(tag), v(commit), extra_node) + extra)
 
 
 def _v2(text: str) -> str:
@@ -361,12 +375,12 @@ def _v2(text: str) -> str:
     return (text.replace("schema_version: 3\n", "schema_version: 2\n")
             .replace("\ngdm_inspection_engine: ", "\nimage_acquisition_pdm: ").replace("\ngdm_inspection: ", "\npdm: ")
             .replace("MirumeAI/GDM-inspection-engine", "MirumeAI/Image-Acquisition-PDM")
-            .replace("repository: MirumeAI/GDM-inspection,", "repository: MirumeAI/PDM,"))
+            .replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/PDM\n"))
 
 
 #: 前の形の Core の節（未選択。 段 6 で外した前の鍵と前の Repository の名前。 #281）
-_IA_OLD = "image_acquisition_pdm: {repository: MirumeAI/Image-Acquisition-PDM, tag: null, commit: null}\n"
-_PDM_OLD = "pdm: {repository: MirumeAI/PDM, tag: null, commit: null}\n"
+_IA_OLD = _node("image_acquisition_pdm", "MirumeAI/Image-Acquisition-PDM")
+_PDM_OLD = _node("pdm", "MirumeAI/PDM")
 
 
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
@@ -407,9 +421,8 @@ class VersionsYamlTest(unittest.TestCase):
         """Core の節の配布物の束の hash（sha256sums_sha256）と本体の wheel の sha256（wheel_sha256）は任意。 書くなら 64 桁の
         小文字の 16 進で、 選んだ Core にだけ書ける（#204）。"""
         h1, h2 = "1" * 64, "f" * 64
-        ok = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)).replace(
-            f"commit: {self.A40}}}", f"commit: {self.A40}, sha256sums_sha256: '{h1}', wheel_sha256: '{h2}'}}").replace(
-            f"commit: {self.B40}}}", f"commit: {self.B40}, sha256sums_sha256: '{h2}'}}")
+        ok = _more(_more(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)), self.A40,
+                         f", sha256sums_sha256: '{h1}', wheel_sha256: '{h2}'"), self.B40, f", sha256sums_sha256: '{h2}'")
         self.assertIn("sha256sums_sha256", ok)
         code, out = self._run(ok)
         self.assertEqual(code, 0, out)
@@ -424,17 +437,15 @@ class VersionsYamlTest(unittest.TestCase):
         for label, value in bad.items():
             with self.subTest(value=label):
                 v = "null" if value is None else (value if label == "数として読まれる" else f"'{value}'")
-                text = _versions(("v1.2.3", self.A40)).replace(
-                    f"commit: {self.A40}}}", f"commit: {self.A40}, wheel_sha256: {v}}}")
+                text = _more(_versions(("v1.2.3", self.A40)), self.A40, f", wheel_sha256: {v}")
                 code, out = self._run(text)
                 self.assertEqual(code, 1, out)
                 self.assertIn("gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進", out)
         code, out = self._run(VERSIONS_UNSELECTED.replace(
-            "commit: null}\ngdm_inspection:", f"commit: null, sha256sums_sha256: '{h1}'}}\ngdm_inspection:"))
+            "commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: '{h1}'\ngdm_inspection:"))
         self.assertEqual(code, 1, out)
         self.assertIn("未選択の gdm_inspection_engine に sha256sums_sha256 は書けません", out)
-        code, out = self._run(_versions(("v1.2.3", self.A40)).replace(
-            f"commit: {self.A40}}}", f"commit: {self.A40}, bundle_sha256: '{h1}'}}"))
+        code, out = self._run(_more(_versions(("v1.2.3", self.A40)), self.A40, f", bundle_sha256: '{h1}'"))
         self.assertEqual(code, 1, out)
         self.assertIn("知らない項目", out)
 
@@ -451,7 +462,7 @@ class VersionsYamlTest(unittest.TestCase):
             chosen + _PDM_OLD: ("選択のほかの項目があります（pdm）",),
             _versions().replace("MirumeAI/GDM-inspection-engine", "MirumeAI/Image-Acquisition-PDM"):
                 ("gdm_inspection_engine.repository は MirumeAI/GDM-inspection-engine です",),
-            chosen.replace("repository: MirumeAI/GDM-inspection,", "repository: MirumeAI/PDM,"):
+            chosen.replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/PDM\n"):
                 ("gdm_inspection.repository は MirumeAI/GDM-inspection です",),
             "schema_version: 3\n" + _IA_OLD + _PDM_OLD:
                 ("versions.yaml: gdm_inspection_engine の節がありません", "versions.yaml: gdm_inspection の節がありません",
@@ -508,9 +519,61 @@ class VersionsYamlTest(unittest.TestCase):
         self.assertNotIn("古い形", out)
 
     def test_the_old_form_is_read_but_not_judged(self) -> None:
-        code, out = self._run("schema_version: 1\npdm: {repository: MirumeAI/PDM}\n")
+        code, out = self._run("schema_version: 1\npdm:\n  repository: MirumeAI/PDM\n")
         self.assertEqual(code, 0, out)
         self.assertIn("schema_version 1（古い形", out)
+
+    def test_the_lines_are_read_as_the_copy_tools_read_them(self) -> None:
+        """ファイル全体の行を、 写しの道具（dev/make_venvs.py・deploy/bundle/install_venvs.py）と同じ strict の読み方で照らす。
+        YAML では文字列の中になる行を字のままの照らしが拾う形・YAML が同じ鍵と読む別の書き方・文書の区切りと指示の行・
+        行の区切りになる字は、 道具が止めるので受けない（古い形の 1 も。 #306。 #305 の Reviewer A・B の Backlog）。"""
+        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        cases = {
+            # 本物の鍵を引用符で書き、 ほかの鍵の複数行の引用符の値の中に `schema_version: 1` の行を置く（#305 の B の MINOR 1）
+            "文字列の中の版の行": '"schema_version": 0x1\nnote: "a\n\nschema_version: 1\n"\npdm:\n  repository: MirumeAI/PDM\n',
+            "流れの形の古い形": "schema_version: 1\npdm: {repository: MirumeAI/PDM}\n",
+            "流れの形の選択": chosen.replace("gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n",
+                                         "gdm_inspection: {repository: MirumeAI/GDM-inspection}\n"),
+            "文書の区切り（頭）": "---\n" + chosen,
+            "文書の終わり": chosen + "...\n",
+            "%YAML の指示": "%YAML 1.1\n---\n" + chosen,
+            "NEL": chosen.replace("tag: v1.2.3", "tag: v1.2.3\x85"),
+            "U+2028": chosen + "# 注釈\u2028\n",
+            "引用符の Core の鍵": chosen.replace("\ngdm_inspection:\n", '\n"gdm_inspection":\n'),
+            "節の見出しの値": chosen.replace("\ngdm_inspection:\n", "\ngdm_inspection: x\n"),
+            # 節のすべての行を 4 つの空白で字下げ（YAML は読む。 道具は止める）
+            "4 つの空白の字下げ": chosen.replace("\n  ", "\n    "),
+            "節の中の 2 度書き": chosen.replace("  tag: v1.2.3\n", "  tag: v9.9.9\n  tag: v1.2.3\n"),
+            "節の 2 度書き": chosen + _node("gdm_inspection", "MirumeAI/GDM-inspection"),
+            "複数行の値": chosen.replace("  tag: v1.2.3\n", "  tag: >\n    v1.2.3\n"),
+            "アンカー": chosen.replace("  tag: v1.2.3\n", "  tag: &t v1.2.3\n"),
+            "字下げのタブ": chosen.replace("  tag: v1.2.3", "\ttag: v1.2.3"),
+        }
+        for label, text in cases.items():
+            with self.subTest(label=label):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, (label, out))
+                self.assertNotIn("古い形", out)
+                self.assertNotIn("versions.yaml: 未選択", out)
+        # 理由を名指す（ほかの照らしが同じ行を断っても、 何を直すかが分かるように）。 YAML として読めない物は、 先に YAML の
+        # 読みが断る（読めないと言う）ので、 ここでは YAML では読める物だけを並べる
+        named = {
+            "文書の区切り（頭）": "versions.yaml の 1 行目: 文書の区切りの印（`---`・`...`）は書けません",
+            "文書の終わり": "文書の区切りの印（`---`・`...`）は書けません",
+            "4 つの空白の字下げ": "versions.yaml の 3 行目: 字下げは 2 つの空白で書いてください",
+            "引用符の Core の鍵": "鍵は字のまま",
+            "節の中の 2 度書き": "versions.yaml の gdm_inspection_engine の節に tag が 2 つあります",
+            "節の 2 度書き": "versions.yaml に gdm_inspection が 2 つあります",
+            "NEL": "使えない字（U+0085",
+        }
+        for label, needle in named.items():
+            with self.subTest(named=label):
+                self.assertIn(needle, self._run(cases[label])[1])
+        # 注釈・空の行・引用符で閉じた値・値の後の注釈は受ける（道具と同じ）
+        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: 'v1.2.3'  # 版\n")
+              .replace("\ngdm_inspection:\n", "\ngdm_inspection:  # GDM\n"))
+        code, out = self._run(ok)
+        self.assertEqual(code, 0, out)
 
     def test_bad_selections_are_rejected(self) -> None:
         h1 = "1" * 64
@@ -524,21 +587,21 @@ class VersionsYamlTest(unittest.TestCase):
             _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: 3.0\n"): "知らない形式",
             _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: '3'\n"): "知らない形式",
             "schema_version: 3\n": "versions.yaml: gdm_inspection_engine の節がありません",
-            _versions(extra="migration: {status: x}\n"): "選択のほかの項目",
+            _versions(extra="migration:\n  status: x\n"): "選択のほかの項目",
             _versions(("v1.2.3", None)): "gdm_inspection_engine.commit は 40 桁",
             _versions((None, self.A40)): "gdm_inspection_engine.tag は Product Release のタグ",
             _versions(("v1.2.3.dev0", self.A40)): "gdm_inspection_engine.tag は Product Release のタグ",
             _versions(("v1.2.3", self.A40.upper())): "commit は 40 桁",
             _versions(pdm=("v0.4.0", self.B40)): "PDM だけを選べません（PDM は撮像側のタグの gdm_inspection.lock.json に従います）",
-            _versions().replace("repository: MirumeAI/GDM-inspection,", "repository: MirumeAI/Other,"):
+            _versions().replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/Other\n"):
                 "gdm_inspection.repository は MirumeAI/GDM-inspection です",
-            _versions().replace("repository: MirumeAI/GDM-inspection,", "repository: MirumeAI/GDM-inspection-engine,"):
+            _versions().replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/GDM-inspection-engine\n"):
                 "gdm_inspection.repository は",
-            _versions().replace("commit: null}\ngdm_inspection:", "commit: null, ref: main}\ngdm_inspection:"):
+            _versions().replace("commit: null\ngdm_inspection:", "commit: null\n  ref: main\ngdm_inspection:"):
                 "gdm_inspection_engine に知らない項目",
-            _versions(("v1.2.3", self.A40)).replace(f"commit: {self.A40}}}", f"commit: {self.A40}, wheel_sha256: 'x'}}"):
+            _more(_versions(("v1.2.3", self.A40)), self.A40, ", wheel_sha256: 'x'"):
                 "gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進",
-            _versions().replace("commit: null}\ngdm_inspection:", f"commit: null, sha256sums_sha256: '{h1}'}}\ngdm_inspection:"):
+            _versions().replace("commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: '{h1}'\ngdm_inspection:"):
                 "未選択の gdm_inspection_engine に sha256sums_sha256 は書けません",
         }
         for text, needle in cases.items():
@@ -613,6 +676,24 @@ class VersionsDevFileTest(unittest.TestCase):
                                capture_output=True, text=True, env=env)
             return r.returncode, r.stdout + r.stderr
 
+    def test_the_lines_are_read_as_the_dev_tool_reads_them(self) -> None:
+        """versions.dev.yaml も、 開発の venv の道具と同じ strict の読み方で照らす（字下げした行・文書の区切り・行の区切りの
+        字・アンカーなど。 #306）。"""
+        cases = {
+            # 字下げした行（YAML は入れ子の節と読む。 道具は止める）
+            "字下げした行": f"schema_version: 1\ngdm_inspection: {self.B40}\nx:\n  y: z\n",
+            "文書の区切り": f"---\nschema_version: 1\ngdm_inspection: {self.B40}\n",
+            "%YAML の指示": f"%YAML 1.1\n---\nschema_version: 1\ngdm_inspection: {self.B40}\n",
+            "U+2028": f"schema_version: 1\ngdm_inspection: {self.B40}\n# a\u2028\n",
+            "アンカー": f"schema_version: 1\ngdm_inspection: &c {self.B40}\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label=label):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, (label, out))
+        self.assertIn("versions.dev.yaml の 4 行目: 字下げした行は書けません", self._run(cases["字下げした行"])[1])
+        self.assertIn("versions.dev.yaml の 1 行目: 文書の区切りの印", self._run(cases["文書の区切り"])[1])
+
     def test_commits_pass_and_are_told_as_not_deployable(self) -> None:
         code, out = self._run(f"schema_version: 1\ngdm_inspection_engine: {self.A40}\n"
                               f"gdm_inspection: {self.B40}\n")
@@ -649,7 +730,7 @@ class VersionsDevFileTest(unittest.TestCase):
         self.assertNotIn("段 6", out)
 
     def test_the_section_in_versions_yaml_stays_refused(self) -> None:
-        code, out = self._run(None, _versions(extra=f"development: {{gdm_inspection: {self.B40}}}\n"))
+        code, out = self._run(None, _versions(extra=f"development:\n  gdm_inspection: {self.B40}\n"))
         self.assertEqual(code, 1, out)
         self.assertIn("選択のほかの項目", out)
 
@@ -748,16 +829,18 @@ class VersionsSchema4Test(unittest.TestCase):
         code, out = self._run(text)
         self.assertEqual(code, 0, out)
         self.assertIn("gdm_inspection_engine v1.2.3・gdm_inspection v0.4.0", out)
-        code, out = self._run(text.replace("gdm_inspection: ", "gdm_inspection_x: "))
+        code, out = self._run(text.replace("\ngdm_inspection:\n", "\ngdm_inspection_x:\n"))
         self.assertEqual(code, 1, out)
         self.assertIn("gdm_inspection の節がありません", out)
 
     def test_refusals(self) -> None:
-        ia = "gdm_inspection_engine: {repository: MirumeAI/GDM-inspection-engine, tag: null, commit: null}\n"
+        ia = _node("gdm_inspection_engine", "MirumeAI/GDM-inspection-engine")
         cases = {
             _mv(core_set="both"): "schema 4 は core_set に Core の組（inspection / machine_vision）を書きます",
             _mv().replace("core_set: machine_vision\n", ""): "schema 4 は core_set に",
-            _mv(core_set="[machine_vision]"): "schema 4 は core_set に",
+            _mv(core_set="1"): "schema 4 は core_set に",
+            # 流れの形は、 写しの道具と同じ strict の読み方が断る（#306）
+            _mv(core_set="[machine_vision]"): "流れの形",
             _mv(extra=ia): "gdm_inspection_engine はこの Core の組の節ではありません",
             _mv().replace("gdm_machine_vision:", "gdm_machine_visio:"): "gdm_machine_vision の節がありません",
             _mv().replace("MirumeAI/GDM-machine-vision", "MirumeAI/GDM-inspection"):
@@ -963,8 +1046,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         text = _versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))
         for commit, hs in ((self.i3, ia), (self.p1, pdm)):
             if hs:
-                text = text.replace(f"commit: {commit}}}",
-                                    f"commit: {commit}, " + ", ".join(f"{k}: '{v}'" for k, v in hs.items()) + "}")
+                text = _more(text, commit, "".join(f", {k}: '{v}'" for k, v in hs.items()))
         return text
 
     def test_the_hashes_are_checked_against_the_core_records(self) -> None:
@@ -1632,6 +1714,84 @@ class ItIsWiredIntoTheReusableWorkflowTest(unittest.TestCase):
         self.assertLess(cond, step.index('cat-file -e "$BASE_SHA^{commit}"'))
         self.assertLess(step.index('cat-file -e "$BASE_SHA^{commit}"'), step.index('git -C "$CI_ROOT" fetch'))
         self.assertEqual(step.count("fetch"), 1)
+
+
+def _tool(rel: str):
+    """写しの道具（この Repository の根からの道）を読み込む。 無い Repository（雛形から作る案件）では None。"""
+    import importlib.util
+    path = HERE.parents[1] / rel
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_strict_" + path.stem, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _checker():
+    """記録の検査を読み込む（試験をどこから流しても、 この試験と同じ所の物）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_strict_release_record_check", CHECKER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class StrictReadingMatchesTheCopyToolsTest(unittest.TestCase):
+    """**記録の検査の strict の読み方を、 写しの道具の strict_text・strict_line と分けない**（#306）。 道具がある Repository
+    （正本と、 写しを持つ案件）で、 形の字が同じで、 同じ行と字を同じに断ることを並べて照らす。"""
+
+    TEXTS = ["\ufeffa: b", "a: b\x85", "a: b\u2028c", "a: b\x0b", "a: b\x1f", "a: b\x7f", "a: b\x9f", "a: b\x00",
+             "a: b\x0c", "a: b\r\nc: d", "a: b\tc", "a: b\n\tc: d", "a: é"]
+    LINES = [
+        ("schema_version: 3", None), ("schema_version: '3'", None), ('schema_version: "3"  # x', None),
+        ("schema_version:", None), ("schema_version:  # x", None), ("schema_version: 3 # x", None),
+        ("schema_version: 3#x", None), ("schema_version : 3", None), ('"schema_version": 3', None),
+        ("? schema_version", None), ("schema_version: {a: 1}", None), ("schema_version: [1]", None),
+        ("schema_version: &a 3", None), ("schema_version: !!int 3", None), ("schema_version: >", None),
+        ("schema_version: 'a", None), ("schema_version:3", None), ("Schema_version: 3", None),
+        ("---", None), ("--- x", None), ("...", None), ("... x", None), ("%YAML 1.1", None), ("-x: 1", None),
+        ("gdm_inspection:", None), ("gdm_inspection: x", None), ("gdm_inspection:  # x", None), ("pdm: x", None),
+        ("  tag: v1.2.3", "gdm_inspection"), ("  tag: v1.2.3", None), ("   tag: v1", "gdm_inspection"),
+        ("    tag: v1", "gdm_inspection"), (" tag: v1", "gdm_inspection"), ("  tag: 'v1.2.3'", "gdm_inspection"),
+        ("  commit: null", "gdm_inspection"), ("  tag: v1\u3000", "gdm_inspection"), ("  \u3000tag: v1", "gdm_inspection"),
+        ("  gdm_inspection: x", "gdm_inspection"), ("  tag: a b", "gdm_inspection"), ("  tag: a:b", "gdm_inspection"),
+    ]
+    HEADS = ("gdm_inspection_engine", "gdm_inspection", "pdm")
+
+    def tools(self) -> list:
+        mods = [m for m in (_tool("dev/make_venvs.py"), _tool("deploy/bundle/install_venvs.py")) if m is not None]
+        if not mods:
+            self.skipTest("写しの道具の無い Repository")
+        return mods
+
+    def test_the_forms_are_the_same(self) -> None:
+        rrc = _checker()
+        for mod in self.tools():
+            with self.subTest(tool=mod.__name__):
+                self.assertEqual(rrc._STRICT_KEY.pattern, mod.PLAIN_KEY.pattern)
+                self.assertEqual(rrc._STRICT_VALUE.pattern, mod.STRICT_VALUE.pattern)
+                self.assertEqual(rrc._STRICT_CHARS.pattern, mod.STRICT_CHARS.pattern)
+
+    def test_the_same_lines_and_chars_are_refused(self) -> None:
+        rrc = _checker()
+        for mod in self.tools():
+            for text in self.TEXTS:
+                with self.subTest(tool=mod.__name__, text=text):
+                    try:
+                        mod.strict_text("v", text)
+                        tool_ok = True
+                    except mod.Stop:
+                        tool_ok = False
+                    self.assertEqual(rrc._STRICT_CHARS.search(text) is None, tool_ok)
+            for line, section in self.LINES:
+                with self.subTest(tool=mod.__name__, line=line, section=section):
+                    try:
+                        mod.strict_line("v", 1, line, section, self.HEADS)
+                        tool_ok = True
+                    except mod.Stop:
+                        tool_ok = False
+                    self.assertEqual(rrc._strict_line("v", 1, line, section, self.HEADS) is None, tool_ok)
 
 
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")

@@ -27,6 +27,8 @@ schema 4 は、 製品が使う Core の組（`core_set`）を宣言し、 そ�
 `gdm_machine_vision`（`MirumeAI/GDM-machine-vision`）の節 1 つ（撮像側の lock に当たる物は無い）。
 
     versions.yaml     schema_version が字のままの版の数字でない（YAML が同じ数と読む別の書き方も。 #276）
+                      写しの道具の strict の読み方で読めない行がある（引用符・`?` の鍵・流れの形・
+                      複数行の値・違う字下げ・同じ鍵の 2 度書きなど。 古い形の 1 も。 #306）
                       選択のほかの項目（配置・検証・移行の経緯。 前の鍵も）がある
                       tag と commit の片方だけ・形の違う値（未選択は両方 null）
                       撮像側を選ばずに PDM だけを選んでいる
@@ -40,6 +42,7 @@ schema 3 と同じ `gdm_inspection_engine`・`gdm_inspection`（段 6 で前の�
 
     versions.dev.yaml Core ごとの 40 桁の commit のほかの項目・形の違う値がある
                       schema_version が字のままの 1 でない（#276）
+                      写しの道具の strict の読み方で読めない行がある（字下げした行も。 #306）
     release/          software.versions_ref が versions.yaml でない
 
 `versions.dev.yaml` の 1 ファイルだけを、 同じ決まりで確かめる入口もある（#166）。 顧客案件の
@@ -336,6 +339,79 @@ def _literal_version(text: str, v) -> bool:
     return value.strip(" \t") == str(v)
 
 
+#: 写しの道具（dev/make_venvs.py・deploy/bundle/install_venvs.py）の strict の読み方（strict_text・strict_line）と同じ形の
+#: 鍵・値・断る字（#306。 変えるときは 3 つを揃える。 試験が、 道具がある Repository で並べて照らす）。 記録の検査は、 雛形
+#: から作る案件に dev/ が無いので、 道具を読み込まずに同じ形を持つ
+_STRICT_KEY = re.compile(r"[a-z0-9_]+")
+_STRICT_VALUE = re.compile(r"""(?:(?:"[A-Za-z0-9_./+~-]*"|'[A-Za-z0-9_./+~-]*'|[A-Za-z0-9_./+~-]+)(?: +#.*)?|#.*)?""")
+_STRICT_CHARS = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufeff]")
+
+
+def _strict_line(name: str, n: int, line: str, section: "str | None", heads: tuple) -> "str | None":
+    """写しの道具の strict_line と同じ照らしの 1 行（空の行と注釈の行は除く）。 合わなければその理由、 合えば None。"""
+    if line.rstrip(" ") in ("---", "...") or line.startswith(("--- ", "... ")):
+        return f"{name} の {n} 行目: 文書の区切りの印（`---`・`...`）は書けません（1 つのファイルに 1 つの文書だけ）"
+    if not line.startswith(" "):
+        body = line
+    elif line.startswith("  ") and line[2:3] not in (" ", "\t") and section is not None:
+        body = line[2:]
+    else:
+        return f"{name} の {n} 行目: 字下げは 2 つの空白で書いてください（一番上の鍵の下の 1 段だけ）"
+    key, sep, rest = body.partition(":")
+    if not (sep and _STRICT_KEY.fullmatch(key)):
+        return (f"{name} の {n} 行目: 鍵は字のまま（英小文字・数字・_ の後にすぐ `:`）で書いてください"
+                "（引用符・`?`・タグ・アンカー・エスケープ・`:` の前の空白・`%` の指示を使わない）")
+    value = rest.strip(" ")
+    if (rest and not rest.startswith(" ")) or not _STRICT_VALUE.fullmatch(value):
+        return (f"{name} の {n} 行目: 値は `:` の後に空白を置き、 1 行で、 字のまま（英数字と _ . / + ~ -）か同じ行で閉じた"
+                "引用符で書いてください（流れの形・複数行・アンカー・タグを使わない）")
+    if body is line and key in heads and value and not value.startswith("#"):
+        return f"{name} の {n} 行目: {key} の節の見出しの行には、 値を書かないでください（注釈だけ）"
+    return None
+
+
+def _strict_problem(name: str, text: str, heads: tuple, nested: bool) -> "str | None":
+    """`versions.yaml`（nested が真。 一番上の鍵と、 その下に 2 つの空白で字下げした 1 段）・`versions.dev.yaml`（nested が偽。
+    一番上の鍵だけ）を、 写しの道具と同じ strict の読み方で照らす（#306。 #305 の Reviewer A・B の Backlog）。 合わなければ
+    最初の理由、 合えば None。
+
+    記録の検査は YAML の読み手で読むので、 字のままの照らしだけでは、 YAML では文字列の中になる行（複数行の引用符の値の
+    中の `schema_version: 1` など）や、 YAML が同じ鍵と読む別の書き方（引用符の鍵）を見分けられず、 道具が止める
+    ファイルを受けうる（古い形の 1 として、 選択を確かめずに受けるなど）。 道具と同じ行の形だけを受け、 同じ鍵の 2 度書き
+    （YAML は黙って後の値を読む）も断って、 受ける形を道具と揃える。 照らすのは行の形と鍵の重なりだけで、 鍵と値の
+    意味は YAML で読んだ中身で照らす（道具の版の照らしは、 道具ごとの決まり）。"""
+    bad = _STRICT_CHARS.search(text)
+    if bad:
+        n = text.count("\n", 0, bad.start()) + 1
+        return f"{name} の {n} 行目: 使えない字（U+{ord(bad.group()):04X}。 制御の字・行の区切りの字・BOM）があります"
+    section = None
+    keys: dict = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip(" ") or line.lstrip(" ").startswith("#"):
+            continue
+        if not nested and line[0].isspace():
+            return f"{name} の {n} 行目: 字下げした行は書けません（一番上の鍵と値だけ）"
+        if "\t" in line[:len(line) - len(line.lstrip(" ")) + 1]:
+            return f"{name} の {n} 行目: 字下げにタブがあります"
+        why = _strict_line(name, n, line, section if nested else None, heads)
+        if why:
+            return why
+        key = line.strip(" ").partition(":")[0]
+        if not line.startswith(" "):
+            if key in keys:
+                return f"{name} に {key} が 2 つあります"
+            section, keys[key] = key, set()
+            continue
+        if key in keys[section]:
+            return f"{name} の {section} の節に {key} が 2 つあります"
+        keys[section].add(key)
+    return None
+
+
+#: versions.yaml の節の見出しになる鍵（値を書かない行。 どの形の版の Core の鍵も、 段 6 で外した前の鍵も）
+_VERSIONS_HEADS = tuple(dict.fromkeys([*VERSIONS_CORES, *(k for c in CORE_SETS.values() for k in c), *FORMER_KEYS]))
+
+
 def _count(v, least: int) -> bool:
     """ファイルの数・大きさ（整数。 真偽は数として読まない）。"""
     return isinstance(v, int) and not isinstance(v, bool) and v >= least
@@ -592,6 +668,10 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
     elif not _literal_version(p.read_text(encoding="utf-8"), d["schema_version"]):
         errors.append(f"{VERSIONS_DEV}: schema_version は、 一番上の行に 1 度だけ、 字のままの {d['schema_version']} で"
                       f"書きます（YAML が同じ数と読む別の書き方〔0x1・+1・!!int など〕は、 開発の venv の道具が読みません。 #276）")
+    else:
+        why = _strict_problem(VERSIONS_DEV, p.read_text(encoding="utf-8"), (), nested=False)
+        if why:
+            errors.append(f"{why}（開発の venv の道具と同じ読み方で読めないので受けません。 #306）")
     unknown = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
     if unknown:
         # 段 6 で替えた前の鍵は受けない（黙って読み飛ばすと、 起動の道具が versions.yaml の版に落ちる。 #281）
@@ -624,6 +704,12 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         # 古い形の 1 も同じ（別の書き方の 1 を、 選択を確かめない古い形として通さない。 #230・#276）
         errors.append(f"versions.yaml: schema_version は、 一番上の行に 1 度だけ、 字のままの {v} で書きます"
                       f"（YAML が同じ数と読む別の書き方〔0x{v}・+{v}・!!int など〕は、 写しの道具が読みません。 #276）")
+        return
+    # 行の形を、 写しの道具と同じ strict の読み方で照らす（古い形の 1 も。 YAML では文字列の中の行で字のままの照らしを
+    # 通し、 選択を確かめない古い形として受けない。 #306）
+    why = _strict_problem("versions.yaml", p.read_text(encoding="utf-8"), _VERSIONS_HEADS, nested=True)
+    if why:
+        errors.append(f"{why}（写しの道具と同じ読み方で読めないので受けません。 #306）")
         return
     if _is_version(v, (1,)):
         notes.append("versions.yaml: schema_version 1（古い形。 Core の選択は確かめない）")

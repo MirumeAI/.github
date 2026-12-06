@@ -667,9 +667,13 @@ class FiltersTest(E2E):
         git の既定（core.quotepath）では `"docs/\\343..."` の形で出て、 `docs/**` に合わず、
         その workflow が黙って「対象外」になっていた。 workflow の名前も同じ形で出て、
         `.yml` で終わらず読まれなかった。 **git の既定（引用する）を固定して流す**（流す人の設定で
-        `core.quotepath=false` になっていると、 直す前の道具でも通ってしまう）。
+        `core.quotepath=false` になっていると、 直す前の道具でも通ってしまう）。 固定は設定のファイル
+        （`GIT_CONFIG_GLOBAL`。 系の設定は読まない）で渡す（道具は、 環境で渡した設定〔`GIT_CONFIG_COUNT`〕を
+        Repository の場所の変数と一緒に外す。 MirumeAI/.github#292）。
         """
-        quote = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.quotepath", "GIT_CONFIG_VALUE_0": "true"}
+        conf = self.root / "quotepath.gitconfig"
+        conf.write_text("[core]\n\tquotepath = true\n", encoding="utf-8")
+        quote = {"GIT_CONFIG_GLOBAL": str(conf), "GIT_CONFIG_NOSYSTEM": "1"}
         self.assertEqual(self._selected('{pull_request: {paths: ["docs/**"]}}',
                                         {"docs/手順書/setup.sh": "x"}, "t8", env=quote), 0)
         self.assertEqual(self._selected('{pull_request: {paths: ["docs/手順書/**"]}}',

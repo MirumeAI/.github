@@ -7,7 +7,7 @@ config/gdm-inspection-engine/   撮像・判定側（カメラ、PLC、面、検
 config/gdm-inspection/          学習・評価側
 ```
 
-置き場と門番の設定のファイルの名前は、両 Core の `v0.10.0` からの新しい名前です（それより前の版の Core は前の名前だけを読む）。前の名前（`config/image-acquisition/`・`config/pdm/`・`pdm_guard_policy.json`）は使いません（PDM→GDM の名前替えの間に受けた前の名前の置き場は、`MirumeAI/development-docs#687` の段 6 で外した。前の名前の置き場があると混入の検査が止まり、撮像側の置き場の前の名前の門番の設定は決まりの外のファイル。`dev/config/` の置き場も同じ）。
+置き場と門番の設定のファイルの名前は、両 Core の `v0.10.0` からの新しい名前です（それより前の版の Core は前の名前だけを読む）。ここに置くのは、`versions.yaml` で両 Core の `v0.10.0` からの版を選んでからです（前の版を選んだままでは、Core がこの置き場を読まず、配りません）。前の名前（`config/image-acquisition/`・`config/pdm/`・`pdm_guard_policy.json`）は使いません（PDM→GDM の名前替えの間に受けた前の名前の置き場は、`MirumeAI/development-docs#687` の段 6 で外した。前の名前の置き場があると混入の検査が止まり、撮像側の置き場の前の名前の門番の設定は決まりの外のファイル。`dev/config/` の置き場も同じ）。
 
 検査の性質（`inspection` か `flow`）と `plc`・`nas`・`ai` の `enabled` は必ず書きます。設定を変えたら、同じ Pull Request で `customer-profile.yaml` も直します。
 

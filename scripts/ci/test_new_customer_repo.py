@@ -541,6 +541,12 @@ class TheFirstContentTest(unittest.TestCase):
                 self.assertRegex(text, "使(わない|いません)")
                 self.assertNotIn("移る間だけ読", text)
 
+    def test_template_config_readme_ties_the_names_to_the_selected_versions(self) -> None:
+        """雛形の `config/README.md` は、 新しい名前の置き場に置くのは `versions.yaml` で両 Core の v0.10.0 からの版を選んで
+        からだと書く（前の版の Core はこの置き場を読まない。 #279。 #278 の Reviewer B の MINOR-1）。"""
+        text = PLAN.tree["config/README.md"][1].decode("utf-8")
+        self.assertIn("`versions.yaml` で両 Core の `v0.10.0` からの版を選んでから", text)
+
     def test_settings_add_only_the_license_rule(self) -> None:
         """`.claude/settings.json` は、 正本に `*.lic` の拒否を足しただけ。
 

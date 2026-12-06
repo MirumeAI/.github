@@ -57,7 +57,12 @@ a = sys.argv[1:]
 db["calls"].append(a)
 with open(path, "w", encoding="utf-8") as f:
     json.dump(db, f)
-if a[:2] == ["pr", "view"] and len(a) == 5 and a[3] == "--json":
+if a == ["api", "repos/MirumeAI/.github/commits/main", "--jq", ".sha"]:
+    if db.get("canonical") is None:
+        sys.stderr.write("HTTP 502\n")
+        sys.exit(1)
+    print(db["canonical"])
+elif a[:2] == ["pr", "view"] and len(a) == 5 and a[3] == "--json":
     pr = db["prs"].get(a[2])
     if pr is None:
         sys.stderr.write("no pull requests found\n")
@@ -110,7 +115,7 @@ class World:
         gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
         gh.chmod(0o755)
         self.db_path = base / "gh.json"
-        self.db = {"calls": [], "prs": {"7": {
+        self.db = {"calls": [], "canonical": "a" * 40, "prs": {"7": {
             "url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
             "baseRefName": "main", "isDraft": True, "mergeCommit": None,
             "body": "## 確認結果\r\n\r\n- [x] 通った\r\n\r\n" + self.line(self.first) + "\r\n\r\n## 影響範囲\r\n"}}}
@@ -203,9 +208,9 @@ class Base(unittest.TestCase):
         self.assertIn(word, err)
 
     def tearDown(self) -> None:
-        # gh は読むだけ（pr view のほかを呼ばない）
+        # gh は読むだけ（pr view と、 正本の main を読む決まった api のほかを呼ばない。 #311）
         for call in self.w.db["calls"]:
-            self.assertEqual(call[:2], ["pr", "view"], call)
+            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
 
 
 class ReviewTest(Base):
@@ -467,7 +472,7 @@ class GateTest(Base):
             "- External Task: 文書の PR を後に merge する", "- Backlog: 場面を足す（#9）", "",
             "### 人の判断が要る変更か", "",
             "当たらない（作成者・A・B の読みが同じ）。変えたのは試験だけ。", "",
-            "道具が確かめた条件（head の一致・検査の記録・main の進み・Reviewer A・B の最後の結果・In-PR の残り・"
+            "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
             "人の判断が要る変更の読み）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
@@ -477,6 +482,7 @@ class GateTest(Base):
         cmd = err.strip().splitlines()[-1]
         self.assertEqual(cmd, f"cd {shlex.quote(str(self.w.wt))} && git fetch -q origin +refs/heads/main:refs/remotes/origin/main"
                               f" && [ \"$(git rev-parse origin/main)\" = \"{self.w.base_sha}\" ]"
+                              f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{'a' * 40}\" ]"
                               f" && gh pr ready 7 && gh pr merge 7 --squash --match-head-commit {h}")
         self.w.pr()["isDraft"] = False
         self.assertNotIn("gh pr ready", self.w.gate()[2])
@@ -494,9 +500,38 @@ class GateTest(Base):
     def test_merge_command_stops_when_main_moves_later(self) -> None:
         cmd = self.w.gate()[2].strip().splitlines()[-1]
         script = cmd.split(" && gh pr ready")[0]
-        env = dict(os.environ, **GIT_ENV)
+        env = dict(os.environ, PATH=f"{self.w.bin}{os.pathsep}{os.environ['PATH']}",
+                   FAKE_GH_DB=str(self.w.db_path), **GIT_ENV)
         self.assertEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
         self.w.move_main()
+        self.assertNotEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+
+    def test_canonical_moved_after_verification(self) -> None:
+        # 記録の行の正本は a…a。 検査の後に正本の main が進んだ（development-docs#762 の 2-a。 #311）
+        self.w.db["canonical"] = "c" * 40
+        self.assertStops(self.w.gate(), "正本（MirumeAI/.github の main）が検査の後に進みました")
+
+    def test_canonical_unreadable(self) -> None:
+        self.w.db["canonical"] = None
+        self.assertStops(self.w.gate(), "今の正本（MirumeAI/.github の main）を gh で読めません", code=2)
+        self.w.db["canonical"] = "not-a-sha"
+        self.assertStops(self.w.gate(), "今の正本（MirumeAI/.github の main）を gh で読めません", code=2)
+
+    def test_record_from_another_canonical(self) -> None:
+        line = self.w.line(self.w.head).replace("正本の道具 MirumeAI/.github ", "正本の道具 MirumeAI/other ")
+        rv = self.w.file(f"結果: PASS（略）\n記録の行（PR に書く）:\n{line}\n")
+        self.assertStops(self.w.gate(rv=rv), "記録の行の正本が MirumeAI/.github ではありません")
+
+    def test_merge_command_stops_when_canonical_moves_later(self) -> None:
+        cmd = self.w.gate()[2].strip().splitlines()[-1]
+        self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{"a" * 40}" ]', cmd)
+        script = cmd.split(" && gh pr ready")[0]
+        env = dict(os.environ, PATH=f"{self.w.bin}{os.pathsep}{os.environ['PATH']}",
+                   FAKE_GH_DB=str(self.w.db_path), **GIT_ENV)
+        self.w.db_path.write_text(json.dumps(self.w.db), encoding="utf-8")
+        self.assertEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+        self.w.db["canonical"] = "c" * 40
+        self.w.db_path.write_text(json.dumps(self.w.db), encoding="utf-8")
         self.assertNotEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
 
     def test_main_moved_with_narrow_fetch_refspec(self) -> None:
@@ -1207,7 +1242,7 @@ class CustomerRepositoryTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         for call in self.w.db["calls"]:
-            self.assertEqual(call[:2], ["pr", "view"], call)
+            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
 
     def test_out_does_not_follow_a_link(self) -> None:
         real = self.w.base / "real.md"

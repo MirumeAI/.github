@@ -45,6 +45,15 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
   .venvs/ai    PDM の配布物から <PDM の配布物>[web] を index なしで → PDM・撮像側を依存なしの editable で → 撮像側の配布物の
                門番の lock を index なしで → 製品のパッケージを依存なしの editable で
 
+管理者の試しの venv（--try）: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
+`.venvs/try/ai`。 作業ツリーのリンクも同じ相対の形で置き場の中を指す）に作る。 組の `.venvs/web`・`.venvs/ai` には触れない。
+試しは、 組の venv が製品のパッケージを読む木（組の印の `product`）と別の、 顧客 Repository の作業ツリー（Issue の作業ツリー）から
+流す（製品のパッケージは流した木から editable で入り、 その木の `src/*.egg-info` を書く。 組の木から流すと何も作る前に止める）。
+起こすときは顧客 Repository の起動の命令に `--venvs <案件のフォルダ>/.venvs/try`・`--config-root <案件のフォルダ>/config/try` と、
+試しのポートと作業ルート（組と別の `<名前>_data_try/`）を持つ機体の設定（`config/try/` に置く）を渡す。 試しの
+印には置き場（`place`）を足して組の印と見分け、 pip の出力は `.cache/make_venvs/try/` に書く（development-docs#779 の
+利用者の選択。 作業ルートと設定の置き場所は 1-a。 #313）。
+
 Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Core を GDM の名前に替える間（MirumeAI/.github#270・#274）に
 受けた前の名前は、 段 6 で外した（MirumeAI/.github#281）。 今は次の名前だけを使う。
   案件のフォルダの clone       撮像側 GDM-inspection-engine・PDM GDM-inspection（前の名前の clone は読まない。 作業ツリーの
@@ -110,6 +119,8 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
   python3 dev/make_venvs.py --python <Python 3.10> --check     何も作らずに、 計画と、 今ある venv の確かめだけを出す
   python3 dev/make_venvs.py --python <Python 3.10> --rebuild   版の違う venv・途中で止まった venv（この道具の印のある物
                                                                 だけ）を消して作り直す
+  python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
+                                                                流す。 --check・--rebuild・--only と一緒に使える）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
                                                                 記録が clone と合わなければ、 入れずに止まる）
 
@@ -119,7 +130,7 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 
 しないこと: `wheelhouse/` に書かない・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
 ほかの案件のフォルダの venv に触れない（作る・入れ直す・消すのは、 この Repository の親の案件のフォルダの `.venvs/web`・
-`.venvs/ai` だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
+`.venvs/ai` だけ。 --try では `.venvs/try/web`・`.venvs/try/ai` だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
 （捨ててよい物）。
 
 開発サーバでは、 案件のフォルダの `.venvs/web`・`.venvs/ai` が常駐の組の venv になる。 --check を付けずに流すと、 記録が古い
@@ -189,6 +200,14 @@ SCHEMA = 2
 #: venv の Python（PDM の配布物の wheel は cp310）
 PYTHON = (3, 10)
 VENVS = ("web", "ai")
+#: 管理者の試しの venv の置き場（案件のフォルダの .venvs/ の下。 組の .venvs/web・.venvs/ai と分ける。
+#: development-docs#779 の利用者の選択。 #313）
+TRY = "try"
+
+
+def where(venvs: Path) -> str:
+    """置き場の名前（文に出す）: 組は .venvs、 試しは .venvs/try。"""
+    return f".venvs/{TRY}" if venvs.name == TRY and venvs.parent.name == ".venvs" else ".venvs"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 #: Product Release のタグの形（`vX.Y.Z`）
@@ -1071,7 +1090,7 @@ def venv_python(venvs: Path, name: str) -> Path:
     止める（venv は消さない）。"""
     py = venvs / name / "bin" / "python"
     if not os.access(py, os.X_OK):
-        raise Stop(f".venvs/{name} にこの道具の印があるのに python がありません（確かめられません。 印のある .venvs/{name} を"
+        raise Stop(f"{where(venvs)}/{name} にこの道具の印があるのに python がありません（確かめられません。 印のある {where(venvs)}/{name} を"
                    "人が確かめて消してから、 作り直します）")
     return py
 
@@ -1082,7 +1101,7 @@ def _records(venvs: Path, name: str, repo: Path, run) -> "tuple[str, bool] | Non
     try:
         return product_problem(venvs / name / "bin" / "python", repo, run)
     except OSError as e:
-        raise Stop(f".venvs/{name} の python を流せません（{type(e).__name__}。 記録を照らせません。 印のある .venvs/{name} を"
+        raise Stop(f"{where(venvs)}/{name} の python を流せません（{type(e).__name__}。 記録を照らせません。 印のある {where(venvs)}/{name} を"
                    "人が確かめて消してから、 作り直します）") from None
 
 
@@ -1170,9 +1189,9 @@ def write_mark(venv: Path, want: dict, complete: bool) -> None:
 
 
 def remove_venv(venv: Path, venvs: Path) -> None:
-    """この道具の印のある venv だけを消す（`.venvs/` の直下の web・ai に限る）。"""
+    """この道具の印のある venv だけを消す（置き場〔組の `.venvs/`・試しの `.venvs/try/`〕の直下の web・ai に限る）。"""
     if venv.parent != venvs or venv.name not in VENVS or venv.is_symlink() or not (venv / MARK).is_file():
-        raise Stop(f"消せません（この道具が作った .venvs/ の venv ではない）: {venv}")
+        raise Stop(f"消せません（この道具が作った {where(venvs)}/ の venv ではない）: {venv}")
     shutil.rmtree(venv)
 
 
@@ -1398,7 +1417,7 @@ def checked(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Pa
     try:
         return verify(name, venv, ia, pdm, repo, release, run, exact=exact, lock=lock)
     except OSError as e:
-        raise Stop(f".venvs/{name} の確かめを流せません（{type(e).__name__}: {e}。 印のある .venvs/{name} を人が確かめて"
+        raise Stop(f"{where(venv.parent)}/{name} の確かめを流せません（{type(e).__name__}: {e}。 印のある {where(venv.parent)}/{name} を人が確かめて"
                    "消してから、 作り直します）") from None
 
 
@@ -1417,7 +1436,30 @@ def python_version(python: str) -> "tuple[int, int, int]":
         raise Stop(f"Python の版を読めません: {python}") from None
 
 
-def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]") -> dict:
+def group_tree(case: Path, repo: Path) -> None:
+    """試し（--try）を、 組の venv が製品のパッケージを editable で読む木から流さない。 製品のパッケージの記録は venv と木の
+    `src/*.egg-info` で分け合うので、 組の木で試しを入れる・入れ直すと、 組の venv に版の違う記録が見えうる（組が読む木の
+    `src/` を変える操作は先に人に聞く決まり。 development-docs の CLAUDE.md の「作業を再開するとき」）。 組の印（`.venvs/web`・
+    `.venvs/ai`）の `product` がこの木なら、 何も作る前に止める。 印を読めないときも、 照らせないので止める。"""
+    here = repo.resolve()
+    for name in VENVS:
+        mark = case / ".venvs" / name / MARK
+        if not mark.is_file():
+            continue
+        try:
+            have = json.loads(mark.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            have = None
+        if not isinstance(have, dict):
+            raise Stop(f".venvs/{name} の印を読めません（組が読む木かを照らせないので、 試しを作りません）")
+        product = have.get("product")
+        if isinstance(product, str) and Path(product).resolve() == here:
+            raise Stop(f"この木（{repo}）は組の .venvs/{name} が製品のパッケージを読む木です。 試しは、 組と別の顧客 Repository の"
+                       "作業ツリー（例: 案件のフォルダの直下の Issue の作業ツリー）から流してください（組が読む src/*.egg-info を"
+                       "書き換えないため）")
+
+
+def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]", trial: bool = False) -> dict:
     """作る物の計画（何も作らない）。 入れる前の照らしは、 ここで全部済ませる（--check でも流す）。"""
     if tuple(pyver[:2]) != PYTHON:
         raise Stop(f"Python {PYTHON[0]}.{PYTHON[1]} で流してください（今は {'.'.join(map(str, pyver))}。 PDM の配布物は cp310）")
@@ -1425,12 +1467,15 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
     product_version(repo, decl["package"])
     check_case(case, repo)
     pins, source = read_pins(repo)
-    venvs = case / ".venvs"
-    for path in (venvs, venvs / "src", venvs / "web", venvs / "ai"):
+    # 置き場: 組は .venvs/、 試し（--try）は .venvs/try/。 作業ツリー（src/）とリンク（../../web など）も置き場の中で閉じる
+    venvs = case / ".venvs" / TRY if trial else case / ".venvs"
+    for path in dict.fromkeys((case / ".venvs", venvs, venvs / "src", venvs / "web", venvs / "ai")):
         if path.is_symlink():
             raise Stop(f"{path} がリンクです（案件のフォルダの中で完結させる。 リンクの先を変えない）")
     if venvs.exists() and not _inside(str(venvs), case):
         raise Stop(f"{venvs} が案件のフォルダの外にあります")
+    if trial:
+        group_tree(case, repo)
     # 各 Core の clone（CORES の名前。 前の名前の clone は読まない）。 作業ツリーの名前は、 その clone の名前で作る
     clones = {key: case / name for key, name in CORES.items()}
     trees = {key: venvs / "src" / f"{clones[key].name}-{pins[key][:12]}" for key in CORES}
@@ -1462,6 +1507,8 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
     common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)),
               IA_KEY: pins[IA_KEY], "product": str(repo), "product_name": decl["name"],
               f"{IA_KEY}_release": ia_data.get("tag", ""), f"{IA_KEY}_version": ia_data.get("version", "")}
+    if trial:
+        common["place"] = TRY             # 試しの印（組の印と見分ける。 組の印は今のまま）
     want = {"web": {**common, "venv": "web"},
             "ai": {**common, "venv": "ai", PDM_KEY: pins[PDM_KEY], f"{PDM_KEY}_release": data.get("tag", ""),
                    f"{PDM_KEY}_version": data.get("version", "")}}
@@ -1494,7 +1541,7 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
     --rebuild で作り直せる。 印が「今の計画と同じ」のまま止まると、 --rebuild でも作り直されないため）。"""
     write_mark(venv, want, complete=not bad)
     if bad:
-        raise Stop(f".venvs/{name} の確かめが通りません（印を途中に戻しました。 直してから --rebuild で作り直す）")
+        raise Stop(f"{where(venv.parent)}/{name} の確かめが通りません（印を途中に戻しました。 直してから --rebuild で作り直す）")
 
 
 STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
@@ -1512,6 +1559,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
     ap.add_argument("--check", action="store_true",
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
     ap.add_argument("--rebuild", action="store_true", help="版の違う・途中で止まった venv（この道具の印のある物）を作り直す")
+    ap.add_argument("--try", dest="trial", action="store_true",
+                    help="管理者の試しの venv を .venvs/try/ に作る（組の .venvs/web・.venvs/ai には触れない）")
     opts = ap.parse_args(argv)
     make_runner = make_runner or Runner
     say = lambda text: print(f"[venvs] {text}", flush=True)  # noqa: E731
@@ -1524,7 +1573,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             raise Stop("--check と --rebuild は一緒に使えません")
         case = repo.parent
         only = (opts.only,) if opts.only else VENVS
-        p = plan(case, repo, python_version(opts.python), only)
+        p = plan(case, repo, python_version(opts.python), only, trial=opts.trial)
+        label = where(p["venvs"])
         for key in CORES:
             say(f"{p['clones'][key].name}: {p['pins'][key][:12]}（{p['source'][key]}）→ {p['trees'][key]}")
         say(f"撮像側の配布物: {p['ia_release']}（{p['ia_data'].get('tag')}。 SHA256SUMS と照らしました。 SHA256SUMS そのものは "
@@ -1542,16 +1592,16 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
         states = {key: worktree_state(p["clones"][key], p["trees"][key], p["pins"][key]) for key in CORES}
         venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
         for name, st in venv_states.items():
-            say(f".venvs/{name}: {STATE_TEXT[st]}")
+            say(f"{label}/{name}: {STATE_TEXT[st]}")
             if st in REBUILD_STATES and not (opts.rebuild or opts.check):
-                raise Stop(f".venvs/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
+                raise Stop(f"{label}/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
         if opts.check:
             ok = True
             for name, st in venv_states.items():
                 if st == "same":
                     bad = checked(name, p["venvs"] / name, ia, pdm, repo, p["release"], make_runner(None),
                                   exact=p["ahead"] == 0, lock={d: v for d, v, _ in p["locks"][name]})
-                    say(f".venvs/{name} の確かめ: {'合う' if not bad else '合わない'}")
+                    say(f"{label}/{name} の確かめ: {'合う' if not bad else '合わない'}")
                     for b in bad:
                         say(f"  {b}")
                     ok = ok and not bad
@@ -1559,7 +1609,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     ok = False
             say("--check なので何も作っていません" + ("" if ok else "（作り直しか直しが要ります）"))
             return 0 if ok else 1
-        logdir = case / ".cache" / "make_venvs"
+        logdir = case / ".cache" / "make_venvs" / TRY if opts.trial else case / ".cache" / "make_venvs"
         logdir.mkdir(parents=True, exist_ok=True)
         run = make_runner(logdir / f"{datetime.datetime.now():%Y%m%dT%H%M%S}.log")
         say(f"pip の出力: {run.log}")
@@ -1588,28 +1638,28 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     venv_python(p["venvs"], other)
                     left = _records(p["venvs"], other, repo, run)
                     if left is not None:
-                        raise Stop(f".venvs/{other} の製品のパッケージの記録が clone と合いません（{left[0]}）。 --only を"
+                        raise Stop(f"{label}/{other} の製品のパッケージの記録が clone と合いません（{left[0]}）。 --only を"
                                    "付けずに流して、 2 つの venv で一緒に入れ直します")
         for name in only:
             venv = p["venvs"] / name
             if venv_states[name] in REBUILD_STATES:
                 remove_venv(venv, p["venvs"])
-                say(f".venvs/{name} を消しました（この道具が作った物）")
+                say(f"{label}/{name} を消しました（この道具が作った物）")
             if venv_states[name] != "same":
-                say(f".venvs/{name} を作ります{'（判定の venv は大きいので数分かかります）' if name == 'ai' else ''}")
+                say(f"{label}/{name} を作ります{'（判定の venv は大きいので数分かかります）' if name == 'ai' else ''}")
                 p["venvs"].mkdir(parents=True, exist_ok=True)
                 create(name, venv, opts.python, p, ia, pdm, repo, run)
             elif stale:
                 why = (problems[name][0] if name in problems
                        else "もう片方の venv の製品のパッケージの記録が clone と合わない（一緒に入れ直す）")
-                say(f".venvs/{name}: {why}。 製品のパッケージを入れ直します（依存なしの editable）")
+                say(f"{label}/{name}: {why}。 製品のパッケージを入れ直します（依存なしの editable）")
                 run(_pip(venv / "bin" / "python") + ["--no-deps", "-e", str(repo)])
             bad = checked(name, venv, ia, pdm, repo, p["release"], run, exact=p["ahead"] == 0,
                           lock={d: v for d, v, _ in p["locks"][name]})
             for b in bad:
                 say(f"  合わない: {b}")
             finish(name, venv, p["want"][name], bad)
-            say(f".venvs/{name}: 確かめが通りました")
+            say(f"{label}/{name}: 確かめが通りました")
         if "web" in only:
             ensure_link(ia / ".venv", "../../web", dry=False)
         if "ai" in only:

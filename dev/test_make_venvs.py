@@ -1565,9 +1565,10 @@ class CaseTmp(Tmp):
         py.chmod(0o755)
         return str(py)
 
-    def runner(self, cls=FakeRun, ia=None, pdm=None, **kw):
-        """main に渡す偽の命令の作り方（作業ツリーとこの Repository から読まれる道を答える）と、作った物の並び。"""
-        trees = self.tmp / ".venvs" / "src"
+    def runner(self, cls=FakeRun, ia=None, pdm=None, place=None, **kw):
+        """main に渡す偽の命令の作り方（作業ツリーとこの Repository から読まれる道を答える）と、作った物の並び。
+        place は置き場（既定は組の .venvs。 試しは .venvs/try）。"""
+        trees = (place or self.tmp / ".venvs") / "src"
         made = []
 
         def make(log):
@@ -2247,6 +2248,130 @@ class FormerNames(Tmp):
             MV.venv_state(web, want)
         self.assertIn("作り直しが要る", MV.STATE_TEXT["former"])
         self.assertEqual(MV.REBUILD_STATES, ("other", "partial", "former"))
+
+
+class TrialMain(CaseTmp):
+    """管理者の試しの venv（--try）: .venvs/try/ に作り、 組の .venvs/web・.venvs/ai に触れない（development-docs#779。 #313）。"""
+
+    shape = "plain"
+
+    def trial(self, *args, make=None):
+        make = make or self.runner(place=self.tmp / ".venvs" / MV.TRY)[0]
+        return self.main("--python", self.fake_python(), "--try", *args, run=make)
+
+    def test_try_makes_into_its_place_only(self):
+        ia, pdm = self.case()
+        make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+        rc, out, err = self.trial(make=make)
+        self.assertEqual(rc, 0, out + err)
+        place = self.tmp / ".venvs" / MV.TRY
+        want = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS, trial=True)["want"]
+        for name in MV.VENVS:
+            self.assertEqual(MV.venv_state(place / name, want[name]), "same")
+            self.assertEqual(want[name]["place"], MV.TRY)
+            self.assertFalse((self.tmp / ".venvs" / name).exists())            # 組の venv は作らない
+        trees = place / "src"
+        self.assertEqual(os.readlink(trees / f"{NEW['ia_clone']}-{ia[:12]}" / ".venv"), "../../web")
+        self.assertEqual(os.readlink(trees / f"{NEW['pdm_clone']}-{pdm[:12]}" / ".venv"), "../../ai")
+        self.assertFalse((self.tmp / ".venvs" / "src").exists())                # 組の作業ツリーの置き場も作らない
+        self.assertEqual(made[-1].log.parent, self.tmp / ".cache" / "make_venvs" / MV.TRY)
+        self.assertIn(".venvs/try/web: 確かめが通りました", out)
+
+    def test_group_marks_differ_from_trial_marks(self):
+        self.case()
+        group = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)["want"]
+        trial = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS, trial=True)["want"]
+        for name in MV.VENVS:
+            self.assertNotIn("place", group[name])                              # 組の印は今のまま
+            self.assertEqual({k: v for k, v in trial[name].items() if k != "place"}, group[name])
+
+    def test_try_does_not_touch_the_group(self):
+        self.case()
+        rc, out, err = self.main("--python", self.fake_python())                # 組を作る
+        self.assertEqual(rc, 0, out + err)
+        self.group_from_elsewhere()                                             # 組は別の木から入れた形にする
+        before = {n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+        # 試しの置き場に別の版の印があっても、 --rebuild が消すのは試しの置き場の物だけ
+        MV.write_mark(self.tmp / ".venvs" / MV.TRY / "web", {"venv": "web", "old": True, "product_name": self.dist},
+                      complete=True)
+        rc, out, err = self.trial("--only", "web", "--rebuild")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/try/web を消しました", out)
+        self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+
+    def group_from_elsewhere(self):
+        for n in MV.VENVS:
+            mark = self.tmp / ".venvs" / n / MV.MARK
+            have = json.loads(mark.read_text(encoding="utf-8"))
+            mark.write_text(json.dumps({**have, "product": str(self.tmp / "group-tree")}), encoding="utf-8")
+
+    def test_try_stops_in_the_tree_the_group_reads(self):
+        """組の印の product がこの木なら、 --check でも何も作る前に止まる（組が読む src/*.egg-info を書き換えない）。"""
+        self.case()
+        rc, out, err = self.main("--python", self.fake_python())                # 組をこの木から作る
+        self.assertEqual(rc, 0, out + err)
+        before = {n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}
+        for extra in ((), ("--check",), ("--only", "web", "--rebuild")):
+            make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+            rc, out, err = self.trial(*extra, make=make)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("組の .venvs/web が製品のパッケージを読む木です", err)
+            self.assertEqual(made, [])
+            self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists())
+        self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+
+    def test_try_stops_when_a_group_mark_is_unreadable(self):
+        self.case()
+        (self.tmp / ".venvs" / "ai").mkdir(parents=True)
+        (self.tmp / ".venvs" / "ai" / MV.MARK).write_text("{", encoding="utf-8")
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(".venvs/ai の印を読めません", err)
+        self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists())
+
+    def test_try_stops_when_venvs_is_a_link(self):
+        """試しでも、 .venvs そのものがリンクなら止まる（.venvs/try がまだ無いときの唯一の守り）。"""
+        self.case()
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        (self.tmp / ".venvs").symlink_to(other)
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("がリンクです", err)
+        self.assertEqual(list(other.iterdir()), [])
+
+    def test_try_check_makes_nothing(self):
+        self.case()
+        rc, out, err = self.trial("--check")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.tmp / ".venvs").exists())
+        self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_try_place_must_not_be_a_link(self):
+        self.case()
+        (self.tmp / ".venvs").mkdir()
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        (self.tmp / ".venvs" / MV.TRY).symlink_to(other)
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("がリンクです", err)
+        self.assertEqual(list(other.iterdir()), [])
+
+    def test_remove_only_in_its_own_place(self):
+        group, trial = self.tmp / ".venvs", self.tmp / ".venvs" / MV.TRY
+        for place in (group, trial):
+            (place / "web").mkdir(parents=True)
+            MV.write_mark(place / "web", {"venv": "web"}, complete=True)
+        with self.assertRaises(MV.Stop):
+            MV.remove_venv(group / "web", trial)                                # 試しの置き場として組の venv を消さない
+        with self.assertRaises(MV.Stop):
+            MV.remove_venv(trial / "web", group)
+        self.assertTrue((group / "web").exists() and (trial / "web").exists())
+        self.assertEqual((MV.where(group), MV.where(trial)), (".venvs", ".venvs/try"))
 
 
 class FormerNamesMain(CaseTmp):

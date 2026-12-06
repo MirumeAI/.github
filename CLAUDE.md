@@ -36,8 +36,8 @@ SUPPORT.md               … 困ったときの案内（根に置く。実際の
 ほかに次を置いています。
 
 - `scripts/ci/` … 各 Repository の CI が使う検査の正本、Organization 監査（`org_audit.py`）、顧客案件の Repository を作る道具（`new_customer_repo.py`。Organization の Owner が実行する）、写しの同期の Pull Request をまとめて作る道具（`sync_copies.py`）、Reviewer への頼みと Merge の門の記録の文を作る道具（`gate_record.py`。GitHub へは書き込まない）、案件のフォルダの `.cache/` と共通の cache の使い終えた物を片付ける道具（`case_cache.py`。既定は見るだけ）
-- `deploy/bundle/` … 顧客案件の据え付けの道具とその試験の正本（案件の Repository の同じ道へ写す。照合の対象〔`copy_sync_check.SHARED`〕で、雛形から作る案件には写さない〔`new_customer_repo.NOT_FOR_CUSTOMER`〕。案件に依る所は案件の根の `pyproject.toml` から読み、顧客の名前と値を書かない）
-- `dev/` … 顧客案件の開発の機体の venv の道具とその試験の正本（`deploy/bundle/` と同じく、案件の Repository の同じ道へ写す照合の対象で、雛形から作る案件には写さない。機体へは配らない）
+- `deploy/bundle/` … 顧客案件の据え付けの道具とその試験の正本（案件の Repository の同じ道へ写す。照合の対象〔`copy_sync_check.SHARED`〕で、雛形から作る案件には写さない〔`new_customer_repo.NOT_FOR_CUSTOMER`〕。案件に依る所は案件の根の `pyproject.toml` から読み、顧客の名前と値を書かない。顧客案件の差し込みの部品を守る試験（据え付けの道具の試験 `deploy/bundle/test_*.py`）と、それを流す所を変える Pull Request は、試験だけの変更でも人の判断が要る変更（守りの境）として扱う。写しの同期の Pull Request は、正本のこの変更の門で判断が済む。#298）
+- `dev/` … 顧客案件の開発の機体の venv の道具とその試験の正本（`deploy/bundle/` と同じく、案件の Repository の同じ道へ写す照合の対象で、雛形から作る案件には写さない。機体へは配らない。顧客案件の差し込みの部品を守る試験（部品の登録の照らしと入れ直しの試験。`dev/test_make_venvs.py` の `product_problem` の試験など）と、それを流す所を変える Pull Request は、試験だけの変更でも人の判断が要る変更（守りの境）として扱う。写しの同期の Pull Request は、正本のこの変更の門で判断が済む。#298）
 - `templates/customer-project/` … 顧客案件の Repository の雛形。**中の `CLAUDE.md` は案件の Repository 用で、この Repository の規則ではありません。** Claude Code 一式（`.claude/`）は雛形に置かず、作るときに正本（この Repository）から写します
 
 ## 変更時の手順

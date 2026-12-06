@@ -359,8 +359,11 @@ def check_file(root: Path, rel: Path, rid: LazyId, yaml, counts: dict,
     # 6) シェルスクリプト（`bash -n` の出力は道と字句を含むので、 行の番号だけ取る）
     elif suffix == ".sh":
         counts["sh"] += 1
+        # 文の言葉は locale で変わる（日本語では `行 N:`）ので、 英語の文に固定して行の番号を取る（#331）
+        sh_env = {k: v for k, v in os.environ.items() if k != "LANGUAGE"}
+        sh_env["LC_ALL"] = "C"
         r = subprocess.run(["bash", "-n", str(p)], capture_output=True,
-                           text=True, errors="replace")
+                           text=True, errors="replace", env=sh_env)
         if r.returncode != 0:
             m = re.match(re.escape(str(p)) + r": line (\d+): ", r.stderr)
             errors.append(f"{rid}{':' + m.group(1) if m else ''}: シェルの構文エラー")

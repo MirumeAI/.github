@@ -2289,6 +2289,7 @@ class TrialMain(CaseTmp):
         self.case()
         rc, out, err = self.main("--python", self.fake_python())                # 組を作る
         self.assertEqual(rc, 0, out + err)
+        self.group_from_elsewhere()                                             # 組は別の木から入れた形にする
         before = {n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}
         rc, out, err = self.trial()
         self.assertEqual(rc, 0, out + err)
@@ -2300,6 +2301,47 @@ class TrialMain(CaseTmp):
         self.assertEqual(rc, 0, out + err)
         self.assertIn(".venvs/try/web を消しました", out)
         self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+
+    def group_from_elsewhere(self):
+        for n in MV.VENVS:
+            mark = self.tmp / ".venvs" / n / MV.MARK
+            have = json.loads(mark.read_text(encoding="utf-8"))
+            mark.write_text(json.dumps({**have, "product": str(self.tmp / "group-tree")}), encoding="utf-8")
+
+    def test_try_stops_in_the_tree_the_group_reads(self):
+        """組の印の product がこの木なら、 --check でも何も作る前に止まる（組が読む src/*.egg-info を書き換えない）。"""
+        self.case()
+        rc, out, err = self.main("--python", self.fake_python())                # 組をこの木から作る
+        self.assertEqual(rc, 0, out + err)
+        before = {n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}
+        for extra in ((), ("--check",), ("--only", "web", "--rebuild")):
+            make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+            rc, out, err = self.trial(*extra, make=make)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("組の .venvs/web が製品のパッケージを読む木です", err)
+            self.assertEqual(made, [])
+            self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists())
+        self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+
+    def test_try_stops_when_a_group_mark_is_unreadable(self):
+        self.case()
+        (self.tmp / ".venvs" / "ai").mkdir(parents=True)
+        (self.tmp / ".venvs" / "ai" / MV.MARK).write_text("{", encoding="utf-8")
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(".venvs/ai の印を読めません", err)
+        self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists())
+
+    def test_try_stops_when_venvs_is_a_link(self):
+        """試しでも、 .venvs そのものがリンクなら止まる（.venvs/try がまだ無いときの唯一の守り）。"""
+        self.case()
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        (self.tmp / ".venvs").symlink_to(other)
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("がリンクです", err)
+        self.assertEqual(list(other.iterdir()), [])
 
     def test_try_check_makes_nothing(self):
         self.case()

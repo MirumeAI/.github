@@ -47,6 +47,8 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
 
 管理者の試しの venv（--try）: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
 `.venvs/try/ai`。 作業ツリーのリンクも同じ相対の形で置き場の中を指す）に作る。 組の `.venvs/web`・`.venvs/ai` には触れない。
+試しは、 組の venv が製品のパッケージを読む木（組の印の `product`）と別の、 顧客 Repository の作業ツリー（Issue の作業ツリー）から
+流す（製品のパッケージは流した木から editable で入り、 その木の `src/*.egg-info` を書く。 組の木から流すと何も作る前に止める）。
 起こすときは顧客 Repository の起動の命令に `--venvs <案件のフォルダ>/.venvs/try`・`--config-root <案件のフォルダ>/config/try` と、
 試しのポートと作業ルート（組と別の `<名前>_data_try/`）を持つ機体の設定（`config/try/` に置く）を渡す。 試しの
 印には置き場（`place`）を足して組の印と見分け、 pip の出力は `.cache/make_venvs/try/` に書く（development-docs#779 の
@@ -117,6 +119,8 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
   python3 dev/make_venvs.py --python <Python 3.10> --check     何も作らずに、 計画と、 今ある venv の確かめだけを出す
   python3 dev/make_venvs.py --python <Python 3.10> --rebuild   版の違う venv・途中で止まった venv（この道具の印のある物
                                                                 だけ）を消して作り直す
+  python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
+                                                                流す。 --check・--rebuild・--only と一緒に使える）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
                                                                 記録が clone と合わなければ、 入れずに止まる）
 
@@ -1432,6 +1436,29 @@ def python_version(python: str) -> "tuple[int, int, int]":
         raise Stop(f"Python の版を読めません: {python}") from None
 
 
+def group_tree(case: Path, repo: Path) -> None:
+    """試し（--try）を、 組の venv が製品のパッケージを editable で読む木から流さない。 製品のパッケージの記録は venv と木の
+    `src/*.egg-info` で分け合うので、 組の木で試しを入れる・入れ直すと、 組の venv に版の違う記録が見えうる（組が読む木の
+    `src/` を変える操作は先に人に聞く決まり。 development-docs の CLAUDE.md の「作業を再開するとき」）。 組の印（`.venvs/web`・
+    `.venvs/ai`）の `product` がこの木なら、 何も作る前に止める。 印を読めないときも、 照らせないので止める。"""
+    here = repo.resolve()
+    for name in VENVS:
+        mark = case / ".venvs" / name / MARK
+        if not mark.is_file():
+            continue
+        try:
+            have = json.loads(mark.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            have = None
+        if not isinstance(have, dict):
+            raise Stop(f".venvs/{name} の印を読めません（組が読む木かを照らせないので、 試しを作りません）")
+        product = have.get("product")
+        if isinstance(product, str) and Path(product).resolve() == here:
+            raise Stop(f"この木（{repo}）は組の .venvs/{name} が製品のパッケージを読む木です。 試しは、 組と別の顧客 Repository の"
+                       "作業ツリー（例: 案件のフォルダの直下の Issue の作業ツリー）から流してください（組が読む src/*.egg-info を"
+                       "書き換えないため）")
+
+
 def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]", trial: bool = False) -> dict:
     """作る物の計画（何も作らない）。 入れる前の照らしは、 ここで全部済ませる（--check でも流す）。"""
     if tuple(pyver[:2]) != PYTHON:
@@ -1447,6 +1474,8 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
             raise Stop(f"{path} がリンクです（案件のフォルダの中で完結させる。 リンクの先を変えない）")
     if venvs.exists() and not _inside(str(venvs), case):
         raise Stop(f"{venvs} が案件のフォルダの外にあります")
+    if trial:
+        group_tree(case, repo)
     # 各 Core の clone（CORES の名前。 前の名前の clone は読まない）。 作業ツリーの名前は、 その clone の名前で作る
     clones = {key: case / name for key, name in CORES.items()}
     trees = {key: venvs / "src" / f"{clones[key].name}-{pins[key][:12]}" for key in CORES}

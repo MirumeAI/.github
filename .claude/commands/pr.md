@@ -66,7 +66,7 @@ python3 <.github の clone>/scripts/ci/run_required_verification.py <この Repo
 
 - 流し方と記録の行の読み方は、`MirumeAI/.github` の README の「merge の前の検査」
 - 終了コード 1（FAIL）・2（流せない）のときは、直してから流し直す（今ある長期 Branch〔LEGACY〕を base にした PR で流せない〔終了コード 2。ロックか `--work` の作業の場所で止まったときは除く〕ときだけは、development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の LEGACY の決まりに従い、木にある試験を流して PASS した記録と、正本の機械チェックを変わったファイルだけで流して PASS した記録（`CI_ROOT=<作業ツリー> python3 <.github の clone>/scripts/ci/basic_checks.py --base origin/<長期 Branch>`）を書く。FAIL は LEGACY でも直してから流し直す）。ほかの検査が流れていて `--no-wait` で止まったときと、ロックを取れずに止まったときと、`--work` の作業の場所が使えずに止まったとき（既にある場所が、この利用者の、空の、グループと others の権限が無い dir でない・確かめられない・作れない）の終了コード 2 は、LEGACY の決まりの「流せない」に当たらず、ほかの検査が終わってから（ロックを取れないときは出た理由を直してから、作業の場所で止まったときは、既にある物を空にしたり権限を変えたりせず、置き場の条件〔上のフォルダの名前もほかの人が替えられない所。案件のフォルダの中は渡さない〕を満たす別の道を渡して）流し直す（置き場の条件と理由は `pull_request_review.md` の「検査と Merge」）。「基準を含む: いいえ」なら、main を取り込んでから流し直す。飛ばした試験が 0 でなければ、理由を確かめる
-- head が変わったら流し直し、記録の行を書き直す
+- head が変わった・正本（`MirumeAI/.github` の `main`）が進んだら流し直し、記録の行を書き直す（正本だけが進んだときは同じ head で流し直す）
 
 ## 6. 作成
 

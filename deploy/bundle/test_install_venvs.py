@@ -304,7 +304,7 @@ class InstallVenvs(unittest.TestCase):
         keys = (text + f'"gdm_inspection":\n  commit: {other}\n', text + f"'gdm_inspection':\n  commit: {other}\n",
                 text + f"gdm_inspection :\n  commit: {other}\n", text + f"? gdm_inspection\n:\n  commit: {other}\n",
                 text + f"!!str gdm_inspection:\n  commit: {other}\n", text + f"&a gdm_inspection:\n  commit: {other}\n",
-                text + f'"gdm\\x5Finspection":\n  commit: {other}\n', text + f"---\ngdm_inspection:\n  commit: {other}\n",
+                text + f'"gdm\\x5Finspection":\n  commit: {other}\n',
                 text.replace(line, line + f'  "commit": {other}\n'), text.replace(line, line + f"  commit : {other}\n"),
                 text.replace(line, line + f"  !!str commit: {other}\n"), text.replace(line, line + f"  &b commit: {other}\n"),
                 text.replace(line, line + "  <<: *x\n"), text.replace(line, line + f"  - commit: {other}\n"),
@@ -321,8 +321,11 @@ class InstallVenvs(unittest.TestCase):
                   text.replace("gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n", "gdm_inspection: x\n  repository: MirumeAI/GDM-inspection\n"))
         # YAML の読み手によって行の区切りになる字と、制御の字
         chars = tuple(text.replace(line, line + f"  # c{ch}  commit: {other}\n") for ch in ("\x85", "\u2028", "\x0c", "\x9b"))
+        # 文書の区切りの印（一番上の `---`・`...`）は、 印だと名指して止める（MirumeAI/.github#296）
+        marks = (text + f"---\ngdm_inspection:\n  commit: {other}\n", "---\n" + text, text + "...\n")
         for says, cases in (("鍵は字のまま", keys), ("字下げは 2 つの空白", indents),
-                            ("値は `:` の後に空白|見出しの行には、 値を書かない", values), ("使えない字", chars)):
+                            ("値は `:` の後に空白|見出しの行には、 値を書かない", values), ("使えない字", chars),
+                            ("文書の区切りの印", marks)):
             for bad in cases:
                 with self.subTest(bad=bad[len(text) - 60:]):
                     (self.repo / "versions.yaml").write_text(bad, encoding="utf-8")

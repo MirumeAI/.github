@@ -454,6 +454,39 @@ class VersionsYamlTest(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, out)
 
+    def test_the_version_is_read_as_written(self) -> None:
+        """形の版は字のまま（一番上の行に 1 度だけ、 注釈と空白を外した字が版の数字そのもの）。 YAML が同じ数と読む別の
+        書き方・2 度書き（YAML は黙って後の値を読む）・流れの形は、 写しの道具（字のまま読む）が止めるので、 記録の検査も
+        受けない（#276。 古い形の 1 も同じ。 #230）。"""
+        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        for line in ("schema_version: 3  # 形の版\n", "schema_version:   3\n", "schema_version: 3 # 注釈 # 2 つ\n"):
+            with self.subTest(ok=line):
+                code, out = self._run(chosen.replace("schema_version: 3\n", line))
+                self.assertEqual(code, 0, out)
+        for written in ("0x3", "+3", "03", "3_", "!!int 3", "!!int '3'", "&v 3"):
+            with self.subTest(written=written):
+                code, out = self._run(chosen.replace("schema_version: 3\n", f"schema_version: {written}\n"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("字のままの 3 で書きます", out)
+                self.assertNotIn("知らない形式", out)          # YAML の読みでは版 3（字のままの照らしだけが断る）
+        others = {
+            "2 度書き（YAML は後の 3 を読む）": "schema_version: 4\n" + chosen,
+            "同じ版の 2 度書き": chosen + "schema_version: 3\n",
+            "流れの形": "{" + ", ".join(chosen.strip().split("\n")) + "}\n",
+            "引用符の鍵": chosen.replace("schema_version: 3\n", '"schema_version": 3\n'),
+            "? の鍵": chosen.replace("schema_version: 3\n", "? schema_version\n: 3\n"),
+            "頭の BOM": "\ufeff" + chosen,
+        }
+        for label, text in others.items():
+            with self.subTest(label=label):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, (label, out))
+                self.assertIn("字のままの 3 で書きます", out)
+        code, out = self._run("schema_version: 0x1\npdm: {repository: MirumeAI/PDM}\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("字のままの 1 で書きます", out)
+        self.assertNotIn("古い形", out)
+
     def test_the_old_form_is_read_but_not_judged(self) -> None:
         code, out = self._run("schema_version: 1\npdm: {repository: MirumeAI/PDM}\n")
         self.assertEqual(code, 0, out)
@@ -513,6 +546,11 @@ BAD_DEV_PINS = {
     "schema が yes": f"schema_version: yes\ngdm_inspection: {_B40}\n",
     "schema が小数": f"schema_version: 1.0\ngdm_inspection: {_B40}\n",
     "schema が文字": f"schema_version: \"1\"\ngdm_inspection: {_B40}\n",
+    # YAML が 1 と読む別の書き方と 2 度書きは、 開発の venv の道具（字のまま読む）が止めるので受けない（#276。 前は受けた。 #230）
+    "版の 16 進の書き方": f"schema_version: 0x1\ngdm_inspection: {_B40}\n",
+    "版の符号つきの書き方": f"schema_version: +1\ngdm_inspection: {_B40}\n",
+    "版の型の印つきの書き方": f"schema_version: !!int 1\ngdm_inspection: {_B40}\n",
+    "版の 2 度書き": f"schema_version: 2\ngdm_inspection: {_B40}\nschema_version: 1\n",
     "空": "",
     "list": "[]\n",
     "読めない YAML": "schema_version: 1\ngdm_inspection: [\n",
@@ -531,8 +569,7 @@ GOOD_DEV_PINS = {
                          f"gdm_inspection_engine={_A40}\n"),
     "書いた順が逆": (f"gdm_inspection: {_B40}\ngdm_inspection_engine: {_A40}\nschema_version: 1\n",
                 f"gdm_inspection_engine={_A40}\ngdm_inspection={_B40}\n"),
-    # YAML が整数の 1 と読む別の書き方は、 版 1 と同じに受ける（#230）
-    "版の 16 進の書き方": (f"schema_version: 0x1\ngdm_inspection: {_B40}\n", f"gdm_inspection={_B40}\n"),
+    "版の注釈": (f"schema_version: 1  # 形の版\ngdm_inspection: {_B40}\n", f"gdm_inspection={_B40}\n"),
 }
 
 

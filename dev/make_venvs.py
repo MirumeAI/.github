@@ -47,9 +47,10 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
 
 管理者の試しの venv（--try）: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
 `.venvs/try/ai`。 作業ツリーのリンクも同じ相対の形で置き場の中を指す）に作る。 組の `.venvs/web`・`.venvs/ai` には触れない。
-起こすときは顧客 Repository の起動の命令に `--venvs <案件のフォルダ>/.venvs/try` と試しのポートの機体の設定を渡す。 試しの
+起こすときは顧客 Repository の起動の命令に `--venvs <案件のフォルダ>/.venvs/try`・`--config-root <案件のフォルダ>/config/try` と、
+試しのポートと作業ルート（組と別の `<名前>_data_try/`）を持つ機体の設定（`config/try/` に置く）を渡す。 試しの
 印には置き場（`place`）を足して組の印と見分け、 pip の出力は `.cache/make_venvs/try/` に書く（development-docs#779 の
-利用者の選択。 #313）。
+利用者の選択。 作業ルートと設定の置き場所は 1-a。 #313）。
 
 Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Core を GDM の名前に替える間（MirumeAI/.github#270・#274）に
 受けた前の名前は、 段 6 で外した（MirumeAI/.github#281）。 今は次の名前だけを使う。

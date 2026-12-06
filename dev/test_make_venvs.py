@@ -749,7 +749,10 @@ class VersionsForm(Tmp):
         self.assertEqual(list(rr.VERSIONS_CORES), list(MV.CORES))
         self.assertEqual(rr.VERSIONS_CORES, {k: f"MirumeAI/{n}" for k, n in MV.CORES.items()})
         self.assertEqual(rr.FORMER_KEYS, MV.FORMER_KEYS)
-        self.assertEqual(set(rr.VERSIONS_SCHEMAS) - {1}, {MV.VERSIONS_SCHEMA})
+        # 形の版 4（Core の組の宣言。 #317）は記録の検査だけが受け、 この道具は形の版 3 の外観検査の組だけを扱う
+        # （形の版 4 の versions.yaml では止まる）。 外観検査の組の鍵は形の版 3 と同じ
+        self.assertEqual(set(rr.VERSIONS_SCHEMAS) - {1, 4}, {MV.VERSIONS_SCHEMA})
+        self.assertEqual(rr.CORE_SETS["inspection"], rr.VERSIONS_CORES)
         self.assertEqual(rr.VERSIONS_DEV_SCHEMAS, (MV.VERSIONS_DEV_SCHEMA,))     # versions.dev.yaml の形の版（#300）
 
 

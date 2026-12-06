@@ -486,7 +486,21 @@ class SyncTest(unittest.TestCase):
         (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
         self.assertIn("正本の履歴に無い中身を置き換えた", pr["body"])
         self.assertIn(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い（出どころを求められない）", pr["body"])
+        self.assertIn("出どころを求められない写しは、 置き換える前の中身との差が説明できる", pr["body"])
         self.assertEqual(self.w.remote_show("GDM-inspection", pr["head"], rel), v(rel, 2))
+
+    def test_a_copy_known_only_at_another_path_is_not_called_absent(self) -> None:
+        # 正本の履歴にある中身（ほかの道の版）を持つ写しは、 old と読まれるが、 この道の出どころは求められない。
+        # 「履歴に無い」と書かず、 そう分かる文にする（#320。 #319 の Reviewer A の MINOR 2）
+        rel = ".claude/hooks/guard-main.sh"
+        self.w.push_main("GDM-inspection", rel, v(S.GUARD_TEST, 1))
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
+        self.assertIn(f"  - `{rel}`: 前の写しの中身は正本の履歴にあるが、 この道の正本の main の版ではない"
+                      "（出どころを求められない）", pr["body"])
+        self.assertNotIn(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い", pr["body"])
+        self.assertIn("出どころを求められない写しは、 置き換える前の中身との差が説明できる", pr["body"])
 
     def test_bodies_name_the_canonical_prs_that_changed_each_copy(self) -> None:
         # 写しの中身を変えた正本の Pull Request を、 ファイルごとに古い順に並べる。 `--source` の Pull Request が
@@ -513,6 +527,12 @@ class SyncTest(unittest.TestCase):
         self.assertNotRegex(pr["body"].split("## 変更目的")[1].split("## Reviewer")[0], r"(?<![\w/.-])#(98|99|100)\b")
         # 正本と同じ写しには並べない
         self.assertNotIn("`scripts/ci/basic_checks.py`:", pr["body"])
+        # Reviewer に確かめてほしい点で、 中身を入れた正本の Pull Request を `--source` とともに名指しする（#320。
+        # #319 の Reviewer A の MINOR 3）。 どの写しも出どころが求まるので、 差の確かめの項は付けない
+        reviewer = pr["body"].split("## Reviewerに確認してほしい点")[1]
+        self.assertIn("中身を入れた正本の Pull Request（`MirumeAI/.github#97`・`MirumeAI/.github#98`・"
+                      "`MirumeAI/.github#99`・`MirumeAI/.github#100`）それぞれの門の記録がある", reviewer)
+        self.assertNotIn("出どころを求められない", reviewer)
 
     def test_origins_stop_at_the_version_of_the_copy(self) -> None:
         # 前の写しの版で止まり、 その前の変更は並べない。 main の履歴に無い中身は None

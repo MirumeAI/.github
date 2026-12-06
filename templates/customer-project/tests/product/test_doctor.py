@@ -146,8 +146,10 @@ FORMER_KEYS = ("image_acquisition_pdm", "pdm")
 class VersionsTest(unittest.TestCase):
 
     def test_the_ranges_hold_the_chosen_versions(self) -> None:
-        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 形の版 3 の Core の節の鍵で書き、 前の鍵を
-        書かない。"""
+        """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 範囲は `cores.py` の決まりのとおり、 下限を
+        選んだ版（出荷の組合せの版）、 上限を次の 2 つ目の数にする。 互換の無い次の版の開発の版と組んで確かめる
+        「範囲を広げる Pull Request」（`versions.yaml` は前の版のまま）だけ、 上限をその次の数まで受ける（1 段だけ。
+        広すぎる範囲を通さない。 MirumeAI/.github#246）。 形の版 3 の Core の節の鍵で書き、 前の鍵を書かない。"""
         self.assertIsNotNone(yaml, "PyYAML がありません（製品のパッケージの依存）")
         data = yaml.safe_load((ROOT / "versions.yaml").read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], VERSIONS_SCHEMA)
@@ -161,6 +163,11 @@ class VersionsTest(unittest.TestCase):
                 self.assertIsNotNone(rng, f"{dist} を選んだのに範囲が未選択です")
                 self.assertTrue(isinstance(tag, str) and tag.startswith("v"), tag)
                 self.assertTrue(cores.in_range(tag[1:], *rng), f"{dist} {tag} が範囲の外です")
+                major, minor = tag[1:].split(".")[:2]
+                self.assertEqual(rng[0], tag[1:], f"{dist} の範囲の下限は、 選んだ版 {tag[1:]} にします")
+                nxt, wider = f"{major}.{int(minor) + 1}", f"{major}.{int(minor) + 2}"
+                self.assertIn(rng[1], (nxt, wider), f"{dist} の範囲の上限は、 次の 2 つ目の数 {nxt}"
+                                                    f"（範囲を広げる Pull Request ではその次の {wider}）にします")
 
 
 if __name__ == "__main__":

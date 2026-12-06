@@ -710,8 +710,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     # 正本が検査の後に進んでいないか（進んでいたら、 正本の clone を最新にして流し直す。 #311）
     canon = canonical_main(ctx.wt)
     if not canon.startswith(m["canon"]):
-        raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、検査を流し直し、"
-                   "Reviewer に確かめ直してもらってください）")
+        raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を"
+                   "流し直してください。head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
     check_human_verification(ctx, a.rv_log)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること

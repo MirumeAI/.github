@@ -143,11 +143,15 @@ def _unclear_headers(text: str) -> bool:
       `[tool.setuptools.packages…]`
     - 字下げした置き場と版の鍵（`package-dir`・`packages`・`where`・`find`・`version`・`dynamic`）
     - 点つきの鍵で `tool.`・`project.`・`setuptools.` から書く形
+    - 最初の見出しの前と、 `project`・`tool`・`tool.setuptools…` の節の中の、 引用で書いた鍵
+      （`"where" = …`・`"setuptools".package-dir = …`。 配列の要素の行は後ろが `,`・`]` なので当たらない）
     """
+    cur = ""                                   # 今の節（最初の見出しの前は空）
     for line in text.splitlines():
         m = _HEADER_RE.match(line)
         if m:
             plain = re.sub(r"[\s\"']", "", m.group(1))
+            cur = plain
             watched = (plain in ("project", "tool", "tool.setuptools", "tool.setuptools.dynamic",
                                  "tool.setuptools.package-dir")
                        or plain.startswith("tool.setuptools.packages"))
@@ -159,6 +163,9 @@ def _unclear_headers(text: str) -> bool:
             continue
         if re.match(r"[ \t]+(?:package-dir|packages|where|find|version|dynamic)\s*[.=]", line) \
                 or re.match(r"[ \t]*(?:tool|project|setuptools)\s*\.", line):
+            return True
+        if (cur in ("", "project", "tool") or cur.startswith("tool.setuptools")) \
+                and re.match(r"""[ \t]*(["'])[^"'\n]*\1[ \t]*[.=]""", line):
             return True
     return False
 
@@ -223,7 +230,7 @@ def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
             return None
         attr = am.group(1).strip()
         tool = _section(text, "tool.setuptools") or ""
-        if re.search(r"(?m)^(?:packages|package-dir)\s*\.|^packages\s*=\s*(?!\[)", tool):
+        if re.search(r"(?m)^(?:packages|package-dir)\s*\.|^packages\s*=(?!\s*\[)", tool):
             return None  # 点つきの鍵・並びでない packages は、 この代わりの道では読まない
         if re.search(r"(?m)^package-dir\s*=", tool):
             pm = re.search(r'(?m)^package-dir\s*=\s*\{\s*""\s*=\s*"([^"]*)"\s*\}\s*$', tool)

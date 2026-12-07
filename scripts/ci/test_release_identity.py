@@ -390,11 +390,26 @@ class AttrVersionTest(unittest.TestCase):
             "字下げした package-dir": base + '\n[tool.setuptools]\n  package-dir = {"" = "lib"}\n',
             "最初の見出しの前の点つきの鍵": 'tool.setuptools.package-dir = {"" = "lib"}\n' + base,
             "tool の節の点つきの鍵": base + '\n[tool]\nsetuptools.package-dir = {"" = "lib"}\n',
+            "引用の where": base + '\n[tool.setuptools.packages.find]\n"where" = ["lib"]\n',
+            "一重引用の where": base + "\n[tool.setuptools.packages.find]\n'where' = [\"lib\"]\n",
+            "引用の package-dir": base + '\n[tool.setuptools]\n"package-dir" = {"" = "lib"}\n',
+            "引用の setuptools": base + '\n[tool]\n"setuptools".package-dir = {"" = "lib"}\n',
+            "引用の packages": base + '\n[tool.setuptools]\n"packages".find.where = ["lib"]\n',
+            "最初の見出しの前の引用の tool": '"tool".setuptools.package-dir = {"" = "lib"}\n' + base,
         }
         files = {"src/pkg/__init__.py": init("0.0.1"), "lib/pkg/__init__.py": init("1.2.3")}
         for name, text in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.read({"pyproject.toml": text, **files})[1], "")
+
+    def test_fallback_keeps_reading_ordinary_forms(self) -> None:
+        # 止める形を広げても、 ふつうの書き方（ほかの節の引用の鍵・並びの packages・複数行の配列）は読む（#332）
+        text = attr_pyproject().replace(
+            'requires-python = ">=3.10"\n',
+            'requires-python = ">=3.10"\ndependencies = [\n    "numpy>=1.24",\n    "pillow",\n]\n'
+            '\n[project.urls]\n"Bug Tracker" = "https://example.invalid/issues"\n') \
+            + '\n[tool.setuptools]\npackages = ["pkg"]\n\n[tool.other]\n"a b" = 1\n'
+        self.assertReads({"pyproject.toml": text, "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
 
     def test_refuses_dirs_that_leave_the_tree(self) -> None:
         # 上へ出る・絶対の道の根の dir は、 木を探す前に断る（断る所そのものを確かめる）（#332）

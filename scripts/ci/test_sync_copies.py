@@ -78,7 +78,8 @@ def body():
 
 db["calls"].append(a[:2])
 if a[:2] == ["repo", "list"]:
-    print(json.dumps(db["repos"]))
+    want = opt("--json").split(",")                 # 頼んだ欄だけを返す（gh と同じ。 #347）
+    print(json.dumps([{k: r[k] for k in want if k in r} for r in db["repos"]]))
 elif a[:2] == ["pr", "view"] and any(p["number"] == int(a[2]) for p in db["prs"].get(opt("-R") or "", [])):
     want = opt("--json").split(",")
     for p in db["prs"].get(opt("-R"), []):
@@ -203,9 +204,16 @@ class World:
         git("-C", self.canon, "push", "-q", "origin", "HEAD:main")
 
     # ---- 写しを持つ Repository
-    def add_repo(self, name: str, files: dict, archived=False, make=True) -> None:
-        self.db["repos"].append({"name": name, "isArchived": archived})
+    def add_repo(self, name: str, files: dict, archived=False, make=True, empty=None) -> None:
+        entry = {"name": name, "isArchived": archived}
+        if empty is not None:                       # GitHub の「空か」（#347）。 None は返さない形
+            entry["isEmpty"] = empty
+        self.db["repos"].append(entry)
         if not make:
+            self.save()
+            return
+        if empty:                                   # 空の Repository: commit も Branch も無い remote
+            git("init", "-q", "--bare", self.remotes / f"{name}.git")
             self.save()
             return
         work = self.base / f"src-{name}"
@@ -361,6 +369,41 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(db["issues"], {})
         self.assertEqual(db["prs"], {})
         self.assertEqual(set(self.w.remote_heads("GDM-inspection")), {"refs/heads/main"})
+
+    # ------------------------------------------------------------ 空の Repository（#347）
+    def test_empty_repo_is_skipped_without_stopping(self) -> None:
+        self.w.add_repo("customer-gamma-part", {}, empty=True)
+        self.w.add_repo("new-engine", {}, empty=True)
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("customer-gamma-part", out)
+        self.assertNotIn("止まりました", out)
+        self.assertRegex(out, r"c3 +顧客 Repository 3: 飛ばしました — まだ空")
+        self.assertRegex(out, r"o\d+ +そのほかの Repository \d+: 飛ばしました — まだ空")
+        self.assertRegex(out, r"dd .*同期が要る")
+        self.assertFalse((self.w.state / "clones" / "c3").exists())      # 空の Repository は clone しない
+        code, out = self.w.main("apply", "--source", "97", "--trailer", "Co-Authored-By: x <x@example.invalid>",
+                                "--pr-footer", "🤖 generated")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("customer-gamma-part", out)
+        self.assertRegex(out, r"c3 +顧客 Repository 3: 飛ばしました")
+        self.assertNotIn("customer-gamma-part", self.w.db["issues"])
+        self.assertNotIn(f"{S.ORG}/customer-gamma-part", self.w.db["issues"])
+        self.assertNotIn(f"{S.ORG}/customer-gamma-part", self.w.db["prs"])
+        code, out = self.w.main("cleanup", "--source", "97")
+        self.assertNotIn("止まりました", out)
+
+    def test_repo_without_main_still_stops_unless_github_says_empty(self) -> None:
+        # GitHub が「空」と返さない（偽・返さない）なら、 main が読めない Repository は今までどおり止める
+        for name, empty in (("customer-gamma-part", False), ("customer-delta-part", None)):
+            git("init", "-q", "--bare", self.w.remotes / f"{name}.git")
+            self.w.add_repo(name, {}, make=False, empty=empty)
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"c3 +顧客 Repository 3: 止まりました")
+        self.assertRegex(out, r"c4 +顧客 Repository 4: 止まりました")
+        self.assertNotIn("飛ばしました", out)
+        self.assertNotIn("customer-gamma-part", out)
 
     # ------------------------------------------------------------ apply
     def test_apply_opens_draft_prs_on_work_branches_only(self) -> None:

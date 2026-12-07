@@ -122,7 +122,7 @@ _DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]
 #: `where` を書いていない印
 _UNSET = object()
 #: 節の見出しの名前（`[a.b]`・`[[a.b]]`）
-_HEADER_RE = re.compile(r"(?m)^[ \t]*\[\[?([^\]\n]*)\]\]?[ \t]*(?:#.*)?$")
+_HEADER_RE = re.compile(r"[ \t]*\[\[?([^\]\n]*)\]\]?[ \t]*(?:#.*)?$")
 
 
 def _norm_dir(d: str) -> str:
@@ -132,18 +132,34 @@ def _norm_dir(d: str) -> str:
 
 
 def _unclear_headers(text: str) -> bool:
-    """tomllib の無いときの代わりの道で、 読めない見出しがあるか（#332）。
+    """tomllib の無いときの代わりの道で、 書いた文字のまま探せない宣言があるか（#332）。
 
-    `project`・`tool`・`tool.setuptools…` の見出しに、 引用・空白が入る形（同じ表を別の書き方で
-    書ける）と、 表の形の `package-dir`（`[tool.setuptools.package-dir]`）。 代わりの道は書いた
-    文字のまま探すので、 これらを見落として既定に戻らないよう、 読めない扱いにする。
+    代わりの道は決まった形の行だけを探すので、 同じ表を別の書き方で書いた形を見落として
+    既定（src と根）に戻らないよう、 次の形は読めない扱いにする。
+    - 版と置き場の見出し（`project`・`tool`・`tool.setuptools`・`tool.setuptools.dynamic`・
+      `tool.setuptools.packages…`・`tool.setuptools.package-dir`）が、 行頭から `[名前]` だけの
+      形でない（字下げ・引用・空白・後ろの注釈）
+    - 表の形の `package-dir`（`[tool.setuptools.package-dir]`）と、 `.find` でない
+      `[tool.setuptools.packages…]`
+    - 字下げした置き場と版の鍵（`package-dir`・`packages`・`where`・`find`・`version`・`dynamic`）
+    - 点つきの鍵で `tool.`・`project.`・`setuptools.` から書く形
     """
-    for m in _HEADER_RE.finditer(text):
-        raw = m.group(1)
-        plain = re.sub(r"[\s\"']", "", raw)
-        if plain == "project" or plain == "tool" or plain.startswith("tool.setuptools"):
-            if raw != plain or plain == "tool.setuptools.package-dir":
+    for line in text.splitlines():
+        m = _HEADER_RE.match(line)
+        if m:
+            plain = re.sub(r"[\s\"']", "", m.group(1))
+            watched = (plain in ("project", "tool", "tool.setuptools", "tool.setuptools.dynamic",
+                                 "tool.setuptools.package-dir")
+                       or plain.startswith("tool.setuptools.packages"))
+            if watched and line != f"[{plain}]":
                 return True
+            if plain == "tool.setuptools.package-dir" or (plain.startswith("tool.setuptools.packages")
+                                                          and plain != "tool.setuptools.packages.find"):
+                return True
+            continue
+        if re.match(r"[ \t]+(?:package-dir|packages|where|find|version|dynamic)\s*[.=]", line) \
+                or re.match(r"[ \t]*(?:tool|project|setuptools)\s*\.", line):
+            return True
     return False
 
 
@@ -155,7 +171,8 @@ def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
     (モジュール, 根の dir の候補) を返す。 根の dir は、 `[tool.setuptools].package-dir` が
     `{"" = "<dir>"}` か `[tool.setuptools.packages.find].where` が 1 つの dir ならその 1 つ
     （両方あれば同じときだけ）、 どちらも無ければ `src` と根の 2 つ。 ほかの形は None（読めない）。
-    tomllib の無い道では、 見出しに引用・空白が入る形・表の形の `package-dir`・点つきの鍵も読めない（#332）。
+    tomllib の無い道では、 `_unclear_headers` の形と、 `[tool.setuptools]` の中の点つきの鍵・並びでない
+    `packages` も読めない（#332）。
     """
     data = _toml(text)
     if data is not None:
@@ -206,9 +223,8 @@ def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
             return None
         attr = am.group(1).strip()
         tool = _section(text, "tool.setuptools") or ""
-        if re.search(r"(?m)^(?:packages|package-dir)\s*\.|^packages\s*=\s*\{", tool) \
-                or re.search(r"(?m)^setuptools\s*\.", _section(text, "tool") or ""):
-            return None  # 点つきの鍵・表の形の packages は、 この代わりの道では読まない
+        if re.search(r"(?m)^(?:packages|package-dir)\s*\.|^packages\s*=\s*(?!\[)", tool):
+            return None  # 点つきの鍵・並びでない packages は、 この代わりの道では読まない
         if re.search(r"(?m)^package-dir\s*=", tool):
             pm = re.search(r'(?m)^package-dir\s*=\s*\{\s*""\s*=\s*"([^"]*)"\s*\}\s*$', tool)
             if not pm:

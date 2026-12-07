@@ -331,6 +331,10 @@ class AttrVersionTest(unittest.TestCase):
                             "src/pkg/__init__.py": init("1.2.3") + "try:\n    pass\nexcept Exception as __version__:\n    pass\n"},
             "match の as": {"pyproject.toml": attr_pyproject(),
                            "src/pkg/__init__.py": init("1.2.3") + "match 1:\n    case int() as __version__:\n        pass\n"},
+            "match の *": {"pyproject.toml": attr_pyproject(),
+                          "src/pkg/__init__.py": init("1.2.3") + "match []:\n    case [*__version__]:\n        pass\n"},
+            "match の **": {"pyproject.toml": attr_pyproject(),
+                           "src/pkg/__init__.py": init("1.2.3") + "match {}:\n    case {**__version__}:\n        pass\n"},
             "globals() で書き換え": {"pyproject.toml": attr_pyproject(),
                                   "src/pkg/__init__.py": init("1.2.3") + 'globals()["__version__"] = "9.9.9"\n'},
         }
@@ -357,6 +361,12 @@ class AttrVersionTest(unittest.TestCase):
         for name, text in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.read({"pyproject.toml": text, **files}), ["", ""])
+        # 表にほかの鍵がある・文字列の packages は、 どちらの道でも止まる
+        for name, text in {"packages の表にほかの鍵": attr_pyproject()
+                           + '\n[tool.setuptools]\npackages = {find = {where = ["src"]}, x = 1}\n',
+                           "packages が文字列": attr_pyproject() + '\n[tool.setuptools]\npackages = "pkg"\n'}.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.read({"pyproject.toml": text, **files}), ["", ""])
         for extra in ("setup.py", "setup.cfg"):
             with self.subTest(case=extra):
                 self.assertEqual(self.read({"pyproject.toml": attr_pyproject(), **files, extra: "\n"}), ["", ""])
@@ -371,6 +381,15 @@ class AttrVersionTest(unittest.TestCase):
             "空白の入る見出し": base + '\n[ tool.setuptools ]\npackage-dir = {"" = "lib"}\n',
             "点つきの鍵": base + '\n[tool.setuptools]\npackage-dir."" = "lib"\n',
             "表の形の packages": base + '\n[tool.setuptools]\npackages = {find = {where = ["lib"]}}\n',
+            "packages の下表の find": base + '\n[tool.setuptools.packages]\nfind = {where = ["lib"]}\n',
+            "packages の下表の点つきの鍵": base + '\n[tool.setuptools.packages]\nfind.where = ["lib"]\n',
+            "見出しの後ろの注釈": base + '\n[tool.setuptools]  # 置き場\npackage-dir = {"" = "lib"}\n',
+            "find の見出しの後ろの注釈": base + '\n[tool.setuptools.packages.find] # x\nwhere = ["lib"]\n',
+            "字下げした見出し": base + '\n  [tool.setuptools]\npackage-dir = {"" = "lib"}\n',
+            "字下げした where": base + '\n[tool.setuptools.packages.find]\n  where = ["lib"]\n',
+            "字下げした package-dir": base + '\n[tool.setuptools]\n  package-dir = {"" = "lib"}\n',
+            "最初の見出しの前の点つきの鍵": 'tool.setuptools.package-dir = {"" = "lib"}\n' + base,
+            "tool の節の点つきの鍵": base + '\n[tool]\nsetuptools.package-dir = {"" = "lib"}\n',
         }
         files = {"src/pkg/__init__.py": init("0.0.1"), "lib/pkg/__init__.py": init("1.2.3")}
         for name, text in cases.items():

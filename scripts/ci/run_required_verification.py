@@ -728,30 +728,48 @@ def plan_for(target: Path, head: str, canonical: Path, canonical_sha: str, base_
                                    needs + [f"{jn}/{x}" for x in ineeds],
                                    f"{wf} の job {jn}（{Path(m.group(1)).name} の {ij}）", plan, target_slug)
                     e["caller_if"] = spec.get("if")
+                    e["called"] = True
+                    e["needs_names"] = [(x, f"{jn}/{x}") for x in ineeds]   # 再利用 workflow の中の needs の文脈は、 中の job だけ
                     e["workflow_env"] = rw.get("env") or {}
                     plan.jobs.append(e)
             else:
                 e = _job_entry(wf, jn, spec, {}, needs, f"{wf} の job {jn}", plan, target_slug)
                 e["caller_if"] = None
+                e["needs_names"] = [(n, n) for n in needs]
                 e["workflow_env"] = d.get("env") or {}
                 plan.jobs.append(e)
     # needs を名前で解く（再利用 workflow を呼ぶ job を needs に書いたら、 その中の job 全部）
     names = {(j["workflow"], j["name"]) for j in plan.jobs}
+    def hits_of(j, n):
+        hits = [x for (w, x) in names if w == j["workflow"] and (x == n or x.startswith(n + "/"))]
+        if not hits:
+            raise Unsupported(f"{j['workflow']} の job {j['name']}: needs の {n} がありません")
+        return sorted(hits)
+
     for j in plan.jobs:
-        resolved = []
-        for n in j["needs"]:
-            hits = [x for (w, x) in names if w == j["workflow"] and (x == n or x.startswith(n + "/"))]
-            if not hits:
-                raise Unsupported(f"{j['workflow']} の job {j['name']}: needs の {n} がありません")
-            resolved += hits
-        j["needs"] = resolved
+        j["needs_ctx"] = {c: hits_of(j, r) for c, r in j.get("needs_names", [])}
+        j["needs"] = [x for n in j["needs"] for x in hits_of(j, n)]
     return plan
+
+
+def _needs_ctx(j: dict, outcome=None) -> dict:
+    """式の `needs.<job>.result` の文脈（#357）。 needs に書いた job だけを入れ、 ほかの名前は知らない値として止める。
+
+    結果は success・failure・skipped（再利用 workflow を呼ぶ job は、 中の job のどれかが落ちれば failure、
+    どれかが流れなければ skipped）。 流す前の確かめ（outcome が無い）では、 式が読めるかだけを見るので success にする。"""
+    out = {}
+    for c, hits in j.get("needs_ctx", {}).items():
+        got = ["success" if outcome is None else outcome[(j["workflow"], h)] for h in hits]
+        out[c] = {"result": "failure" if "failure" in got else ("skipped" if "skipped" in got else "success")}
+    return {"needs": out}
 
 
 def _precheck(jobs: list, probe: dict) -> None:
     """式と道を、 流す前に全部読めるか確かめる（途中で止まると、 一部だけ流したことになる）。"""
+    base = probe
     for j in jobs:
         where = f"{j['workflow']} の job {j['name']}"
+        probe = {**base, **_needs_ctx(j)}
         ex = Expr({**probe, "inputs": j["inputs"], "env": {}})
         for raw in (j["spec"].get("if"), j.get("caller_if")):
             if raw is not None and not isinstance(raw, bool):
@@ -1481,8 +1499,12 @@ def _main(argv: list | None, state: dict) -> int:
                             key = (j["workflow"], j["name"])
                             got = [outcome[(j["workflow"], n)] for n in j["needs"]]
                             status = "failure" if "failure" in got else ("skipped" if "skipped" in got else "success")
-                            ex = Expr({**probe, "inputs": j["inputs"], "env": {}}, status)
-                            run_it = _cond(j.get("caller_if"), ex) and _cond(j["spec"].get("if"), ex)
+                            jctx = {**probe, **_needs_ctx(j, outcome)}
+                            ex = Expr({**jctx, "inputs": j["inputs"], "env": {}}, status)
+                            # 呼ぶ側の条件は、 再利用 workflow の中の job だけに当てる（ふつうの job に当てると、 job の
+                            # `if: always()` が前の job の落ちで消える。 #357）
+                            run_it = ((not j.get("called") or _cond(j.get("caller_if"), ex))
+                                      and _cond(j["spec"].get("if"), ex))
                             label = f"{_show(j['workflow'])} の job {_show(j['name'])}"
                             if not run_it:
                                 outcome[key] = "skipped"
@@ -1492,7 +1514,7 @@ def _main(argv: list | None, state: dict) -> int:
                                 continue
                             jlog = logs / f"{idx:02d}-{Path(j['workflow']).stem}-{j['name'].replace('/', '-')}"
                             jlog.mkdir(parents=True)
-                            fut = pool.submit(_run_job, j, probe, a, work / f"job-{idx:02d}", jlog, pythons, real_cache)
+                            fut = pool.submit(_run_job, j, jctx, a, work / f"job-{idx:02d}", jlog, pythons, real_cache)
                             running[fut] = (idx, key, label, time.monotonic())
                     show_ready()
                     if not running:

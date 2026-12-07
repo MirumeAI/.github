@@ -1319,6 +1319,91 @@ class ParallelJobsTest(E2E):
         self.assertIn("の job b: 前の job が落ちたので流さない", p.stdout)
         self.assertIn("の job c: PASS", p.stdout)
 
+    def summary_wf(self, a_run: str, b_run: str = "echo b", name: str = "target") -> Path:
+        """a・b を同時に流し、 checks がその後に必ず流れて、 どちらかが success でなければ落ちる形（#357）。"""
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: {a_run}
+              b:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: {b_run}
+              checks:
+                runs-on: ubuntu-latest
+                needs: [a, b]
+                if: ${{{{ always() }}}}
+                steps:
+                  - name: 分けた job がすべて通ったか
+                    if: ${{{{ needs.a.result != 'success' || needs.b.result != 'success' }}}}
+                    run: echo "a=${{{{ needs.a.result }}}} b=${{{{ needs.b.result }}}}"; exit 1
+                  - run: echo "まとめ a=${{{{ needs.a.result }}}}"
+            """), {}, name=name)
+
+    def test_the_summary_job_reads_the_results_of_needs(self):
+        """needs.<job>.result を読む（#357）。 全部が通れば checks も通り、 1 つが落ちれば checks も落ちる。"""
+        p = self.run_it(self.summary_wf("echo a"), "--jobs", "3")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("の job checks: PASS", p.stdout)
+        for at, a_run, b_run in (("a", "exit 1", "echo b"), ("b", "echo a", "exit 1")):
+            with self.subTest(at):
+                p = self.run_it(self.summary_wf(a_run, b_run, name=f"t-{at}"), "--jobs", "3")
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                block = p.stdout[p.stdout.index("の job checks: "):]
+                self.assertTrue(block.startswith("の job checks: FAIL"), p.stdout)   # 流れて落ちる（流さないのではない）
+                self.assertRegex(block, r"01 failed +分けた job がすべて通ったか")
+
+    def test_needs_result_is_skipped_when_a_need_did_not_run(self):
+        """前の job が流れなかった（skipped）ときの result は skipped（#357）。"""
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                if: false
+                steps:
+                  - run: echo a
+              checks:
+                runs-on: ubuntu-latest
+                needs: a
+                if: ${{ always() }}
+                steps:
+                  - if: ${{ needs.a.result == 'skipped' }}
+                    run: exit 1
+            """), {})
+        p = self.run_it(t, "--jobs", "2")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("の job checks: FAIL", p.stdout)
+
+    def test_needs_of_a_job_not_in_needs_is_refused_before_running(self):
+        """needs に書いていない job の結果は、 知らない値として流す前に止める（黙って空にしない。 #357）。"""
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo a
+              b:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo b
+              checks:
+                runs-on: ubuntu-latest
+                needs: a
+                if: ${{ always() }}
+                steps:
+                  - if: ${{ needs.b.result != 'success' }}
+                    run: exit 1
+            """), {})
+        p = self.run_it(t, "--jobs", "2")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("知らない値: needs.b.result", p.stdout + p.stderr)
+        self.assertNotIn("の job a: PASS", p.stdout)
+
     def test_job_concurrency_runs_one_at_a_time(self):
         """job ごとの concurrency があれば、 GitHub が同じ組を同時に流さないので、 1 つずつ流す（#149 の B）。"""
         t = _repo(self.root, self.wf(f"""\

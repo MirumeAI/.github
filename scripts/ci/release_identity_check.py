@@ -22,7 +22,7 @@ check（タグの push を受けた CI。 落ちたら Release を作らない�
      （pyproject は `[project].version`。 無ければ、 `dynamic` の `version` を
      `[tool.setuptools.dynamic]` の `{attr = "<モジュール>.__version__"}` で読む形の、
      そのモジュールの一番上の `__version__ = "<文字列>"`。 製品のパッケージの形。 #329。
-     置き場の宣言を読めない・ずれる形は止める。 #332）
+     置き場の宣言を読めない・ずれる形と、 tomllib の無い Python では止める。 #332）
   6. `--releases-json` があれば、 下の drift も行う
   前の Product Release は、 1〜4 を満たす前のタグのうち、 この commit の祖先で版がいちばん
   大きいもの（`--releases-json` があれば、 GitHub Release のあるタグだけ）。 LEGACY は使わない。
@@ -121,55 +121,10 @@ _DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]
 
 #: `where` を書いていない印
 _UNSET = object()
-#: 節の見出しの名前（`[a.b]`・`[[a.b]]`）
-_HEADER_RE = re.compile(r"[ \t]*\[\[?([^\]\n]*)\]\]?[ \t]*(?:#.*)?$")
-
-
 def _norm_dir(d: str) -> str:
     """根の dir の書き方をそろえる（`.`・空は根）。"""
     d = d.strip().rstrip("/")
     return "" if d in ("", ".") else d
-
-
-def _unclear_headers(text: str) -> bool:
-    """tomllib の無いときの代わりの道で、 書いた文字のまま探せない宣言があるか（#332）。
-
-    代わりの道は決まった形の行だけを探すので、 同じ表を別の書き方で書いた形を見落として
-    既定（src と根）に戻らないよう、 次の形は読めない扱いにする。
-    - 版と置き場の見出し（`project`・`tool`・`tool.setuptools`・`tool.setuptools.dynamic`・
-      `tool.setuptools.packages…`・`tool.setuptools.package-dir`）が、 行頭から `[名前]` だけの
-      形でない（字下げ・引用・空白・後ろの注釈）
-    - 表の形の `package-dir`（`[tool.setuptools.package-dir]`）と、 `.find` でない
-      `[tool.setuptools.packages…]`
-    - 字下げした置き場と版の鍵（`package-dir`・`packages`・`where`・`find`・`version`・`dynamic`）
-    - 点つきの鍵で `tool.`・`project.`・`setuptools.` から書く形
-    - 最初の見出しの前と、 版と置き場の節（`project`・`tool`・`tool.setuptools`・`tool.setuptools.dynamic`・
-      `tool.setuptools.packages…`）の中の、 引用で書いた鍵。 `package-data` などほかの節の `"*" = …` は読む
-      （`"where" = …`・`"setuptools".package-dir = …`。 配列の要素の行は後ろが `,`・`]` なので当たらない）
-    """
-    cur = ""                                   # 今の節（最初の見出しの前は空）
-    for line in text.splitlines():
-        m = _HEADER_RE.match(line)
-        if m:
-            plain = re.sub(r"[\s\"']", "", m.group(1))
-            cur = plain
-            watched = (plain in ("project", "tool", "tool.setuptools", "tool.setuptools.dynamic",
-                                 "tool.setuptools.package-dir")
-                       or plain.startswith("tool.setuptools.packages"))
-            if watched and line != f"[{plain}]":
-                return True
-            if plain == "tool.setuptools.package-dir" or (plain.startswith("tool.setuptools.packages")
-                                                          and plain != "tool.setuptools.packages.find"):
-                return True
-            continue
-        if re.match(r"[ \t]+(?:package-dir|packages|where|find|version|dynamic)\s*[.=]", line) \
-                or re.match(r"[ \t]*(?:tool|project|setuptools)\s*\.", line):
-            return True
-        if (cur in ("", "project", "tool", "tool.setuptools", "tool.setuptools.dynamic")
-                or cur.startswith("tool.setuptools.packages")) \
-                and re.match(r"""[ \t]*(["'])[^"'\n]*\1[ \t]*[.=]""", line):
-            return True
-    return False
 
 
 def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
@@ -180,74 +135,44 @@ def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
     (モジュール, 根の dir の候補) を返す。 根の dir は、 `[tool.setuptools].package-dir` が
     `{"" = "<dir>"}` か `[tool.setuptools.packages.find].where` が 1 つの dir ならその 1 つ
     （両方あれば同じときだけ）、 どちらも無ければ `src` と根の 2 つ。 ほかの形は None（読めない）。
-    tomllib の無い道では、 `_unclear_headers` の形と、 `[tool.setuptools]` の中の点つきの鍵・並びでない
-    `packages` も読めない（#332）。
+    TOML を読む道具（tomllib。 Python 3.11 から）が無いときは、 この形を読めない扱いにする。
+    置き場の宣言は同じ表を色々に書けるので、 行を探す代わりの道では見落としを塞ぎきれないため（#332）。
     """
     data = _toml(text)
-    if data is not None:
-        project = data.get("project")
-        tool = data.get("tool", {}).get("setuptools", {}) if isinstance(data.get("tool"), dict) else {}
-        if not isinstance(project, dict) or "version" in project or not isinstance(tool, dict):
+    if data is None:
+        return None
+    project = data.get("project")
+    tool = data.get("tool", {}).get("setuptools", {}) if isinstance(data.get("tool"), dict) else {}
+    if not isinstance(project, dict) or "version" in project or not isinstance(tool, dict):
+        return None
+    dynamic = project.get("dynamic", [])
+    dyn = tool.get("dynamic", {})
+    spec = dyn.get("version") if isinstance(dyn, dict) else None
+    if not isinstance(dynamic, list) or "version" not in dynamic or not isinstance(spec, dict) \
+            or set(spec) != {"attr"} or not isinstance(spec["attr"], str):
+        return None
+    attr = spec["attr"].strip()
+    if "package-dir" in tool:
+        pd = tool["package-dir"]
+        if not isinstance(pd, dict) or set(pd) != {""} or not isinstance(pd[""], str):
             return None
-        dynamic = project.get("dynamic", [])
-        dyn = tool.get("dynamic", {})
-        spec = dyn.get("version") if isinstance(dyn, dict) else None
-        if not isinstance(dynamic, list) or "version" not in dynamic or not isinstance(spec, dict) \
-                or set(spec) != {"attr"} or not isinstance(spec["attr"], str):
-            return None
-        attr = spec["attr"].strip()
-        if "package-dir" in tool:
-            pd = tool["package-dir"]
-            if not isinstance(pd, dict) or set(pd) != {""} or not isinstance(pd[""], str):
-                return None
-            base = pd[""]
-        else:
-            base = None
-        where = _UNSET
-        if "packages" in tool:
-            pk = tool["packages"]
-            if isinstance(pk, dict):
-                find = pk.get("find")
-                if set(pk) != {"find"} or not isinstance(find, dict):
-                    return None
-                if "where" in find:
-                    w = find["where"]
-                    if not isinstance(w, list) or len(w) != 1 or not isinstance(w[0], str):
-                        return None
-                    where = w[0]
-            elif not isinstance(pk, list):
-                return None
+        base = pd[""]
     else:
-        if _unclear_headers(text):
-            return None
-        project = _section(text, "project")
-        if project is None or re.search(r"(?m)^version\s*=", project):
-            return None
-        dm = re.search(r"(?m)^dynamic\s*=\s*\[([^\]]*)\]\s*$", project)
-        if not dm or '"version"' not in [x.strip() for x in dm.group(1).split(",")]:
-            return None
-        dyn = _section(text, "tool.setuptools.dynamic") or ""
-        am = re.search(r'(?m)^version\s*=\s*\{\s*attr\s*=\s*"([^"]*)"\s*\}\s*$', dyn)
-        if not am:
-            return None
-        attr = am.group(1).strip()
-        tool = _section(text, "tool.setuptools") or ""
-        if re.search(r"(?m)^(?:packages|package-dir)\s*\.|^packages\s*=(?!\s*\[)", tool):
-            return None  # 点つきの鍵・並びでない packages は、 この代わりの道では読まない
-        if re.search(r"(?m)^package-dir\s*=", tool):
-            pm = re.search(r'(?m)^package-dir\s*=\s*\{\s*""\s*=\s*"([^"]*)"\s*\}\s*$', tool)
-            if not pm:
+        base = None
+    where = _UNSET
+    if "packages" in tool:
+        pk = tool["packages"]
+        if isinstance(pk, dict):
+            find = pk.get("find")
+            if set(pk) != {"find"} or not isinstance(find, dict):
                 return None
-            base = pm.group(1)
-        else:
-            base = None
-        where = _UNSET
-        find = _section(text, "tool.setuptools.packages.find")
-        if find is not None and re.search(r"(?m)^where\s*=", find):
-            wm = re.search(r'(?m)^where\s*=\s*\[\s*"([^"]*)"\s*,?\s*\]\s*$', find)
-            if not wm:
-                return None
-            where = wm.group(1)
+            if "where" in find:
+                w = find["where"]
+                if not isinstance(w, list) or len(w) != 1 or not isinstance(w[0], str):
+                    return None
+                where = w[0]
+        elif not isinstance(pk, list):
+            return None
     m = _ATTR_RE.fullmatch(attr)
     if not m:
         return None
@@ -455,6 +380,9 @@ def previous_release(root: Path, floor, commit: str, tag: str,
 def verify_source(root: Path, commit: str, source: str, want: "tuple[int, int, int]") -> str:
     v = declared_version(root, commit, source)
     if not v:
+        if source == "pyproject" and _toml("") is None:
+            raise Fail("版の出どころが読めない（無いか、 形が崩れている。 版を属性から読む形は、"
+                       " tomllib のある Python 3.11 以上で流す）")
         raise Fail("版の出どころが読めない（無いか、 形が崩れている）")
     if parse_release(v) is None:
         raise Fail("版の出どころが Release の版（X.Y.Z）ではない（開発の版にはタグを打たない）")

@@ -261,10 +261,15 @@ def init(v: str) -> str:
     return f'"""パッケージ。"""\n\n__version__ = "{v}"\n'
 
 
+#: この Python に TOML を読む道具（tomllib）があるか（3.11 から）
+HAS_TOML = ric._toml("") is not None
+
+
 class AttrVersionTest(unittest.TestCase):
     """版を属性から読む形（製品のパッケージ。 MirumeAI/.github#329）。
 
-    tomllib で読む道と、 tomllib の無い Python 3.10 の代わりの道（`_toml` が None）の両方で照らす。
+    tomllib で読む道と、 tomllib の無い道（`_toml` が None）の両方で照らす。 tomllib の無い道では、
+    この形はいつも読めない（#332）。 tomllib の道の結果は、 tomllib のある Python でだけ照らす。
     """
 
     def setUp(self) -> None:
@@ -285,7 +290,10 @@ class AttrVersionTest(unittest.TestCase):
         return got
 
     def assertReads(self, files: dict, want: str) -> None:
-        self.assertEqual(self.read(files), [want, want])
+        got = self.read(files)
+        if HAS_TOML:
+            self.assertEqual(got[0], want)
+        self.assertEqual(got[1], "")                    # tomllib の無い道では読めない
 
     def test_reads_the_src_layout(self) -> None:
         self.assertReads({"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
@@ -302,7 +310,9 @@ class AttrVersionTest(unittest.TestCase):
                           "src/pkg/sub.py": init("1.2.3")}, "1.2.3")
 
     def test_project_version_comes_first(self) -> None:
-        self.assertReads({"pyproject.toml": pyproject("0.9.0"), "src/x/__init__.py": init("1.2.3")}, "0.9.0")
+        # [project].version は属性の形より先で、 tomllib の無い道でも読む
+        self.assertEqual(self.read({"pyproject.toml": pyproject("0.9.0"), "src/x/__init__.py": init("1.2.3")}),
+                         ["0.9.0", "0.9.0"])
 
     def test_does_not_read_unclear_forms(self) -> None:
         cases = {
@@ -371,38 +381,31 @@ class AttrVersionTest(unittest.TestCase):
             with self.subTest(case=extra):
                 self.assertEqual(self.read({"pyproject.toml": attr_pyproject(), **files, extra: "\n"}), ["", ""])
 
-    def test_fallback_does_not_read_unclear_headers(self) -> None:
-        # tomllib の無い道では、 書いた文字のまま探せない形を読めない扱いにする（tomllib の道は読める）（#332）
-        base = attr_pyproject().replace('requires-python = ">=3.10"\n', "")
-        cases = {
-            "表の形の package-dir": base + '\n[tool.setuptools.package-dir]\n"" = "lib"\n',
-            "引用つきの見出し": base.replace("[tool.setuptools.dynamic]", '[tool."setuptools".dynamic]')
-                               + '\n[tool.setuptools]\npackage-dir = {"" = "lib"}\n',
-            "空白の入る見出し": base + '\n[ tool.setuptools ]\npackage-dir = {"" = "lib"}\n',
-            "点つきの鍵": base + '\n[tool.setuptools]\npackage-dir."" = "lib"\n',
-            "表の形の packages": base + '\n[tool.setuptools]\npackages = {find = {where = ["lib"]}}\n',
-            "packages の下表の find": base + '\n[tool.setuptools.packages]\nfind = {where = ["lib"]}\n',
-            "packages の下表の点つきの鍵": base + '\n[tool.setuptools.packages]\nfind.where = ["lib"]\n',
-            "見出しの後ろの注釈": base + '\n[tool.setuptools]  # 置き場\npackage-dir = {"" = "lib"}\n',
-            "find の見出しの後ろの注釈": base + '\n[tool.setuptools.packages.find] # x\nwhere = ["lib"]\n',
-            "字下げした見出し": base + '\n  [tool.setuptools]\npackage-dir = {"" = "lib"}\n',
-            "字下げした where": base + '\n[tool.setuptools.packages.find]\n  where = ["lib"]\n',
-            "字下げした package-dir": base + '\n[tool.setuptools]\n  package-dir = {"" = "lib"}\n',
-            "最初の見出しの前の点つきの鍵": 'tool.setuptools.package-dir = {"" = "lib"}\n' + base,
-            "tool の節の点つきの鍵": base + '\n[tool]\nsetuptools.package-dir = {"" = "lib"}\n',
-            "引用の where": base + '\n[tool.setuptools.packages.find]\n"where" = ["lib"]\n',
-            "一重引用の where": base + "\n[tool.setuptools.packages.find]\n'where' = [\"lib\"]\n",
-            "引用の package-dir": base + '\n[tool.setuptools]\n"package-dir" = {"" = "lib"}\n',
-            "引用の setuptools": base + '\n[tool]\n"setuptools".package-dir = {"" = "lib"}\n',
-            "引用の packages": base + '\n[tool.setuptools]\n"packages".find.where = ["lib"]\n',
-            "最初の見出しの前の引用の tool": '"tool".setuptools.package-dir = {"" = "lib"}\n' + base,
-        }
-        files = {"src/pkg/__init__.py": init("0.0.1"), "lib/pkg/__init__.py": init("1.2.3")}
-        for name, text in cases.items():
+    def test_without_a_toml_parser_the_attr_form_is_unreadable(self) -> None:
+        # 置き場の宣言は色々に書けるので、 行を探す代わりの道では読まない（どの書き方でも空）（#332）
+        for name, text in {"ふつうの形": attr_pyproject(),
+                           "where": attr_pyproject() + '\n[tool.setuptools.packages.find]\nwhere = ["src"]\n',
+                           "package-dir": attr_pyproject(package_dir="src")}.items():
             with self.subTest(case=name):
-                self.assertEqual(self.read({"pyproject.toml": text, **files})[1], "")
+                with mock.patch.object(ric, "_toml", lambda text: None):
+                    self.assertIsNone(ric.pyproject_attr_source(text))
+        # [project].version の形（Core）は、 tomllib の無い道でも今までどおり読む
+        self.assertEqual(self.read({"pyproject.toml": pyproject("0.9.0")}), ["0.9.0", "0.9.0"])
 
-    def test_fallback_keeps_reading_ordinary_forms(self) -> None:
+    def test_cli_without_tomllib_says_so(self) -> None:
+        # tomllib を読めなくした Python で流すと、 読めないと止まり、 3.11 以上で流すよう添える
+        r = Repo(Path(self.td.name) / "notoml")
+        c = r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})
+        code = ("import runpy, sys; sys.modules['tomllib'] = None; "
+                f"sys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]; runpy.run_path({str(CHECKER)!r}, run_name='__main__')")
+        p = subprocess.run([sys.executable, "-c", code, "preflight", "--tag", "v1.0.0", "--commit", c,
+                            "--repo-root", str(r.root), "--version-source", "pyproject",
+                            "--first-version", "1.0.0", "--main-ref", "main"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("Python 3.11 以上で流す", p.stdout + p.stderr)
+
+    @unittest.skipUnless(HAS_TOML, "tomllib の道（Python 3.11 から）")
+    def test_keeps_reading_ordinary_forms(self) -> None:
         # 止める形を広げても、 ふつうの書き方（ほかの節〔package-data・data-files など〕の引用の鍵・並びの packages・
         # 複数行の配列）は読む（#332）
         text = attr_pyproject().replace(
@@ -424,6 +427,7 @@ class AttrVersionTest(unittest.TestCase):
                     with mock.patch.object(ric, "_toml", lambda text: None):
                         self.assertIsNone(ric.pyproject_attr_source(text))
 
+    @unittest.skipUnless(HAS_TOML, "tomllib の道（Python 3.11 から）")
     def test_check_and_preflight_compare_the_attr_version(self) -> None:
         r = Repo(Path(self.td.name) / "cli")
         r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})

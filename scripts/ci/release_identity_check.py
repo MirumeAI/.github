@@ -21,7 +21,8 @@ check（タグの push を受けた CI。 落ちたら Release を作らない�
   5. タグの commit の版の出どころが `X.Y.Z` と完全に一致し、 開発の版ではない
      （pyproject は `[project].version`。 無ければ、 `dynamic` の `version` を
      `[tool.setuptools.dynamic]` の `{attr = "<モジュール>.__version__"}` で読む形の、
-     そのモジュールの一番上の `__version__ = "<文字列>"`。 製品のパッケージの形。 #329）
+     そのモジュールの一番上の `__version__ = "<文字列>"`。 製品のパッケージの形。 #329。
+     置き場の宣言を読めない・ずれる形と、 tomllib の無い Python では止める。 #332）
   6. `--releases-json` があれば、 下の drift も行う
   前の Product Release は、 1〜4 を満たす前のタグのうち、 この commit の祖先で版がいちばん
   大きいもの（`--releases-json` があれば、 GitHub Release のあるタグだけ）。 LEGACY は使わない。
@@ -118,57 +119,68 @@ _ATTR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\._
 _DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 
 
+#: `where` を書いていない印
+_UNSET = object()
+def _norm_dir(d: str) -> str:
+    """根の dir の書き方をそろえる（`.`・空は根）。"""
+    d = d.strip().rstrip("/")
+    return "" if d in ("", ".") else d
+
+
 def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
     """版を属性から読む形（製品のパッケージ。 MirumeAI/.github#329）の、 モジュールと探す根の dir。
 
     `[project].version` が無く、 `[project].dynamic` に `version` があり、
     `[tool.setuptools.dynamic].version` が `{attr = "<モジュール>.__version__"}` のときだけ
     (モジュール, 根の dir の候補) を返す。 根の dir は、 `[tool.setuptools].package-dir` が
-    `{"" = "<dir>"}` ならその 1 つ、 無ければ `src` と根の 2 つ。 ほかの形は None（読めない）。
+    `{"" = "<dir>"}` か `[tool.setuptools.packages.find].where` が 1 つの dir ならその 1 つ
+    （両方あれば同じときだけ）、 どちらも無ければ `src` と根の 2 つ。 ほかの形は None（読めない）。
+    TOML を読む道具（tomllib。 Python 3.11 から）が無いときは、 この形を読めない扱いにする。
+    置き場の宣言は同じ表を色々に書けるので、 行を探す代わりの道では見落としを塞ぎきれないため（#332）。
     """
     data = _toml(text)
-    if data is not None:
-        project = data.get("project")
-        tool = data.get("tool", {}).get("setuptools", {}) if isinstance(data.get("tool"), dict) else {}
-        if not isinstance(project, dict) or "version" in project or not isinstance(tool, dict):
+    if data is None:
+        return None
+    project = data.get("project")
+    tool = data.get("tool", {}).get("setuptools", {}) if isinstance(data.get("tool"), dict) else {}
+    if not isinstance(project, dict) or "version" in project or not isinstance(tool, dict):
+        return None
+    dynamic = project.get("dynamic", [])
+    dyn = tool.get("dynamic", {})
+    spec = dyn.get("version") if isinstance(dyn, dict) else None
+    if not isinstance(dynamic, list) or "version" not in dynamic or not isinstance(spec, dict) \
+            or set(spec) != {"attr"} or not isinstance(spec["attr"], str):
+        return None
+    attr = spec["attr"].strip()
+    if "package-dir" in tool:
+        pd = tool["package-dir"]
+        if not isinstance(pd, dict) or set(pd) != {""} or not isinstance(pd[""], str):
             return None
-        dynamic = project.get("dynamic", [])
-        dyn = tool.get("dynamic", {})
-        spec = dyn.get("version") if isinstance(dyn, dict) else None
-        if not isinstance(dynamic, list) or "version" not in dynamic or not isinstance(spec, dict) \
-                or set(spec) != {"attr"} or not isinstance(spec["attr"], str):
-            return None
-        attr = spec["attr"].strip()
-        if "package-dir" in tool:
-            pd = tool["package-dir"]
-            if not isinstance(pd, dict) or set(pd) != {""} or not isinstance(pd[""], str):
-                return None
-            base = pd[""]
-        else:
-            base = None
+        base = pd[""]
     else:
-        project = _section(text, "project")
-        if project is None or re.search(r"(?m)^version\s*=", project):
-            return None
-        dm = re.search(r"(?m)^dynamic\s*=\s*\[([^\]]*)\]\s*$", project)
-        if not dm or '"version"' not in [x.strip() for x in dm.group(1).split(",")]:
-            return None
-        dyn = _section(text, "tool.setuptools.dynamic") or ""
-        am = re.search(r'(?m)^version\s*=\s*\{\s*attr\s*=\s*"([^"]*)"\s*\}\s*$', dyn)
-        if not am:
-            return None
-        attr = am.group(1).strip()
-        tool = _section(text, "tool.setuptools") or ""
-        if re.search(r"(?m)^package-dir\s*=", tool):
-            pm = re.search(r'(?m)^package-dir\s*=\s*\{\s*""\s*=\s*"([^"]*)"\s*\}\s*$', tool)
-            if not pm:
+        base = None
+    where = _UNSET
+    if "packages" in tool:
+        pk = tool["packages"]
+        if isinstance(pk, dict):
+            find = pk.get("find")
+            if set(pk) != {"find"} or not isinstance(find, dict):
                 return None
-            base = pm.group(1)
-        else:
-            base = None
+            if "where" in find:
+                w = find["where"]
+                if not isinstance(w, list) or len(w) != 1 or not isinstance(w[0], str):
+                    return None
+                where = w[0]
+        elif not isinstance(pk, list):
+            return None
     m = _ATTR_RE.fullmatch(attr)
     if not m:
         return None
+    if where is not _UNSET:
+        if base is None:
+            base = where       # find の where だけなら、 そこが根の dir（setuptools と同じ）
+        elif _norm_dir(where) != _norm_dir(base):
+            return None        # package-dir と where がずれる形は、 どちらのファイルか決めない
     if base is None:
         return m.group(1), ["src", ""]
     base = base.strip().rstrip("/")
@@ -180,7 +192,13 @@ def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
 
 
 def module_version(text: str) -> str:
-    """モジュールの一番上の `__version__ = "<文字列>"`。 `__version__` に結びつく所がちょうどそれ 1 つのときだけ。"""
+    """モジュールの一番上の `__version__ = "<文字列>"`。 `__version__` に結びつく所がちょうどそれ 1 つのときだけ。
+
+    数える結びつき: 代入（`for`・`with … as`・`:=` を含む）・`del`・`import`（`*` も）・`global`・`nonlocal`・
+    `def`・`class`・`except … as`・`match` の `as`。 `globals()`・`vars()`・`locals()`・`setattr()`・`exec()`・
+    `eval()` を呼ぶ所があれば、 名前で書き換えうるので読めない扱い。 属性への書き込み（`sys.modules[…].__version__`）
+    などは数えない（#332）。
+    """
     import ast
     try:
         tree = ast.parse(text)
@@ -197,6 +215,15 @@ def module_version(text: str) -> str:
             binds += 1
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "__version__":
             binds += 1
+        elif isinstance(node, ast.ExceptHandler) and node.name == "__version__":
+            binds += 1  # `except … as __version__`
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None) == "__version__":
+            binds += 1  # `case … as __version__`・`case [*__version__]`（3.10 から）
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None) == "__version__":
+            binds += 1  # `case {**__version__}`
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in ("globals", "vars", "locals", "setattr", "exec", "eval"):
+            binds += 1  # 名前で書き換えうる道（`globals()[…]` など）があれば、 読めない扱い
     if binds != 1:
         return ""
     for node in tree.body:
@@ -237,7 +264,12 @@ def declared_version(root: Path, commit: str, source: str) -> str:
         if v:
             return v
         attr = pyproject_attr_source(text)
-        return attr_version(root, commit, *attr) if attr else ""
+        if not attr:
+            return ""
+        for extra in ("setup.py", "setup.cfg"):
+            if git(root, "cat-file", "-e", f"{commit}:{extra}")[0] == 0:
+                return ""  # 置き場を上書きしうる形は見ないので、 読めない扱い（#332）
+        return attr_version(root, commit, *attr)
     lines = text.split("\n")
     if len(lines) > 2 or (len(lines) == 2 and lines[1] != ""):
         return ""  # 版だけを 1 行で書く決まり（basic_checks.py と同じ）
@@ -348,6 +380,9 @@ def previous_release(root: Path, floor, commit: str, tag: str,
 def verify_source(root: Path, commit: str, source: str, want: "tuple[int, int, int]") -> str:
     v = declared_version(root, commit, source)
     if not v:
+        if source == "pyproject" and _toml("") is None:
+            raise Fail("版の出どころが読めない（無いか、 形が崩れている。 版を属性から読む形は、"
+                       " tomllib のある Python 3.11 以上で流す）")
         raise Fail("版の出どころが読めない（無いか、 形が崩れている）")
     if parse_release(v) is None:
         raise Fail("版の出どころが Release の版（X.Y.Z）ではない（開発の版にはタグを打たない）")

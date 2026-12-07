@@ -1229,6 +1229,14 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
 class ParallelJobsTest(E2E):
     """待ち合わせの無い job は `--jobs` まで同時に流す（#149）。 `needs` の順と結果の表示の順は変えない。"""
 
+    def setUp(self):
+        super().setUp()
+        # 同時に流すのは枠の数まで（#358）。 機械の CPU の数によらず同時に流せるよう、 枠を決めておく
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {R.SLOTS_ENV: "8"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def two(self, at: Path | None = None, wait_s: int = 20) -> Path:
         """待ち合わせる 2 つの job。 印は at（既定 self.root）に置く。"""
         at = at or self.root
@@ -1297,9 +1305,7 @@ class ParallelJobsTest(E2E):
 
     def test_an_explicit_jobs_is_used_as_given(self):
         """`--jobs N` を渡せば、 今までどおりその数。 既定の根拠の行は出さない。"""
-        from unittest import mock
-        with mock.patch.dict(os.environ, {R.SLOTS_ENV: "2"}):                 # 枠は 2 つある
-            rc, out = self.in_process(self.two(), "--jobs", "2", cpus=1, mem=None)   # 既定なら 1 つずつになる機械
+        rc, out = self.in_process(self.two(), "--jobs", "2", cpus=1, mem=None)   # 既定なら 1 つずつになる機械（枠は setUp で 8）
         self.assertEqual(rc, 0, out)
         self.assertNotIn("--jobs の既定", out)
         self.assertEqual((self.root / "a.result").read_text().strip(), "together")
@@ -2415,6 +2421,8 @@ class SlotTest(E2E):
         self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
         self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った", log.read_text(encoding="utf-8"))
         self.assertFalse((at / "three").exists(), "枠 2 つで 3 つの job を同時に流した")
+        self.assertIn("同時に流す数 2 まで", log.read_text(encoding="utf-8"))
+        self.assertIn("job を同時に 2 つまで流す", log.read_text(encoding="utf-8"))
 
     def test_the_new_lock_files_are_only_for_the_user(self):
         """新しい形の錠の dir は本人だけ（0700）。 そうでない dir・symlink の dir・置いた symlink と hard link の

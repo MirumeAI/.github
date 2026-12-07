@@ -1588,8 +1588,8 @@ def _main(argv: list | None, state: dict) -> int:
 
     def decide_threads(others: int = 0) -> None:
         """計算の部品のスレッドの絞り方を決める。 ほかの検査が使っている枠（others）を除いた CPU を、 同時に流す job で
-        分ける（#358）。"""
-        together = min(a.jobs, len(jobs))
+        分ける（#358）。 同時に流すのは枠の数まで（--jobs が枠の数より大きくても）。"""
+        together = min(a.jobs, len(jobs), _slot_total())
         a.thread_env = {}
         if together > 1 or others:
             per_job = max(1, (_cpus() - others) // together)
@@ -1648,7 +1648,7 @@ def _main(argv: list | None, state: dict) -> int:
         got = len(_held_slots(state))
         # 順番のロックを外す前に出す（後から来た検査は、 この行の後に枠を取る。 試験が順を照らす）
         print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}。"
-              f" 同時に流す数 {min(a.jobs, len(jobs))} まで、 空いた枠を足す）", flush=True)
+              f" 同時に流す数 {min(a.jobs, len(jobs), total)} まで、 空いた枠を足す）", flush=True)
         _drop(state, queue)
         decide_threads(others)
     except KeyboardInterrupt:

@@ -15,8 +15,9 @@ Pull Request を、 まとめて作る。
 止まったときの続き・本文の形を毎回作り直していて、 漏れが起きやすかった。
 
 対象は Organization のアーカイブしていない Repository（正本を除く）。 GitHub が「空」（commit も
-Branch も無い）と返した Repository は、 写す物が無いので clone せず、 飛ばしたと表示する（止まった数に
-数えない。 中身ができたら次の同期で対象になる。 #347）。
+Branch も無い）と返し、 remote の ref も 1 つも無い Repository は、 写す物が無いので clone せず、
+`plan`・`apply`・`cleanup` のどれでも飛ばしたと表示する（止まった数に数えない。 中身ができたら次の
+同期で対象になる。 #347）。
 
 `apply` が Repository ごとに行うこと（済んだものは飛ばす。 止まったら、 原因を
 直して同じ命令で続きから）:
@@ -384,6 +385,15 @@ def check_origin(run: Runner, repo: Path, url: str) -> None:
         got = run(["git", "-C", repo, "remote", "get-url", *kind, "origin"], check=False).out.strip()
         if got != url:
             raise Stop(f"clone の origin が違います（{repo}）。 消してから流し直してください")
+
+
+def still_empty(t: Target, run: Runner, remote_base: str) -> bool:
+    """GitHub が「空」と返した Repository に、 本当に ref が 1 つも無いか。 GitHub の値が遅れて、 中身が
+    あるのに「空」と返したときに飛ばさないよう、 remote の ref も見る（ref があれば今までどおり扱う。 #347）。"""
+    if not t.empty:
+        return False
+    r = run(["git", "ls-remote", f"{remote_base}/{t.name}.git"], retries=3, what="ref の一覧")
+    return not r.out.strip()
 
 
 def ensure_clone(t: Target, run: Runner, remote_base: str) -> None:
@@ -1126,14 +1136,14 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     failed = 0
     for t in targets:
         try:
+            if still_empty(t, run, remote_base):
+                say(f"{t.alias:<8} {t.label}: 飛ばしました — まだ空（commit も Branch も無い）なので、 写す物がありません。"
+                    " 中身ができたら、 次の同期で対象になります")
+                continue
             if args.cmd == "cleanup":
                 if (t.clone / ".git").exists():
                     check_origin(run, t.clone, f"{remote_base}/{t.name}.git")
                     say(f"{t.alias:<8} {t.label}: {cleanup_one(ctx, t)}")
-                continue
-            if t.empty:
-                say(f"{t.alias:<8} {t.label}: 飛ばしました — まだ空（commit も Branch も無い）なので、 写す物がありません。"
-                    " 中身ができたら、 次の同期で対象になります")
                 continue
             ensure_clone(t, run, remote_base)
             a = analyze(t, canon, cases, run)

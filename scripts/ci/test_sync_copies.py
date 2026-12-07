@@ -391,7 +391,19 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn(f"{S.ORG}/customer-gamma-part", self.w.db["issues"])
         self.assertNotIn(f"{S.ORG}/customer-gamma-part", self.w.db["prs"])
         code, out = self.w.main("cleanup", "--source", "97")
+        self.assertEqual(code, 0, out)
         self.assertNotIn("止まりました", out)
+        self.assertRegex(out, r"c3 +顧客 Repository 3: 飛ばしました")
+
+    def test_repo_github_calls_empty_but_has_refs_is_read(self) -> None:
+        # GitHub の値が遅れて「空」と返しても、 remote に ref があれば飛ばさずに読む
+        self.w.add_repo("customer-gamma-part", {"README.md": b"x\n"})
+        self.w.db["repos"][-1]["isEmpty"] = True
+        self.w.save()
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("飛ばしました", out)
+        self.assertRegex(out, r"c3 +顧客 Repository 3（main [0-9a-f]{12}）: 写しを持っていない")
 
     def test_repo_without_main_still_stops_unless_github_says_empty(self) -> None:
         # GitHub が「空」と返さない（偽・返さない）なら、 main が読めない Repository は今までどおり止める

@@ -103,6 +103,8 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 
 各 Core の Product Release で、版の文字・注釈つきの動かさないタグ・そのタグが指す commit が 1 対 1 に対応するかを確かめます（`preflight` は人がタグを打つ前、`check` はタグの後）。タグを打つのは Core の maintainer（人）だけです。決まりの正本は development-docs の `03_customer_development/release_and_deployment.md` の「Product Release の識別」です。
 
+版の出どころ（`--version-source`）は、`pyproject` なら `pyproject.toml` の `[project].version` です。それが無く、`[project].dynamic` に `version` があり、`[tool.setuptools.dynamic]` が `version = {attr = "<モジュール>.__version__"}` の形（製品のパッケージの形）なら、そのモジュールのファイル（`[tool.setuptools]` の `package-dir = {"" = "<dir>"}` があればその下、無ければ `src/` か根のどちらか 1 つ）の一番上の `__version__ = "<文字列>"` を読みます。`__version__` に結びつく所がそれ 1 つでないとき・式のとき・ファイルが決まらないときは、版の出どころが読めないとして止まります（#329）。
+
 ## 詳しい文書
 
 - Required Verification と Merge の門の決まり: development-docs の `02_github_workflow/pull_request_review.md`

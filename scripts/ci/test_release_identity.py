@@ -7,6 +7,7 @@ Repository に、 次の形を作って確かめる（どれも捨てる Reposit
 
     軽量のタグ・main に無いタグ・版の出どころとの食い違い・開発の版・形の違うタグ
     前の Product Release に LEGACY を使わない・記録したタグと今のタグの食い違い（動いた）
+    版を属性から読む形（製品のパッケージ。 #329）で、 読めない形を読まない
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
 # `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
@@ -51,6 +53,7 @@ class Repo:
 
     def commit(self, msg: str, files: dict) -> str:
         for rel, body in files.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(body, encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", msg)
@@ -242,6 +245,111 @@ class PyprojectTest(unittest.TestCase):
         self.assertIn("もうある", out)
         code, out = run(*base, "--tag", "v0.4.2", "--commit", c3)
         self.assertEqual(code, 1, out)                         # 版が違う
+
+
+def attr_pyproject(attr: str = "pkg.__version__", package_dir: "str | None" = None,
+                   dynamic: str = '["version"]') -> str:
+    """製品のパッケージの形: 版を `[tool.setuptools.dynamic]` の attr で読む。"""
+    text = (f'[build-system]\nrequires = ["setuptools"]\n\n[project]\nname = "x"\ndynamic = {dynamic}\n'
+            f'requires-python = ">=3.10"\n\n[tool.setuptools.dynamic]\nversion = {{attr = "{attr}"}}\n')
+    if package_dir is not None:
+        text += f'\n[tool.setuptools]\npackage-dir = {{"" = "{package_dir}"}}\n'
+    return text
+
+
+def init(v: str) -> str:
+    return f'"""パッケージ。"""\n\n__version__ = "{v}"\n'
+
+
+class AttrVersionTest(unittest.TestCase):
+    """版を属性から読む形（製品のパッケージ。 MirumeAI/.github#329）。
+
+    tomllib で読む道と、 tomllib の無い Python 3.10 の代わりの道（`_toml` が None）の両方で照らす。
+    """
+
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.n = 0
+
+    def tearDown(self) -> None:
+        self.td.cleanup()
+
+    def read(self, files: dict) -> "list[str]":
+        """files の木の 1 commit の版を、 2 つの道で読む。"""
+        self.n += 1
+        r = Repo(Path(self.td.name) / f"r{self.n}")
+        c = r.commit("one", files)
+        got = [ric.declared_version(r.root, c, "pyproject")]
+        with mock.patch.object(ric, "_toml", lambda text: None):
+            got.append(ric.declared_version(r.root, c, "pyproject"))
+        return got
+
+    def assertReads(self, files: dict, want: str) -> None:
+        self.assertEqual(self.read(files), [want, want])
+
+    def test_reads_the_src_layout(self) -> None:
+        self.assertReads({"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
+
+    def test_reads_the_package_dir(self) -> None:
+        self.assertReads({"pyproject.toml": attr_pyproject(package_dir="src"),
+                          "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
+        self.assertReads({"pyproject.toml": attr_pyproject(package_dir="lib/py"),
+                          "lib/py/pkg/__init__.py": init("2.0.0")}, "2.0.0")
+
+    def test_reads_the_root_layout_and_a_module_file(self) -> None:
+        self.assertReads({"pyproject.toml": attr_pyproject(), "pkg/__init__.py": init("1.2.3")}, "1.2.3")
+        self.assertReads({"pyproject.toml": attr_pyproject("pkg.sub.__version__"),
+                          "src/pkg/sub.py": init("1.2.3")}, "1.2.3")
+
+    def test_project_version_comes_first(self) -> None:
+        self.assertReads({"pyproject.toml": pyproject("0.9.0"), "src/x/__init__.py": init("1.2.3")}, "0.9.0")
+
+    def test_does_not_read_unclear_forms(self) -> None:
+        cases = {
+            "二つの候補": {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.2.3"),
+                         "pkg/__init__.py": init("1.2.3")},
+            "package-dir の外だけ": {"pyproject.toml": attr_pyproject(package_dir="src"),
+                                  "pkg/__init__.py": init("1.2.3")},
+            "package-dir が上へ出る": {"pyproject.toml": attr_pyproject(package_dir="../src"),
+                                    "pkg/__init__.py": init("1.2.3")},
+            "ファイルが無い": {"pyproject.toml": attr_pyproject(), "src/other/__init__.py": init("1.2.3")},
+            "属性の名前が違う": {"pyproject.toml": attr_pyproject("pkg.VERSION"),
+                              "src/pkg/__init__.py": init("1.2.3") + "VERSION = __version__\n"},
+            "dynamic に version が無い": {"pyproject.toml": attr_pyproject(dynamic='["readme"]'),
+                                       "src/pkg/__init__.py": init("1.2.3")},
+            "二度の代入": {"pyproject.toml": attr_pyproject(),
+                          "src/pkg/__init__.py": init("1.2.3") + '__version__ = "1.2.4"\n'},
+            "式": {"pyproject.toml": attr_pyproject(),
+                  "src/pkg/__init__.py": '__version__ = "1.2." + "3"\n'},
+            "中で書き換える": {"pyproject.toml": attr_pyproject(),
+                            "src/pkg/__init__.py": init("1.2.3") + 'if True:\n    __version__ = "9.9.9"\n'},
+            "import で上書き": {"pyproject.toml": attr_pyproject(),
+                              "src/pkg/__init__.py": init("1.2.3") + "from ._v import *\n"},
+            "読めない Python": {"pyproject.toml": attr_pyproject(),
+                              "src/pkg/__init__.py": '__version__ = "1.2.3"\ndef (\n'},
+        }
+        for name, files in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.read(files), ["", ""])
+
+    def test_check_and_preflight_compare_the_attr_version(self) -> None:
+        r = Repo(Path(self.td.name) / "cli")
+        r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})
+        r.tag("v1.0.0")
+        base = ("--repo-root", str(r.root), "--version-source", "pyproject",
+                "--first-version", "1.0.0", "--main-ref", "main")
+        code, out = run("check", "--tag", "v1.0.0", *base)
+        self.assertEqual(code, 0, out)
+        c2 = r.commit("dev", {"src/pkg/__init__.py": init("1.0.1.dev0")})
+        code, out = run("preflight", "--tag", "v1.0.1", "--commit", c2, *base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("開発の版", out)
+        c3 = r.commit("release", {"src/pkg/__init__.py": init("1.0.1")})
+        code, out = run("preflight", "--tag", "v1.0.1", "--commit", c3, *base)
+        self.assertEqual(code, 0, out)
+        code, out = run("preflight", "--tag", "v1.0.2", "--commit", c3, *base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("が違う", out)
 
 
 class VersionFileTest(unittest.TestCase):

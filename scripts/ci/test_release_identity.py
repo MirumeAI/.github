@@ -403,12 +403,14 @@ class AttrVersionTest(unittest.TestCase):
                 self.assertEqual(self.read({"pyproject.toml": text, **files})[1], "")
 
     def test_fallback_keeps_reading_ordinary_forms(self) -> None:
-        # 止める形を広げても、 ふつうの書き方（ほかの節の引用の鍵・並びの packages・複数行の配列）は読む（#332）
+        # 止める形を広げても、 ふつうの書き方（ほかの節〔package-data・data-files など〕の引用の鍵・並びの packages・
+        # 複数行の配列）は読む（#332）
         text = attr_pyproject().replace(
             'requires-python = ">=3.10"\n',
             'requires-python = ">=3.10"\ndependencies = [\n    "numpy>=1.24",\n    "pillow",\n]\n'
             '\n[project.urls]\n"Bug Tracker" = "https://example.invalid/issues"\n') \
-            + '\n[tool.setuptools]\npackages = ["pkg"]\n\n[tool.other]\n"a b" = 1\n'
+            + '\n[tool.setuptools]\npackages = ["pkg"]\n\n[tool.setuptools.package-data]\n"*" = ["*.json"]\n' \
+            '\n[tool.setuptools.data-files]\n"share/x" = ["a.txt"]\n\n[tool.other]\n"a b" = 1\n'
         self.assertReads({"pyproject.toml": text, "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
 
     def test_refuses_dirs_that_leave_the_tree(self) -> None:

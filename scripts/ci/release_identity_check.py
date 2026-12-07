@@ -143,7 +143,8 @@ def _unclear_headers(text: str) -> bool:
       `[tool.setuptools.packages…]`
     - 字下げした置き場と版の鍵（`package-dir`・`packages`・`where`・`find`・`version`・`dynamic`）
     - 点つきの鍵で `tool.`・`project.`・`setuptools.` から書く形
-    - 最初の見出しの前と、 `project`・`tool`・`tool.setuptools…` の節の中の、 引用で書いた鍵
+    - 最初の見出しの前と、 版と置き場の節（`project`・`tool`・`tool.setuptools`・`tool.setuptools.dynamic`・
+      `tool.setuptools.packages…`）の中の、 引用で書いた鍵。 `package-data` などほかの節の `"*" = …` は読む
       （`"where" = …`・`"setuptools".package-dir = …`。 配列の要素の行は後ろが `,`・`]` なので当たらない）
     """
     cur = ""                                   # 今の節（最初の見出しの前は空）
@@ -164,7 +165,8 @@ def _unclear_headers(text: str) -> bool:
         if re.match(r"[ \t]+(?:package-dir|packages|where|find|version|dynamic)\s*[.=]", line) \
                 or re.match(r"[ \t]*(?:tool|project|setuptools)\s*\.", line):
             return True
-        if (cur in ("", "project", "tool") or cur.startswith("tool.setuptools")) \
+        if (cur in ("", "project", "tool", "tool.setuptools", "tool.setuptools.dynamic")
+                or cur.startswith("tool.setuptools.packages")) \
                 and re.match(r"""[ \t]*(["'])[^"'\n]*\1[ \t]*[.=]""", line):
             return True
     return False

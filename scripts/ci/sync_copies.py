@@ -605,6 +605,9 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
 
 #: Agent が作った Pull Request の本文の Claude Code の既定の印（無ければ知らせる。 #336）
 CLAUDE_MARK = "Generated with [Claude Code]"
+MARK_NOTICE = (f"知らせ: Pull Request の本文の終わりの行に、 Claude Code の印（`{CLAUDE_MARK}`）がありません。"
+               " Agent が流すときは、 --pr-footer で渡してください（状態に残り、 流し直しでも消えません。"
+               " 既にできた Pull Request の本文は書き換えないので、 その本文には手で足してください）")
 
 
 # ---------------------------------------------------------------- 1 つの Repository を進める
@@ -1096,9 +1099,11 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         # commit と本文の終わりの行（Claude Code の印など）は、 流し直しで付け忘れても消えないよう残す
         if args.trailer:
             state["trailers"] = args.trailer
-        if args.pr_footer:
-            # 2 回に分けて渡した行が、 最後の 1 つだけにならないよう、 渡した順に並べる（#336）
-            state["pr_footer"] = "\n\n".join(args.pr_footer)
+        # 2 回に分けて渡した行が、 最後の 1 つだけにならないよう、 渡した順に並べる。
+        # 空の値は除く（空を渡して、 残してある印を消さない。 #336）
+        footers = [f for f in args.pr_footer if f]
+        if footers:
+            state["pr_footer"] = "\n\n".join(footers)
         run_dir.mkdir(parents=True, exist_ok=True)
     ctx = Ctx(run, gh, canon, cases, args.source or 0, getattr(args, "subject", DEFAULT_SUBJECT),
               state.get("trailers", []), state.get("pr_footer", ""),
@@ -1108,8 +1113,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         ctx.save()
         if CLAUDE_MARK not in ctx.footer:
             # Agent が作った Pull Request の印は消さない決まり。 人が流すときは無くてよいので、 止めずに知らせる（#336）
-            say(f"知らせ: Pull Request の本文の終わりの行に、 Claude Code の印（`{CLAUDE_MARK}`）がありません。"
-                " Agent が流すときは、 --pr-footer で渡してください（状態に残り、 流し直しでも消えません）")
+            say(MARK_NOTICE)
 
     failed = 0
     for t in targets:
@@ -1130,6 +1134,8 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
             say(f"止まりました: {e}", err=True)
             return 2
     if args.cmd == "apply":
+        if CLAUDE_MARK not in ctx.footer:
+            say(MARK_NOTICE)                    # 検査の長い出力の後でも見落とさないよう、 終わりにも出す
         say("次: Pull Request ごとに Reviewer A・B と Merge の門を通す（この道具は merge しない）")
     return 1 if failed else 0
 

@@ -750,8 +750,20 @@ class SyncTest(unittest.TestCase):
         # 印が無くても止めない（人が流すとき）が、 知らせる。 印を渡せば知らせない
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm", "--pr-footer", "https://example.invalid/s")
         self.assertEqual(code, 0, out)
-        self.assertIn("知らせ: Pull Request の本文の終わりの行に", out)
+        self.assertEqual(out.count("知らせ: Pull Request の本文の終わりの行に"), 2)    # 始めと終わり
+        self.assertIn("手で足して", out)
         self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/GDM-inspection"]), 1)
+
+    def test_empty_pr_footer_keeps_the_kept_mark(self) -> None:
+        # 空の --pr-footer を渡しても、 状態に残した印の行を消さない（#336）
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm", "--pr-footer", f"🤖 {S.CLAUDE_MARK}(x)")[0], 0)
+        rel = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(rel, v(rel, 3))                     # 新しい commit が要る形にする
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm", "--pr-footer", "")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
+        self.assertTrue(pr["body"].rstrip().endswith(f"🤖 {S.CLAUDE_MARK}(x)"), pr["body"])
+        self.assertNotIn("知らせ: Pull Request の本文の終わりの行に", out)
 
     def test_logs_hide_names_and_state_dir_is_private(self) -> None:
         self.w.rv_fail = {SECRET[1]}

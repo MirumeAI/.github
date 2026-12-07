@@ -1896,8 +1896,10 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
         どれも断ることを照らす。 道具の試験に形を足すと、 ここでも照らす（#335）。"""
         mv = _tool("dev/make_venvs.py")
         tests = _tool("dev/test_make_venvs.py")
-        if mv is None or tests is None or not hasattr(tests, "dev_strict_bad"):
+        if mv is None or tests is None:
             self.skipTest("開発の機体の venv の道具の試験の無い Repository")
+        # 道具とその試験があるのに並びが無いときは、 飛ばさずに落とす（名前を変えて黙って照らさなくなるのを止める。 #341）
+        self.assertTrue(hasattr(tests, "dev_strict_bad"), "道具の試験に並び dev_strict_bad がありません")
         try:
             import yaml
         except ImportError:
@@ -1939,8 +1941,10 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
     def test_the_versions_yaml_the_tool_tests_refuse_are_refused(self) -> None:
         """道具の試験の `strict_bad`（道具が止める versions.yaml の並び）を、 記録の検査もどれも断る。"""
         tests = _tool("dev/test_make_venvs.py")
-        if tests is None or not hasattr(tests, "strict_bad"):
+        if tests is None:
             self.skipTest("開発の機体の venv の道具の試験の無い Repository")
+        # 試験があるのに並びが無いときは、 飛ばさずに落とす（#341）
+        self.assertTrue(hasattr(tests, "strict_bad"), "道具の試験に並び strict_bad がありません")
         rrc = _checker()
         self.assertEqual(tests._A, self.A)
         self.assertFalse(self.rrc_refuses(rrc, "versions.yaml", self.BASE))

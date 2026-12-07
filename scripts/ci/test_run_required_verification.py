@@ -2269,7 +2269,7 @@ class SlotTest(E2E):
         self.assertEqual(second.wait(120), 0, log2.read_text(encoding="utf-8"))
         self.assertTrue((at / "second.ran").exists())
         self.assertFalse((at / "first.done").exists(), "1 本目が終わる前に流れたこと")
-        self.assertIn("同じ利用者の検査で分け合う枠: 1 を取った（枠 2・ほかの検査が使っている枠 1）",
+        self.assertIn("同じ利用者の検査で分け合う枠: 1 を取った（枠 2・ほかの検査が使っている枠 1。",
                       log2.read_text(encoding="utf-8"))
         (at / "release").touch()
         self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
@@ -2321,27 +2321,57 @@ class SlotTest(E2E):
         self.assertTrue((at / "second.ran").exists())
         self.assertFalse((at / "quick.ran").exists())
 
-    def test_a_run_that_needs_many_slots_is_not_overtaken(self):
-        """枠 2 のうち 1 本目が 1 つを使う間、 2 つの job の 2 本目は枠を待つ。 その後に来た 3 本目（1 つの job）は、
-        空いた枠があっても 2 本目を追い越さない（順番のロックを待つ）。"""
+    def test_a_waiting_run_is_not_overtaken(self):
+        """1 本目が枠を全部（2 つ）使う間、 2 本目は順番を持って枠を待つ。 その後に来た 3 本目は、 枠が空いても
+        2 本目を追い越さない（順番のロックを待つ）。"""
+        at = self.root
+        first, log1 = self.start_jobs("first", [_hold("f0", at), _hold("f1", at)], "--jobs", "2",
+                                      origin="ExampleOrg/tool-a")
+        self.wait_for(lambda: (at / "f0.started").exists() and (at / "f1.started").exists(), "1 本目の 2 つの job",
+                      first, log1)
+        second, log2, _ = self.start("second", f'touch "{at}/second.ran"', origin="ExampleOrg/tool-b")
+        self.wait_for(lambda: "同じ利用者の別の検査が流れているので、 終わるまで待ちます" in log2.read_text(encoding="utf-8"),
+                      "2 本目の枠の待ち", second, log2)
+        third, log3, _ = self.start("third", f'test -e "{at}/second.ran" && touch "{at}/third.ran"',
+                                    origin="ExampleOrg/tool-c")
+        self.wait_for(lambda: "終わるまで待ちます" in log3.read_text(encoding="utf-8"), "3 本目の待ち", third, log3)
+        time.sleep(1.5)
+        self.assertIsNone(second.poll())
+        self.assertIsNone(third.poll(), "3 本目が 2 本目を追い越した\n" + log3.read_text(encoding="utf-8"))
+        (at / "release").touch()
+        for proc, log in ((first, log1), (second, log2), (third, log3)):
+            self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        self.assertTrue((at / "third.ran").exists(), "3 本目は 2 本目の後に流れた")
+
+    def test_a_run_starts_with_the_free_slots_and_grows(self):
+        """枠 2 のうち 1 つを 1 本目が使う間、 2 つの job の 2 本目は空いた 1 つで流れ始め（1 つずつ）、 1 本目が
+        終わると枠を足す。 持っている枠より多くは同時に流さない。"""
         at = self.root
         first, log1, _ = self.first(origin="ExampleOrg/tool-a")
-        big, logb = self.start_jobs("big", [f'touch "{at}/big.j0"', f'touch "{at}/big.j1"'], "--jobs", "2",
+        both = f'[ -e "{at}/g0.on" ] && [ -e "{at}/g1.on" ] && touch "{at}/together"'
+        g0 = f'touch "{at}/g0.on"; sleep 1; {both}; true'
+        g1 = f'touch "{at}/g1.on"; sleep 1; {both}; true'
+        big, logb = self.start_jobs("big", [f'{g0}; rm -f "{at}/g0.on"', f'{g1}; rm -f "{at}/g1.on"'],
                                     origin="ExampleOrg/tool-b")
-        self.wait_for(lambda: "同じ利用者の別の検査が流れているので、 終わるまで待ちます" in logb.read_text(encoding="utf-8"),
-                      "2 本目の枠の待ち", big, logb)
-        late, logl, _ = self.start("late", f'test -e "{at}/big.j0" && touch "{at}/late.ran"',
-                                   origin="ExampleOrg/tool-c")
-        self.wait_for(lambda: "終わるまで待ちます" in logl.read_text(encoding="utf-8"), "3 本目の待ち", late, logl)
-        time.sleep(1.5)
-        self.assertIsNone(late.poll(), "3 本目が 2 本目を追い越した\n" + logl.read_text(encoding="utf-8"))
-        self.assertFalse((at / "big.j0").exists())
+        self.wait_for(lambda: "同じ利用者の検査で分け合う枠: 1 を取った（枠 2・ほかの検査が使っている枠 1" in
+                      logb.read_text(encoding="utf-8"), "空いた 1 つの枠で流れ始める", big, logb)
+        self.wait_for(lambda: (at / "g0.on").exists() or (at / "g1.on").exists() or big.poll() is not None,
+                      "2 本目の job の始まり", big, logb)
+        self.assertFalse((at / "first.done").exists())
         (at / "release").touch()
         self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
         self.assertEqual(big.wait(120), 0, logb.read_text(encoding="utf-8"))
-        self.assertEqual(late.wait(120), 0, logl.read_text(encoding="utf-8"))
-        self.assertTrue((at / "late.ran").exists(), "3 本目は 2 本目の後に流れた")
-        self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った", logb.read_text(encoding="utf-8"))
+        self.assertFalse((at / "together").exists(), "枠 1 つで 2 つの job を同時に流した")
+
+    def test_a_lone_run_uses_the_free_slots_together(self):
+        """ほかの検査が無ければ、 空いた枠の数まで同時に流す。"""
+        at = self.root
+        both = f'for i in $(seq 100); do [ -e "{at}/h0.on" ] && [ -e "{at}/h1.on" ] && touch "{at}/together" && break; sleep 0.1; done'
+        proc, log = self.start_jobs("lone", [f'touch "{at}/h0.on"; {both}', f'touch "{at}/h1.on"; {both}'],
+                                    origin="ExampleOrg/tool-b")
+        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った（枠 2・ほかの検査が使っている枠 0", log.read_text(encoding="utf-8"))
+        self.assertTrue((at / "together").exists())
 
     def test_no_wait_stops_when_no_slot_is_free(self):
         """枠が全部使われていれば、 `--no-wait` は待たずに止まり、 何も流さない。"""
@@ -2362,21 +2392,12 @@ class SlotTest(E2E):
         self.assertFalse((at / "blocked.ran").exists())
         self.assertFalse((at / "work-blocked").exists())
 
-    def test_the_default_jobs_are_cut_to_the_slots(self):
-        """既定の同時に流す数は、 取れた枠の数まで。 `--jobs` を渡したら、 今までどおりその数（枠は取れるだけ取る）。
-        既定の数は、 この機械の CPU とメモリで 3 以上になる前提（なければ飛ばす）。"""
+    def test_an_explicit_jobs_beyond_the_slots_is_used_as_given(self):
+        """`--jobs` を渡したら、 今までどおりその数で流す（枠は取れるだけ取る）。"""
         at = self.root
-        if R._default_jobs(3)[0] < 3:
-            self.skipTest("この機械では既定の数が 3 にならない")
-        proc, log = self.start_jobs("many", [f'touch "{at}/m{k}"' for k in range(3)], "--no-wait")
-        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
-        text = log.read_text(encoding="utf-8")
-        self.assertIn("同時に流す job の数を、 取れた枠の数 2 にそろえます（枠 2）", text)
-        self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った（枠 2・ほかの検査が使っている枠 0）", text)
         proc, log = self.start_jobs("given", [f'touch "{at}/g{k}"' for k in range(3)], "--jobs", "3", "--no-wait")
         self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
         text = log.read_text(encoding="utf-8")
-        self.assertNotIn("にそろえます", text)
         self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った", text)
         self.assertIn("job を同時に 3 つまで流す", text)
 

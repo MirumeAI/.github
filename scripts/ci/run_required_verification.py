@@ -20,9 +20,11 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
   ・**同じ利用者の検査は、 CPU の枠を分け合い、 同じ Repository の検査は重ねない**（#219・#358）。
     job を流す前に、 利用者の cache の置き場（`XDG_CACHE_HOME` か `~/.cache` の下の `mirumeai/`）で、
     同じ Repository のロック → 順番のロック → 同時に流す job の数の枠（使える CPU の数 − 2 個のうち）
-    の順に取り、 枠を取ったら順番のロックを外す。 別の Repository の検査は、 空いた枠で同時に流れる。
-    多くの枠が要る検査は順番のロックを持って待つので、 後から来た検査に追い越され続けない。 job が終わって
-    残りの job が持っている枠より少なくなったら、 余った枠を返す。 計算の部品の
+    の順に取り、 枠を取ったら順番のロックを外す。 枠は 1 つ以上・空いている分だけ取り、 流している間に、
+    順番を待つ検査が無ければ空いた枠を足す。 同時に流す job は、 持っている枠の数まで（`--jobs` を渡したら
+    その数）。 job が終わって残りの job が持っている枠より少なくなったら、 余った枠を返す。 別の Repository
+    の検査は、 空いた枠で同時に流れる。 待つ検査は順番のロックを持って待つので、 後から来た検査に追い越され
+    続けない。 計算の部品の
     スレッドは、 ほかの検査が使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
     head・始めた時刻。 別の顧客 Repository と GitHub の外の clone は名前を出さない）を出して、 終わるまで
     待つ。 `--no-wait` なら待たずに止める（終了コード 2）。 ロックは `flock` で、 道具が終われば（止め
@@ -35,7 +37,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `--jobs` を渡さないときは、 この機械に合わせて決める（#219）: 使える CPU の数 − 2 と、 空きメモリ
     （`/proc/meminfo` の MemAvailable。 読めなければ CPU だけで決める）÷ 1 job の見込み の小さい方で、
     1 以上・plan の job の数まで。 決めた数と根拠を出す（記録の行には出さない）。 数は、 ほかの検査の
-    終わりを待った後（ロックを取った後）に決め、 取れた枠の数まで（#358。 `--jobs` を渡したらその数）。 開発の機械は共有なので、 使い切らずにほかの処理の分を
+    終わりを待った後（ロックを取った後）に決める。 開発の機械は共有なので、 使い切らずにほかの処理の分を
     残す考え方: CPU は 2 つをほかの処理に残す。 メモリは始める時の空き（ほかの処理が使っている分は入らない）
     を 1 job の見込みで割るだけで、 後でほかの処理が使う分までは残さない。 見込みの 2 GiB は実測していない。
     結果は plan の順に出す。 `--jobs 1` は 1 つずつ。 job ごとの `concurrency` がある workflow も、 1 つずつ
@@ -127,6 +129,8 @@ SLOT_PREFIX = "required-verification-slot-"
 SLOTS_ENV = "MIRUME_RV_SLOTS"
 #: 同じ Repository の検査を重ねないロックのファイルの名前の頭（#358。 試験が処理を印で数える Repository がある）
 REPO_PREFIX = "required-verification-repo-"
+#: 流している間に空いた枠を見る間隔（秒。 #358）
+SLOT_POLL = 5.0
 #: ロックを待つ間に、 取れるかを確かめ直す間（秒）
 LOCK_POLL = 1.0
 
@@ -1033,25 +1037,51 @@ def _slot_total() -> int:
     return max(1, _cpus() - SPARE_CPUS)
 
 
+def _slot_path(i: int) -> Path:
+    return _lock_path().parent / f"{SLOT_PREFIX}{i}.lock"
+
+
+def _held_slots(state: dict) -> list:
+    return [e for e in state.get("locks", []) if e["path"].name.startswith(SLOT_PREFIX)]
+
+
+def _grab_free_slots(state: dict, info: dict, want: int) -> tuple:
+    """空いている枠を、 持っている枠と合わせて want まで取る。 (持っている枠の数, ほかの検査が使っている枠の数)。"""
+    total = _slot_total()
+    held = {e["path"].name for e in _held_slots(state)}
+    others = 0
+    for i in range(total):
+        path = _slot_path(i)
+        if path.name in held:
+            continue
+        fd = _open_lock(state, path)
+        if len(held) < want and _try(fd):
+            _hold(state, fd, info)
+            held.add(path.name)
+            continue
+        if _try(fd):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            others += 1
+        _drop(state, fd)
+    return len(held), others
+
+
 def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
-    """同時に流す job の枠を need だけ取る（#358）。 取れたら (取った数, 枠の数, ほかの検査が使っている数)、
-    `wait` が偽で足りなければ None。 **順番のロックを持って呼ぶ**（取る途中に後から来た検査が枠を取らないので、
-    多くの枠が要る検査も、 小さな検査に追い越され続けない）。 ほかの検査が外すのを待つ間は、 何を待っているかを出す。"""
+    """同時に流す job の枠を、 1 つ以上・空いている分だけ（need まで）取る（#358）。 取れたら (取った数, 枠の数,
+    ほかの検査が使っている数)、 `wait` が偽で 1 つも空いていなければ None。 **順番のロックを持って呼ぶ**（待つ間に
+    後から来た検査が枠を取らない）。 足りない分は、 流している間に `_grow_slots` で足す。 ほかの検査が外すのを
+    待つ間は、 何を待っているかを出す。"""
     total = _slot_total()
     need = max(1, min(need, total))
-    fds = [_open_lock(state, _lock_path().parent / f"{SLOT_PREFIX}{i}.lock") for i in range(total)]
-    got, shown, t0 = [], None, time.monotonic()
+    shown, t0 = None, time.monotonic()
     while True:
-        for fd in fds:
-            if len(got) >= need:
-                break
-            if fd not in got and _try(fd):
-                got.append(fd)
-                _hold(state, fd, info)
-        if len(got) >= need:
+        got, others = _grab_free_slots(state, info, need)
+        if got:
             break
-        busy = next(fd for fd in fds if fd not in got)
-        who = _holder(busy, info["repository"])
+        fd = _open_lock(state, _slot_path(0))
+        who = _holder(fd, info["repository"])
+        _drop(state, fd)
         if not wait:
             print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
                   file=sys.stderr)
@@ -1061,25 +1091,28 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
                   " 待たずに止めるには --no-wait", flush=True)
             shown = who
         time.sleep(LOCK_POLL)
-    others = 0
-    for fd in fds:
-        if fd in got:
-            continue
-        if _try(fd):
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        else:
-            others += 1
-        _drop(state, fd)
     if shown is not None:
         print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
-    return len(got), total, others
+    return got, total, others
+
+
+def _grow_slots(state: dict, info: dict, want: int) -> None:
+    """流している間に、 空いた枠を want まで足す（#358）。 **順番を待つ検査があれば足さない**（順番のロックを
+    取れたときだけ足す。 待っている検査に先に渡す）。"""
+    if len(_held_slots(state)) >= want:
+        return
+    fd = _open_lock(state, _lock_path())
+    try:
+        if _try(fd):
+            _grab_free_slots(state, info, want)
+    finally:
+        _drop(state, fd)                # 記録は書いていないので、 消さない
 
 
 def _shrink_slots(state: dict, keep: int) -> None:
     """持っている枠を keep まで（1 以上）返す（#358）。 残りの job が持っている枠より少なくなったら、 余った枠を
     ほかの検査に渡す（多くの job の検査が、 最後の長い job の間も枠を丸ごと持たない）。"""
-    slots = [e for e in state.get("locks", []) if e["path"].name.startswith(SLOT_PREFIX)]
-    for e in slots[max(1, keep):]:
+    for e in _held_slots(state)[max(1, keep):]:
         _drop(state, e["fd"])
 
 
@@ -1553,14 +1586,13 @@ def _main(argv: list | None, state: dict) -> int:
             return 2
         decide_jobs()
         got, total, others = took
-        if a.jobs > got and not explicit:      # --jobs を渡したら、 今までどおりその数（枠は取れるだけ取る）
-            print(f"同時に流す job の数を、 取れた枠の数 {got} にそろえます（枠 {total}）")
-            a.jobs = got
-        for e in [e for e in state["locks"] if e["path"].name.startswith(SLOT_PREFIX)][min(a.jobs, len(jobs)):]:
-            _drop(state, e["fd"])
-            got -= 1
+        _shrink_slots(state, min(a.jobs, len(jobs)))     # 空きメモリで絞った分の枠は返す
+        got = len(_held_slots(state))
+        # 同時に流すのは持っている枠の数まで（流している間に空いた枠を足す）。 --jobs を渡したら、 今までどおりその数
+        a.slot_cap = not explicit
         _drop(state, queue)
-        print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}）")
+        print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}。"
+              f" 同時に流す数 {min(a.jobs, len(jobs))} まで、 空いた枠を足す）")
         decide_threads(others)
     except KeyboardInterrupt:
         print("\n止めました（job を流す前。 何も流していません）", file=sys.stderr)
@@ -1614,11 +1646,14 @@ def _main(argv: list | None, state: dict) -> int:
                 pending = dict(enumerate(jobs, 1))
                 running = {}
                 while pending or running:
+                    if a.slot_cap and pending:   # 空いた枠を足す（#358）
+                        _grow_slots(state, info, min(a.jobs, len(pending) + len(running)))
+                    limit = min(a.jobs, len(_held_slots(state))) if a.slot_cap else a.jobs
                     progressed = True
-                    while progressed and len(running) < a.jobs:
+                    while progressed and len(running) < limit:
                         progressed = False
                         for idx in sorted(pending):
-                            if len(running) >= a.jobs:
+                            if len(running) >= limit:
                                 break
                             j = pending[idx]
                             if not all((j["workflow"], n) in outcome for n in j["needs"]):
@@ -1650,7 +1685,9 @@ def _main(argv: list | None, state: dict) -> int:
                         if pending:
                             raise RuntimeError("流せる job がありません（needs が満たされない）")
                         break
-                    for fut in wait(running, return_when=FIRST_COMPLETED)[0]:
+                    # 枠を足せる検査は、 job の終わりを待つ間も、 空いた枠を見る
+                    timeout = SLOT_POLL if a.slot_cap and pending and len(running) < a.jobs else None
+                    for fut in wait(running, timeout=timeout, return_when=FIRST_COMPLETED)[0]:
                         idx, key, label, t0 = running.pop(fut)
                         res = fut.result()
                         outcome[key] = res["status"]

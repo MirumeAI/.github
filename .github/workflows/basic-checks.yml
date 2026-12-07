@@ -156,6 +156,9 @@ jobs:
       # PR の code が動くので、 書き込み権限で workflow を変えれば secret を
       # 読み出せてしまう。 顧客の名前は照合しない（Core は一般的な名前で
       # 実装する決まり。 #209 で登録表と照らす形を外した）。
+      - name: 試し（分けた job の 1 つを落とす。#357。merge しない）
+        run: exit 1
+
       - name: 現場の値が混ざっていないか
         run: python scripts/ci/customer_data_check.py
 

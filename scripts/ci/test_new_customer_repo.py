@@ -627,7 +627,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td) / "target"
             _materialize(PLAN.tree, tgt)
-            r = subprocess.run([sys.executable, "-B", "-B", *runs[1].split()[1:]], cwd=str(tgt),
+            r = subprocess.run([sys.executable, "-B", *runs[1].split()[1:]], cwd=str(tgt),
                                capture_output=True, text=True)
             out = r.stdout + r.stderr
             self.assertEqual(r.returncode, 0, out[-2000:])
@@ -674,7 +674,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                 with self.subTest(ia=ia, pdm=pdm):
                     cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n    DIST_PDM: {pdm!r},\n"),
                                      encoding="utf-8")
-                    r = subprocess.run([sys.executable, "-B", "-B", "-m", "unittest", "-v",
+                    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v",
                                         "tests.product.test_doctor.VersionsTest"], cwd=str(tgt),
                                        capture_output=True, text=True)
                     out = r.stdout + r.stderr

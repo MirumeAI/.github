@@ -534,6 +534,12 @@ def origin_numbers(a: Analysis) -> list:
     return sorted({number for rel in a.changes() for number, _ in a.origins.get(rel) or () if number})
 
 
+def origin_bare_commits(a: Analysis) -> list:
+    """写しの中身を変えた正本の commit のうち、 題に Pull Request の番号が無いもの（重ねず、 出てきた順）。"""
+    return list(dict.fromkeys(commit for rel in a.changes() for number, commit in a.origins.get(rel) or ()
+                              if not number))
+
+
 def issue_body(a: Analysis, canon: Canonical, source: int, cases: int) -> str:
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
@@ -572,12 +578,27 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
     related = f"`{ORG}/{CANONICAL}#{source}`"
     # Reviewer には、 名指しした `--source` だけでなく、 中身を入れた正本の Pull Request をそれぞれ確かめてもらう
-    # （#320。 #319 の Reviewer A の MINOR 3）
-    named = sorted(set(origin_numbers(a)) | {source})
-    gates = f"中身を入れた正本の Pull Request（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in named)}）それぞれの門の記録がある"
+    # （#320。 #319 の Reviewer A の MINOR 3）。 `--source` は写しの中身に触れていないこともある（数だけの変更・
+    # `--source` がどの写しも変えていない）ので、 中身を入れた正本の Pull Request と分けて書く（#323）
+    content = origin_numbers(a)
+    others = [n for n in content if n != source]
+    # `--source` 自身が写しの中身を入れたときは、 番号を重ねて並べず、 `--source` の側に書く（#353 の Reviewer A の MINOR 1）
+    gates = (f"`--source` の正本の Pull Request（`{ORG}/{CANONICAL}#{source}`"
+             f"{'。写しの中身を入れた' if source in content else ''}）")
+    if others:
+        gates += (f"と、{'ほかに' if source in content else ''}写しの中身を入れた正本の Pull Request"
+                  f"（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）それぞれの門の記録がある")
+    else:
+        gates += "の門の記録がある"
     if any(not a.origins.get(rel) for rel in a.changes()):
         gates += "・出どころを求められない写しは、 置き換える前の中身との差が説明できる"
-    others = [n for n in origin_numbers(a) if n != source]
+    bare = origin_bare_commits(a)
+    if bare:
+        # 題に番号の無い正本の commit は、 本文から門の記録をたどれないので、 その commit を名指しし、 その commit を
+        # 入れた正本の Pull Request の門の記録を求める。 差の説明で門の記録に代えない（#323。 #353 の Reviewer B の MAJOR 1）
+        gates += (f"・番号の無い正本の commit（{'・'.join(f'`{c[:12]}`' for c in bare)}）は、 その commit を入れた"
+                  "正本の Pull Request をたどり、 その門の記録がある（たどれないときは、 同期の扱いに当たらず、"
+                  " その中身で人の判断が要る変更の表に当てはめる）")
     if others:
         # 同期の Pull Request は写しを持つ Repository に作るので、 番号には正本の Repository の名前を付ける（裸の `#番号`
         # はその Repository の Issue と Pull Request を指し、 関係の無い物に参照の印が付く。 #319 の Reviewer A の MINOR 1）

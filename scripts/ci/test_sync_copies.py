@@ -34,6 +34,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
@@ -582,12 +583,69 @@ class SyncTest(unittest.TestCase):
         self.assertNotRegex(pr["body"].split("## 変更目的")[1].split("## Reviewer")[0], r"(?<![\w/.-])#(98|99|100)\b")
         # 正本と同じ写しには並べない
         self.assertNotIn("`scripts/ci/basic_checks.py`:", pr["body"])
-        # Reviewer に確かめてほしい点で、 中身を入れた正本の Pull Request を `--source` とともに名指しする（#320。
-        # #319 の Reviewer A の MINOR 3）。 どの写しも出どころが求まるので、 差の確かめの項は付けない
+        # Reviewer に確かめてほしい点で、 中身を入れた正本の Pull Request を `--source` と分けて名指しする（#320。
+        # #319 の Reviewer A の MINOR 3。 #323）。 どの写しも出どころが求まるので、 差の確かめの項は付けない
         reviewer = pr["body"].split("## Reviewerに確認してほしい点")[1]
-        self.assertIn("中身を入れた正本の Pull Request（`MirumeAI/.github#97`・`MirumeAI/.github#98`・"
-                      "`MirumeAI/.github#99`・`MirumeAI/.github#100`）それぞれの門の記録がある", reviewer)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）と、写しの中身を入れた正本の "
+                      "Pull Request（`MirumeAI/.github#98`・`MirumeAI/.github#99`・`MirumeAI/.github#100`）"
+                      "それぞれの門の記録がある", reviewer)
         self.assertNotIn("出どころを求められない", reviewer)
+        # 題に番号の無い正本の commit は、 名指しして差を確かめてもらう（#323。 #321 の Reviewer A の MINOR 1）
+        self.assertIn(f"・番号の無い正本の commit（`{second}`）は、 その commit を入れた正本の Pull Request をたどり、"
+                      " その門の記録がある（たどれないときは、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に"
+                      "当てはめる）", reviewer)
+        # 差の説明で門の記録に代えない（#353 の Reviewer B の MAJOR 1）
+        self.assertNotIn("その commit の差が説明できる", reviewer)
+
+    def test_reviewer_points_name_the_source_apart_from_the_content(self) -> None:
+        # `--source` が写しの中身に触れていないとき、 「中身を入れた」と書かない（#323。 #321 の Reviewer A の MINOR 2）
+        canon = SimpleNamespace(commit="c" * 40)
+        body = lambda a: S.pr_body(5, a, canon, 97, 257, "RV", [], "").split("## Reviewerに確認してほしい点")[1]
+        # 数だけの変更（件数の行だけ）
+        counts = S.Analysis("m", files=[(S.GUARD_TEST, "same")], counts=[("CLAUDE.md", 250, 257)])
+        self.assertEqual(counts.changes(), [])
+        text = body(counts)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）の門の記録がある）", text)
+        self.assertNotIn("中身を入れた", text)
+        self.assertNotIn("それぞれ", text)
+        self.assertNotIn("出どころを求められない", text)
+        self.assertNotIn("番号の無い", text)
+        # 数だけの変更の本文の残り（#323）
+        whole = S.pr_body(5, counts, canon, 97, 257, "RV", [], "")
+        self.assertIn("- `CLAUDE.md` の回帰テストの件数の行を 257 にした", whole)
+        self.assertNotIn("この Repository が持つ写し", whole)
+        self.assertNotIn("写しの中身を変えた正本の Pull Request", whole)
+        self.assertIn("## 影響範囲\n\nこの Repository の写し（回帰テストの件数の行）。", whole)
+        # `--source` がどの写しも変えていない（中身は別の正本の Pull Request が入れた）
+        other = S.Analysis("m", files=[(S.GUARD_TEST, "old")], origins={S.GUARD_TEST: [(98, "a" * 40)]})
+        text = body(other)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）と、写しの中身を入れた正本の "
+                      "Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある", text)
+        self.assertNotIn("番号の無い", text)
+        # `--source` 自身が写しの中身を入れた（いちばん多い形）。 番号を重ねず、 「それぞれ」と書かない（#353 の
+        # Reviewer A の MINOR 1）
+        own = S.Analysis("m", files=[(S.GUARD_TEST, "old")], origins={S.GUARD_TEST: [(97, "a" * 40)]})
+        text = body(own)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`。写しの中身を入れた）の門の記録がある）",
+                      text)
+        self.assertEqual(text.count("#97"), 1)
+        self.assertNotIn("それぞれ", text)
+        # `--source` とほかの正本の Pull Request が中身を入れた
+        both = S.Analysis("m", files=[(S.GUARD_TEST, "old")],
+                          origins={S.GUARD_TEST: [(97, "a" * 40), (98, "d" * 40)]})
+        text = body(both)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`。写しの中身を入れた）と、ほかに写しの"
+                      "中身を入れた正本の Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある", text)
+        self.assertEqual(text.count("#97"), 1)
+        # 中身を入れたのが番号の無い commit だけ
+        bare = S.Analysis("m", files=[(S.GUARD_TEST, "old")],
+                          origins={S.GUARD_TEST: [(None, "b" * 40), (None, "b" * 40)]})
+        text = body(bare)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）の門の記録がある"
+                      f"・番号の無い正本の commit（`{'b' * 12}`）は、 その commit を入れた正本の Pull Request をたどり、"
+                      " その門の記録がある（たどれないときは、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に"
+                      "当てはめる））", text)
+        self.assertNotIn("出どころを求められない", text)
 
     def test_origins_stop_at_the_version_of_the_copy(self) -> None:
         # 前の写しの版で止まり、 その前の変更は並べない。 main の履歴に無い中身は None

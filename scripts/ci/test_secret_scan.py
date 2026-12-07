@@ -68,7 +68,7 @@ class SecretScanCoversEveryTextFileTest(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(body, encoding="utf-8")
             subprocess.run(["git", "add", "-A", "-f"], cwd=root, check=True)
-            r = subprocess.run([sys.executable, str(CHECKER), *SHOW_PATHS],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER), *SHOW_PATHS],
                                capture_output=True, text=True, env=local_env(root))
             return r.stdout + r.stderr
 
@@ -98,7 +98,7 @@ class SecretScanCoversEveryTextFileTest(unittest.TestCase):
             (root / "README.md").write_text("ok\n", encoding="utf-8")
             subprocess.run(["git", "add", "-A", "-f"], cwd=root, check=True)
             env = dict(os.environ, CI_ROOT=str(root))
-            r = subprocess.run([sys.executable, str(CHECKER)],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             self.assertNotIn("NG", r.stdout + r.stderr)
 
@@ -124,7 +124,7 @@ class OnlyChangedFilesWithBaseTest(unittest.TestCase):
         self._td.cleanup()
 
     def run_checker(self, *extra: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(CHECKER), *extra], capture_output=True, text=True,
+        return subprocess.run([sys.executable, "-B", str(CHECKER), *extra], capture_output=True, text=True,
                               env=local_env(self.root))
 
     def commit(self, files: dict, remove: "tuple[str, ...]" = ()) -> None:
@@ -170,7 +170,7 @@ class OnlyChangedFilesWithBaseTest(unittest.TestCase):
     def test_a_sub_folder_root_still_sees_the_change(self) -> None:
         self.commit({"sub/conf/profile": f"token: {_GH}\n", "sub/ok.txt": "ok\n"})
         env = local_env(self.root / "sub")
-        r = subprocess.run([sys.executable, str(CHECKER), "--base", "base_line"], capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(CHECKER), "--base", "base_line"], capture_output=True, text=True, env=env)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("らしき文字列", r.stdout)
         self.assertIn("分かれ目 ", r.stdout)
@@ -240,7 +240,7 @@ class NewFilesAreCheckedBeforeAddTest(unittest.TestCase):
                 p_.parent.mkdir(parents=True, exist_ok=True)
                 p_.write_text(body, encoding="utf-8")
             extra = SHOW_PATHS if checker == "basic_checks.py" else []
-            r = subprocess.run([sys.executable, str(HERE / checker), *extra],
+            r = subprocess.run([sys.executable, "-B", str(HERE / checker), *extra],
                                capture_output=True, text=True, env=local_env(root))
             return r.stdout + r.stderr
 

@@ -32,7 +32,7 @@ def run(version_body: str) -> "tuple[int, str]":
         (root / "VERSION").write_text(version_body, encoding="utf-8")
         subprocess.run(["git", "add", "-A", "-f"], cwd=root, check=True)
         env = {**os.environ, "CI_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
-        r = subprocess.run([sys.executable, str(CHECKER)], capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
 

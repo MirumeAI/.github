@@ -121,7 +121,7 @@ def run(files: dict, origin: "str | None" = CUSTOMER, args: tuple = (),
         extra = dict(env or {})
         if ci:
             extra["GITHUB_ACTIONS"] = "true"
-        r = subprocess.run([sys.executable, str(checker), *args],
+        r = subprocess.run([sys.executable, "-B", str(checker), *args],
                            capture_output=True, env=_env(extra, root))
         return r.returncode, _out(r)
 
@@ -261,7 +261,7 @@ def sc_not_git(checker=CHECKER):
     with tempfile.TemporaryDirectory() as td:
         root = Path(td) / SYN["face"]
         root.mkdir()
-        r = subprocess.run([sys.executable, str(checker)],
+        r = subprocess.run([sys.executable, "-B", str(checker)],
                            capture_output=True, env=_env(None, root))
         return r.returncode, _out(r)
 
@@ -280,7 +280,7 @@ def sc_unreadable(checker=CHECKER):
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
         p.chmod(0)
         try:
-            r = subprocess.run([sys.executable, str(checker)],
+            r = subprocess.run([sys.executable, "-B", str(checker)],
                                capture_output=True, env=_env(None, root))
         finally:
             p.chmod(0o644)
@@ -322,7 +322,7 @@ def sc_non_utf8_name(checker=CHECKER):
         with open(os.path.join(os.fsencode(root), b"bad\xff.json"), "wb") as f:
             f.write(b"{bad\n")
         subprocess.run(["git", "add", "-A", "-f"], cwd=root, check=True)
-        r = subprocess.run([sys.executable, str(checker), "--show-paths"],
+        r = subprocess.run([sys.executable, "-B", str(checker), "--show-paths"],
                            capture_output=True, env=_env(None, root))
         return r.returncode, _out(r)
 
@@ -369,7 +369,7 @@ def sc_large_named_file(checker=CHECKER):
             f.truncate(BC.MAX_BYTES + 1)
         subprocess.run(["git", "init", "-q", "."], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-        r = subprocess.run([sys.executable, str(checker)], capture_output=True,
+        r = subprocess.run([sys.executable, "-B", str(checker)], capture_output=True,
                            env=_env({"GITHUB_ACTIONS": "true"}, root))
         return r.returncode, _out(r)
 

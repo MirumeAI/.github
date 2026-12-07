@@ -1497,14 +1497,14 @@ class SyntheticScenariosTest(unittest.TestCase):
                            ("8. 宣言が無い", 2)):
             root = REPOS[name][0]
             with self.subTest(name):
-                r = subprocess.run([sys.executable, str(CHECKER)], cwd=str(HERE),
+                r = subprocess.run([sys.executable, "-B", str(CHECKER)], cwd=str(HERE),
                                    capture_output=True, text=True,
                                    env=dict(os.environ, CI_ROOT=str(root)))
                 self.assertEqual(r.returncode, want, r.stdout[-400:])
                 self.assertFalse([v for v in NOT_SHOWN if v in r.stdout + r.stderr])
 
     def test_a_bad_argument_is_not_echoed(self) -> None:
-        r = subprocess.run([sys.executable, str(CHECKER), "--x=" + B_TRIGGERS[0]],
+        r = subprocess.run([sys.executable, "-B", str(CHECKER), "--x=" + B_TRIGGERS[0]],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertNotIn(B_TRIGGERS[0], r.stdout + r.stderr)

@@ -71,7 +71,7 @@ def pyproject(v: str) -> str:
 
 
 def run(*args: str) -> "tuple[int, str]":
-    r = subprocess.run([sys.executable, str(CHECKER), *args], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-B", str(CHECKER), *args], capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -433,7 +433,7 @@ class AttrVersionTest(unittest.TestCase):
         c = r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})
         code = ("import runpy, sys; sys.modules['tomllib'] = None; "
                 f"sys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]; runpy.run_path({str(CHECKER)!r}, run_name='__main__')")
-        p = subprocess.run([sys.executable, "-c", code, "preflight", "--tag", "v1.0.0", "--commit", c,
+        p = subprocess.run([sys.executable, "-B", "-c", code, "preflight", "--tag", "v1.0.0", "--commit", c,
                             "--repo-root", str(r.root), "--version-source", "pyproject",
                             "--first-version", "1.0.0", "--main-ref", "main"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -465,7 +465,7 @@ class AttrVersionTest(unittest.TestCase):
         def run(*args: str) -> "tuple[int, str]":          # tomllib が無ければ借りた tomli を置いて流す
             code = TOML_SHIM + (f"import runpy\nsys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]\n"
                                 f"runpy.run_path({str(CHECKER)!r}, run_name='__main__')\n")
-            p = subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True)
+            p = subprocess.run([sys.executable, "-B", "-c", code, *args], capture_output=True, text=True)
             return p.returncode, p.stdout + p.stderr
         r = Repo(Path(self.td.name) / "cli")
         r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})

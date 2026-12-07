@@ -2158,11 +2158,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
 
     def test_this_repository_runs_the_tests(self) -> None:
-        own = _workflow("basic-checks.yml")["jobs"]["checks"]["steps"]
-        runs = [s.get("run", "") for s in own]
-        self.assertIn("python scripts/ci/test_customer_isolation.py", runs)
+        """試験を流す job で PyYAML を先に入れ、 その job が必須の検査（checks）の needs に入っている（#357）。"""
+        jobs = _workflow("basic-checks.yml")["jobs"]
+        me = "python scripts/ci/test_customer_isolation.py"
+        hits = [k for k, j in jobs.items() if me in [s.get("run", "") for s in j.get("steps", [])]]
+        self.assertEqual(len(hits), 1, hits)
+        runs = [s.get("run", "") for s in jobs[hits[0]]["steps"]]
         pip = next(i for i, r in enumerate(runs) if "pip install" in r and "pyyaml" in r)
-        self.assertLess(pip, runs.index("python scripts/ci/test_customer_isolation.py"))
+        self.assertLess(pip, runs.index(me))
+        needs = jobs["checks"].get("needs")
+        self.assertIn(hits[0], [needs] if isinstance(needs, str) else needs)
 
 
 class ReadmeExampleTest(unittest.TestCase):

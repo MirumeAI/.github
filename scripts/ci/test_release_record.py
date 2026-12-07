@@ -1926,7 +1926,8 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
             self.assertFalse(tool_refuses(self.DEV_BASE))
             self.assertFalse(rrc_refuses(self.DEV_BASE))
             # 形の版の行の無い形は、 形の版が無いことだけで断りうる。 形の版の行を前に足しても道具が止める形は、
-            # 足した形でも断ることを照らす（形の版の照らしに頼らず、 その形の照らしで断る）
+            # 足した形でも断ることを照らす（形の版が無いことのほかの照らしで断る。 YAML として読めない形も含む。
+            # YAML として読める流れの形は、 形の版を中に持つ形を並びが持つ）
             more = ["schema_version: 1\n" + text for text in texts if "schema_version" not in text]
             more = [text for text in more if tool_refuses(text)]
             self.assertGreater(len(more), 10)

@@ -414,7 +414,6 @@ def strict_bad(text):
     return out
 
 
-
 def dev_strict_bad():
     """道具が止める versions.dev.yaml と、止めたときの文の並び（黙って読み飛ばして versions.yaml の版に落とさない形。#283・
     #296・#300）。記録の検査の試験も、この並びを読み込んで、記録の検査がどれも断ることを照らす（MirumeAI/.github#335）。"""
@@ -426,6 +425,9 @@ def dev_strict_bad():
             (f"gdm_inspection : {_C}\n", "1 行目: 鍵は字のまま"),
             (f"? gdm_inspection\n: {_C}\n", "1 行目: 鍵は字のまま"),
             (f"{{gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
+            # 流れの形は、 形の版を中に持ち YAML として読めても止める（MirumeAI/.github#335）
+            (f"{{gdm_inspection: {_C}, schema_version: 1}}\n", "1 行目: 鍵は字のまま"),
+            (f"{{schema_version: 1, gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
             (f"gdm_inspecton: {_C}\n", "知らない鍵 gdm_inspecton"),
             (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
             (f"gdm_inspection:{_C}\n", "1 行目: 値は"),

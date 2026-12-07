@@ -1799,6 +1799,147 @@ class StrictReadingMatchesTheCopyToolsTest(unittest.TestCase):
                     self.assertEqual(rrc._strict_line("v", 1, line, section, self.HEADS) is None, tool_ok)
 
 
+class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
+    """**ファイル全体の決まりも、 写しの道具と分けない**（#328。 #327 の Reviewer A の所見 2・3、 Reviewer B の MINOR 1）。
+    1 行の照らし（上の試験）のほかに、 字下げのタブ・`versions.dev.yaml` の字下げした行・同じ鍵の 2 度書き・読み飛ばす
+    行を、 道具がある Repository で同じファイルを道具と記録の検査の両方に読ませて照らす。 道具の試験が持つ「道具が止める
+    versions.yaml」の並び（`dev/test_make_venvs.py` の `strict_bad`）も、 記録の検査がどれも断ることを照らす。"""
+
+    A, C = "a" * 40, "c" * 40
+    #: どちらの道具も受ける versions.yaml（gdm_inspection_engine の節に `  commit: <A>` の行を持つ）
+    BASE = ("schema_version: 3\n"
+            "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n  tag: v1.2.3\n"
+            f"  commit: {'a' * 40}\n"
+            "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: v1.2.3\n"
+            f"  commit: {'b' * 40}\n")
+    #: どちらの道具も受ける versions.dev.yaml
+    DEV_BASE = f"schema_version: 1\ngdm_inspection: {'c' * 40}\n"
+
+    def files(self) -> list:
+        """(versions.yaml か versions.dev.yaml, 中身)。 道具の 1 行の照らしは通り、 ファイル全体の決まりだけが分かれる形。"""
+        b, line = self.BASE, f"  commit: {self.A}\n"
+        d = self.DEV_BASE
+        yaml_texts = [
+            b,                                                                  # 受ける
+            b.replace(line, line + "   \n\n  # 注釈\n"),                       # ASCII の空白だけの行・注釈は読み飛ばす
+            b.replace(line, "\t" + line[2:]),                                   # 字下げのタブ
+            b.replace(line, " \t" + line[2:]),
+            b.replace(line, line + "\t\n"),                                     # タブだけの行
+            b.replace(line, line + "\xa0\n"),                                   # ASCII でない空白だけの行
+            b.replace(line, line + f"  commit: {self.C}\n"),                    # 節の中の 2 度書き
+            b + f"gdm_inspection_engine:\n  commit: {self.C}\n",               # 節の 2 度書き
+            b + "schema_version: 3\n",                                          # 形の版の 2 度書き
+        ]
+        dev_texts = [
+            d,                                                                  # 受ける
+            d.replace("\ngdm", "\n   \n\n# 注釈\ngdm"),                        # ASCII の空白だけの行・注釈は読み飛ばす
+            d.replace("\ngdm", "\n  gdm"),                                      # 字下げした行
+            d.replace("\ngdm", "\n\tgdm"),
+            d.replace("\ngdm", "\n\xa0gdm"),
+            d + "\t\n",                                                         # タブだけの行
+            d + "\u3000\n",                                                     # ASCII でない空白だけの行
+            d + f"gdm_inspection: {self.A}\n",                                  # 2 度書き
+            d + "schema_version: 1\n",
+        ]
+        return [("versions.yaml", t) for t in yaml_texts] + [("versions.dev.yaml", t) for t in dev_texts]
+
+    def tool_reads(self) -> list:
+        """(道具の名前, versions.yaml か versions.dev.yaml, 道具の読み方)。 道具の無い Repository では飛ばす。"""
+        out = []
+        mv, iv = _tool("dev/make_venvs.py"), _tool("deploy/bundle/install_venvs.py")
+        if mv is not None:
+            out += [("make_venvs", "versions.yaml", mv._versions_yaml_sections, mv.Stop),
+                    ("make_venvs", "versions.dev.yaml", mv._versions_dev_yaml, mv.Stop)]
+        if iv is not None:
+            out.append(("install_venvs", "versions.yaml", iv.versions_sections, iv.Stop))
+        if not out:
+            self.skipTest("写しの道具の無い Repository")
+        return out
+
+    #: 止めた理由の分け方（止める照らしが重なるとき〔字下げのタブは 1 行の照らしでも止まる〕も、 どの決まりで止めたかを揃える）
+    WHY = ("字下げにタブ", "字下げした行", "2 つあります", "字下げは 2 つの空白", "鍵は字のまま", "値は", "使えない字",
+           "文書の区切り")
+
+    def why(self, text: str) -> str:
+        return next((w for w in self.WHY if w in text), text)
+
+    def rrc_problem(self, rrc, name: str, text: str) -> "str | None":
+        if name == "versions.yaml":
+            return rrc._strict_problem(name, text, rrc._VERSIONS_HEADS, nested=True)
+        return rrc._strict_problem(name, text, (), nested=False)
+
+    def rrc_refuses(self, rrc, name: str, text: str) -> bool:
+        return self.rrc_problem(rrc, name, text) is not None
+
+    def test_the_whole_file_rules_are_the_same(self) -> None:
+        rrc = _checker()
+        reads = self.tool_reads()
+        with tempfile.TemporaryDirectory() as td:
+            for tool, name, read, stop in reads:
+                for i, (fname, text) in enumerate(self.files()):
+                    if fname != name:
+                        continue
+                    path = Path(td) / f"{i}-{name}"
+                    path.write_text(text, encoding="utf-8")
+                    with self.subTest(tool=tool, name=name, text=text):
+                        try:
+                            read(path)
+                            tool_why = None
+                        except stop as e:
+                            tool_why = self.why(str(e))
+                        found = self.rrc_problem(rrc, name, text)
+                        self.assertEqual(found and self.why(found), tool_why)
+
+    @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
+    def test_the_versions_dev_yaml_the_tool_refuses_are_refused(self) -> None:
+        """道具が止める versions.dev.yaml（道具の試験の `test_versions_dev_yaml_is_read_strictly` の形。 黙って読み飛ばして
+        versions.yaml の版に落とさない形と、 字のままの 1 でない形の版）を、 記録の検査（`--dev-pin` と同じ照らし）も
+        どれも断る。 道具の試験の注釈の「この道具の方が厳しい側」は、 #276・#306 の後は当たらない。"""
+        mv = _tool("dev/make_venvs.py")
+        if mv is None:
+            self.skipTest("開発の機体の venv の道具の無い Repository")
+        import yaml
+        rrc, c = _checker(), self.C
+        texts = [f"other:\n  gdm_inspection: {c}\n", f"schema_version: 1\n  gdm_inspection: {c}\n",
+                 f"schema_version: 1\n\tgdm_inspection: {c}\n", f'"gdm_inspection": {c}\nschema_version: 1\n',
+                 f"'gdm_inspection': {c}\nschema_version: 1\n", f"? gdm_inspection\n: {c}\nschema_version: 1\n",
+                 f"{{gdm_inspection: {c}, schema_version: 1}}\n", f"schema_version: 1\ngdm_inspecton: {c}\n",
+                 f"schema_version: 1\ngdm_inspection: [{c}]\n", f"gdm_inspection: {c}\n",
+                 f"schema_version: true\ngdm_inspection: {c}\n", f"schema_version: 1.0\ngdm_inspection: {c}\n",
+                 f'schema_version: "1"\ngdm_inspection: {c}\n', f"schema_version: 2\ngdm_inspection: {c}\n",
+                 f"schema_version: 0x1\ngdm_inspection: {c}\n", f"schema_version:\ngdm_inspection: {c}\n",
+                 f"---\nschema_version: 1\ngdm_inspection: {c}\n", f"schema_version: 1\ngdm_inspection: {c}\n...\n"]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "versions.dev.yaml"
+            path.write_text(self.DEV_BASE, encoding="utf-8")
+            errors: list = []
+            rrc._check_versions_dev(path, errors, [], yaml)
+            self.assertEqual(errors, [])
+            mv._versions_dev_yaml(path)
+            for text in texts:
+                with self.subTest(text=text):
+                    path.write_text(text, encoding="utf-8")
+                    with self.assertRaises(mv.Stop):
+                        mv._versions_dev_yaml(path)
+                    errors = []
+                    rrc._check_versions_dev(path, errors, [], yaml)
+                    self.assertNotEqual(errors, [])
+
+    def test_the_versions_yaml_the_tool_tests_refuse_are_refused(self) -> None:
+        """道具の試験の `strict_bad`（道具が止める versions.yaml の並び）を、 記録の検査もどれも断る。"""
+        tests = _tool("dev/test_make_venvs.py")
+        if tests is None or not hasattr(tests, "strict_bad"):
+            self.skipTest("開発の機体の venv の道具の試験の無い Repository")
+        rrc = _checker()
+        self.assertEqual(tests._A, self.A)
+        self.assertFalse(self.rrc_refuses(rrc, "versions.yaml", self.BASE))
+        bad = tests.strict_bad(self.BASE)
+        self.assertGreater(len(bad), 40)
+        for text in bad:
+            with self.subTest(text=text[len(self.BASE) - 60:]):
+                self.assertTrue(self.rrc_refuses(rrc, "versions.yaml", text))
+
+
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
 class DevPinEntryTest(unittest.TestCase):
     """`--dev-pin` の入口（#166）。 `versions.dev.yaml` の 1 ファイルだけを、 記録の検査と同じ決まりで確かめる。"""

@@ -340,8 +340,9 @@ def _literal_version(text: str, v) -> bool:
 
 
 #: 写しの道具（dev/make_venvs.py・deploy/bundle/install_venvs.py）の strict の読み方（strict_text・strict_line）と同じ形の
-#: 鍵・値・断る字（#306。 変えるときは 3 つを揃える。 試験が、 道具がある Repository で並べて照らす）。 記録の検査は、 雛形
-#: から作る案件に dev/ が無いので、 道具を読み込まずに同じ形を持つ
+#: 鍵・値・断る字（#306。 変えるときは 3 つを揃える。 試験が、 道具がある Repository で、 1 行の照らしと、 下の
+#: `_strict_problem` のファイル全体の決まり〔字下げのタブ・字下げした行・2 度書き・読み飛ばす行〕を並べて照らす。
+#: #328）。 記録の検査は、 雛形から作る案件に dev/ が無いので、 道具を読み込まずに同じ形を持つ
 _STRICT_KEY = re.compile(r"[a-z0-9_]+")
 _STRICT_VALUE = re.compile(r"""(?:(?:"[A-Za-z0-9_./+~-]*"|'[A-Za-z0-9_./+~-]*'|[A-Za-z0-9_./+~-]+)(?: +#.*)?|#.*)?""")
 _STRICT_CHARS = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufeff]")

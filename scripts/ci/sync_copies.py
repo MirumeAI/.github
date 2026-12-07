@@ -54,7 +54,8 @@ Pull Request ができる前に止まった同期と、 merge されずに閉じ
   ・Required Verification の記録の行が、 基準の main を含み、 道具が正本と同じで
     なければ、 Pull Request を作らない
   ・commit と本文の終わりの行（`--trailer`・`--pr-footer`。 Claude Code の印など）は
-    状態に残し、 流し直しで付け忘れても消さない
+    状態に残し、 流し直しで付け忘れても消さない。 どちらも何度でも渡せ、 渡した順に並べる。
+    本文の終わりの行に Claude Code の印が無ければ知らせる（人が流すときは無くてよいので止めない）
   ・正本の履歴に無い中身の写し（手で直したもの）は、 置き換えずに止まる
     （`--overwrite-unknown` で置き換え、 本文に書く）
   ・Issue と Pull Request の本文には、 写すファイルごとに、 前の写しの版から正本の main までに
@@ -602,6 +603,10 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     return "\n".join(body)
 
 
+#: Agent が作った Pull Request の本文の Claude Code の既定の印（無ければ知らせる。 #336）
+CLAUDE_MARK = "Generated with [Claude Code]"
+
+
 # ---------------------------------------------------------------- 1 つの Repository を進める
 def check_work_branch(br: str) -> None:
     if not WORK_BRANCH.fullmatch(br):
@@ -999,7 +1004,8 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     ap_apply = sub.choices["apply"]
     ap_apply.add_argument("--subject", default=DEFAULT_SUBJECT, help="Issue と Pull Request の題")
     ap_apply.add_argument("--trailer", action="append", default=[], help="commit の終わりに足す行")
-    ap_apply.add_argument("--pr-footer", default="", help="Pull Request の本文の終わりに足す行")
+    ap_apply.add_argument("--pr-footer", action="append", default=[],
+                          help="Pull Request の本文の終わりに足す行（何度でも渡せる。 渡した順に、 間を空けて並べる）")
     ap_apply.add_argument("--overwrite-unknown", action="store_true",
                           help="正本の履歴に無い中身の写しも置き換える（本文に書く）")
     args = ap.parse_args(argv)
@@ -1091,7 +1097,8 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         if args.trailer:
             state["trailers"] = args.trailer
         if args.pr_footer:
-            state["pr_footer"] = args.pr_footer
+            # 2 回に分けて渡した行が、 最後の 1 つだけにならないよう、 渡した順に並べる（#336）
+            state["pr_footer"] = "\n\n".join(args.pr_footer)
         run_dir.mkdir(parents=True, exist_ok=True)
     ctx = Ctx(run, gh, canon, cases, args.source or 0, getattr(args, "subject", DEFAULT_SUBJECT),
               state.get("trailers", []), state.get("pr_footer", ""),
@@ -1099,6 +1106,10 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
               rv or default_rv(canon.root), sleep, remote_base, work_root)
     if args.cmd == "apply":
         ctx.save()
+        if CLAUDE_MARK not in ctx.footer:
+            # Agent が作った Pull Request の印は消さない決まり。 人が流すときは無くてよいので、 止めずに知らせる（#336）
+            say(f"知らせ: Pull Request の本文の終わりの行に、 Claude Code の印（`{CLAUDE_MARK}`）がありません。"
+                " Agent が流すときは、 --pr-footer で渡してください（状態に残り、 流し直しでも消えません）")
 
     failed = 0
     for t in targets:

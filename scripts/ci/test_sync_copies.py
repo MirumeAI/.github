@@ -737,6 +737,22 @@ class SyncTest(unittest.TestCase):
         msg = git("--git-dir", self.w.remotes / "GDM-inspection.git", "log", "-1", "--format=%B", pr["head"])
         self.assertIn("Co-Authored-By: x <x@example.invalid>", msg)
 
+    def test_pr_footer_can_be_given_more_than_once(self) -> None:
+        # 印の行とセッションの URL を 2 回に分けて渡しても、 両方が渡した順に本文の終わりに入る（#336）
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm",
+                                "--pr-footer", f"🤖 {S.CLAUDE_MARK}(x)", "--pr-footer", "https://example.invalid/s")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
+        self.assertTrue(pr["body"].rstrip().endswith(f"🤖 {S.CLAUDE_MARK}(x)\n\nhttps://example.invalid/s"), pr["body"])
+        self.assertNotIn("知らせ: Pull Request の本文の終わりの行に", out)
+
+    def test_missing_claude_mark_is_reported(self) -> None:
+        # 印が無くても止めない（人が流すとき）が、 知らせる。 印を渡せば知らせない
+        code, out = self.w.main("apply", "--source", "97", "--only", "pdm", "--pr-footer", "https://example.invalid/s")
+        self.assertEqual(code, 0, out)
+        self.assertIn("知らせ: Pull Request の本文の終わりの行に", out)
+        self.assertEqual(len(self.w.db["prs"][f"{S.ORG}/GDM-inspection"]), 1)
+
     def test_logs_hide_names_and_state_dir_is_private(self) -> None:
         self.w.rv_fail = {SECRET[1]}
         # 顧客 Repository にある Issue の題には案件の言葉が入りうる（Repository の名前の形でないので伏せられない）

@@ -14,6 +14,11 @@ Pull Request を、 まとめて作る。
 作っていた（#93・#95・#97 の同期）。 顧客 Repository の名前を出さない扱い・途中で
 止まったときの続き・本文の形を毎回作り直していて、 漏れが起きやすかった。
 
+対象は Organization のアーカイブしていない Repository（正本を除く）。 GitHub が「空」（commit も
+Branch も無い）と返し、 remote の ref も 1 つも無い Repository は、 写す物が無いので clone せず、
+`plan`・`apply`・`cleanup` のどれでも飛ばしたと表示する（止まった数に数えない。 中身ができたら次の
+同期で対象になる。 #347）。
+
 `apply` が Repository ごとに行うこと（済んだものは飛ばす。 止まったら、 原因を
 直して同じ命令で続きから）:
 
@@ -339,13 +344,17 @@ class Target:
     alias: str
     label: str
     clone: Path
+    #: GitHub が「空」（commit も Branch も無い）と返した Repository。 写す物が無いので飛ばす（#347）
+    empty: bool = False
 
 
 def discover(gh, state_dir: Path, mask: Masker) -> list:
-    r = gh(["repo", "list", ORG, "--limit", "500", "--json", "name,isArchived"], retries=3, quiet=True,
+    r = gh(["repo", "list", ORG, "--limit", "500", "--json", "name,isArchived,isEmpty"], retries=3, quiet=True,
            what="Repository の一覧")
-    names = sorted(x["name"] for x in json.loads(r.out or "[]")
-                   if not x.get("isArchived") and x["name"] != CANONICAL)
+    repos = [x for x in json.loads(r.out or "[]") if not x.get("isArchived") and x["name"] != CANONICAL]
+    names = sorted(x["name"] for x in repos)
+    # 「空」は GitHub がはっきり真と返したときだけ。 返さない・偽なら、 今までどおり読む（読めなければ止まる）
+    empty = {x["name"] for x in repos if x.get("isEmpty") is True}
     # 別名は一度付けたら変えない（clone の道が別名なので、 並びが変わっても取り違えない）
     amap_file = state_dir / "aliases.json"
     amap = json.loads(amap_file.read_text(encoding="utf-8")) if amap_file.is_file() else {}
@@ -362,7 +371,7 @@ def discover(gh, state_dir: Path, mask: Masker) -> list:
             label = (f"顧客 Repository {alias[1:]}" if kind == "c"
                      else f"そのほかの Repository {alias[1:]}")
             mask.add(name, label)
-        out.append(Target(name, alias, label, state_dir / "clones" / alias))
+        out.append(Target(name, alias, label, state_dir / "clones" / alias, name in empty))
     amap_file.write_text(json.dumps(amap, ensure_ascii=False, indent=1), encoding="utf-8")
     order = list(KNOWN.values())
     return sorted(out, key=lambda t: (order.index(t.alias) if t.alias in order else len(order),
@@ -376,6 +385,16 @@ def check_origin(run: Runner, repo: Path, url: str) -> None:
         got = run(["git", "-C", repo, "remote", "get-url", *kind, "origin"], check=False).out.strip()
         if got != url:
             raise Stop(f"clone の origin が違います（{repo}）。 消してから流し直してください")
+
+
+def still_empty(t: Target, run: Runner, remote_base: str) -> bool:
+    """GitHub が「空」と返した Repository に、 本当に ref が 1 つも無いか。 GitHub の値が遅れて、 中身が
+    あるのに「空」と返したときに飛ばさないよう、 remote の ref も見る（ref があれば今までどおり扱う。 #347）。"""
+    if not t.empty:
+        return False
+    # 出力（ref の一覧。 Branch の名前を含む）は記録に書かない。 空かどうかだけが要る
+    r = run(["git", "ls-remote", f"{remote_base}/{t.name}.git"], retries=3, quiet=True, what="ref の一覧")
+    return not r.out.strip()
 
 
 def ensure_clone(t: Target, run: Runner, remote_base: str) -> None:
@@ -1118,6 +1137,10 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     failed = 0
     for t in targets:
         try:
+            if still_empty(t, run, remote_base):
+                say(f"{t.alias:<8} {t.label}: 飛ばしました — まだ空（commit も Branch も無い）なので、 写す物がありません。"
+                    " 中身ができたら、 次の同期で対象になります")
+                continue
             if args.cmd == "cleanup":
                 if (t.clone / ".git").exists():
                     check_origin(run, t.clone, f"{remote_base}/{t.name}.git")

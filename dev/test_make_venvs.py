@@ -450,8 +450,8 @@ class Pins(Tmp):
         dev.write_text(f"gdm_inspection: {_C}\ngdm_inspection: {_A}\n", encoding="utf-8")
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
             MV.read_pins(self.repo)
-        # 黙って読み飛ばして versions.yaml の版に落とさない形（#283）。 この道具はどれも止める。 記録の検査の `--dev-pin` は
-        # YAML の読み方で読むので、 同じ中身になる書き方（引用符の鍵など）を受けることがあり、 この道具の方が厳しい側（#296）
+        # 黙って読み飛ばして versions.yaml の版に落とさない形（#283）。 この道具はどれも止める。 記録の検査の `--dev-pin` も、
+        # 行をこの道具と同じ strict の読み方で照らし（#306）、 どれも断る（記録の検査の試験が並べて照らす。 #328）
         for text, words in ((f"other:\n  gdm_inspection: {_C}\n", "知らない鍵 other"),
                             (f"schema_version: 1\n  gdm_inspection: {_C}\n", "2 行目: 字下げした行"),
                             (f"schema_version: 1\n\tgdm_inspection: {_C}\n", "2 行目: 字下げした行"),
@@ -465,7 +465,7 @@ class Pins(Tmp):
                             (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
                             (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
                             # 形の版は字のままの 1 だけ（無い・真偽・小数・引用符・別の版・別の書き方を止める。
-                            # versions.yaml の版と同じ字のままの読み方で、 記録の検査より厳しい側。 MirumeAI/.github#300）
+                            # versions.yaml の版と同じ字のままの読み方。 記録の検査も断る。 MirumeAI/.github#300・#328）
                             (f"gdm_inspection: {_C}\n", "schema_version がありません"),
                             (f"schema_version: true\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
                             (f"schema_version: 1.0\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),

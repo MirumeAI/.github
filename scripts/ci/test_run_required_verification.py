@@ -1208,6 +1208,9 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
     def test_checks_always_runs_and_keeps_its_name(self):
         self.assertEqual(self.checks["if"], "${{ always() }}")
         self.assertNotIn("name", self.checks)          # 必須の検査の名前は job の id（checks）
+        for k, job in self.jobs.items():               # ほかの job の表示名が checks だと、 同じ名前の検査が 2 つになる
+            if k != "checks":
+                self.assertNotEqual(str(job.get("name", k)).strip().lower(), "checks", k)
 
     def test_checks_fails_unless_every_job_succeeded(self):
         gate = self.checks["steps"][0]

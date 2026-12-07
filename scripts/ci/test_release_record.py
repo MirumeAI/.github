@@ -1891,41 +1891,49 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
                         self.assertEqual(found and self.why(found), tool_why)
 
     def test_the_versions_dev_yaml_the_tool_refuses_are_refused(self) -> None:
-        """道具が止める versions.dev.yaml（道具の試験の `test_versions_dev_yaml_is_read_strictly` の形。 黙って読み飛ばして
-        versions.yaml の版に落とさない形と、 字のままの 1 でない形の版）を、 記録の検査（`--dev-pin` と同じ照らし）も
-        どれも断る。 道具の試験の注釈の「この道具の方が厳しい側」は、 #276・#306 の後は当たらない。"""
+        """道具の試験の `dev_strict_bad`（道具が止める versions.dev.yaml の並び。 黙って読み飛ばして versions.yaml の版に
+        落とさない形と、 字のままの 1 でない形の版）を読み込み、 道具がどれも止め、 記録の検査（`--dev-pin` と同じ照らし）も
+        どれも断ることを照らす。 道具の試験に形を足すと、 ここでも照らす（#335）。"""
         mv = _tool("dev/make_venvs.py")
-        if mv is None:
-            self.skipTest("開発の機体の venv の道具の無い Repository")
+        tests = _tool("dev/test_make_venvs.py")
+        if mv is None or tests is None or not hasattr(tests, "dev_strict_bad"):
+            self.skipTest("開発の機体の venv の道具の試験の無い Repository")
         try:
             import yaml
         except ImportError:
             self.skipTest("PyYAML が無い環境では記録を読めない")
-        rrc, c = _checker(), self.C
-        texts = [f"other:\n  gdm_inspection: {c}\n", f"schema_version: 1\n  gdm_inspection: {c}\n",
-                 f"schema_version: 1\n\tgdm_inspection: {c}\n", f'"gdm_inspection": {c}\nschema_version: 1\n',
-                 f"'gdm_inspection': {c}\nschema_version: 1\n", f"? gdm_inspection\n: {c}\nschema_version: 1\n",
-                 f"{{gdm_inspection: {c}, schema_version: 1}}\n", f"schema_version: 1\ngdm_inspecton: {c}\n",
-                 f"schema_version: 1\ngdm_inspection: [{c}]\n", f"gdm_inspection: {c}\n",
-                 f"schema_version: true\ngdm_inspection: {c}\n", f"schema_version: 1.0\ngdm_inspection: {c}\n",
-                 f'schema_version: "1"\ngdm_inspection: {c}\n', f"schema_version: 2\ngdm_inspection: {c}\n",
-                 f"schema_version: 0x1\ngdm_inspection: {c}\n", f"schema_version:\ngdm_inspection: {c}\n",
-                 f"---\nschema_version: 1\ngdm_inspection: {c}\n", f"schema_version: 1\ngdm_inspection: {c}\n...\n"]
+        rrc = _checker()
+        self.assertEqual(tests._C, self.C)
+        texts = [text for text, _ in tests.dev_strict_bad()]
+        self.assertGreater(len(texts), 25)
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "versions.dev.yaml"
-            path.write_text(self.DEV_BASE, encoding="utf-8")
-            errors: list = []
-            rrc._check_versions_dev(path, errors, [], yaml)
-            self.assertEqual(errors, [])
-            mv._versions_dev_yaml(path)
-            for text in texts:
+
+            def tool_refuses(text: str) -> bool:
+                path.write_text(text, encoding="utf-8")
+                try:
+                    mv._versions_dev_yaml(path)
+                except mv.Stop:
+                    return True
+                return False
+
+            def rrc_refuses(text: str) -> bool:
+                path.write_text(text, encoding="utf-8")
+                errors: list = []
+                rrc._check_versions_dev(path, errors, [], yaml)
+                return errors != []
+
+            self.assertFalse(tool_refuses(self.DEV_BASE))
+            self.assertFalse(rrc_refuses(self.DEV_BASE))
+            # 形の版の行の無い形は、 形の版が無いことだけで断りうる。 形の版の行を前に足しても道具が止める形は、
+            # 足した形でも断ることを照らす（形の版の照らしに頼らず、 その形の照らしで断る）
+            more = ["schema_version: 1\n" + text for text in texts if "schema_version" not in text]
+            more = [text for text in more if tool_refuses(text)]
+            self.assertGreater(len(more), 10)
+            for text in texts + more:
                 with self.subTest(text=text):
-                    path.write_text(text, encoding="utf-8")
-                    with self.assertRaises(mv.Stop):
-                        mv._versions_dev_yaml(path)
-                    errors = []
-                    rrc._check_versions_dev(path, errors, [], yaml)
-                    self.assertNotEqual(errors, [])
+                    self.assertTrue(tool_refuses(text))
+                    self.assertTrue(rrc_refuses(text))
 
     def test_the_versions_yaml_the_tool_tests_refuse_are_refused(self) -> None:
         """道具の試験の `strict_bad`（道具が止める versions.yaml の並び）を、 記録の検査もどれも断る。"""

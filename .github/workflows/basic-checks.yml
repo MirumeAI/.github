@@ -18,15 +18,13 @@ permissions:
   contents: read
 
 jobs:
-  # 段を 4 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
-  # 秒は手元の検査の直近の値で、 job の重さがそろうように分けた。 段を足すときは、 軽い job に足す。
-  # main の必須の検査は `checks` の名前で登録しているので、 `checks` は下のまとめの job にする。
-  basics:
-    name: 機械チェック・依存・ガード・監査・Issue Form・秘密の走査・記録の安全・変異の仕組み
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 2026-11-19 に 10 分から 15 分へ（直近は 8〜9 分で、上限に当たって取り消された。#200）
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
       # 構文チェックは実行環境の Python 版に依存する。
       # 本番と同じ 3.10 で見ないと、3.12 で通る書き方を見逃す。
       - uses: actions/setup-python@v5
@@ -79,31 +77,18 @@ jobs:
       - name: 機械チェックが記録に値と道を出さないこと
         run: python scripts/ci/test_basic_checks_log_safety.py
 
+      # **複製のずれを見つける側が壊れていないこと。**
+      # 見つける側が壊れると、 改善が 1 Repository に閉じ込められる状態に
+      # 戻る。 実際に 3 回起きた。
+      - name: 複製の照合そのもの
+        run: python scripts/ci/test_copy_sync.py
+
       # **変異の確かめの仕組みそのもの**（#206）。 各 Core の `mutation_check.py` が使う
       # 共通の写し。 正本には変異の表と変異の job が無いので、 仕組みを小さな偽の
       # Repository で確かめ、 仕組み自身を壊す行（`ENGINE_MUTATIONS`）が古びていない
       # ことを見る（行で試験が落ちることは、 各 Core の変異の job が確かめる）。
       - name: 変異の確かめの仕組み
         run: python scripts/ci/test_mutation_engine.py
-
-  copies:
-    name: 写しと案件の Repository の道具
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
-
-      - name: PyYAML を入れる
-        run: python -m pip install --quiet pyyaml
-
-      # **複製のずれを見つける側が壊れていないこと。**
-      # 見つける側が壊れると、 改善が 1 Repository に閉じ込められる状態に
-      # 戻る。 実際に 3 回起きた。
-      - name: 複製の照合そのもの
-        run: python scripts/ci/test_copy_sync.py
 
       # **写しの同期の Pull Request をまとめて作る道具。** 正本を変えるたびに
       # その都度の script で 6 つの Repository へ同期していた（#93・#95・#97）。
@@ -134,18 +119,22 @@ jobs:
       - name: 開発の機体の venv の道具
         run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
 
-  isolation:
-    name: 混入の検査
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
+      # **版と配置の記録の検査そのもの。**
+      # 「deployed_release に書いた版が無い」「rollback が今の版と同じ」は
+      # 必要になった瞬間まで気づけない。 見つける側が壊れたら意味が無い。
+      - name: 版と配置の記録の検査
+        run: python scripts/ci/test_release_record.py
 
-      - name: PyYAML を入れる
-        run: python -m pip install --quiet pyyaml
+      # **Product Release の識別の確かめそのもの。**
+      # 各 Core の Release の workflow が、 注釈つき・main の祖先・版の一致・
+      # 開発の版でないこと・タグが動いていないことを、 この道具で確かめる。
+      # 見つける側が壊れていると、 同じ版を名乗る別のコードを Release にしてしまう。
+      - name: Product Release の識別の確かめ
+        run: python scripts/ci/test_release_identity.py
+
+      # **VERSION の形。** Release の版（X.Y.Z）と開発の版（X.Y.Z.devN）だけを許す。
+      - name: VERSION の形
+        run: python scripts/ci/test_version_format.py
 
       # **このリポジトリは Public。** 顧客の値が入ると、 取り消せない形で
       # 外へ出る。 それなのに検査が無く、 Private な Core 2 件にだけ
@@ -168,36 +157,6 @@ jobs:
       # 守りを 1 つずつ壊すと落ちることも確かめる。 PyYAML が要る（上で入れる）。
       - name: 顧客の間の混入の検査そのもの
         run: python scripts/ci/test_customer_isolation.py
-
-  tools:
-    name: 版と Release・手元の検査・門の記録・cache の道具
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
-
-      - name: PyYAML を入れる
-        run: python -m pip install --quiet pyyaml
-
-      # **版と配置の記録の検査そのもの。**
-      # 「deployed_release に書いた版が無い」「rollback が今の版と同じ」は
-      # 必要になった瞬間まで気づけない。 見つける側が壊れたら意味が無い。
-      - name: 版と配置の記録の検査
-        run: python scripts/ci/test_release_record.py
-
-      # **Product Release の識別の確かめそのもの。**
-      # 各 Core の Release の workflow が、 注釈つき・main の祖先・版の一致・
-      # 開発の版でないこと・タグが動いていないことを、 この道具で確かめる。
-      # 見つける側が壊れていると、 同じ版を名乗る別のコードを Release にしてしまう。
-      - name: Product Release の識別の確かめ
-        run: python scripts/ci/test_release_identity.py
-
-      # **VERSION の形。** Release の版（X.Y.Z）と開発の版（X.Y.Z.devN）だけを許す。
-      - name: VERSION の形
-        run: python scripts/ci/test_version_format.py
 
       # **merge の前提の検査（Required Verification）を流す道具そのもの。**
       # Private の Repository は Actions を使わないので、 この道具の PASS が
@@ -224,23 +183,3 @@ jobs:
       # 壊すと落ちることも確かめた。 #247）。
       - name: 案件のフォルダの cache を片付ける道具
         run: python scripts/ci/test_case_cache.py
-
-  # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
-  # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
-  # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
-  checks:
-    needs: [basics, copies, isolation, tools]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.copies.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
-        run: |
-          echo "basics: ${{ needs.basics.result }}"
-          echo "copies: ${{ needs.copies.result }}"
-          echo "isolation: ${{ needs.isolation.result }}"
-          echo "tools: ${{ needs.tools.result }}"
-          exit 1
-      - name: すべて通った
-        run: echo "分けた job はすべて success"

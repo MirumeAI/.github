@@ -323,6 +323,12 @@ def claude_md(count: int) -> bytes:
 OPS_ROW = "| `guard-main.sh` の回帰テスト | {} ケース。正本の検査として手元で流す |\n"
 
 
+#: 出どころを求められない写しの、 Reviewer に確かめてほしい点の項（#354）。 `{}` に写しの道の並び
+UNKNOWN_GATE = ("・出どころを求められない写し（{}）は、 写す中身を入れた正本の Pull Request を挙げられず、 その門の記録を"
+                "たどれないので、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に当てはめる（置き換える前の中身との"
+                "差も説明できる）")
+
+
 class SyncTest(unittest.TestCase):
 
     def setUp(self) -> None:
@@ -542,7 +548,8 @@ class SyncTest(unittest.TestCase):
         (pr,) = self.w.db["prs"][f"{S.ORG}/GDM-inspection"]
         self.assertIn("正本の履歴に無い中身を置き換えた", pr["body"])
         self.assertIn(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い（出どころを求められない）", pr["body"])
-        self.assertIn("出どころを求められない写しは、 置き換える前の中身との差が説明できる", pr["body"])
+        self.assertIn(UNKNOWN_GATE.format(f"`{rel}`"), pr["body"])
+        self.assertNotIn("出どころを求められない写しは、 置き換える前の中身との差が説明できる", pr["body"])
         self.assertEqual(self.w.remote_show("GDM-inspection", pr["head"], rel), v(rel, 2))
 
     def test_a_copy_known_only_at_another_path_is_not_called_absent(self) -> None:
@@ -556,7 +563,8 @@ class SyncTest(unittest.TestCase):
         self.assertIn(f"  - `{rel}`: 前の写しの中身は正本の履歴にあるが、 この道の正本の main の版ではない"
                       "（出どころを求められない）", pr["body"])
         self.assertNotIn(f"  - `{rel}`: 前の写しの中身が正本の main の履歴に無い", pr["body"])
-        self.assertIn("出どころを求められない写しは、 置き換える前の中身との差が説明できる", pr["body"])
+        # 門の記録をたどれないので、 同期の扱いから外す（#354）
+        self.assertIn(UNKNOWN_GATE.format(f"`{rel}`"), pr["body"].split("## Reviewerに確認してほしい点")[1])
 
     def test_bodies_name_the_canonical_prs_that_changed_each_copy(self) -> None:
         # 写しの中身を変えた正本の Pull Request を、 ファイルごとに古い順に並べる。 `--source` の Pull Request が
@@ -637,6 +645,16 @@ class SyncTest(unittest.TestCase):
         self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`。写しの中身を入れた）と、ほかに写しの"
                       "中身を入れた正本の Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある", text)
         self.assertEqual(text.count("#97"), 1)
+        # 出どころを求められない写しと、 番号つきの出どころの写しが混ざる。 求められない写しだけを名指しして同期の扱いから
+        # 外し、 番号つきの方は門の記録を求めたまま（#354）
+        hook = ".claude/hooks/guard-main.sh"
+        mixed = S.Analysis("m", files=[(S.GUARD_TEST, "old"), (hook, "unknown")],
+                           origins={S.GUARD_TEST: [(98, "a" * 40)], hook: None})
+        text = body(mixed)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）と、写しの中身を入れた正本の "
+                      "Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある" + UNKNOWN_GATE.format(f"`{hook}`"),
+                      text)
+        self.assertNotIn(f"`{S.GUARD_TEST}`", text)
         # 中身を入れたのが番号の無い commit だけ
         bare = S.Analysis("m", files=[(S.GUARD_TEST, "old")],
                           origins={S.GUARD_TEST: [(None, "b" * 40), (None, "b" * 40)]})

@@ -21,9 +21,10 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     job を流す前に、 利用者の cache の置き場（`XDG_CACHE_HOME` か `~/.cache` の下の `mirumeai/`）で、
     前の版の道具のロック（共有の形。 前の版の道具と重ならない）→ 同じ Repository のロック → 順番のロック
     → 同時に流す job の数の枠（使える CPU の数 − 2 個のうち）
-    の順に取り、 枠を取ったら順番のロックを外す。 枠は 1 つ以上・空いている分だけ取り、 流している間に、
-    順番を待つ検査が無ければ空いた枠を足す。 同時に流す job は、 持っている枠の数まで（`--jobs` を渡したら
-    その数）。 job が終わって残りの job が持っている枠より少なくなったら、 余った枠を返す。 別の Repository
+    の順に取り、 枠を取ったら順番のロックを外す。 新しい形の錠は、 本人だけの dir `mirumeai/rv-locks/` に置く。
+    枠は 1 つ以上・空いている分だけ取り、 流している間に、 順番を待つ検査が無ければ空いた枠を足す。 同時に
+    流す job は、 持っている枠の数まで（`--jobs` は
+    その上限）。 job が終わって残りの job が持っている枠より少なくなったら、 余った枠を返す。 別の Repository
     の検査は、 空いた枠で同時に流れる。 待つ検査は順番のロックを持って待つので、 後から来た検査に追い越され
     続けない。 計算の部品の
     スレッドは、 ほかの検査が使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
@@ -127,6 +128,10 @@ LOCK_NAME = "required-verification.lock"
 #: 同じ利用者の検査が分け合う、 同時に流す job の枠（#358）。 枠ごとのロックのファイルの名前の頭と、 枠の数を変える
 #: 環境変数（試験用。 変えると、 ほかの検査と枠の数が食い違う）
 SLOT_PREFIX = "required-verification-slot-"
+#: 新しい形の錠（順番・枠・Repository ごと）を置く dir（利用者の cache の `mirumeai/` の下。 #358 の Reviewer B）。
+#: 本人だけが読める dir（0700）でなければ使わない（Repository ごとの錠の名前の hash から、 流した Repository を
+#: ほかの人に照らさせない）
+SLOT_DIR = "rv-locks"
 SLOTS_ENV = "MIRUME_RV_SLOTS"
 #: 順番のロックのファイルの名前（#358）。 前の版の道具のロック（LOCK_NAME）は、 流す間ずっと共有の形で持ち、 前の版の
 #: 道具（1 本ずつ・LOCK_NAME を排他で持つ）と重ならない
@@ -1026,9 +1031,24 @@ def _drop(state: dict, fd: int) -> None:
                 os.close(fd)
 
 
+def _slot_dir() -> Path:
+    """新しい形の錠の dir（#358）。 無ければ 0700 で作り、 この利用者の・symlink でない・グループと others の権限の
+    無い dir でなければ OSError（権限は変えない）。"""
+    d = _lock_path().parent / SLOT_DIR
+    d.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise OSError(f"錠の置き場 mirumeai/{SLOT_DIR} が、 この利用者だけの dir ではありません（権限は変えません）")
+    return d
+
+
 def _repo_lock_path(slug: str) -> Path:
     """同じ Repository の検査を重ねないロック（#358）。 名前は Repository の名前の hash（名前を置き場に出さない）。"""
-    return _lock_path().parent / f"{REPO_PREFIX}{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:16]}.lock"
+    return _slot_dir() / f"{REPO_PREFIX}{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:16]}.lock"
 
 
 def _slot_total() -> int:
@@ -1042,7 +1062,7 @@ def _slot_total() -> int:
 
 
 def _slot_path(i: int) -> Path:
-    return _lock_path().parent / f"{SLOT_PREFIX}{i}.lock"
+    return _slot_dir() / f"{SLOT_PREFIX}{i}.lock"
 
 
 def _held_slots(state: dict) -> list:
@@ -1101,7 +1121,7 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
 
 
 def _queue_path() -> Path:
-    return _lock_path().parent / QUEUE_NAME
+    return _slot_dir() / QUEUE_NAME
 
 
 def _take_shared(state: dict, info: dict, wait: bool) -> bool:
@@ -1138,7 +1158,10 @@ def _grow_slots(state: dict, info: dict, want: int) -> None:
     fd = _open_lock(state, _queue_path())
     try:
         if _try(fd):
-            _grab_free_slots(state, info, want)
+            before = len(_held_slots(state))
+            held, _ = _grab_free_slots(state, info, want)
+            if held > before:
+                print(f"空いた枠を足しました（持っている枠 {held}）", flush=True)
     finally:
         _drop(state, fd)                # 記録は書いていないので、 消さない
 
@@ -1151,10 +1174,10 @@ def _shrink_slots(state: dict, keep: int) -> None:
 
 
 def _take_lock(state: dict, info: dict, wait: bool, path: Path | None = None, same_repo: bool = False) -> bool:
-    """同じ利用者の検査を重ねないロックを取る（#219）。 取れたら True、 `wait` が偽で取れなければ False。
+    """排他のロック（同じ Repository・順番。 #219・#358）を取る。 取れたら True、 `wait` が偽で取れなければ False。
 
     **flock なので、 道具が終われば（止められた・落ちたときも）OS が外す。** ファイルが残っても、 ロックは残らない。
-    開いた fd はすぐ `state["lock"]` に置き、 main の終わりで閉じる（待つ途中で止められても漏らさない）。
+    開いた fd はすぐ `state["locks"]` に置き、 main の終わりで閉じる（待つ途中で止められても漏らさない）。
     段の process には渡らない（Python の fd は既定で子に渡らず、 Popen も閉じる）。
     待つ間は、 持ち主が変わるたびに何を待っているかを出す。
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
@@ -1491,7 +1514,7 @@ def _main(argv: list | None, state: dict) -> int:
                     "〔足りない上のフォルダも〕、 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使う）")
     ap.add_argument("--jobs", type=int, default=None, metavar="N",
                     help=f"needs を満たした job を同時に流す数の上限（既定は使える CPU の数 − {SPARE_CPUS} と 空きメモリ ÷ "
-                         f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ）")
+                         f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ。 実際に流すのは、 同じ利用者の検査で分け合う枠のうち持っている数まで）")
     ap.add_argument("--no-wait", action="store_true",
                     help="同じ Repository の別の検査が流れている・枠が空いていなければ、 待たずに止める（終了コード 2）")
     ap.add_argument("--list", action="store_true", help="流す workflow・job・段を出すだけ")
@@ -1615,8 +1638,7 @@ def _main(argv: list | None, state: dict) -> int:
         queue = state["locks"][-1]["fd"]
         # 枠は、 CPU で決まる上限（--jobs を渡したらその数）まで取る。 空きメモリでの絞りは、 枠を待ち終えた後に
         # 決める（待つ間に空きメモリが変わる。 #219）。 絞った分の枠は返す
-        explicit = a.jobs is not None
-        want = a.jobs if explicit else max(1, _cpus() - SPARE_CPUS)
+        want = a.jobs if a.jobs is not None else max(1, _cpus() - SPARE_CPUS)
         took = _take_slots(state, info, min(want, len(jobs)), wait=not a.no_wait)
         if took is None:
             return 2
@@ -1624,18 +1646,17 @@ def _main(argv: list | None, state: dict) -> int:
         got, total, others = took
         _shrink_slots(state, min(a.jobs, len(jobs)))     # 空きメモリで絞った分の枠は返す
         got = len(_held_slots(state))
-        # 同時に流すのは持っている枠の数まで（流している間に空いた枠を足す）。 --jobs を渡したら、 今までどおりその数
-        a.slot_cap = not explicit
-        _drop(state, queue)
+        # 順番のロックを外す前に出す（後から来た検査は、 この行の後に枠を取る。 試験が順を照らす）
         print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}。"
-              f" 同時に流す数 {min(a.jobs, len(jobs))} まで、 空いた枠を足す）")
+              f" 同時に流す数 {min(a.jobs, len(jobs))} まで、 空いた枠を足す）", flush=True)
+        _drop(state, queue)
         decide_threads(others)
     except KeyboardInterrupt:
         print("\n止めました（job を流す前。 何も流していません）", file=sys.stderr)
         return 128 + stopped.get("got", signal.SIGINT)
     except OSError as e:
-        print(f"流せません: 同じ利用者の検査を重ねないロックを取れません（{_show(e.strerror or e)}。"
-              f" 置き場は利用者の cache の下の mirumeai/{LOCK_NAME}）", file=sys.stderr)
+        print(f"流せません: 同じ利用者の検査の錠を取れません（{_show(e.strerror or e)}。"
+              f" 置き場は利用者の cache の下の mirumeai/{LOCK_NAME} と mirumeai/{SLOT_DIR}/）", file=sys.stderr)
         return 2
     finally:
         signal.signal(signal.SIGTERM, old_term)
@@ -1682,9 +1703,9 @@ def _main(argv: list | None, state: dict) -> int:
                 pending = dict(enumerate(jobs, 1))
                 running = {}
                 while pending or running:
-                    if a.slot_cap and pending:   # 空いた枠を足す（#358）
+                    if pending:                 # 空いた枠を足す（#358）
                         _grow_slots(state, info, min(a.jobs, len(pending) + len(running)))
-                    limit = min(a.jobs, len(_held_slots(state))) if a.slot_cap else a.jobs
+                    limit = min(a.jobs, len(_held_slots(state)))    # 持っている枠の数まで（--jobs を渡しても）
                     progressed = True
                     while progressed and len(running) < limit:
                         progressed = False
@@ -1722,7 +1743,7 @@ def _main(argv: list | None, state: dict) -> int:
                             raise RuntimeError("流せる job がありません（needs が満たされない）")
                         break
                     # 枠を足せる検査は、 job の終わりを待つ間も、 空いた枠を見る
-                    timeout = SLOT_POLL if a.slot_cap and pending and len(running) < a.jobs else None
+                    timeout = SLOT_POLL if pending and len(running) < a.jobs else None
                     for fut in wait(running, timeout=timeout, return_when=FIRST_COMPLETED)[0]:
                         idx, key, label, t0 = running.pop(fut)
                         res = fut.result()

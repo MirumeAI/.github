@@ -297,13 +297,17 @@ class AttrVersionTest(unittest.TestCase):
 
     tomllib で読む道と、 tomllib の無い道（`_toml` が None）の両方で照らす。 tomllib の無い道では、
     この形はいつも読めない（#332）。 正本の検査の Python 3.10 でも tomllib の道を照らせるよう、
-    tomllib が無ければ pip が同梱する tomli を試験の中だけで借りる。
+    tomllib が無ければ pip が同梱する tomli を試験の中だけで借りる。 どちらも無ければ、 「読めない」同士を
+    比べて中身の無いまま通らないよう、 組のどの試験も落とす（#343）。
     """
 
     def setUp(self) -> None:
+        if not HAS_TOML:
+            self.fail("TOML を読む道具（tomllib か、 pip が同梱する tomli）が無いので、 属性の形の試験を照らせない"
+                      "（Python 3.11 以上か、 pip の入った Python で流す）")
         self.td = tempfile.TemporaryDirectory()
         self.n = 0
-        if HAS_TOML and ric._toml("") is None:            # tomllib の無い Python では借りた tomli で読む
+        if ric._toml("") is None:                         # tomllib の無い Python では借りた tomli で読む
             patcher = mock.patch.object(ric, "_toml", _toml_with)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -323,8 +327,7 @@ class AttrVersionTest(unittest.TestCase):
 
     def assertReads(self, files: dict, want: str) -> None:
         got = self.read(files)
-        if HAS_TOML:
-            self.assertEqual(got[0], want)
+        self.assertEqual(got[0], want)
         self.assertEqual(got[1], "")                    # tomllib の無い道では読めない
 
     def test_reads_the_src_layout(self) -> None:
@@ -436,7 +439,6 @@ class AttrVersionTest(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("Python 3.11 以上で流す", p.stdout + p.stderr)
 
-    @unittest.skipUnless(HAS_TOML, "TOML を読む道具が無い")
     def test_keeps_reading_ordinary_forms(self) -> None:
         # 止める形を広げても、 ふつうの書き方（ほかの節〔package-data・data-files など〕の引用の鍵・並びの packages・
         # 複数行の配列）は読む（#332）
@@ -459,7 +461,6 @@ class AttrVersionTest(unittest.TestCase):
                     with mock.patch.object(ric, "_toml", lambda text: None):
                         self.assertIsNone(ric.pyproject_attr_source(text))
 
-    @unittest.skipUnless(HAS_TOML, "TOML を読む道具が無い")
     def test_check_and_preflight_compare_the_attr_version(self) -> None:
         def run(*args: str) -> "tuple[int, str]":          # tomllib が無ければ借りた tomli を置いて流す
             code = TOML_SHIM + (f"import runpy\nsys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]\n"
@@ -521,6 +522,20 @@ class ItIsWiredIntoCiTest(unittest.TestCase):
     def test_the_workflow_runs_this_test(self) -> None:
         wf = (HERE.parents[1] / ".github" / "workflows" / "basic-checks.yml").read_text(encoding="utf-8")
         self.assertIn("test_release_identity.py", wf)
+
+
+class TomlReaderGuardTest(unittest.TestCase):
+    """TOML を読む道具が無いとき、 属性の形の試験が中身の無いまま通らない（#343）。"""
+
+    def test_attr_tests_fail_without_a_toml_reader(self) -> None:
+        names = unittest.TestLoader().getTestCaseNames(AttrVersionTest)
+        self.assertGreater(len(names), 5)
+        suite = unittest.TestSuite(AttrVersionTest(n) for n in names)
+        result = unittest.TestResult()
+        with mock.patch.object(sys.modules[__name__], "HAS_TOML", False):
+            suite.run(result)
+        self.assertEqual((len(result.failures), len(result.skipped), len(result.errors)), (len(names), 0, 0))
+        self.assertIn("TOML を読む道具", result.failures[0][1])
 
 
 if __name__ == "__main__":

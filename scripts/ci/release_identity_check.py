@@ -121,6 +121,8 @@ _DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]
 
 #: `where` を書いていない印
 _UNSET = object()
+
+
 def _norm_dir(d: str) -> str:
     """根の dir の書き方をそろえる（`.`・空は根）。"""
     d = d.strip().rstrip("/")

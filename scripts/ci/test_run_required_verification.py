@@ -2148,8 +2148,19 @@ class LockTest(E2E):
                     seen[name] = json.loads(os.pread(fd, 4096, 0))
                 finally:
                     os.close(fd)
-            seen["queue_free"] = (self.lock_dir / R.LOCK_NAME).read_bytes() == b""
-            self.assertLockIsFree()
+            seen["queue_free"] = (self.lock_dir / R.QUEUE_NAME).read_bytes() == b""
+            qfd = os.open(self.lock_dir / R.QUEUE_NAME, os.O_RDWR)
+            try:
+                fcntl.flock(qfd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # 順番のロックは外している
+            finally:
+                os.close(qfd)
+            lfd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+            try:
+                with self.assertRaises(BlockingIOError):             # 前の版の道具のロックは共有の形で持つ
+                    fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lfd, fcntl.LOCK_SH | fcntl.LOCK_NB)      # 新しい版どうしは持ち合える
+            finally:
+                os.close(lfd)
             raise RuntimeError("壊れた")
 
         out = io.StringIO()
@@ -2235,6 +2246,7 @@ class SlotTest(E2E):
     wait_for = LockTest.wait_for
     wait_until_waiting_or_done = LockTest.wait_until_waiting_or_done
     first = LockTest.first
+    hold_lock = LockTest.hold_lock
 
     def setUp(self):
         super().setUp()
@@ -2400,6 +2412,28 @@ class SlotTest(E2E):
         text = log.read_text(encoding="utf-8")
         self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った", text)
         self.assertIn("job を同時に 3 つまで流す", text)
+
+    def test_an_old_tool_and_a_new_tool_do_not_overlap(self):
+        """前の版の道具（LOCK_NAME を排他で持つ）が流れている間、 新しい版は待つ。 新しい版が流れている間、 前の版の
+        取り方（排他）は取れない。"""
+        import fcntl
+        fd = self.hold_lock(b'{"repository": "ExampleOrg/tool-old", "head": "' + b"d" * 40 + b'"}')
+        try:
+            proc, log, _ = self.start("new", "echo ok", "--no-wait", origin="ExampleOrg/tool-b")
+            self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+            self.assertIn(f"（ExampleOrg/tool-old・head {'d' * 12}", log.read_text(encoding="utf-8"))
+        finally:
+            os.close(fd)
+        at = self.root
+        first, log1, _ = self.first(origin="ExampleOrg/tool-a")
+        old = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+        try:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(old)
+        (at / "release").touch()
+        self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
 
     def test_the_slots_env_must_be_a_positive_number(self):
         for bad in ("0", "-1", "x", ""):

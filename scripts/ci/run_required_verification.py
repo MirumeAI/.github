@@ -19,7 +19,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     残りは `if: always()` などの段だけを流す（CI と同じ）
   ・**同じ利用者の検査は、 CPU の枠を分け合い、 同じ Repository の検査は重ねない**（#219・#358）。
     job を流す前に、 利用者の cache の置き場（`XDG_CACHE_HOME` か `~/.cache` の下の `mirumeai/`）で、
-    同じ Repository のロック → 順番のロック → 同時に流す job の数の枠（使える CPU の数 − 2 個のうち）
+    前の版の道具のロック（共有の形。 前の版の道具と重ならない）→ 同じ Repository のロック → 順番のロック
+    → 同時に流す job の数の枠（使える CPU の数 − 2 個のうち）
     の順に取り、 枠を取ったら順番のロックを外す。 枠は 1 つ以上・空いている分だけ取り、 流している間に、
     順番を待つ検査が無ければ空いた枠を足す。 同時に流す job は、 持っている枠の数まで（`--jobs` を渡したら
     その数）。 job が終わって残りの job が持っている枠より少なくなったら、 余った枠を返す。 別の Repository
@@ -127,6 +128,9 @@ LOCK_NAME = "required-verification.lock"
 #: 環境変数（試験用。 変えると、 ほかの検査と枠の数が食い違う）
 SLOT_PREFIX = "required-verification-slot-"
 SLOTS_ENV = "MIRUME_RV_SLOTS"
+#: 順番のロックのファイルの名前（#358）。 前の版の道具のロック（LOCK_NAME）は、 流す間ずっと共有の形で持ち、 前の版の
+#: 道具（1 本ずつ・LOCK_NAME を排他で持つ）と重ならない
+QUEUE_NAME = "required-verification-queue.lock"
 #: 同じ Repository の検査を重ねないロックのファイルの名前の頭（#358。 試験が処理を印で数える Repository がある）
 REPO_PREFIX = "required-verification-repo-"
 #: 流している間に空いた枠を見る間隔（秒。 #358）
@@ -1096,12 +1100,42 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
     return got, total, others
 
 
+def _queue_path() -> Path:
+    return _lock_path().parent / QUEUE_NAME
+
+
+def _take_shared(state: dict, info: dict, wait: bool) -> bool:
+    """前の版の道具のロック（LOCK_NAME）を、 共有の形で取る（#358）。 前の版の道具は排他で取るので、 新しい版の検査が
+    流れている間は待ち、 新しい版の検査は前の版の検査が終わるまで待つ。 記録は書かない（新しい版どうしで持ち合う）。"""
+    fd = _open_lock(state, _lock_path())
+    shown, t0 = None, time.monotonic()
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            pass
+        who = _holder(fd, info["repository"])
+        if not wait:
+            print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
+                  file=sys.stderr)
+            return False
+        if who != shown:
+            print(f"同じ利用者の別の検査が流れているので、 終わるまで待ちます（{who}）。"
+                  " 待たずに止めるには --no-wait", flush=True)
+            shown = who
+        time.sleep(LOCK_POLL)
+    if shown is not None:
+        print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
+    return True
+
+
 def _grow_slots(state: dict, info: dict, want: int) -> None:
     """流している間に、 空いた枠を want まで足す（#358）。 **順番を待つ検査があれば足さない**（順番のロックを
     取れたときだけ足す。 待っている検査に先に渡す）。"""
     if len(_held_slots(state)) >= want:
         return
-    fd = _open_lock(state, _lock_path())
+    fd = _open_lock(state, _queue_path())
     try:
         if _try(fd):
             _grab_free_slots(state, info, want)
@@ -1572,9 +1606,11 @@ def _main(argv: list | None, state: dict) -> int:
         # 同じ Repository の検査は重ねない（試験が処理を印で数える Repository がある）。 次に順番のロックを取り、 同時に
         # 流す job の数を決めて、 その数の枠を取る。 枠を取ったら順番のロックを外す（ほかの Repository の検査は、
         # 空いた枠で同時に流れる。 #358）
+        if not _take_shared(state, info, wait=not a.no_wait):
+            return 2
         if not _take_lock(state, info, not a.no_wait, _repo_lock_path(a.target_slug), same_repo=True):
             return 2
-        if not _take_lock(state, info, wait=not a.no_wait):
+        if not _take_lock(state, info, not a.no_wait, _queue_path()):
             return 2
         queue = state["locks"][-1]["fd"]
         # 枠は、 CPU で決まる上限（--jobs を渡したらその数）まで取る。 空きメモリでの絞りは、 枠を待ち終えた後に

@@ -1187,6 +1187,45 @@ def _meet(me: str, other: str, at: Path, wait_s: int = 20) -> str:
             f'echo $r > "{at}/{me}.result"')
 
 
+@unittest.skipIf(R.yaml is None, "PyYAML が要る（CI では先の段で入れる）")
+class OwnWorkflowSummaryTest(unittest.TestCase):
+    """この Repository の検査の、 必須の検査 `checks` がまとめの job の形を保つ（#357）。
+
+    分けた job を足して `checks` の needs に入れ忘れると、 GitHub ではその job が落ちても必須の検査が通る。
+    `if: always()` を外す・判定を緩めると、 前の job が落ちたときに `checks` が skipped になり、 必須の検査を満たす。"""
+
+    def setUp(self):
+        self.wf = R.yaml.safe_load((HERE.parents[1] / ".github" / "workflows" / "basic-checks.yml")
+                                   .read_text(encoding="utf-8"))
+        self.jobs = self.wf["jobs"]
+        self.checks = self.jobs["checks"]
+
+    def test_checks_needs_every_other_job(self):
+        needs = self.checks["needs"]
+        self.assertEqual(sorted([needs] if isinstance(needs, str) else needs),
+                         sorted(k for k in self.jobs if k != "checks"))
+
+    def test_checks_always_runs_and_keeps_its_name(self):
+        self.assertEqual(self.checks["if"], "${{ always() }}")
+        self.assertNotIn("name", self.checks)          # 必須の検査の名前は job の id（checks）
+        for k, job in self.jobs.items():               # ほかの job の表示名が checks だと、 同じ名前の検査が 2 つになる
+            if k != "checks":
+                self.assertNotEqual(str(job.get("name", k)).strip().lower(), "checks", k)
+
+    def test_checks_fails_unless_every_job_succeeded(self):
+        gate = self.checks["steps"][0]
+        others = sorted(k for k in self.jobs if k != "checks")
+        self.assertEqual(gate["if"], "${{ " + " || ".join(f"needs.{k}.result != 'success'" for k in others) + " }}")
+        self.assertEqual(gate["run"].strip().splitlines()[-1], "exit 1")
+
+    def test_no_job_or_step_continues_on_error(self):
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("continue-on-error", job)
+                for step in job["steps"]:
+                    self.assertNotIn("continue-on-error", step)
+
+
 class ParallelJobsTest(E2E):
     """待ち合わせの無い job は `--jobs` まで同時に流す（#149）。 `needs` の順と結果の表示の順は変えない。"""
 

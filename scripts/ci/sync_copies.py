@@ -392,7 +392,8 @@ def still_empty(t: Target, run: Runner, remote_base: str) -> bool:
     あるのに「空」と返したときに飛ばさないよう、 remote の ref も見る（ref があれば今までどおり扱う。 #347）。"""
     if not t.empty:
         return False
-    r = run(["git", "ls-remote", f"{remote_base}/{t.name}.git"], retries=3, what="ref の一覧")
+    # 出力（ref の一覧。 Branch の名前を含む）は記録に書かない。 空かどうかだけが要る
+    r = run(["git", "ls-remote", f"{remote_base}/{t.name}.git"], retries=3, quiet=True, what="ref の一覧")
     return not r.out.strip()
 
 

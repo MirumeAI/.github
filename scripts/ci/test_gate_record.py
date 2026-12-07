@@ -1096,16 +1096,36 @@ class GateTest(Base):
         bare = self.w.line(self.w.head).replace("・飛ばした試験 0 件", "")
         self.assertStops(self.w.gate(rv=self.w.file(f"結果: PASS（略）\n{bare}\n")), "飛ばした試験の件数がありません")
 
-    def test_readings_must_agree(self) -> None:
-        for applies, rd in ((False, {"a": False, "b": True}), (False, {"a": True, "b": False}),
-                            (True, {"a": True, "b": False})):
-            with self.subTest(applies=applies, rd=rd):
-                hr = self.human(f"development-docs #7（head {self.w.head[:12]}）の merge を承認します") if applies \
-                    else {"applies": False, "reason": "x", "readings": {}}
-                hr["readings"] = rd
-                self.assertStops(self.w.gate(human_required=hr), "読みが、作成者と Reviewer で分かれています")
+    def test_readings_split_without_applies_stop(self) -> None:
+        # 作成者が当たらないと読み、 Reviewer のどれかが当たると読んだら止まる（作成者は applies を true にして人の判断を取る）
+        for rd in ({"a": False, "b": True}, {"a": True, "b": False}, {"a": True, "b": True}):
+            with self.subTest(rd=rd):
+                self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": rd}),
+                                 "applies を true にして")
         self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": {"a": False}}),
                          "readings", 2)
+
+    def test_readings_split_with_applies_and_adjudication_make_the_record(self) -> None:
+        h12, f12 = self.w.head[:12], self.w.first[:12]
+        words = f"development-docs #7（head {h12}）の merge を承認します"
+        for rd, seen in (({"a": True, "b": False}, "作成者 当たる・A 当たる・B 当たらない"),
+                         ({"a": False, "b": True}, "作成者 当たる・A 当たらない・B 当たる"),
+                         ({"a": False, "b": False}, "作成者 当たる・A 当たらない・B 当たらない")):
+            with self.subTest(rd=rd):
+                rc, out, err = self.w.gate(human_required=self.human(words, readings=rd))
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"当たるものとして扱う（読みが分かれた: {seen}。分かれたので人の判断に回した）。守りの境に当たる。\n\n"
+                              f"人の判断（人の言葉のまま）: 「{words}」（2026-10-27 20:00 JST）。言葉が名指しした Pull Request #7 と "
+                              f"head `{h12}` は、merge する head と同じ（判断の後に head は変わっていない）。\n", out)
+                self.assertNotIn("読みが同じ", out)
+                # 分かれても、 人の判断の言葉の照らしは同じ（無い・古い head・別の Pull Request は止まる）
+                self.assertStops(self.w.gate(human_required={k: v for k, v in self.human(words, readings=rd).items()
+                                                             if k != "adjudication"}), "adjudication", 2)
+                self.assertStops(self.w.gate(human_required=self.human(
+                    f"development-docs #7（head {f12}）の merge を承認します", readings=rd)), "merge する head と違います")
+                self.assertStops(self.w.gate(human_required=self.human(
+                    f"development-docs #8（head {h12}）の merge を承認します", readings=rd)), "#番号")
+                self.assertStops(self.w.gate(human_required=self.human("1 で進めてください", readings=rd)), "#番号")
 
     def test_marks_of_human_judgment_only_in_adjudication(self) -> None:
         mark = "人の判断（人の言葉のまま）: 「承認します」"

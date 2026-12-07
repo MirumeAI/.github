@@ -43,7 +43,10 @@ follow-up の分け方）は、 渡されたとおりに書く。
     }
 
 `readings` は、 Reviewer A・B がそれぞれ「人の判断が要る変更に当たる」と読んだか。
-作成者の `applies` と 1 つでも分かれたら止まる（人の判断に回す）。
+作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要るものとして扱う（正本の「人の判断が要る変更」）。
+作成者の `applies` が false のまま Reviewer のどれかが true のときは止まる（作成者は `applies` を true に
+して、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断があれば門の記録を作り、
+読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く（#324）。
 
 当たるときは `"applies": true` にし、 人の言葉のまま（1 行）と日時を
 `"adjudication": {"words": "...", "at": "..."}` に書く。 **言葉そのものが、 この
@@ -733,8 +736,10 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if follow.get("in_pr"):
         raise Stop("In-PR の直しが残っています")
     hr = rec["human_required"]
-    if any(v != hr["applies"] for v in hr["readings"].values()):
-        raise Stop("人の判断が要る変更かの読みが、作成者と Reviewer で分かれています（人の判断に回してください）")
+    split = any(v != hr["applies"] for v in hr["readings"].values())
+    if split and not hr["applies"]:
+        raise Stop("人の判断が要る変更かの読みが、作成者と Reviewer で分かれています（作成者は applies を true にして、"
+                   "人の判断に回してください）")
     named = named_head(ctx, hr["adjudication"]["words"]) if hr["applies"] else ""
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
@@ -752,7 +757,13 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     out += ["", "### 人の判断が要る変更か", ""]
     if hr["applies"]:
         adj = hr["adjudication"]
-        out += [f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}", "",
+        if split:
+            yn = {True: "当たる", False: "当たらない"}
+            seen = f"作成者 当たる・A {yn[hr['readings']['a']]}・B {yn[hr['readings']['b']]}"
+            head_line = f"当たるものとして扱う（読みが分かれた: {seen}。分かれたので人の判断に回した）。{hr['reason']}"
+        else:
+            head_line = f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}"
+        out += [head_line, "",
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"
                 f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` は、merge する head と同じ"
                 "（判断の後に head は変わっていない）。"]

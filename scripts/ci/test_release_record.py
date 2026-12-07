@@ -1890,7 +1890,6 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
                         found = self.rrc_problem(rrc, name, text)
                         self.assertEqual(found and self.why(found), tool_why)
 
-    @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
     def test_the_versions_dev_yaml_the_tool_refuses_are_refused(self) -> None:
         """道具が止める versions.dev.yaml（道具の試験の `test_versions_dev_yaml_is_read_strictly` の形。 黙って読み飛ばして
         versions.yaml の版に落とさない形と、 字のままの 1 でない形の版）を、 記録の検査（`--dev-pin` と同じ照らし）も
@@ -1898,7 +1897,10 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
         mv = _tool("dev/make_venvs.py")
         if mv is None:
             self.skipTest("開発の機体の venv の道具の無い Repository")
-        import yaml
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML が無い環境では記録を読めない")
         rrc, c = _checker(), self.C
         texts = [f"other:\n  gdm_inspection: {c}\n", f"schema_version: 1\n  gdm_inspection: {c}\n",
                  f"schema_version: 1\n\tgdm_inspection: {c}\n", f'"gdm_inspection": {c}\nschema_version: 1\n',

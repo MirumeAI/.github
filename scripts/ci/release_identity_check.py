@@ -19,6 +19,9 @@ check（タグの push を受けた CI。 落ちたら Release を作らない�
   3. 注釈つきのタグ
   4. タグの commit が main の祖先
   5. タグの commit の版の出どころが `X.Y.Z` と完全に一致し、 開発の版ではない
+     （pyproject は `[project].version`。 無ければ、 `dynamic` の `version` を
+     `[tool.setuptools.dynamic]` の `{attr = "<モジュール>.__version__"}` で読む形の、
+     そのモジュールの一番上の `__version__ = "<文字列>"`。 製品のパッケージの形。 #329）
   6. `--releases-json` があれば、 下の drift も行う
   前の Product Release は、 1〜4 を満たす前のタグのうち、 この commit の祖先で版がいちばん
   大きいもの（`--releases-json` があれば、 GitHub Release のあるタグだけ）。 LEGACY は使わない。
@@ -78,31 +81,163 @@ def shown(tag: str) -> str:
     return tag if parse_tag(tag) else "<形の違うタグ>"
 
 
-def pyproject_version(text: str) -> str:
+def _toml(text: str) -> "dict | None":
+    """tomllib で読んだ表。 tomllib が無い（Python 3.10）か、 読めなければ None。"""
     try:
         import tomllib  # Python 3.11 から
     except ImportError:
-        tomllib = None  # type: ignore[assignment]
-    if tomllib is not None:
-        try:
-            return str(tomllib.loads(text).get("project", {}).get("version", "") or "")
-        except Exception:
-            return ""
-    m = re.search(r"(?ms)^\[project\][ \t]*$(.*?)(?=^\[|\Z)", text)
-    if not m:
+        return None
+    try:
+        return tomllib.loads(text)
+    except Exception:
+        return {}
+
+
+def _section(text: str, name: str) -> "str | None":
+    """tomllib の無いときの代わり: `[name]` の節の中身（次の節の頭まで）。 無ければ None。"""
+    m = re.search(rf"(?ms)^\[{re.escape(name)}\][ \t]*$(.*?)(?=^\[|\Z)", text)
+    return m.group(1) if m else None
+
+
+def pyproject_version(text: str) -> str:
+    """`[project].version`。 無ければ空。"""
+    data = _toml(text)
+    if data is not None:
+        project = data.get("project", {})
+        return str(project.get("version", "") or "") if isinstance(project, dict) else ""
+    sec = _section(text, "project")
+    if sec is None:
         return ""
-    v = re.search(r'(?m)^version\s*=\s*"([^"]*)"\s*$', m.group(1))
+    v = re.search(r'(?m)^version\s*=\s*"([^"]*)"\s*$', sec)
     return v.group(1) if v else ""
 
 
+#: `[tool.setuptools.dynamic].version` の attr で読んでよい形: `<モジュール>.__version__` だけ
+_ATTR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\.__version__")
+#: package-dir の根の dir（`{"" = "<dir>"}`）に書いてよい形（相対で、 `..` を含まない）
+_DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
+
+
+def pyproject_attr_source(text: str) -> "tuple[str, list[str]] | None":
+    """版を属性から読む形（製品のパッケージ。 MirumeAI/.github#329）の、 モジュールと探す根の dir。
+
+    `[project].version` が無く、 `[project].dynamic` に `version` があり、
+    `[tool.setuptools.dynamic].version` が `{attr = "<モジュール>.__version__"}` のときだけ
+    (モジュール, 根の dir の候補) を返す。 根の dir は、 `[tool.setuptools].package-dir` が
+    `{"" = "<dir>"}` ならその 1 つ、 無ければ `src` と根の 2 つ。 ほかの形は None（読めない）。
+    """
+    data = _toml(text)
+    if data is not None:
+        project = data.get("project")
+        tool = data.get("tool", {}).get("setuptools", {}) if isinstance(data.get("tool"), dict) else {}
+        if not isinstance(project, dict) or "version" in project or not isinstance(tool, dict):
+            return None
+        dynamic = project.get("dynamic", [])
+        dyn = tool.get("dynamic", {})
+        spec = dyn.get("version") if isinstance(dyn, dict) else None
+        if not isinstance(dynamic, list) or "version" not in dynamic or not isinstance(spec, dict) \
+                or set(spec) != {"attr"} or not isinstance(spec["attr"], str):
+            return None
+        attr = spec["attr"].strip()
+        if "package-dir" in tool:
+            pd = tool["package-dir"]
+            if not isinstance(pd, dict) or set(pd) != {""} or not isinstance(pd[""], str):
+                return None
+            base = pd[""]
+        else:
+            base = None
+    else:
+        project = _section(text, "project")
+        if project is None or re.search(r"(?m)^version\s*=", project):
+            return None
+        dm = re.search(r"(?m)^dynamic\s*=\s*\[([^\]]*)\]\s*$", project)
+        if not dm or '"version"' not in [x.strip() for x in dm.group(1).split(",")]:
+            return None
+        dyn = _section(text, "tool.setuptools.dynamic") or ""
+        am = re.search(r'(?m)^version\s*=\s*\{\s*attr\s*=\s*"([^"]*)"\s*\}\s*$', dyn)
+        if not am:
+            return None
+        attr = am.group(1).strip()
+        tool = _section(text, "tool.setuptools") or ""
+        if re.search(r"(?m)^package-dir\s*=", tool):
+            pm = re.search(r'(?m)^package-dir\s*=\s*\{\s*""\s*=\s*"([^"]*)"\s*\}\s*$', tool)
+            if not pm:
+                return None
+            base = pm.group(1)
+        else:
+            base = None
+    m = _ATTR_RE.fullmatch(attr)
+    if not m:
+        return None
+    if base is None:
+        return m.group(1), ["src", ""]
+    base = base.strip().rstrip("/")
+    if base in ("", "."):
+        return m.group(1), [""]
+    if not _DIR_RE.fullmatch(base) or any(part in (".", "..") for part in base.split("/")):
+        return None
+    return m.group(1), [base]
+
+
+def module_version(text: str) -> str:
+    """モジュールの一番上の `__version__ = "<文字列>"`。 `__version__` に結びつく所がちょうどそれ 1 つのときだけ。"""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return ""
+    binds = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "__version__" and isinstance(node.ctx, (ast.Store, ast.Del)):
+            binds += 1
+        elif isinstance(node, ast.alias) and (node.name == "*"
+                                              or (node.asname or node.name.split(".")[0]) == "__version__"):
+            binds += 1  # `from x import *` も `__version__` を上書きしうるので数える（読めない扱い）
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and "__version__" in node.names:
+            binds += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "__version__":
+            binds += 1
+    if binds != 1:
+        return ""
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "__version__" \
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            return node.value.value
+    return ""
+
+
+def attr_version(root: Path, commit: str, module: str, bases: "list[str]") -> str:
+    """その commit の木で、 モジュールのファイルを 1 つに決めて `__version__` を読む。 決まらなければ空。"""
+    rel = module.replace(".", "/")
+    found = []
+    for base in bases:
+        prefix = f"{base}/" if base else ""
+        for path in (f"{prefix}{rel}/__init__.py", f"{prefix}{rel}.py"):
+            if git(root, "cat-file", "-e", f"{commit}:{path}")[0] == 0:
+                found.append(path)
+    if len(found) != 1:
+        return ""
+    rc, text = git(root, "show", f"{commit}:{found[0]}")
+    return module_version(text) if rc == 0 else ""
+
+
 def declared_version(root: Path, commit: str, source: str) -> str:
-    """その commit の版の出どころの中身。 読めなければ空。"""
+    """その commit の版の出どころの中身。 読めなければ空。
+
+    pyproject は `[project].version`。 無ければ、 版を属性から読む形（`pyproject_attr_source`）の
+    モジュールの `__version__`。
+    """
     path = "pyproject.toml" if source == "pyproject" else "VERSION"
     rc, text = git(root, "show", f"{commit}:{path}")
     if rc != 0:
         return ""
     if source == "pyproject":
-        return pyproject_version(text)
+        v = pyproject_version(text)
+        if v:
+            return v
+        attr = pyproject_attr_source(text)
+        return attr_version(root, commit, *attr) if attr else ""
     lines = text.split("\n")
     if len(lines) > 2 or (len(lines) == 2 and lines[1] != ""):
         return ""  # 版だけを 1 行で書く決まり（basic_checks.py と同じ）

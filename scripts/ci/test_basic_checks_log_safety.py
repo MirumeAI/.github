@@ -421,6 +421,15 @@ class ContentIsNotPrintedTest(unittest.TestCase):
         self.assertNotIn("4411", out)
         self.assertRegex(out, r":2: シェルの構文エラー")
 
+    def test_shell_line_is_found_in_any_locale(self) -> None:
+        """日本語の locale でも、 シェルの構文エラーの行の番号を取る（`bash -n` の文の言葉によらない。 #331）。"""
+        for loc in ({"LANG": "ja_JP.UTF-8", "LC_ALL": "ja_JP.UTF-8", "LANGUAGE": "ja"},
+                    {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}):
+            with self.subTest(locale=loc["LC_ALL"]):
+                code, out = run({f"scripts/{SYN['face']}.sh": f"if [ x ]; then echo {SYN['ip']}\n"}, env=loc)
+                self.assertTrue(safe_redacted(code, out), (code, leaked(out)))
+                self.assertRegex(out, r":2: シェルの構文エラー")
+
     def test_version_content_is_not_printed(self) -> None:
         code, out = sc_version()
         self.assertTrue(safe(code, out), (code, leaked(out)))

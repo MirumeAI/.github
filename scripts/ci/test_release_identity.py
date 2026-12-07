@@ -261,20 +261,52 @@ def init(v: str) -> str:
     return f'"""パッケージ。"""\n\n__version__ = "{v}"\n'
 
 
-#: この Python に TOML を読む道具（tomllib）があるか（3.11 から）
-HAS_TOML = ric._toml("") is not None
+def _toml_module():
+    """試験で tomllib の道を照らすための TOML を読む道具。 tomllib（3.11 から）が無い Python（正本の検査の 3.10）
+    では、 pip が同梱する同じ形の tomli を借りる（道具そのものは借りない。 試験だけ）。 どちらも無ければ None。"""
+    try:
+        import tomllib
+        return tomllib
+    except ImportError:
+        pass
+    try:
+        from pip._vendor import tomli
+        return tomli
+    except ImportError:
+        return None
+
+
+TOML = _toml_module()
+#: tomllib の道を照らせるか
+HAS_TOML = TOML is not None
+#: 子の Python で道具を流すとき、 tomllib が無ければ借りた tomli を tomllib として置く前置き
+TOML_SHIM = ("import sys\ntry:\n    import tomllib\nexcept ImportError:\n"
+             "    from pip._vendor import tomli as _t\n    sys.modules['tomllib'] = _t\n")
+
+
+def _toml_with(text: str):
+    """`ric._toml` と同じ扱い（読めなければ {}）で、 TOML で読む。"""
+    try:
+        return TOML.loads(text)
+    except Exception:
+        return {}
 
 
 class AttrVersionTest(unittest.TestCase):
     """版を属性から読む形（製品のパッケージ。 MirumeAI/.github#329）。
 
     tomllib で読む道と、 tomllib の無い道（`_toml` が None）の両方で照らす。 tomllib の無い道では、
-    この形はいつも読めない（#332）。 tomllib の道の結果は、 tomllib のある Python でだけ照らす。
+    この形はいつも読めない（#332）。 正本の検査の Python 3.10 でも tomllib の道を照らせるよう、
+    tomllib が無ければ pip が同梱する tomli を試験の中だけで借りる。
     """
 
     def setUp(self) -> None:
         self.td = tempfile.TemporaryDirectory()
         self.n = 0
+        if HAS_TOML and ric._toml("") is None:            # tomllib の無い Python では借りた tomli で読む
+            patcher = mock.patch.object(ric, "_toml", _toml_with)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self.td.cleanup()
@@ -404,7 +436,7 @@ class AttrVersionTest(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("Python 3.11 以上で流す", p.stdout + p.stderr)
 
-    @unittest.skipUnless(HAS_TOML, "tomllib の道（Python 3.11 から）")
+    @unittest.skipUnless(HAS_TOML, "TOML を読む道具が無い")
     def test_keeps_reading_ordinary_forms(self) -> None:
         # 止める形を広げても、 ふつうの書き方（ほかの節〔package-data・data-files など〕の引用の鍵・並びの packages・
         # 複数行の配列）は読む（#332）
@@ -427,8 +459,13 @@ class AttrVersionTest(unittest.TestCase):
                     with mock.patch.object(ric, "_toml", lambda text: None):
                         self.assertIsNone(ric.pyproject_attr_source(text))
 
-    @unittest.skipUnless(HAS_TOML, "tomllib の道（Python 3.11 から）")
+    @unittest.skipUnless(HAS_TOML, "TOML を読む道具が無い")
     def test_check_and_preflight_compare_the_attr_version(self) -> None:
+        def run(*args: str) -> "tuple[int, str]":          # tomllib が無ければ借りた tomli を置いて流す
+            code = TOML_SHIM + (f"import runpy\nsys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]\n"
+                                f"runpy.run_path({str(CHECKER)!r}, run_name='__main__')\n")
+            p = subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True)
+            return p.returncode, p.stdout + p.stderr
         r = Repo(Path(self.td.name) / "cli")
         r.commit("first", {"pyproject.toml": attr_pyproject(), "src/pkg/__init__.py": init("1.0.0")})
         r.tag("v1.0.0")

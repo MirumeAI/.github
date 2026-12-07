@@ -327,10 +327,66 @@ class AttrVersionTest(unittest.TestCase):
                               "src/pkg/__init__.py": init("1.2.3") + "from ._v import *\n"},
             "読めない Python": {"pyproject.toml": attr_pyproject(),
                               "src/pkg/__init__.py": '__version__ = "1.2.3"\ndef (\n'},
+            "except の as": {"pyproject.toml": attr_pyproject(),
+                            "src/pkg/__init__.py": init("1.2.3") + "try:\n    pass\nexcept Exception as __version__:\n    pass\n"},
+            "match の as": {"pyproject.toml": attr_pyproject(),
+                           "src/pkg/__init__.py": init("1.2.3") + "match 1:\n    case int() as __version__:\n        pass\n"},
+            "globals() で書き換え": {"pyproject.toml": attr_pyproject(),
+                                  "src/pkg/__init__.py": init("1.2.3") + 'globals()["__version__"] = "9.9.9"\n'},
         }
         for name, files in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.read(files), ["", ""])
+
+    def test_reads_the_find_where(self) -> None:
+        # `[tool.setuptools.packages.find] where` が 1 つなら、 そこだけを探す（根に古い写しがあっても）（#332）
+        find = '\n[tool.setuptools.packages.find]\nwhere = ["src"]\ninclude = ["pkg*"]\n'
+        self.assertReads({"pyproject.toml": attr_pyproject() + find, "src/pkg/__init__.py": init("1.2.3"),
+                          "pkg/__init__.py": init("0.0.1")}, "1.2.3")
+        self.assertReads({"pyproject.toml": attr_pyproject(package_dir="src") + find,
+                          "src/pkg/__init__.py": init("1.2.3")}, "1.2.3")
+
+    def test_does_not_read_other_declarations(self) -> None:
+        # 置き場の宣言を読めない・ずれる形は、 既定（src と根）に戻らずに止まる（#332）
+        files = {"src/pkg/__init__.py": init("1.2.3")}
+        cases = {
+            "where が 2 つ": attr_pyproject() + '\n[tool.setuptools.packages.find]\nwhere = ["src", "lib"]\n',
+            "where が package-dir と違う": attr_pyproject(package_dir="src")
+                                         + '\n[tool.setuptools.packages.find]\nwhere = ["lib"]\n',
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.read({"pyproject.toml": text, **files}), ["", ""])
+        for extra in ("setup.py", "setup.cfg"):
+            with self.subTest(case=extra):
+                self.assertEqual(self.read({"pyproject.toml": attr_pyproject(), **files, extra: "\n"}), ["", ""])
+
+    def test_fallback_does_not_read_unclear_headers(self) -> None:
+        # tomllib の無い道では、 書いた文字のまま探せない形を読めない扱いにする（tomllib の道は読める）（#332）
+        base = attr_pyproject().replace('requires-python = ">=3.10"\n', "")
+        cases = {
+            "表の形の package-dir": base + '\n[tool.setuptools.package-dir]\n"" = "lib"\n',
+            "引用つきの見出し": base.replace("[tool.setuptools.dynamic]", '[tool."setuptools".dynamic]')
+                               + '\n[tool.setuptools]\npackage-dir = {"" = "lib"}\n',
+            "空白の入る見出し": base + '\n[ tool.setuptools ]\npackage-dir = {"" = "lib"}\n',
+            "点つきの鍵": base + '\n[tool.setuptools]\npackage-dir."" = "lib"\n',
+            "表の形の packages": base + '\n[tool.setuptools]\npackages = {find = {where = ["lib"]}}\n',
+        }
+        files = {"src/pkg/__init__.py": init("0.0.1"), "lib/pkg/__init__.py": init("1.2.3")}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.read({"pyproject.toml": text, **files})[1], "")
+
+    def test_refuses_dirs_that_leave_the_tree(self) -> None:
+        # 上へ出る・絶対の道の根の dir は、 木を探す前に断る（断る所そのものを確かめる）（#332）
+        for d in ("../src", "src/../..", "/src", "src/./pkg", "a//b"):
+            for how in ("package-dir", "where"):
+                with self.subTest(dir=d, how=how):
+                    text = (attr_pyproject(package_dir=d) if how == "package-dir" else
+                            attr_pyproject() + f'\n[tool.setuptools.packages.find]\nwhere = ["{d}"]\n')
+                    self.assertIsNone(ric.pyproject_attr_source(text))
+                    with mock.patch.object(ric, "_toml", lambda text: None):
+                        self.assertIsNone(ric.pyproject_attr_source(text))
 
     def test_check_and_preflight_compare_the_attr_version(self) -> None:
         r = Repo(Path(self.td.name) / "cli")

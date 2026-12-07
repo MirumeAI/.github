@@ -414,6 +414,44 @@ def strict_bad(text):
     return out
 
 
+def dev_strict_bad():
+    """道具が止める versions.dev.yaml と、止めたときの文の並び（黙って読み飛ばして versions.yaml の版に落とさない形。#283・
+    #296・#300）。記録の検査の試験も、この並びを読み込んで、記録の検査がどれも断ることを照らす（MirumeAI/.github#335）。"""
+    return ((f"other:\n  gdm_inspection: {_C}\n", "知らない鍵 other"),
+            (f"schema_version: 1\n  gdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+            (f"schema_version: 1\n\tgdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+            (f'"gdm_inspection": {_C}\n', "1 行目: 鍵は字のまま"),
+            (f"'gdm_inspection': {_C}\n", "1 行目: 鍵は字のまま"),
+            (f"gdm_inspection : {_C}\n", "1 行目: 鍵は字のまま"),
+            (f"? gdm_inspection\n: {_C}\n", "1 行目: 鍵は字のまま"),
+            (f"{{gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
+            # 流れの形は、 形の版を中に持ち YAML として読めても止める（MirumeAI/.github#335）
+            (f"{{gdm_inspection: {_C}, schema_version: 1}}\n", "1 行目: 鍵は字のまま"),
+            (f"{{schema_version: 1, gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
+            (f"gdm_inspecton: {_C}\n", "知らない鍵 gdm_inspecton"),
+            (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
+            (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
+            (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
+            # 形の版は字のままの 1 だけ（無い・真偽・小数・引用符・別の版・別の書き方を止める。
+            # versions.yaml の版と同じ字のままの読み方。 記録の検査も断る。 MirumeAI/.github#300・#328）
+            (f"gdm_inspection: {_C}\n", "schema_version がありません"),
+            (f"schema_version: true\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+            (f"schema_version: 1.0\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+            (f'schema_version: "1"\ngdm_inspection: {_C}\n', "schema_version が 1 ではありません"),
+            (f"schema_version: 2\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+            (f"schema_version: 0x1\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+            (f"schema_version:\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
+            # タブ・ASCII でない空白だけの行は読み飛ばさない（YAML の読み手が断る・字として読む。 #296）
+            (f"schema_version: 1\n\t\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+            (f"schema_version: 1\n\xa0\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+            (f"schema_version: 1\n\u3000\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
+            # 文書の区切りの印は、 印だと名指して止める（#296）
+            (f"---\nschema_version: 1\ngdm_inspection: {_C}\n", "1 行目: 文書の区切りの印"),
+            (f"schema_version: 1\ngdm_inspection: {_C}\n...\n", "3 行目: 文書の区切りの印"),
+            (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
+            ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字"))
+
+
 class Pins(Tmp):
     """開発の版の commit: versions.dev.yaml にあればそれ、無ければ versions.yaml。"""
 
@@ -451,37 +489,8 @@ class Pins(Tmp):
         with self.assertRaisesRegex(MV.Stop, "2 つ"):
             MV.read_pins(self.repo)
         # 黙って読み飛ばして versions.yaml の版に落とさない形（#283）。 この道具はどれも止める。 記録の検査の `--dev-pin` も、
-        # 行をこの道具と同じ strict の読み方で照らし（#306）、 どれも断る（記録の検査の試験が並べて照らす。 #328）
-        for text, words in ((f"other:\n  gdm_inspection: {_C}\n", "知らない鍵 other"),
-                            (f"schema_version: 1\n  gdm_inspection: {_C}\n", "2 行目: 字下げした行"),
-                            (f"schema_version: 1\n\tgdm_inspection: {_C}\n", "2 行目: 字下げした行"),
-                            (f'"gdm_inspection": {_C}\n', "1 行目: 鍵は字のまま"),
-                            (f"'gdm_inspection': {_C}\n", "1 行目: 鍵は字のまま"),
-                            (f"gdm_inspection : {_C}\n", "1 行目: 鍵は字のまま"),
-                            (f"? gdm_inspection\n: {_C}\n", "1 行目: 鍵は字のまま"),
-                            (f"{{gdm_inspection: {_C}}}\n", "1 行目: 鍵は字のまま"),
-                            (f"gdm_inspecton: {_C}\n", "知らない鍵 gdm_inspecton"),
-                            (f"gdm_inspection: [{_C}]\n", "1 行目: 値は"),
-                            (f"gdm_inspection:{_C}\n", "1 行目: 値は"),
-                            (f"schema_version: 1\nschema_version: 1\n", "schema_version が 2 つ"),
-                            # 形の版は字のままの 1 だけ（無い・真偽・小数・引用符・別の版・別の書き方を止める。
-                            # versions.yaml の版と同じ字のままの読み方。 記録の検査も断る。 MirumeAI/.github#300・#328）
-                            (f"gdm_inspection: {_C}\n", "schema_version がありません"),
-                            (f"schema_version: true\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
-                            (f"schema_version: 1.0\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
-                            (f'schema_version: "1"\ngdm_inspection: {_C}\n', "schema_version が 1 ではありません"),
-                            (f"schema_version: 2\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
-                            (f"schema_version: 0x1\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
-                            (f"schema_version:\ngdm_inspection: {_C}\n", "schema_version が 1 ではありません"),
-                            # タブ・ASCII でない空白だけの行は読み飛ばさない（YAML の読み手が断る・字として読む。 #296）
-                            (f"schema_version: 1\n\t\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
-                            (f"schema_version: 1\n\xa0\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
-                            (f"schema_version: 1\n\u3000\ngdm_inspection: {_C}\n", "2 行目: 字下げした行"),
-                            # 文書の区切りの印は、 印だと名指して止める（#296）
-                            (f"---\nschema_version: 1\ngdm_inspection: {_C}\n", "1 行目: 文書の区切りの印"),
-                            (f"schema_version: 1\ngdm_inspection: {_C}\n...\n", "3 行目: 文書の区切りの印"),
-                            (f"gdm_inspection: {_C}\u2028gdm_inspection_engine: {_C}\n", "使えない字"),
-                            ("\ufeff" + f"gdm_inspection: {_C}\n", "使えない字")):
+        # 行をこの道具と同じ strict の読み方で照らし（#306）、 どれも断る（記録の検査の試験がこの並びを読み込んで照らす。 #328・#335）
+        for text, words in dev_strict_bad():
             with self.subTest(text=text):
                 dev.write_text(text, encoding="utf-8")
                 with self.assertRaisesRegex(MV.Stop, words):

@@ -430,6 +430,26 @@ class ContentIsNotPrintedTest(unittest.TestCase):
                 self.assertTrue(safe_redacted(code, out), (code, leaked(out)))
                 self.assertRegex(out, r":2: シェルの構文エラー")
 
+    def test_shell_line_is_found_with_translated_bash(self) -> None:
+        """bash の日本語の訳が入っていない機体でも、 locale を固定する直しが戻れば落ちる（#337）。
+
+        locale に従って日本語か英語の文を返す偽の bash を PATH の先頭に置く。 gettext と同じに、
+        LC_ALL（無ければ LC_MESSAGES・LANG）が C・POSIX なら LANGUAGE を見ずに英語の文を返す。
+        """
+        fake = ("#!/bin/sh\n"
+                'loc="${LC_ALL:-${LC_MESSAGES:-$LANG}}"\n'
+                'case "$loc" in C|C.*|POSIX) echo "$2: line 2: syntax error: unexpected end of file" >&2 ;;\n'
+                '  *) echo "$2: 行 2: 構文エラー: 予期しないファイル終了 (EOF) です" >&2 ;; esac\n'
+                "exit 2\n")
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "bash").write_text(fake, encoding="utf-8")
+            (Path(td) / "bash").chmod(0o755)
+            loc = {"LANG": "ja_JP.UTF-8", "LC_ALL": "ja_JP.UTF-8", "LANGUAGE": "ja",
+                   "PATH": td + os.pathsep + os.environ.get("PATH", "")}
+            code, out = run({f"scripts/{SYN['face']}.sh": f"if [ x ]; then echo {SYN['ip']}\n"}, env=loc)
+        self.assertTrue(safe_redacted(code, out), (code, leaked(out)))
+        self.assertRegex(out, r":2: シェルの構文エラー")
+
     def test_version_content_is_not_printed(self) -> None:
         code, out = sc_version()
         self.assertTrue(safe(code, out), (code, leaked(out)))

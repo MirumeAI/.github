@@ -594,9 +594,11 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         gates += "・出どころを求められない写しは、 置き換える前の中身との差が説明できる"
     bare = origin_bare_commits(a)
     if bare:
-        # 題に番号の無い正本の commit は、 門の記録をたどれないので、 その commit を名指しして差を確かめてもらう（#323）
-        gates += (f"・番号の無い正本の commit（{'・'.join(f'`{c[:12]}`' for c in bare)}）が入れた中身は、"
-                  " その commit の差が説明できる")
+        # 題に番号の無い正本の commit は、 本文から門の記録をたどれないので、 その commit を名指しし、 その commit を
+        # 入れた正本の Pull Request の門の記録を求める。 差の説明で門の記録に代えない（#323。 #353 の Reviewer B の MAJOR 1）
+        gates += (f"・番号の無い正本の commit（{'・'.join(f'`{c[:12]}`' for c in bare)}）は、 その commit を入れた"
+                  "正本の Pull Request をたどり、 その門の記録がある（たどれないときは、 同期の扱いに当たらず、"
+                  " その中身で人の判断が要る変更の表に当てはめる）")
     if others:
         # 同期の Pull Request は写しを持つ Repository に作るので、 番号には正本の Repository の名前を付ける（裸の `#番号`
         # はその Repository の Issue と Pull Request を指し、 関係の無い物に参照の印が付く。 #319 の Reviewer A の MINOR 1）

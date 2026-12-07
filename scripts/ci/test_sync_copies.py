@@ -591,7 +591,11 @@ class SyncTest(unittest.TestCase):
                       "それぞれの門の記録がある", reviewer)
         self.assertNotIn("出どころを求められない", reviewer)
         # 題に番号の無い正本の commit は、 名指しして差を確かめてもらう（#323。 #321 の Reviewer A の MINOR 1）
-        self.assertIn(f"・番号の無い正本の commit（`{second}`）が入れた中身は、 その commit の差が説明できる", reviewer)
+        self.assertIn(f"・番号の無い正本の commit（`{second}`）は、 その commit を入れた正本の Pull Request をたどり、"
+                      " その門の記録がある（たどれないときは、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に"
+                      "当てはめる）", reviewer)
+        # 差の説明で門の記録に代えない（#353 の Reviewer B の MAJOR 1）
+        self.assertNotIn("その commit の差が説明できる", reviewer)
 
     def test_reviewer_points_name_the_source_apart_from_the_content(self) -> None:
         # `--source` が写しの中身に触れていないとき、 「中身を入れた」と書かない（#323。 #321 の Reviewer A の MINOR 2）
@@ -638,7 +642,9 @@ class SyncTest(unittest.TestCase):
                           origins={S.GUARD_TEST: [(None, "b" * 40), (None, "b" * 40)]})
         text = body(bare)
         self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）の門の記録がある"
-                      f"・番号の無い正本の commit（`{'b' * 12}`）が入れた中身は、 その commit の差が説明できる）", text)
+                      f"・番号の無い正本の commit（`{'b' * 12}`）は、 その commit を入れた正本の Pull Request をたどり、"
+                      " その門の記録がある（たどれないときは、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に"
+                      "当てはめる））", text)
         self.assertNotIn("出どころを求められない", text)
 
     def test_origins_stop_at_the_version_of_the_copy(self) -> None:

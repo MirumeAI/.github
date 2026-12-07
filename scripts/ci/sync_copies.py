@@ -590,8 +590,13 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
                   f"（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）それぞれの門の記録がある")
     else:
         gates += "の門の記録がある"
-    if any(not a.origins.get(rel) for rel in a.changes()):
-        gates += "・出どころを求められない写しは、 置き換える前の中身との差が説明できる"
+    lost = [rel for rel in a.changes() if not a.origins.get(rel)]
+    if lost:
+        # 前の写しの版が分からず、 写す中身を入れた正本の Pull Request を挙げられないので、 その門の記録をたどれない。
+        # 差の説明で門の記録に代えず、 同期の扱いから外す（#354。 #353 の Reviewer B の MAJOR 1 と同じ考え）
+        gates += (f"・出どころを求められない写し（{_list(lost)}）は、 写す中身を入れた正本の Pull Request を挙げられず、"
+                  " その門の記録をたどれないので、 同期の扱いに当たらず、 その中身で人の判断が要る変更の表に当てはめる"
+                  "（置き換える前の中身との差も説明できる）")
     bare = origin_bare_commits(a)
     if bare:
         # 題に番号の無い正本の commit は、 本文から門の記録をたどれないので、 その commit を名指しし、 その commit を

@@ -581,10 +581,13 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     # （#320。 #319 の Reviewer A の MINOR 3）。 `--source` は写しの中身に触れていないこともある（数だけの変更・
     # `--source` がどの写しも変えていない）ので、 中身を入れた正本の Pull Request と分けて書く（#323）
     content = origin_numbers(a)
-    gates = f"`--source` の正本の Pull Request（`{ORG}/{CANONICAL}#{source}`）"
-    if content:
-        gates += (f"と、写しの中身を入れた正本の Pull Request（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in content)}）"
-                  "それぞれの門の記録がある")
+    others = [n for n in content if n != source]
+    # `--source` 自身が写しの中身を入れたときは、 番号を重ねて並べず、 `--source` の側に書く（#353 の Reviewer A の MINOR 1）
+    gates = (f"`--source` の正本の Pull Request（`{ORG}/{CANONICAL}#{source}`"
+             f"{'。写しの中身を入れた' if source in content else ''}）")
+    if others:
+        gates += (f"と、{'ほかに' if source in content else ''}写しの中身を入れた正本の Pull Request"
+                  f"（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）それぞれの門の記録がある")
     else:
         gates += "の門の記録がある"
     if any(not a.origins.get(rel) for rel in a.changes()):
@@ -594,7 +597,6 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         # 題に番号の無い正本の commit は、 門の記録をたどれないので、 その commit を名指しして差を確かめてもらう（#323）
         gates += (f"・番号の無い正本の commit（{'・'.join(f'`{c[:12]}`' for c in bare)}）が入れた中身は、"
                   " その commit の差が説明できる")
-    others = [n for n in origin_numbers(a) if n != source]
     if others:
         # 同期の Pull Request は写しを持つ Repository に作るので、 番号には正本の Repository の名前を付ける（裸の `#番号`
         # はその Repository の Issue と Pull Request を指し、 関係の無い物に参照の印が付く。 #319 の Reviewer A の MINOR 1）

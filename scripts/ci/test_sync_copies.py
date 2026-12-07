@@ -618,6 +618,21 @@ class SyncTest(unittest.TestCase):
         self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）と、写しの中身を入れた正本の "
                       "Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある", text)
         self.assertNotIn("番号の無い", text)
+        # `--source` 自身が写しの中身を入れた（いちばん多い形）。 番号を重ねず、 「それぞれ」と書かない（#353 の
+        # Reviewer A の MINOR 1）
+        own = S.Analysis("m", files=[(S.GUARD_TEST, "old")], origins={S.GUARD_TEST: [(97, "a" * 40)]})
+        text = body(own)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`。写しの中身を入れた）の門の記録がある）",
+                      text)
+        self.assertEqual(text.count("#97"), 1)
+        self.assertNotIn("それぞれ", text)
+        # `--source` とほかの正本の Pull Request が中身を入れた
+        both = S.Analysis("m", files=[(S.GUARD_TEST, "old")],
+                          origins={S.GUARD_TEST: [(97, "a" * 40), (98, "d" * 40)]})
+        text = body(both)
+        self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`。写しの中身を入れた）と、ほかに写しの"
+                      "中身を入れた正本の Pull Request（`MirumeAI/.github#98`）それぞれの門の記録がある", text)
+        self.assertEqual(text.count("#97"), 1)
         # 中身を入れたのが番号の無い commit だけ
         bare = S.Analysis("m", files=[(S.GUARD_TEST, "old")],
                           origins={S.GUARD_TEST: [(None, "b" * 40), (None, "b" * 40)]})

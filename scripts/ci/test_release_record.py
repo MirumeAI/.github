@@ -86,7 +86,7 @@ class _Records(unittest.TestCase):
 
     def run_check(self, root: "Path | None" = None) -> tuple:
         env = dict(os.environ, CI_ROOT=str(root or self.root))
-        r = subprocess.run([sys.executable, str(CHECKER)],
+        r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
@@ -266,7 +266,7 @@ class ItDoesNothingWhereThereAreNoRecordsTest(unittest.TestCase):
 
     def _run(self, root: Path) -> tuple:
         env = dict(os.environ, CI_ROOT=str(root))
-        r = subprocess.run([sys.executable, str(CHECKER)],
+        r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
@@ -311,7 +311,7 @@ sys.meta_path.insert(0, _B())
             (Path(site) / "sitecustomize.py").write_text(
                 self.BLOCKER, encoding="utf-8")
             env = dict(os.environ, CI_ROOT=str(root), PYTHONPATH=site)
-            r = subprocess.run([sys.executable, str(CHECKER)],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             return r.returncode, r.stdout + r.stderr
 
@@ -401,7 +401,7 @@ class VersionsYamlTest(unittest.TestCase):
             for k in CORE_ROOT_NAMES:
                 if not (env_extra and k in env_extra):
                     env.pop(k, None)
-            r = subprocess.run([sys.executable, str(CHECKER)],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             return r.returncode, r.stdout + r.stderr
 
@@ -677,7 +677,7 @@ class VersionsDevFileTest(unittest.TestCase):
             env = dict(os.environ, CI_ROOT=td)
             for k in CORE_ROOT_NAMES:
                 env.pop(k, None)
-            r = subprocess.run([sys.executable, str(CHECKER)],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             return r.returncode, r.stdout + r.stderr
 
@@ -714,7 +714,7 @@ class VersionsDevFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             (Path(td) / "versions.dev.yaml").write_text("schema_version: 1\ngdm_inspection: main\n",
                                                         encoding="utf-8")
-            r = subprocess.run([sys.executable, str(CHECKER)], capture_output=True, text=True,
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True, text=True,
                                env=dict(os.environ, CI_ROOT=td))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
@@ -1168,7 +1168,7 @@ class DeploymentV2AndVerificationTest(unittest.TestCase):
         for v in (verifications if verifications is not None else [self.vr]):
             self.put("validation", v.get("_file", v.get("verification_id")), {k: x for k, x in v.items() if k != "_file"})
         env = dict(os.environ, CI_ROOT=str(self.root))
-        r = subprocess.run([sys.executable, str(CHECKER)], capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
     def test_a_correct_set_passes_and_says_the_current_state(self) -> None:
@@ -1312,7 +1312,7 @@ class NewFormProductAndDriftTest(unittest.TestCase):
 
     def run_check(self, *args: str) -> tuple:
         env = dict(os.environ, CI_ROOT=str(self.root))
-        r = subprocess.run([sys.executable, str(CHECKER), *args], capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, "-B", str(CHECKER), *args], capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
     def git(self, *args: str) -> str:
@@ -1964,7 +1964,7 @@ class DevPinEntryTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.td, ignore_errors=True)
 
     def _entry(self, *args: str) -> tuple:
-        r = subprocess.run([sys.executable, str(CHECKER), *args], capture_output=True, text=True,
+        r = subprocess.run([sys.executable, "-B", str(CHECKER), *args], capture_output=True, text=True,
                            cwd=self.td, env=dict(os.environ, CI_ROOT=str(self.td)))
         return r.returncode, r.stdout, r.stderr
 
@@ -1981,7 +1981,7 @@ class DevPinEntryTest(unittest.TestCase):
             env = dict(os.environ, CI_ROOT=td)
             for k in CORE_ROOT_NAMES:
                 env.pop(k, None)
-            return subprocess.run([sys.executable, str(CHECKER)], capture_output=True,
+            return subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True,
                                   text=True, env=env).returncode
 
     def test_good_forms_pass_and_give_the_checked_commits(self) -> None:

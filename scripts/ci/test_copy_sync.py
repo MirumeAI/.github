@@ -48,7 +48,7 @@ class ItFindsDriftTest(unittest.TestCase):
     def _run(self, target: Path, canonical: Path) -> tuple:
         env = dict(os.environ, CI_ROOT=str(target),
                    CANONICAL_ROOT=str(canonical))
-        r = subprocess.run([sys.executable, str(CHECKER)],
+        r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
@@ -263,7 +263,7 @@ class ItFindsDriftTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items()
                    if k != "CANONICAL_ROOT"}
             env["CI_ROOT"] = td
-            r = subprocess.run([sys.executable, str(CHECKER)],
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 2)
 

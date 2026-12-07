@@ -103,7 +103,7 @@ class E2E(unittest.TestCase):
     def run_it(self, target: Path, *extra, canonical: Path | None = None, env: dict | None = None):
         self.runs += 1
         self.work = self.root / f"work-{self.runs}"
-        cmd = [sys.executable, str(RUNNER), str(target), "--head", "pr", "--base", "main",
+        cmd = [sys.executable, "-B", str(RUNNER), str(target), "--head", "pr", "--base", "main",
                "--canonical", str(canonical or target), "--canonical-ref", "main",
                "--python", f"{PYVER}={sys.executable}", "--work", str(self.work), *extra]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=600,
@@ -395,7 +395,7 @@ class WorkDirIsPrivateTest(E2E):
     def test_relative_work_is_taken_from_the_current_dir(self):
         """相対の道の `--work` は、 流した dir から決める（段は clone の中で流すので、 そのままでは段が落ちていた）。"""
         t = _repo(self.root, self.wf(self.WF), {}, name="target-rel")
-        cmd = [sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+        cmd = [sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                "--canonical", str(t), "--canonical-ref", "main",
                "--python", f"{PYVER}={sys.executable}", "--work", "rel-work"]
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=self.root)
@@ -615,7 +615,7 @@ class RefusesWhatItCannotRunTest(E2E):
                   - uses: actions/setup-python@v5
                     with: {python-version: "9.9"}
             """), {})
-        p = subprocess.run([sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+        p = subprocess.run([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                             "--canonical", str(t), "--canonical-ref", "main"],
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
@@ -1419,7 +1419,7 @@ class ParallelJobsTest(E2E):
                   - run: echo a
             """), {})
         self.work = self.root / "work-0"
-        p = subprocess.run([sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+        p = subprocess.run([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                             "--canonical", str(t), "--canonical-ref", "main", "--jobs", "0",
                             "--work", str(self.work)], capture_output=True, text=True, timeout=120)
         self.assertRefused(p, "--jobs は 1 以上")
@@ -1440,7 +1440,7 @@ class StoppedTest(E2E):
             """ for n in ("a", "b"))
         t = _repo(self.root, self.wf("on: pull_request\njobs:\n" + textwrap.indent(textwrap.dedent(body), "  ")), {})
         self.work = self.root / "work-term"
-        proc = subprocess.Popen([sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+        proc = subprocess.Popen([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                                  "--canonical", str(t), "--canonical-ref", "main", "--jobs", "2",
                                  "--work", str(self.work)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -1511,7 +1511,7 @@ class StoppedTest(E2E):
                               sleep 300 & echo $! > "{at}/a.pid"; wait
                     """), {})
                 self.work = at / "work"
-                proc = subprocess.Popen([sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+                proc = subprocess.Popen([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                                          "--canonical", str(t), "--canonical-ref", "main", "--work", str(self.work)],
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 try:
@@ -1640,7 +1640,7 @@ class LockTest(E2E):
         log = self.root / f"{name}.out"
         fh = open(log, "w", encoding="utf-8")
         self.addCleanup(fh.close)
-        proc = subprocess.Popen([sys.executable, str(RUNNER), str(t), "--head", "pr", "--base", "main",
+        proc = subprocess.Popen([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
                                  "--canonical", str(t), "--canonical-ref", "main",
                                  "--python", f"{PYVER}={sys.executable}", "--work", str(self.root / f"work-{name}"),
                                  *extra], stdout=fh, stderr=subprocess.STDOUT)
@@ -1887,7 +1887,7 @@ class LockTest(E2E):
         fh = open(log, "w", encoding="utf-8")
         self.addCleanup(fh.close)
         target = args[0]
-        proc = subprocess.Popen([sys.executable, str(RUNNER), target, "--head", "pr", "--base", "main",
+        proc = subprocess.Popen([sys.executable, "-B", str(RUNNER), target, "--head", "pr", "--base", "main",
                                  "--canonical", target, "--canonical-ref", "main", *args[1:]],
                                 stdout=fh, stderr=subprocess.STDOUT)
         self.addCleanup(self.finish, proc)

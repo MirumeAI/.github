@@ -162,7 +162,7 @@ def _reusable_steps(test: unittest.TestCase) -> list:
 
 def _isolation(root: Path, *args: str, env: "dict | None" = None) -> tuple:
     """混入の検査を、 作った Repository に流す。 `(終了コード, 出力)`。"""
-    r = subprocess.run([sys.executable, str(ISOLATION), *args],
+    r = subprocess.run([sys.executable, "-B", str(ISOLATION), *args],
                        env=dict(os.environ, CI_ROOT=str(root), **(env or {})),
                        cwd=str(root), capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
@@ -597,7 +597,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             for prog, script in steps:
                 with self.subTest(script=script):
                     r = subprocess.run(
-                        [sys.executable if prog == "python" else "bash",
+                        [*([sys.executable, "-B"] if prog == "python" else ["bash"]),
                          str(ROOT / script)],
                         env=env, cwd=str(tgt), capture_output=True, text=True)
                     out = r.stdout + r.stderr
@@ -627,7 +627,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td) / "target"
             _materialize(PLAN.tree, tgt)
-            r = subprocess.run([sys.executable, "-B", *runs[1].split()[1:]], cwd=str(tgt),
+            r = subprocess.run([sys.executable, "-B", "-B", *runs[1].split()[1:]], cwd=str(tgt),
                                capture_output=True, text=True)
             out = r.stdout + r.stderr
             self.assertEqual(r.returncode, 0, out[-2000:])
@@ -674,7 +674,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                 with self.subTest(ia=ia, pdm=pdm):
                     cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n    DIST_PDM: {pdm!r},\n"),
                                      encoding="utf-8")
-                    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v",
+                    r = subprocess.run([sys.executable, "-B", "-B", "-m", "unittest", "-v",
                                         "tests.product.test_doctor.VersionsTest"], cwd=str(tgt),
                                        capture_output=True, text=True)
                     out = r.stdout + r.stderr
@@ -1464,7 +1464,7 @@ class TheIsolationPathTest(unittest.TestCase):
             for prog, script in steps:
                 with self.subTest(script=script):
                     r = subprocess.run(
-                        [sys.executable if prog == "python" else "bash", str(ROOT / script)],
+                        [*([sys.executable, "-B"] if prog == "python" else ["bash"]), str(ROOT / script)],
                         env=env, cwd=str(tgt), capture_output=True, text=True)
                     outs.append(r.stdout + r.stderr)
                     self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-1200:])

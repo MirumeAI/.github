@@ -1229,6 +1229,14 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
 class ParallelJobsTest(E2E):
     """待ち合わせの無い job は `--jobs` まで同時に流す（#149）。 `needs` の順と結果の表示の順は変えない。"""
 
+    def setUp(self):
+        super().setUp()
+        # 同時に流すのは枠の数まで（#358）。 機械の CPU の数によらず同時に流せるよう、 枠を決めておく
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {R.SLOTS_ENV: "8"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def two(self, at: Path | None = None, wait_s: int = 20) -> Path:
         """待ち合わせる 2 つの job。 印は at（既定 self.root）に置く。"""
         at = at or self.root
@@ -1297,7 +1305,7 @@ class ParallelJobsTest(E2E):
 
     def test_an_explicit_jobs_is_used_as_given(self):
         """`--jobs N` を渡せば、 今までどおりその数。 既定の根拠の行は出さない。"""
-        rc, out = self.in_process(self.two(), "--jobs", "2", cpus=1, mem=None)   # 既定なら 1 つずつになる機械
+        rc, out = self.in_process(self.two(), "--jobs", "2", cpus=1, mem=None)   # 既定なら 1 つずつになる機械（枠は setUp で 8）
         self.assertEqual(rc, 0, out)
         self.assertNotIn("--jobs の既定", out)
         self.assertEqual((self.root / "a.result").read_text().strip(), "together")
@@ -1738,6 +1746,11 @@ class LockTest(E2E):
     def setUp(self):
         super().setUp()
         self.addCleanup(self.cleanup_steps)
+        # 枠を 1 つにして、 別の Repository の検査も 1 本ずつにする（枠を分け合う形は SlotTest。 #358）
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {R.SLOTS_ENV: "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def cleanup_steps(self):
         """後ろに残った段（道具を SIGKILL した試験など）を止める。"""
@@ -2053,7 +2066,7 @@ class LockTest(E2E):
 
         def memory():
             try:
-                fd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+                fd = os.open(self.lock_dir / R.SLOT_DIR / f"{R.SLOT_PREFIX}0.lock", os.O_RDWR)
             except FileNotFoundError:
                 return R.JOB_MEMORY                       # まだロックを取っていない: 1 つずつの空き
             try:
@@ -2061,11 +2074,12 @@ class LockTest(E2E):
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 return R.JOB_MEMORY                       # 誰もロックを持っていない: 1 つずつの空き
             except BlockingIOError:
-                return 64 * 1024 ** 3                     # 道具がロックを持っている: 同時に流せる空き
+                return 64 * 1024 ** 3                     # 道具が枠を持っている: 同時に流せる空き
             finally:
                 os.close(fd)
 
         out = io.StringIO()
+        os.environ[R.SLOTS_ENV] = "2"           # setUp の 1 を上書き（patch.dict が元に戻す）
         with mock.patch.object(R, "_cpus", return_value=16), mock.patch.object(R, "_available_memory", side_effect=memory), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = R.main([str(t), "--head", "pr", "--base", "main", "--canonical", str(t), "--canonical-ref", "main",
@@ -2133,13 +2147,28 @@ class LockTest(E2E):
         seen = {}
 
         def broken(*_args, **_kw):
-            fd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+            # job の間は、 同じ Repository のロックと枠を持って記録を書き、 順番のロックは外している（#358）
+            for path in (R._repo_lock_path("local/target"), R._slot_path(0)):
+                fd = os.open(path, os.O_RDWR)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seen[path.name] = json.loads(os.pread(fd, 4096, 0))
+                finally:
+                    os.close(fd)
+            seen["queue_free"] = R._queue_path().read_bytes() == b""
+            qfd = os.open(R._queue_path(), os.O_RDWR)
             try:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                seen.update(json.loads(os.pread(fd, 4096, 0)))
+                fcntl.flock(qfd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # 順番のロックは外している
             finally:
-                os.close(fd)
+                os.close(qfd)
+            lfd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+            try:
+                with self.assertRaises(BlockingIOError):             # 前の版の道具のロックは共有の形で持つ
+                    fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lfd, fcntl.LOCK_SH | fcntl.LOCK_NB)      # 新しい版どうしは持ち合える
+            finally:
+                os.close(lfd)
             raise RuntimeError("壊れた")
 
         out = io.StringIO()
@@ -2148,11 +2177,20 @@ class LockTest(E2E):
             rc = R.main([str(t), "--head", "pr", "--base", "main", "--canonical", str(t), "--canonical-ref", "main",
                          "--jobs", "1", "--work", str(self.root / "work-broken")])
         self.assertEqual(rc, 1, out.getvalue())
-        self.assertEqual(seen.get("repository"), "local/target")
-        self.assertEqual(seen.get("head"), _git(t, "rev-parse", "pr"))
-        self.assertEqual(seen.get("pid"), os.getpid())
+        self.assertTrue(seen.pop("queue_free"))
+        self.assertEqual(len(seen), 2, seen)
+        for rec in seen.values():
+            self.assertEqual(rec.get("repository"), "local/target")
+            self.assertEqual(rec.get("head"), _git(t, "rev-parse", "pr"))
+            self.assertEqual(rec.get("pid"), os.getpid())
         self.assertLockIsFree()
-        self.assertEqual((self.lock_dir / R.LOCK_NAME).read_bytes(), b"")
+        for f in [f for f in self.lock_dir.rglob("*") if f.is_file()]:
+            self.assertEqual(f.read_bytes(), b"", f.name)
+            fd = os.open(f, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = R.main([str(t), "--head", "pr", "--base", "main", "--canonical", str(t), "--canonical-ref", "main",
@@ -2197,12 +2235,263 @@ class LockTest(E2E):
                     os.link(victim, lock)
                 p = self.run_it(t)
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
-                self.assertIn("流せません: 同じ利用者の検査を重ねないロックを取れません", p.stderr)
+                self.assertIn("流せません: 同じ利用者の検査の錠を取れません", p.stderr)
                 self.assertNotIn(R.RECORD_PASS, p.stdout)
                 self.assertEqual(victim.read_text(), "大事な中身")
                 self.assertFalse(self.work.exists())
                 lock.unlink()
 
+
+
+class SlotTest(E2E):
+    """同じ利用者の検査は、 同時に流す job の枠を分け合う（#358）。 別の Repository の検査は空いた枠で同時に流れ、
+    同じ Repository の検査は重ねない。 多くの枠が要る検査が待つ間に、 後から来た検査が枠を取って追い越さない。
+    LockTest の部品を借りる（継ぐと LockTest の試験も枠 2 で流れる）。"""
+
+    cleanup_steps = LockTest.cleanup_steps
+    start = LockTest.start
+    finish = staticmethod(LockTest.finish)
+    wait_for = LockTest.wait_for
+    wait_until_waiting_or_done = LockTest.wait_until_waiting_or_done
+    first = LockTest.first
+    hold_lock = LockTest.hold_lock
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.cleanup_steps)
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {R.SLOTS_ENV: "2"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start_jobs(self, name: str, runs: list, *extra, origin: str | None = None):
+        """job を len(runs) 個持つ検査を後ろで流し始める。"""
+        body = "on: pull_request\njobs:\n" + "".join(
+            f"  j{k}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {r}\n" for k, r in enumerate(runs))
+        t = _repo(self.root, self.wf(body), {}, name=name)
+        if origin:
+            _git(t, "remote", "add", "origin", f"https://github.com/{origin}.git")
+        log = self.root / f"{name}.out"
+        fh = open(log, "w", encoding="utf-8")
+        self.addCleanup(fh.close)
+        proc = subprocess.Popen([sys.executable, "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main",
+                                 "--canonical", str(t), "--canonical-ref", "main",
+                                 "--python", f"{PYVER}={sys.executable}", "--work", str(self.root / f"work-{name}"),
+                                 *extra], stdout=fh, stderr=subprocess.STDOUT)
+        self.addCleanup(self.finish, proc)
+        return proc, log
+
+    def test_another_repository_runs_in_a_free_slot(self):
+        """1 本目が枠を 1 つ使う間に、 別の Repository の 2 本目は空いた枠で同時に流れる。"""
+        at = self.root
+        first, log1, _ = self.first(origin="ExampleOrg/tool-a")
+        second, log2, _ = self.start("second", f'touch "{at}/second.ran"', "--no-wait", origin="ExampleOrg/tool-b")
+        self.assertEqual(second.wait(120), 0, log2.read_text(encoding="utf-8"))
+        self.assertTrue((at / "second.ran").exists())
+        self.assertFalse((at / "first.done").exists(), "1 本目が終わる前に流れたこと")
+        self.assertIn("同じ利用者の検査で分け合う枠: 1 を取った（枠 2・ほかの検査が使っている枠 1。",
+                      log2.read_text(encoding="utf-8"))
+        (at / "release").touch()
+        self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
+
+    def test_slots_left_over_are_given_back_while_the_last_job_runs(self):
+        """2 つの job の検査で、 短い job が終わり長い job だけが残ったら、 余った枠を返す。 その間に、 別の
+        Repository の 1 つの job の検査が流れる（多くの job の検査が、 最後の長い job の間も枠を丸ごと持たない）。"""
+        import fcntl
+        at = self.root
+        big, logb = self.start_jobs("big", [f'touch "{at}/big.j0"', _hold("bigj1", at)], "--jobs", "2",
+                                    origin="ExampleOrg/tool-a")
+        self.wait_for(lambda: (at / "big.j0").exists() and (at / "bigj1.started").exists(), "2 つの job の始まり",
+                      big, logb)
+
+        def a_slot_is_free() -> bool:
+            for k in range(2):
+                fd = os.open(R._slot_path(k), os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    pass
+                finally:
+                    os.close(fd)
+            return False
+        self.wait_for(a_slot_is_free, "余った枠を返す", big, logb)
+        small, logs, _ = self.start("small", f'touch "{at}/small.ran"', "--no-wait", origin="ExampleOrg/tool-b")
+        self.assertEqual(small.wait(120), 0, logs.read_text(encoding="utf-8"))
+        self.assertFalse((at / "bigj1.done").exists(), "長い job が終わる前に流れたこと")
+        (at / "release").touch()
+        self.assertEqual(big.wait(120), 0, logb.read_text(encoding="utf-8"))
+
+    def test_the_same_repository_waits(self):
+        """同じ Repository の検査は、 枠が空いていても重ねない（`--no-wait` なら止まる・待つなら終わりを待つ）。"""
+        at = self.root
+        first, _, head1 = self.first(origin="ExampleOrg/tool-a")
+        quick, logq, _ = self.start("quick", f'touch "{at}/quick.ran"', "--no-wait", origin="ExampleOrg/tool-a")
+        self.wait_until_waiting_or_done(quick, logq)
+        self.assertEqual(quick.poll(), 2, logq.read_text(encoding="utf-8"))
+        self.assertIn(f"流せません: 同じ Repository の別の検査が流れています（ExampleOrg/tool-a・head {head1[:12]}・",
+                      logq.read_text(encoding="utf-8"))
+        second, log2, _ = self.start("second", f'test -e "{at}/first.done" && touch "{at}/second.ran"',
+                                     origin="ExampleOrg/tool-a")
+        self.wait_for(lambda: "同じ Repository の別の検査が流れているので、 終わるまで待ちます" in log2.read_text(encoding="utf-8"),
+                      "同じ Repository の待ちの知らせ", second, log2)
+        (at / "release").touch()
+        self.assertEqual(first.wait(120), 0)
+        self.assertEqual(second.wait(120), 0, log2.read_text(encoding="utf-8"))
+        self.assertTrue((at / "second.ran").exists())
+        self.assertFalse((at / "quick.ran").exists())
+
+    def test_a_waiting_run_is_not_overtaken(self):
+        """1 本目が枠を全部（2 つ）使う間、 2 本目は順番を持って枠を待つ。 その後に来た 3 本目は、 枠が空いても
+        2 本目を追い越さない（順番のロックを待つ）。"""
+        at = self.root
+        first, log1 = self.start_jobs("first", [_hold("f0", at), _hold("f1", at)], "--jobs", "2",
+                                      origin="ExampleOrg/tool-a")
+        self.wait_for(lambda: (at / "f0.started").exists() and (at / "f1.started").exists(), "1 本目の 2 つの job",
+                      first, log1)
+        second, log2, _ = self.start("second", f'touch "{at}/second.ran"', origin="ExampleOrg/tool-b")
+        self.wait_for(lambda: "同じ利用者の別の検査が流れているので、 終わるまで待ちます" in log2.read_text(encoding="utf-8"),
+                      "2 本目の枠の待ち", second, log2)
+        # 2 本目は、 枠を取った行を出してから順番のロックを外す。 3 本目の job が流れるのはその後
+        third, log3, _ = self.start("third", f'grep -q "分け合う枠" "{log2}" && touch "{at}/third.ran"',
+                                    origin="ExampleOrg/tool-c")
+        self.wait_for(lambda: "終わるまで待ちます" in log3.read_text(encoding="utf-8"), "3 本目の待ち", third, log3)
+        time.sleep(1.5)
+        self.assertIsNone(second.poll())
+        self.assertIsNone(third.poll(), "3 本目が 2 本目を追い越した\n" + log3.read_text(encoding="utf-8"))
+        (at / "release").touch()
+        for proc, log in ((first, log1), (second, log2), (third, log3)):
+            self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        self.assertTrue((at / "third.ran").exists(), "3 本目は 2 本目の後に流れた")
+
+    def test_a_run_starts_with_the_free_slots_and_grows(self):
+        """枠 2 のうち 1 つを 1 本目が使う間、 3 つの job の 2 本目は空いた 1 つで流れ始め（1 つずつ）、 1 本目が
+        終わると枠を足して 2 つを同時に流す。 持っている枠より多くは同時に流さない。"""
+        at = self.root
+        first, log1, _ = self.first(origin="ExampleOrg/tool-a")
+        wait_pair = (f'for i in $(seq 200); do [ -e "{at}/g1.on" ] && [ -e "{at}/g2.on" ] && touch "{at}/together" '
+                     f'&& break; sleep 0.1; done')
+        big, logb = self.start_jobs("big", [_hold("g0", at), f'touch "{at}/g1.on"; {wait_pair}',
+                                            f'touch "{at}/g2.on"; {wait_pair}'], origin="ExampleOrg/tool-b")
+        self.wait_for(lambda: (at / "g0.started").exists(), "空いた 1 つの枠での始まり", big, logb)
+        self.assertIn("同じ利用者の検査で分け合う枠: 1 を取った（枠 2・ほかの検査が使っている枠 1", logb.read_text(encoding="utf-8"))
+        time.sleep(1.5)
+        self.assertFalse((at / "g1.on").exists() or (at / "g2.on").exists(), "枠 1 つで 2 つ目の job を流した")
+        (at / "release").touch()
+        self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
+        self.assertEqual(big.wait(120), 0, logb.read_text(encoding="utf-8"))
+        self.assertIn("空いた枠を足しました（持っている枠 2）", logb.read_text(encoding="utf-8"))
+        self.assertTrue((at / "together").exists(), "足した枠で 2 つを同時に流していない")
+
+    def test_a_lone_run_uses_the_free_slots_together(self):
+        """ほかの検査が無ければ、 空いた枠の数まで同時に流す。"""
+        at = self.root
+        both = f'for i in $(seq 100); do [ -e "{at}/h0.on" ] && [ -e "{at}/h1.on" ] && touch "{at}/together" && break; sleep 0.1; done'
+        proc, log = self.start_jobs("lone", [f'touch "{at}/h0.on"; {both}', f'touch "{at}/h1.on"; {both}'],
+                                    origin="ExampleOrg/tool-b")
+        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った（枠 2・ほかの検査が使っている枠 0", log.read_text(encoding="utf-8"))
+        self.assertTrue((at / "together").exists())
+
+    def test_no_wait_stops_when_no_slot_is_free(self):
+        """枠が全部使われていれば、 `--no-wait` は待たずに止まり、 何も流さない。"""
+        at = self.root
+        import fcntl
+        holders = []
+        for k in range(2):
+            fd = os.open(R._slot_path(k), os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.pwrite(fd, b'{"repository": "ExampleOrg/tool-z", "head": "' + b"c" * 40 + b'"}', 0)
+            holders.append(fd)
+        self.addCleanup(lambda: [os.close(fd) for fd in holders])
+        proc, log, _ = self.start("blocked", f'touch "{at}/blocked.ran"', "--no-wait", origin="ExampleOrg/tool-b")
+        self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+        self.assertIn(f"流せません: 同じ利用者の別の検査が流れています（ExampleOrg/tool-z・head {'c' * 12}・",
+                      log.read_text(encoding="utf-8"))
+        self.assertFalse((at / "blocked.ran").exists())
+        self.assertFalse((at / "work-blocked").exists())
+
+    def test_an_explicit_jobs_is_bounded_by_the_slots(self):
+        """`--jobs` を渡しても、 同時に流すのは持っている枠の数まで（枠の合計を超えない。 #358 の Reviewer A・B）。"""
+        at = self.root
+        all3 = " && ".join(f'[ -e "{at}/e{k}.on" ]' for k in range(3))
+        runs = [f'touch "{at}/e{k}.on"; for i in $(seq 20); do {all3} && touch "{at}/three"; sleep 0.1; done; '
+                f'rm -f "{at}/e{k}.on"' for k in range(3)]
+        proc, log = self.start_jobs("given", runs, "--jobs", "3", "--no-wait")
+        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        self.assertIn("同じ利用者の検査で分け合う枠: 2 を取った", log.read_text(encoding="utf-8"))
+        self.assertFalse((at / "three").exists(), "枠 2 つで 3 つの job を同時に流した")
+        self.assertIn("同時に流す数 2 まで", log.read_text(encoding="utf-8"))
+        self.assertIn("job を同時に 2 つまで流す", log.read_text(encoding="utf-8"))
+
+    def test_the_new_lock_files_are_only_for_the_user(self):
+        """新しい形の錠の dir は本人だけ（0700）。 そうでない dir・symlink の dir・置いた symlink と hard link の
+        錠のファイルでは流さずに止め、 先のファイルを切り詰めない（#358 の Reviewer B）。"""
+        ok = lambda name: self.start(name, f'touch "{self.root}/{name}.ran"', "--no-wait", origin="ExampleOrg/tool-b")
+        proc, log, _ = ok("fresh")
+        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        d = self.lock_dir / R.SLOT_DIR
+        self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+        for path in (R._queue_path(), R._slot_path(0), R._repo_lock_path("ExampleOrg/tool-b")):
+            for kind in ("symlink", "hardlink"):
+                with self.subTest(file=path.name, kind=kind):
+                    victim = self.root / f"victim-{path.name}-{kind}"
+                    victim.write_text("大事な中身")
+                    path.unlink(missing_ok=True)
+                    path.symlink_to(victim) if kind == "symlink" else os.link(victim, path)
+                    name = f"x{abs(hash((path.name, kind))) % 10 ** 6}"
+                    proc, log, _ = ok(name)
+                    self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+                    self.assertIn("流せません: 同じ利用者の検査の錠を取れません", log.read_text(encoding="utf-8"))
+                    self.assertEqual(victim.read_text(), "大事な中身")
+                    self.assertFalse((self.root / f"{name}.ran").exists())
+                    path.unlink()
+        d.chmod(0o750)
+        proc, log, _ = ok("open-dir")
+        self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+        self.assertIn("この利用者だけの dir ではありません", log.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o750, "権限は変えない")
+        d.chmod(0o700)
+        real = self.root / "elsewhere"
+        d.rename(real)
+        d.symlink_to(real)
+        proc, log, _ = ok("link-dir")
+        self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+
+    def test_an_old_tool_and_a_new_tool_do_not_overlap(self):
+        """前の版の道具（LOCK_NAME を排他で持つ）が流れている間、 新しい版は待つ。 新しい版が流れている間、 前の版の
+        取り方（排他）は取れない。"""
+        import fcntl
+        fd = self.hold_lock(b'{"repository": "ExampleOrg/tool-old", "head": "' + b"d" * 40 + b'"}')
+        try:
+            proc, log, _ = self.start("new", "echo ok", "--no-wait", origin="ExampleOrg/tool-b")
+            self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
+            self.assertIn(f"（ExampleOrg/tool-old・head {'d' * 12}", log.read_text(encoding="utf-8"))
+        finally:
+            os.close(fd)
+        at = self.root
+        first, log1, _ = self.first(origin="ExampleOrg/tool-a")
+        old = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+        try:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(old)
+        (at / "release").touch()
+        self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
+
+    def test_the_slots_env_must_be_a_positive_number(self):
+        for bad in ("0", "-1", "x", ""):
+            with self.subTest(bad=bad):
+                os.environ[R.SLOTS_ENV] = bad
+                with self.assertRaises(OSError):
+                    R._slot_total()
+        os.environ.pop(R.SLOTS_ENV)
+        from unittest import mock
+        with mock.patch.object(R, "_cpus", return_value=16):
+            self.assertEqual(R._slot_total(), 16 - R.SPARE_CPUS)
+        with mock.patch.object(R, "_cpus", return_value=2):
+            self.assertEqual(R._slot_total(), 1)
 
 class ExprAndGlobTest(unittest.TestCase):
 

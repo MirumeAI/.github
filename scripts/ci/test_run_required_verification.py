@@ -2621,9 +2621,14 @@ class SlotFollowupTest(E2E):
         (d / f"{R.TICKET_PREFIX}{'0' * 19}1-2.lock").mkdir()
         tmp = d / f".{R.TICKET_PREFIX}{'0' * 20}-3.lock.tmp"
         tmp.write_text("")
+        old = time.time() - R.TMP_TICKET_AGE - 5
+        os.utime(tmp, (old, old))
+        fresh = d / f".{R.TICKET_PREFIX}{'0' * 20}-4.lock.tmp"            # 作っている途中の別の検査の仮の札
+        fresh.write_text("")
         proc, log, _ = self.start("after", f'touch "{self.root}/after.ran"', "--no-wait", origin="ExampleOrg/tool-b")
         self.assertEqual(proc.wait(60), 0, log.read_text(encoding="utf-8"))
         self.assertFalse(tmp.exists(), "持ち主のいない仮の札が残った")
+        self.assertTrue(fresh.exists(), "作っている途中かもしれない新しい仮の札を消した")
 
     def test_slots_are_not_added_while_a_run_waits(self):
         """生きている札（順番を待つ検査）があるときは、 順番のロックが空いていても枠を足さない（#365 の Reviewer B の

@@ -141,6 +141,8 @@ QUEUE_NAME = "required-verification-queue.lock"
 REPO_PREFIX = "required-verification-repo-"
 #: 順番を待つ検査の番号札のファイルの名前の頭（#365）。 名前は来た時刻（ns）と process の番号で、 古い順に順番の
 #: ロックを取る（後から来た検査は、 先に来た生きている札があれば取らない）
+#: 仮の札を、 持ち主のいない物として消してよい古さ（秒。 #365）
+TMP_TICKET_AGE = 60
 TICKET_PREFIX = "required-verification-ticket-"
 #: 流している間に空いた枠を見る間隔（秒。 #358）
 SLOT_POLL = 5.0
@@ -1210,10 +1212,17 @@ def _ticket_alive(state: dict, name: str) -> "bool | None":
 
 
 def _sweep_tmp_tickets(state: dict) -> None:
-    """札の名前へ移す前に止められた検査の、 仮の札（持ち主のいない物）を消す（#365）。"""
-    for name in os.listdir(_slot_dir_fd(state)):
+    """札の名前へ移す前に止められた検査の、 仮の札（持ち主のいない物）を消す（#365）。 **TMP_TICKET_AGE 秒より古い
+    物だけ**（作ってから flock を持つまでの、 作っている途中の別の検査の仮の札を消さない）。"""
+    dfd = _slot_dir_fd(state)
+    for name in os.listdir(dfd):
         if name.startswith("." + TICKET_PREFIX) and name.endswith(".lock.tmp"):
-            _ticket_alive(state, name)
+            try:
+                age = time.time() - os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            if age > TMP_TICKET_AGE:
+                _ticket_alive(state, name)
 
 
 def _someone_waiting(state: dict) -> bool:

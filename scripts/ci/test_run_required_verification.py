@@ -2643,6 +2643,21 @@ class SlotFollowupTest(E2E):
         finally:
             R._release_lock(state)
 
+    def test_others_are_counted_only_with_the_queue_lock(self):
+        """ほかの検査の枠を数えるのは、 順番のロックを取れたときだけ（枠を取る検査の邪魔をしない。 #365 の Reviewer A の
+        MINOR 1）。 取れなければ None（前の値のまま）。"""
+        import fcntl
+        state = {"locks": []}
+        try:
+            self.hold_free_slots(1)
+            self.assertEqual(R._others_using(state), 1)
+            fd = os.open(R._queue_path(), os.O_RDWR | os.O_CREAT, 0o600)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertIsNone(R._others_using(state))
+        finally:
+            R._release_lock(state)
+
     def test_lock_files_are_opened_from_the_checked_dir(self):
         """錠のファイルは、 照らした dir の fd から開く（照らした後に名前の先を差し替えても、 照らした dir を使う。
         #365。 #358 の Reviewer B）。"""
@@ -2664,10 +2679,12 @@ class SlotFollowupTest(E2E):
         """枠の数の環境変数が数でないときは、 --list でも traceback を出さずに 1 行で止める（#365。 #364 の Reviewer B）。"""
         t = _repo(self.root, self.wf("on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
                                       "      - run: echo ok\n"), {})
-        p = self.run_it(t, "--list", env={R.SLOTS_ENV: "x"})
-        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
-        self.assertIn(f"流せません: {R.SLOTS_ENV} は 1 以上の数にしてください", p.stderr)
-        self.assertNotIn("Traceback", p.stderr)
+        for bad in ("x", "\u00b2", "0"):           # ² は isdigit を通るが int にできない（#365 の Reviewer A）
+            with self.subTest(bad=bad):
+                p = self.run_it(t, "--list", env={R.SLOTS_ENV: bad})
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"流せません: {R.SLOTS_ENV} は 1 以上の数にしてください", p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
 
 
 class ExprAndGlobTest(unittest.TestCase):

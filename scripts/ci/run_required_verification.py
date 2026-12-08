@@ -25,8 +25,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     枠は 1 つ以上・空いている分だけ取り、 流している間に、 順番を待つ検査が無ければ空いた枠を足す。 同時に
     流す job は、 持っている枠の数まで（`--jobs` は
     その上限）。 すぐ流せる job（needs を待つ job は数えない）と流している job が持っている枠より少なくなったら、
-    余った枠を返す。 別の Repository の検査は、 空いた枠で同時に流れる。 待つ検査は来た順に番号札を取って並び、
-    先に来た検査より先に枠を取らない（#365）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
+    余った枠を返す。 別の Repository の検査は、 空いた枠で同時に流れる。 順番を待つ検査は、 順番のロックの段に着いた
+    順に番号札（時刻は単調な時計）を取って並び、 先に着いた検査より先に枠を取らない（#365。 前の版のロックと同じ
+    Repository のロックを待つ間は札を持たない）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
     使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
     head・始めた時刻。 別の顧客 Repository と GitHub の外の clone は名前を出さない）を出して、 終わるまで
     待つ。 `--no-wait` なら待たずに止める（終了コード 2）。 ロックは `flock` で、 道具が終われば（止め
@@ -1084,7 +1085,7 @@ def _slot_total() -> int:
     """同じ利用者の検査が分け合う枠の数（#358）。 使える CPU の数 − SPARE_CPUS（`--jobs` の既定の CPU の上限と同じ）。"""
     raw = os.environ.get(SLOTS_ENV)
     if raw is not None:
-        if not raw.isdigit() or int(raw) < 1:
+        if not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
             raise OSError(f"{SLOTS_ENV} は 1 以上の数にしてください")
         return int(raw)
     return max(1, _cpus() - SPARE_CPUS)
@@ -1120,21 +1121,29 @@ def _grab_free_slots(state: dict, info: dict, want: int) -> tuple:
     return len(held), others
 
 
-def _others_using(state: dict) -> int:
-    """ほかの検査が今使っている枠の数（#365）。 持っていない枠を 1 つずつ試して数える（取れた枠はすぐ外す）。"""
-    held = {e["path"].name for e in _held_slots(state)}
-    others = 0
-    for i in range(_slot_total()):
-        path = _slot_path(i)
-        if path.name in held:
-            continue
-        fd = _open_lock(state, path)
-        if _try(fd):
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        else:
-            others += 1
-        _drop(state, fd)
-    return others
+def _others_using(state: dict) -> "int | None":
+    """ほかの検査が今使っている枠の数（#365）。 持っていない枠を 1 つずつ試して数える（取れた枠はすぐ外す）。
+    **順番のロックを取れたときだけ数える**（枠を取る検査は順番のロックを持って取るので、 試す一瞬に、 その検査が
+    空いた枠を使用中と読まない。 2 つの検査が互いを数え過ぎない）。 取れなければ None（前の値のまま）。"""
+    qfd = _open_lock(state, _queue_path())
+    try:
+        if not _try(qfd):
+            return None
+        held = {e["path"].name for e in _held_slots(state)}
+        others = 0
+        for i in range(_slot_total()):
+            path = _slot_path(i)
+            if path.name in held:
+                continue
+            fd = _open_lock(state, path)
+            if _try(fd):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            else:
+                others += 1
+            _drop(state, fd)
+        return others
+    finally:
+        _drop(state, qfd)               # 記録は書いていないので、 消さない
 
 
 def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
@@ -1230,7 +1239,7 @@ def _take_queue(state: dict, info: dict, wait: bool) -> bool:
     札は後から来た検査が消す。"""
     dfd = _slot_dir_fd(state)
     _sweep_tmp_tickets(state)
-    mine = f"{TICKET_PREFIX}{time.time_ns():020d}-{os.getpid()}.lock"
+    mine = f"{TICKET_PREFIX}{time.monotonic_ns():020d}-{os.getpid()}.lock"
     tmp = f".{mine}.tmp"
     tfd = _open_lock(state, _slot_dir_path() / tmp)
     fcntl.flock(tfd, fcntl.LOCK_EX)
@@ -1748,6 +1757,7 @@ def _main(argv: list | None, state: dict) -> int:
         return {}, together, None
 
     def decide_threads(others: int = 0) -> None:
+        a.thread_others = others
         a.thread_env, together, per_job = thread_env_for(others)
         if per_job is not None:
             print(f"job を同時に {together} つまで流すので、 計算の部品のスレッドを job ごとに {per_job} に絞ります")
@@ -1864,6 +1874,7 @@ def _main(argv: list | None, state: dict) -> int:
                     return sum(1 for j in pending.values() if all((j["workflow"], n) in outcome for n in j["needs"]))
 
                 last_threads = [a.thread_env]
+                last_others = [getattr(a, "thread_others", 0)]
                 while pending or running:
                     if ready():                 # 空いた枠を足す（#358）
                         _grow_slots(state, info, min(a.jobs, ready() + len(running)))
@@ -1899,7 +1910,10 @@ def _main(argv: list | None, state: dict) -> int:
                             jlog.mkdir(parents=True)
                             # スレッドの絞りは、 この job を流し始めるときの枠の様子で決める（後から来た検査の分を
                             # 除く。 #365）
-                            tenv, together, per_job = thread_env_for(_others_using(state))
+                            seen = _others_using(state)
+                            if seen is not None:
+                                last_others[0] = seen
+                            tenv, together, per_job = thread_env_for(last_others[0])
                             if tenv != last_threads[0]:
                                 print(f"job {_show(j['name'])} から、 計算の部品のスレッドを job ごとに"
                                       f" {per_job or '絞らず'}{'' if per_job is None else ' に絞ります'}"

@@ -760,7 +760,10 @@ def plan_for(target: Path, head: str, canonical: Path, canonical_sha: str, base_
                                    f"{wf} の job {jn}（{Path(m.group(1)).name} の {ij}）", plan, target_slug)
                     e["caller_if"] = spec.get("if")
                     e["called"] = True
+                    e["caller"] = jn
                     e["needs_names"] = [(x, f"{jn}/{x}") for x in ineeds]   # 再利用 workflow の中の needs の文脈は、 中の job だけ
+                    # 呼ぶ側の条件は、 呼ぶ側の needs で 1 度だけ評価する。 中の job は、 中の needs だけで決める（#360）
+                    e["caller_needs_names"] = [(n, n) for n in needs]
                     e["workflow_env"] = rw.get("env") or {}
                     plan.jobs.append(e)
             else:
@@ -778,21 +781,52 @@ def plan_for(target: Path, head: str, canonical: Path, canonical_sha: str, base_
         return sorted(hits)
 
     for j in plan.jobs:
-        j["needs_ctx"] = {c: hits_of(j, r) for c, r in j.get("needs_names", [])}
+        # 文脈の名前 → (再利用 workflow を呼ぶ job の組か, 当たる job)。 組は、 書いた名前の下の中の job
+        j["needs_ctx"] = {c: (hits_of(j, r) != [r], hits_of(j, r)) for c, r in j.get("needs_names", [])}
+        j["caller_needs_ctx"] = {c: (hits_of(j, r) != [r], hits_of(j, r)) for c, r in j.get("caller_needs_names", [])}
         j["needs"] = [x for n in j["needs"] for x in hits_of(j, n)]
     return plan
 
 
-def _needs_ctx(j: dict, outcome=None) -> dict:
+def _group_result(group: bool, hits: list, outcome: dict, workflow: str, by_caller: set) -> "str | None":
+    """needs に書いた 1 つの名前の結果（#357・#360）。 ふつうの job はその結果。 再利用 workflow を呼ぶ job（中の job の
+    組）は、 どれかが落ちれば failure、 全部が通れば success、 呼ぶ側の条件で流れなければ skipped。 **中の job の
+    一部だけが自分の条件で流れなかった形は、 GitHub の値を確かめていないので None**（推測で埋めない。 呼ぶ側は
+    止める）。"""
+    got = [outcome[(workflow, h)] for h in hits]
+    if "failure" in got:
+        return "failure"
+    if all(g == "success" for g in got):
+        return "success"
+    if all(g == "skipped" for g in got) and (not group or all((workflow, h) in by_caller for h in hits)):
+        return "skipped"
+    return None
+
+
+#: 再利用 workflow の中の job の一部だけが流れなかったときの、 呼ぶ job の結果（GitHub の値を確かめていない。 #360）
+UNKNOWN_RESULT = ("needs に書いた再利用 workflow の中の job の一部だけが条件で流れなかった。 そのときの結果の値を GitHub で"
+                  "確かめていないので、 推測で流さずに止める（MirumeAI/.github#360）")
+
+
+def _needs_ctx(j: dict, outcome=None, by_caller=frozenset(), key: str = "needs_ctx") -> dict:
     """式の `needs.<job>.result` の文脈（#357）。 needs に書いた job だけを入れ、 ほかの名前は知らない値として止める。
 
-    結果は success・failure・skipped（再利用 workflow を呼ぶ job は、 中の job のどれかが落ちれば failure、
-    どれかが流れなければ skipped）。 流す前の確かめ（outcome が無い）では、 式が読めるかだけを見るので success にする。"""
+    結果は `_group_result`（再利用 workflow を呼ぶ job の、 GitHub の値を確かめていない形は None）。 流す前の確かめ
+    （outcome が無い）では、 式が読めるかだけを見るので success にする。 key が caller_needs_ctx なら、 呼ぶ側の
+    needs の文脈（#360）。"""
     out = {}
-    for c, hits in j.get("needs_ctx", {}).items():
-        got = ["success" if outcome is None else outcome[(j["workflow"], h)] for h in hits]
-        out[c] = {"result": "failure" if "failure" in got else ("skipped" if "skipped" in got else "success")}
+    for c, (group, hits) in j.get(key, {}).items():
+        res = "success" if outcome is None else _group_result(group, hits, outcome, j["workflow"], by_caller)
+        out[c] = {"result": res}
     return {"needs": out}
+
+
+def _status_of(ctx: dict) -> "str | None":
+    """needs の文脈から、 暗黙の success() と status の関数が見る状態（#360）。 確かめていない形があれば None。"""
+    got = [v["result"] for v in ctx["needs"].values()]
+    if None in got:
+        return None
+    return "failure" if "failure" in got else ("skipped" if "skipped" in got else "success")
 
 
 def _precheck(jobs: list, probe: dict) -> None:
@@ -802,9 +836,12 @@ def _precheck(jobs: list, probe: dict) -> None:
         where = f"{j['workflow']} の job {j['name']}"
         probe = {**base, **_needs_ctx(j)}
         ex = Expr({**probe, "inputs": j["inputs"], "env": {}})
-        for raw in (j["spec"].get("if"), j.get("caller_if")):
-            if raw is not None and not isinstance(raw, bool):
-                _cond(raw, ex)
+        raw = j["spec"].get("if")
+        if raw is not None and not isinstance(raw, bool):
+            _cond(raw, ex)
+        raw = j.get("caller_if")                # 呼ぶ側の条件は、 呼ぶ側の needs の文脈で読む（#360）
+        if raw is not None and not isinstance(raw, bool):
+            _cond(raw, Expr({**base, **_needs_ctx(j, key="caller_needs_ctx"), "inputs": {}, "env": {}}))
         defined = {}
         for src in (j["workflow_env"], j["spec"].get("env") or {}):
             for k, v in src.items():
@@ -1846,6 +1883,8 @@ def _main(argv: list | None, state: dict) -> int:
     logs = work / "logs"
     real_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     done_jobs, outcome, blocks = {}, {}, {}
+    by_caller, caller_ok = set(), {}            # 呼ぶ側の条件で流さなかった job・呼ぶ側の条件の評価（1 度だけ。 #360）
+    unknown = []                                # GitHub の値を確かめていない形で止めた job（#360）
     t_all = time.monotonic()
     state["running"] = True             # ここから先の思わぬ誤りは FAIL（main）
     signals = {}
@@ -1900,20 +1939,44 @@ def _main(argv: list | None, state: dict) -> int:
                             del pending[idx]
                             progressed = True
                             key = (j["workflow"], j["name"])
-                            got = [outcome[(j["workflow"], n)] for n in j["needs"]]
-                            status = "failure" if "failure" in got else ("skipped" if "skipped" in got else "success")
-                            jctx = {**probe, **_needs_ctx(j, outcome)}
-                            ex = Expr({**jctx, "inputs": j["inputs"], "env": {}}, status)
-                            # 呼ぶ側の条件は、 再利用 workflow の中の job だけに当てる（ふつうの job に当てると、 job の
-                            # `if: always()` が前の job の落ちで消える。 #357）
-                            run_it = ((not j.get("called") or _cond(j.get("caller_if"), ex))
-                                      and _cond(j["spec"].get("if"), ex))
                             label = f"{_show(j['workflow'])} の job {_show(j['name'])}"
+                            whys = {"success": "条件で流さない", "skipped": "前の job が流れなかったので流さない",
+                                    "failure": "前の job が落ちたので流さない"}
+                            if j.get("called"):
+                                # 呼ぶ側の条件は、 呼ぶ側の needs で 1 度だけ評価する（中の job ごとに中の needs で
+                                # 評価すると、 中の前の job が落ちた後の `if: always()` の job が流れない。 #360）
+                                ck = (j["workflow"], j["caller"])
+                                if ck not in caller_ok:
+                                    cctx = _needs_ctx(j, outcome, by_caller, "caller_needs_ctx")
+                                    cstatus = _status_of(cctx)
+                                    if cstatus is None:
+                                        caller_ok[ck] = (None, None)
+                                    else:
+                                        cex = Expr({**probe, **cctx, "inputs": {}, "env": {}}, cstatus)
+                                        caller_ok[ck] = (_cond(j.get("caller_if"), cex), cstatus)
+                                ok, cstatus = caller_ok[ck]
+                                if ok is None:
+                                    outcome[key] = "failure"
+                                    blocks[idx] = f"\n{label}: FAIL（{UNKNOWN_RESULT}）"
+                                    unknown.append(key)
+                                    continue
+                                if not ok:
+                                    outcome[key] = "skipped"
+                                    by_caller.add(key)
+                                    blocks[idx] = f"\n{label}: {whys[cstatus]}（呼ぶ側の条件）"
+                                    continue
+                            jctx = {**probe, **_needs_ctx(j, outcome, by_caller)}
+                            status = _status_of(jctx)
+                            if status is None:
+                                outcome[key] = "failure"
+                                blocks[idx] = f"\n{label}: FAIL（{UNKNOWN_RESULT}）"
+                                unknown.append(key)
+                                continue
+                            ex = Expr({**jctx, "inputs": j["inputs"], "env": {}}, status)
+                            run_it = _cond(j["spec"].get("if"), ex)
                             if not run_it:
                                 outcome[key] = "skipped"
-                                why = {"success": "条件で流さない", "skipped": "前の job が流れなかったので流さない",
-                                       "failure": "前の job が落ちたので流さない"}[status]
-                                blocks[idx] = f"\n{label}: {why}"
+                                blocks[idx] = f"\n{label}: {whys[status]}"
                                 continue
                             jlog = logs / f"{idx:02d}-{Path(j['workflow']).stem}-{j['name'].replace('/', '-')}"
                             jlog.mkdir(parents=True)
@@ -1982,6 +2045,7 @@ def _main(argv: list | None, state: dict) -> int:
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
                "skipped_workflows": plan.skipped}
     # 名前に孤立した surrogate があっても落ちずに書く（JSON の文字列の中で \udXXX の escape になる。 #121）
+    logs.mkdir(parents=True, exist_ok=True)     # job が 1 つも流れないと、 置き場がまだ無い（#360）
     (logs / "summary.json").write_bytes(
         json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace"))
     wfs = len({j["workflow"] for j in jobs})
@@ -1996,7 +2060,16 @@ def _main(argv: list | None, state: dict) -> int:
     else:
         failed = [f"{label} の段 {s['n']}" for label, r in results.values() for s in r["steps"]
                   if s["result"] in ("failed", "timeout")]
-        print(f"結果: FAIL（{detail}。 落ちた段: {', '.join(failed) or '前の job が落ちた'}）")
+        if not results:                         # 全部の job が条件で流れなかった（#360）
+            why = ("job が 1 つも流れませんでした（全部が条件で流れない・止めた）。 必須の検査を流していないので"
+                   " PASS にしません")
+        elif failed:
+            why = f"落ちた段: {', '.join(failed)}"
+        elif unknown:
+            why = "GitHub の値を確かめていない形で止めた job があります（上の job の文）"
+        else:
+            why = "前の job が落ちた"
+        print(f"結果: FAIL（{detail}。 {why}）")
     print(f"段ごとの記録: {_show(logs)}")   # 道に行を崩す字があっても、 記録の行に似た行を作らない（#252）
     return 0 if passed else 1
 

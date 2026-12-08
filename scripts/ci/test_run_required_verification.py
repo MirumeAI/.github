@@ -896,6 +896,80 @@ class ReusableWorkflowTest(E2E):
         p = self.run_it(self._caller("t2", "with: {flag: true}"), canonical=canon)
         self.assertEqual(p.returncode, 1, "呼び出し側が true を渡したら、 守りの段が流れる")
 
+    def _inner(self, x_run: str, y_if: str) -> Path:
+        """中に x と y（needs: x）を持つ再利用 workflow（#360）。"""
+        return _repo(self.root, {
+            "tool.txt": "canonical",
+            ".github/workflows/two-reusable.yml": f"""\
+                on:
+                  workflow_call: {{}}
+                jobs:
+                  x:
+                    runs-on: ubuntu-latest
+                    steps:
+                      - run: {x_run}
+                  y:
+                    runs-on: ubuntu-latest
+                    needs: x
+                    if: {y_if}
+                    steps:
+                      - run: touch "{self.root}/y.ran"
+                """}, {}, name="canonical-two")
+
+    def _two_caller(self, name: str, caller: str = "", after: str = "") -> Path:
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              pre:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo pre
+              checks:
+                needs: pre
+                uses: MirumeAI/.github/.github/workflows/two-reusable.yml@main
+                {caller}
+            {after}"""), {}, name=name)
+
+    def test_inner_always_job_runs_after_an_inner_failure(self):
+        """中の x が落ちても、 中の `needs: x`・`if: always()` の y は流れる（GitHub と同じ。 呼ぶ側の暗黙の success() を
+        中の needs で評価しない。 #360 の 1）。"""
+        canon = self._inner("exit 1", "${{ always() }}")
+        p = self.run_it(self._two_caller("t1"), "--jobs", "2", canonical=canon)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue((self.root / "y.ran").exists(), p.stdout)
+
+    def test_caller_condition_reads_the_callers_needs_once(self):
+        """呼ぶ側の条件は、 呼ぶ側の needs で読む。 偽なら中の job は全部流れず、 呼ぶ job の結果は skipped（#360）。"""
+        canon = self._inner("echo x", "${{ always() }}")
+        after = """  after:
+                runs-on: ubuntu-latest
+                needs: checks
+                if: ${{ always() }}
+                steps:
+                  - if: ${{ needs.checks.result != 'skipped' }}
+                    run: exit 1
+            """
+        p = self.run_it(self._two_caller("t1", "if: ${{ needs.pre.result != 'success' }}", after), "--jobs", "2",
+                        canonical=canon)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("流さない（呼ぶ側の条件）", p.stdout)
+        self.assertFalse((self.root / "y.ran").exists())
+
+    def test_partly_skipped_inner_jobs_stop_the_reader(self):
+        """中の job の一部だけが条件で流れなかったとき、 呼ぶ job の結果を読む job は、 推測で流さずに止める（GitHub の
+        値を確かめていない。 #360 の 2）。"""
+        canon = self._inner("echo x", "false")
+        after = """  after:
+                runs-on: ubuntu-latest
+                needs: checks
+                steps:
+                  - run: echo after
+            """
+        p = self.run_it(self._two_caller("t1", "", after), "--jobs", "2", canonical=canon)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(R.UNKNOWN_RESULT, p.stdout)
+        self.assertIn("GitHub の値を確かめていない形で止めた job があります", p.stdout)
+
     def test_caller_inputs_are_not_guessed(self):
         canon = self._canonical()
         self.assertRefused(self.run_it(self._caller(
@@ -1424,6 +1498,22 @@ class ParallelJobsTest(E2E):
         p = self.run_it(t, "--jobs", "2")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("の job checks: FAIL", p.stdout)
+
+    def test_no_job_ran_says_so(self):
+        """全部の job が条件で流れないときは、 道具の中の誤りでなく、 理由の分かる文で FAIL にする（#360 の 3）。"""
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                if: false
+                steps:
+                  - run: echo a
+            """), {})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("job が 1 つも流れませんでした", p.stdout)
+        self.assertNotIn("道具の中の誤り", p.stdout + p.stderr)
 
     def test_needs_of_a_job_not_in_needs_is_refused_before_running(self):
         """needs に書いていない job の結果は、 知らない値として流す前に止める（黙って空にしない。 #357）。"""

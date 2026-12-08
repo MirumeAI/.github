@@ -24,10 +24,10 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     の順に取り、 枠を取ったら順番のロックを外す。 新しい形の錠は、 本人だけの dir `mirumeai/rv-locks/` に置く。
     枠は 1 つ以上・空いている分だけ取り、 流している間に、 順番を待つ検査が無ければ空いた枠を足す。 同時に
     流す job は、 持っている枠の数まで（`--jobs` は
-    その上限）。 job が終わって残りの job が持っている枠より少なくなったら、 余った枠を返す。 別の Repository
-    の検査は、 空いた枠で同時に流れる。 待つ検査は順番のロックを持って待つので、 後から来た検査に追い越され
-    続けない。 計算の部品の
-    スレッドは、 ほかの検査が使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
+    その上限）。 すぐ流せる job（needs を待つ job は数えない）と流している job が持っている枠より少なくなったら、
+    余った枠を返す。 別の Repository の検査は、 空いた枠で同時に流れる。 待つ検査は来た順に番号札を取って並び、
+    先に来た検査より先に枠を取らない（#365）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
+    使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
     head・始めた時刻。 別の顧客 Repository と GitHub の外の clone は名前を出さない）を出して、 終わるまで
     待つ。 `--no-wait` なら待たずに止める（終了コード 2）。 ロックは `flock` で、 道具が終われば（止め
     られた・落ちたときも）OS が外す。 枠を超えて重ねると、 どの検査も CPU を取り合って 3〜4 倍遅くなった。
@@ -138,6 +138,9 @@ SLOTS_ENV = "MIRUME_RV_SLOTS"
 QUEUE_NAME = "required-verification-queue.lock"
 #: 同じ Repository の検査を重ねないロックのファイルの名前の頭（#358。 試験が処理を印で数える Repository がある）
 REPO_PREFIX = "required-verification-repo-"
+#: 順番を待つ検査の番号札のファイルの名前の頭（#365）。 名前は来た時刻（ns）と process の番号で、 古い順に順番の
+#: ロックを取る（後から来た検査は、 先に来た生きている札があれば取らない）
+TICKET_PREFIX = "required-verification-ticket-"
 #: 流している間に空いた枠を見る間隔（秒。 #358）
 SLOT_POLL = 5.0
 #: ロックを待つ間に、 取れるかを確かめ直す間（秒）
@@ -989,8 +992,14 @@ def _open_lock(state: dict, path: Path) -> int:
     """ロックのファイルを開き、 fd を `state["locks"]` に置く（main の終わりで閉じる。 待つ途中で止められても漏らさない）。
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
     いない）でなければ使わない**（置いた symlink・hard link の先のファイルを切り詰めない）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
+    if path.parent == _slot_dir_path():
+        # 新しい形の錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。
+        # #365。 #358 の Reviewer B）
+        fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, flags, 0o600)
     state.setdefault("locks", []).append({"fd": fd, "held": False, "path": path})
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
@@ -1031,19 +1040,39 @@ def _drop(state: dict, fd: int) -> None:
                 os.close(fd)
 
 
+def _slot_dir_path() -> Path:
+    return _lock_path().parent / SLOT_DIR
+
+
+def _private_dir_problem(st: os.stat_result) -> bool:
+    return not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or bool(stat.S_IMODE(st.st_mode) & 0o077)
+
+
 def _slot_dir() -> Path:
     """新しい形の錠の dir（#358）。 無ければ 0700 で作り、 この利用者の・symlink でない・グループと others の権限の
     無い dir でなければ OSError（権限は変えない）。"""
-    d = _lock_path().parent / SLOT_DIR
+    d = _slot_dir_path()
     d.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.mkdir(d, 0o700)
     except FileExistsError:
         pass
-    st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+    if _private_dir_problem(os.lstat(d)):
         raise OSError(f"錠の置き場 mirumeai/{SLOT_DIR} が、 この利用者だけの dir ではありません（権限は変えません）")
     return d
+
+
+def _slot_dir_fd(state: dict) -> int:
+    """新しい形の錠の dir を 1 度だけ開き（symlink は辿らない）、 開いた物を照らして fd を `state["dir_fd"]` に置く
+    （#365）。 錠のファイルはこの fd から開くので、 照らした後に名前の先を差し替えられても、 照らした dir を使う。"""
+    fd = state.get("dir_fd")
+    if fd is None:
+        fd = os.open(_slot_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        if _private_dir_problem(os.fstat(fd)):
+            os.close(fd)
+            raise OSError(f"錠の置き場 mirumeai/{SLOT_DIR} が、 この利用者だけの dir ではありません（権限は変えません）")
+        state["dir_fd"] = fd
+    return fd
 
 
 def _repo_lock_path(slug: str) -> Path:
@@ -1091,6 +1120,23 @@ def _grab_free_slots(state: dict, info: dict, want: int) -> tuple:
     return len(held), others
 
 
+def _others_using(state: dict) -> int:
+    """ほかの検査が今使っている枠の数（#365）。 持っていない枠を 1 つずつ試して数える（取れた枠はすぐ外す）。"""
+    held = {e["path"].name for e in _held_slots(state)}
+    others = 0
+    for i in range(_slot_total()):
+        path = _slot_path(i)
+        if path.name in held:
+            continue
+        fd = _open_lock(state, path)
+        if _try(fd):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            others += 1
+        _drop(state, fd)
+    return others
+
+
 def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
     """同時に流す job の枠を、 1 つ以上・空いている分だけ（need まで）取る（#358）。 取れたら (取った数, 枠の数,
     ほかの検査が使っている数)、 `wait` が偽で 1 つも空いていなければ None。 **順番のロックを持って呼ぶ**（待つ間に
@@ -1122,6 +1168,76 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
 
 def _queue_path() -> Path:
     return _slot_dir() / QUEUE_NAME
+
+
+def _ticket_names(state: dict) -> list:
+    return sorted(n for n in os.listdir(_slot_dir_fd(state)) if n.startswith(TICKET_PREFIX) and n.endswith(".lock"))
+
+
+def _is_first(state: dict, mine: str) -> bool:
+    """自分の札より前に、 生きている（持ち主が flock を持つ）札が無いか（#365）。 持ち主のいない札（止められた検査の
+    残り）は消す。"""
+    dfd = _slot_dir_fd(state)
+    for name in _ticket_names(state):
+        if name >= mine:
+            return True
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=dfd)
+        except FileNotFoundError:
+            continue
+        try:
+            if not _try(fd):
+                return False                    # 先に来た検査が待っている
+            try:
+                os.unlink(name, dir_fd=dfd)     # 持ち主のいない札
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(fd)
+    return True
+
+
+def _take_queue(state: dict, info: dict, wait: bool) -> bool:
+    """順番のロックを、 来た順に取る（#365）。 札を置いて flock を持ち、 自分より前に生きている札が無くなってから
+    順番のロックを取る。 札は仮の名前で作って flock を持ってから札の名前に移す（作ってから flock を持つ間に、 ほかの
+    検査が持ち主のいない札と見て消さない）。 取ったら札を消す。 道具が終われば（止められても）flock は外れ、 残った
+    札は後から来た検査が消す。"""
+    dfd = _slot_dir_fd(state)
+    mine = f"{TICKET_PREFIX}{time.time_ns():020d}-{os.getpid()}.lock"
+    tmp = f".{mine}.tmp"
+    tfd = _open_lock(state, _slot_dir_path() / tmp)
+    fcntl.flock(tfd, fcntl.LOCK_EX)
+    os.rename(tmp, mine, src_dir_fd=dfd, dst_dir_fd=dfd)
+    for e in state["locks"]:
+        if e["fd"] == tfd:
+            e["path"] = _slot_dir_path() / mine
+    try:
+        qfd = _open_lock(state, _queue_path())
+        shown, t0 = None, time.monotonic()
+        while True:
+            first = _is_first(state, mine)
+            if first and _try(qfd):
+                break
+            who = _holder(qfd, info["repository"]) if first else "先に来た別の検査が順番を待っています"
+            if not wait:
+                print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
+                      file=sys.stderr)
+                return False
+            if who != shown:
+                print(f"同じ利用者の別の検査が流れているので、 終わるまで待ちます（{who}）。"
+                      " 待たずに止めるには --no-wait", flush=True)
+                shown = who
+            time.sleep(LOCK_POLL)
+        _hold(state, qfd, info)
+        if shown is not None:
+            print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
+        return True
+    finally:
+        try:
+            os.unlink(mine, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        _drop(state, tfd)
 
 
 def _take_shared(state: dict, info: dict, wait: bool) -> bool:
@@ -1284,6 +1400,9 @@ def _release_lock(state: dict) -> None:
     """ロックを全部外す（fd を閉じる）。 持っていたときだけ、 持ち主の記録を消す（待つ途中なら、 持ち主の記録を消さない）。"""
     for e in list(state.get("locks", [])):
         _drop(state, e["fd"])
+    dfd = state.pop("dir_fd", None)
+    if dfd is not None:
+        os.close(dfd)
 
 
 def _kill_group(pgid: int) -> None:
@@ -1304,7 +1423,7 @@ def _kill_group(pgid: int) -> None:
 
 
 def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, logdir: Path,
-             pythons: dict, real_cache: Path) -> dict:
+             pythons: dict, real_cache: Path, thread_env: dict | None = None) -> dict:
     spec = job["spec"]
     ws, home, temp = jobdir / "ws", jobdir / "home", jobdir / "temp"
     for d in (ws, home, temp):
@@ -1315,7 +1434,8 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
     event = temp / "event.json"
     event.write_text(json.dumps({"pull_request": ctx_base["github"]["event"]["pull_request"]}))
     env = _base_env(real_cache)
-    env.update(a.thread_env)        # 下の workflow・job の env に同じ名前があれば、 そちらを使う
+    # job を流し始めたときの枠の様子で決めた絞り（#365）。 下の workflow・job の env に同じ名前があれば、 そちらを使う
+    env.update(a.thread_env if thread_env is None else thread_env)
     env.update({"HOME": str(home), "TMPDIR": str(temp), "RUNNER_TEMP": str(temp),
                 "GITHUB_WORKSPACE": str(ws), "GITHUB_EVENT_NAME": EVENT,
                 "GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": ctx_base["github"]["repository"],
@@ -1526,6 +1646,11 @@ def _main(argv: list | None, state: dict) -> int:
     if a.jobs is not None and a.jobs < 1:
         print("流せません: --jobs は 1 以上にしてください", file=sys.stderr)
         return 2
+    try:
+        _slot_total()                   # 枠の数の環境変数が使えないときは、 --list でも 1 行で止める（#365）
+    except OSError as e:
+        print(f"流せません: {_show(e)}", file=sys.stderr)
+        return 2
     _bootstrap_yaml()
     try:
         a.target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
@@ -1586,14 +1711,18 @@ def _main(argv: list | None, state: dict) -> int:
             a.jobs = 1
             print("注意: job ごとの concurrency があるので、 job を 1 つずつ流します")
 
-    def decide_threads(others: int = 0) -> None:
-        """計算の部品のスレッドの絞り方を決める。 ほかの検査が使っている枠（others）を除いた CPU を、 同時に流す job で
-        分ける（#358）。 同時に流すのは枠の数まで（--jobs が枠の数より大きくても）。"""
+    def thread_env_for(others: int) -> tuple:
+        """計算の部品のスレッドの絞り。 ほかの検査が使っている枠（others）を除いた CPU を、 同時に流す job で分ける
+        （#358）。 同時に流すのは枠の数まで（--jobs が枠の数より大きくても）。 (env, 同時に流す数, job ごとの数)。"""
         together = min(a.jobs, len(jobs), _slot_total())
-        a.thread_env = {}
         if together > 1 or others:
             per_job = max(1, (_cpus() - others) // together)
-            a.thread_env = {name: str(per_job) for name in THREAD_ENV}
+            return {name: str(per_job) for name in THREAD_ENV}, together, per_job
+        return {}, together, None
+
+    def decide_threads(others: int = 0) -> None:
+        a.thread_env, together, per_job = thread_env_for(others)
+        if per_job is not None:
             print(f"job を同時に {together} つまで流すので、 計算の部品のスレッドを job ごとに {per_job} に絞ります")
 
     if not has_base:
@@ -1633,18 +1762,19 @@ def _main(argv: list | None, state: dict) -> int:
             return 2
         if not _take_lock(state, info, not a.no_wait, _repo_lock_path(a.target_slug), same_repo=True):
             return 2
-        if not _take_lock(state, info, not a.no_wait, _queue_path()):
+        if not _take_queue(state, info, not a.no_wait):    # 来た順に取る（#365）
             return 2
         queue = state["locks"][-1]["fd"]
         # 枠は、 CPU で決まる上限（--jobs を渡したらその数）まで取る。 空きメモリでの絞りは、 枠を待ち終えた後に
         # 決める（待つ間に空きメモリが変わる。 #219）。 絞った分の枠は返す
         want = a.jobs if a.jobs is not None else max(1, _cpus() - SPARE_CPUS)
-        took = _take_slots(state, info, min(want, len(jobs)), wait=not a.no_wait)
+        first_ready = sum(1 for j in jobs if not j["needs"])     # needs を待つ job の分は取らない（#365）
+        took = _take_slots(state, info, min(want, first_ready), wait=not a.no_wait)
         if took is None:
             return 2
         decide_jobs()
         got, total, others = took
-        _shrink_slots(state, min(a.jobs, len(jobs)))     # 空きメモリで絞った分の枠は返す
+        _shrink_slots(state, min(a.jobs, first_ready))   # 空きメモリで絞った分の枠は返す
         got = len(_held_slots(state))
         # 順番のロックを外す前に出す（後から来た検査は、 この行の後に枠を取る。 試験が順を照らす）
         print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}。"
@@ -1702,9 +1832,14 @@ def _main(argv: list | None, state: dict) -> int:
             try:
                 pending = dict(enumerate(jobs, 1))
                 running = {}
+                def ready() -> int:
+                    """needs を満たして流せる job の数（needs を待つ job の分の枠は持たない。 #365）。"""
+                    return sum(1 for j in pending.values() if all((j["workflow"], n) in outcome for n in j["needs"]))
+
+                last_threads = [a.thread_env]
                 while pending or running:
-                    if pending:                 # 空いた枠を足す（#358）
-                        _grow_slots(state, info, min(a.jobs, len(pending) + len(running)))
+                    if ready():                 # 空いた枠を足す（#358）
+                        _grow_slots(state, info, min(a.jobs, ready() + len(running)))
                     limit = min(a.jobs, len(_held_slots(state)))    # 持っている枠の数まで（--jobs を渡しても）
                     progressed = True
                     while progressed and len(running) < limit:
@@ -1735,7 +1870,16 @@ def _main(argv: list | None, state: dict) -> int:
                                 continue
                             jlog = logs / f"{idx:02d}-{Path(j['workflow']).stem}-{j['name'].replace('/', '-')}"
                             jlog.mkdir(parents=True)
-                            fut = pool.submit(_run_job, j, jctx, a, work / f"job-{idx:02d}", jlog, pythons, real_cache)
+                            # スレッドの絞りは、 この job を流し始めるときの枠の様子で決める（後から来た検査の分を
+                            # 除く。 #365）
+                            tenv, together, per_job = thread_env_for(_others_using(state))
+                            if tenv != last_threads[0]:
+                                print(f"job {_show(j['name'])} から、 計算の部品のスレッドを job ごとに"
+                                      f" {per_job or '絞らず'}{'' if per_job is None else ' に絞ります'}"
+                                      "（ほかの検査が使っている枠が変わった）", flush=True)
+                                last_threads[0] = tenv
+                            fut = pool.submit(_run_job, j, jctx, a, work / f"job-{idx:02d}", jlog, pythons, real_cache,
+                                              tenv)
                             running[fut] = (idx, key, label, time.monotonic())
                     show_ready()
                     if not running:
@@ -1743,7 +1887,7 @@ def _main(argv: list | None, state: dict) -> int:
                             raise RuntimeError("流せる job がありません（needs が満たされない）")
                         break
                     # 枠を足せる検査は、 job の終わりを待つ間も、 空いた枠を見る
-                    timeout = SLOT_POLL if pending and len(running) < a.jobs else None
+                    timeout = SLOT_POLL if ready() and len(running) < a.jobs else None
                     for fut in wait(running, timeout=timeout, return_when=FIRST_COMPLETED)[0]:
                         idx, key, label, t0 = running.pop(fut)
                         res = fut.result()
@@ -1759,7 +1903,7 @@ def _main(argv: list | None, state: dict) -> int:
                         blocks[idx] = "\n".join(lines)
                         if not a.keep:
                             _rmtree(work / f"job-{idx:02d}")
-                    _shrink_slots(state, len(pending) + len(running))   # 余った枠を返す（#358）
+                    _shrink_slots(state, ready() + len(running))    # 余った枠を返す（#358。 needs を待つ job の分も。 #365）
                     show_ready()
             except BaseException:
                 hold()                  # 後片付けの途中に届いた次の合図で、 止めるのと消すのを途中でやめない

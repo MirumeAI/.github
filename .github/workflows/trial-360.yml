@@ -1,0 +1,65 @@
+# 試し・merge しない（#360）。 再利用 workflow を呼ぶ job の結果と条件を GitHub で見る。
+# 読む job の名前に needs.<呼ぶ job>.result を出す（imp- は条件なし＝暗黙の success() で流れたか）。
+name: trial-360
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  prefail:
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  part:          # x は流れ、 y だけが条件で流れない
+    uses: ./.github/workflows/trial-360-inner.yml
+    with: {skip_y: true}
+  allskip:       # 中の job が全部、 自分の条件で流れない
+    uses: ./.github/workflows/trial-360-inner.yml
+    with: {skip_x: true, skip_y: true}
+  callerfalse:   # 呼ぶ側の条件が偽
+    if: ${{ false }}
+    uses: ./.github/workflows/trial-360-inner.yml
+  xfail:         # 中の x が落ち、 y は always()
+    uses: ./.github/workflows/trial-360-inner.yml
+    with: {x_fail: true, y_always: true}
+  calleralways:  # 呼ぶ側が always()・呼ぶ側の needs が落ちた。 中の x（条件なし）は流れるか
+    needs: prefail
+    if: ${{ always() }}
+    uses: ./.github/workflows/trial-360-inner.yml
+  read-part:
+    name: read-part ${{ needs.part.result }}
+    needs: part
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps: [{run: echo read}]
+  imp-part:
+    needs: part
+    runs-on: ubuntu-latest
+    steps: [{run: echo ran}]
+  read-allskip:
+    name: read-allskip ${{ needs.allskip.result }}
+    needs: allskip
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps: [{run: echo read}]
+  imp-allskip:
+    needs: allskip
+    runs-on: ubuntu-latest
+    steps: [{run: echo ran}]
+  read-callerfalse:
+    name: read-callerfalse ${{ needs.callerfalse.result }}
+    needs: callerfalse
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps: [{run: echo read}]
+  read-xfail:
+    name: read-xfail ${{ needs.xfail.result }}
+    needs: xfail
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps: [{run: echo read}]
+  read-calleralways:
+    name: read-calleralways ${{ needs.calleralways.result }}
+    needs: calleralways
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps: [{run: echo read}]

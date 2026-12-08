@@ -1,0 +1,20 @@
+# 試し・merge しない（#360）。 呼ばれる側。
+on:
+  workflow_call:
+    inputs:
+      x_fail: {type: boolean, default: false}
+      skip_x: {type: boolean, default: false}
+      skip_y: {type: boolean, default: false}
+      y_always: {type: boolean, default: false}
+jobs:
+  x:
+    if: ${{ !inputs.skip_x }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ inputs.x_fail }}" != true
+  y:
+    needs: x
+    if: ${{ !inputs.skip_y && (inputs.y_always && always() || success()) }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo y

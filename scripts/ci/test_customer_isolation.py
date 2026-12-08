@@ -1193,6 +1193,10 @@ def scenarios() -> "list[Scenario]":
     c = a_case()
     c["profile"]["camera"]["camera1"]["sdk"] = "file"
     add("N16b. 保存済みの画像のカメラ（sdk: file）はレシピに書かない", n_files(case=c), 1, {"R-key"})
+    add("N16h. デモの宣言（開発の機体だけが書ける鍵）はレシピに書かない", n_files(case=a_case(demo={"offered": True})),
+        1, {"R-key"}, texts=("内訳: R-key 2",))
+    add("N16i. デモの宣言は、 値の型によらずレシピで止める", n_files(case=a_case(demo=True)), 1, {"R-key"},
+        texts=("内訳: R-key 1",))
     c = a_case(nas={"enabled": False, "keep_back_days": 30}, ai_workers=1)
     c["profile"]["camera"]["camera1"].update(rotate=0, gain=0, apply_settings=True)
     add("N16c. 機体で上書きできる鍵の既定は、 レシピに書ける", n_files(case=c), 0)
@@ -1267,6 +1271,24 @@ def scenarios() -> "list[Scenario]":
     e = a_example()
     e["profile"]["camera"]["camera1"]["sdk"] = "example_sdk"
     add("N24d. 見本でも、 sdk は file のときだけ機体に書ける", n_files(example=e), 1, {"M-key"})
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True}
+    add("N24f. 開発の機体の設定（見本）には、 デモの宣言を書ける", n_files(example=e), 0)
+    m = a_machine()
+    m["profile"]["demo"] = {"offered": True}
+    add("N24g. 据え付けた機体の設定には、 デモの宣言を書かない", n_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 2",))
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True, "folder": "/path/to/samples"}
+    add("N24h. デモの宣言の下に書けるのは offered だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
+        texts=("内訳: M-key 1",))
+    e = a_example()
+    e["profile"]["demo"] = True
+    add("N24i. デモの宣言を対応表で書かなければ、 照らせないので止める", n_files(example=e), 2, error="config-field")
+    m = b_machine()
+    m["profile"]["demo"] = {"offered": True}
+    add("N24j. 顧客に見せる機体の設定にも、 デモの宣言を書かない", nb_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 2",))
     m = b_machine()
     m["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
     add("N24e. 機体の設定の plc.address を対応表で書かなければ、 照らせないので止める", nb_files(machine=m), 2,
@@ -1957,6 +1979,12 @@ MUTATIONS = [
      "        dev = rel == DEV_EXAMPLE or kind == \"dev\"\n", "        dev = kind == \"dev\" and rel != DEV_EXAMPLE\n"),
     ("M-key: sdk を値によらず許す",
      '(p[2] == "sdk" and value == "file")', '(p[2] == "sdk")'),
+    ("M-key: デモの宣言を、 どの機体でも許す",
+     "        return dev and (len(p) == 1 or p in DEV_PATHS)", "        return len(p) == 1 or p in DEV_PATHS"),
+    ("M-key: デモの宣言の下の鍵を何でも許す",
+     "        return dev and (len(p) == 1 or p in DEV_PATHS)", "        return dev"),
+    ("R-key: レシピのデモの宣言を止めない",
+     "    if p[0] in DEV_ROOT_KEYS:\n        return True ", "    if False:\n        return True "),
     ("M-key: paths.work を許す",
      'return len(p) == 2 and p[1] != "work"', "return len(p) == 2"),
     ("M-key: 機体の根の鍵を何でも許す",

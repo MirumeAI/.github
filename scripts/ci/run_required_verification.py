@@ -1174,26 +1174,52 @@ def _ticket_names(state: dict) -> list:
     return sorted(n for n in os.listdir(_slot_dir_fd(state)) if n.startswith(TICKET_PREFIX) and n.endswith(".lock"))
 
 
+def _ticket_alive(state: dict, name: str) -> "bool | None":
+    """札 name の持ち主が生きている（flock を持つ）なら True。 持ち主がいなければ札を消して False。 札でない物（無い・
+    普通のファイルでない・この利用者の物でない）は None で、 触らない（#365）。 FIFO で止まらないよう O_NONBLOCK で
+    開き、 symlink は辿らない。"""
+    dfd = _slot_dir_fd(state)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except FileNotFoundError:
+        return None
+    except OSError:                         # symlink（ELOOP）など。 札として数えない
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            return None
+        if not _try(fd):
+            return True
+        try:
+            os.unlink(name, dir_fd=dfd)     # 持ち主のいない札（止められた検査の残り）
+        except FileNotFoundError:
+            pass
+        return False
+    finally:
+        os.close(fd)
+
+
+def _sweep_tmp_tickets(state: dict) -> None:
+    """札の名前へ移す前に止められた検査の、 仮の札（持ち主のいない物）を消す（#365）。"""
+    for name in os.listdir(_slot_dir_fd(state)):
+        if name.startswith("." + TICKET_PREFIX) and name.endswith(".lock.tmp"):
+            _ticket_alive(state, name)
+
+
+def _someone_waiting(state: dict) -> bool:
+    """生きている札（順番を待つ検査）があるか（#365。 枠を足すのを控える）。"""
+    return any(_ticket_alive(state, name) for name in _ticket_names(state))
+
+
 def _is_first(state: dict, mine: str) -> bool:
     """自分の札より前に、 生きている（持ち主が flock を持つ）札が無いか（#365）。 持ち主のいない札（止められた検査の
     残り）は消す。"""
-    dfd = _slot_dir_fd(state)
     for name in _ticket_names(state):
         if name >= mine:
             return True
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=dfd)
-        except FileNotFoundError:
-            continue
-        try:
-            if not _try(fd):
-                return False                    # 先に来た検査が待っている
-            try:
-                os.unlink(name, dir_fd=dfd)     # 持ち主のいない札
-            except FileNotFoundError:
-                pass
-        finally:
-            os.close(fd)
+        if _ticket_alive(state, name):
+            return False                    # 先に来た検査が待っている
     return True
 
 
@@ -1203,6 +1229,7 @@ def _take_queue(state: dict, info: dict, wait: bool) -> bool:
     検査が持ち主のいない札と見て消さない）。 取ったら札を消す。 道具が終われば（止められても）flock は外れ、 残った
     札は後から来た検査が消す。"""
     dfd = _slot_dir_fd(state)
+    _sweep_tmp_tickets(state)
     mine = f"{TICKET_PREFIX}{time.time_ns():020d}-{os.getpid()}.lock"
     tmp = f".{mine}.tmp"
     tfd = _open_lock(state, _slot_dir_path() / tmp)
@@ -1267,9 +1294,9 @@ def _take_shared(state: dict, info: dict, wait: bool) -> bool:
 
 
 def _grow_slots(state: dict, info: dict, want: int) -> None:
-    """流している間に、 空いた枠を want まで足す（#358）。 **順番を待つ検査があれば足さない**（順番のロックを
-    取れたときだけ足す。 待っている検査に先に渡す）。"""
-    if len(_held_slots(state)) >= want:
+    """流している間に、 空いた枠を want まで足す（#358）。 **順番を待つ検査があれば足さない**（生きている番号札が
+    無く、 順番のロックを取れたときだけ足す。 待っている検査に先に渡す。 #365）。"""
+    if len(_held_slots(state)) >= want or _someone_waiting(state):
         return
     fd = _open_lock(state, _queue_path())
     try:

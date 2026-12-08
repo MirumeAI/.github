@@ -2606,6 +2606,43 @@ class SlotFollowupTest(E2E):
         self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
         self.assertFalse((d / f"{R.TICKET_PREFIX}{'0' * 20}-1.lock").exists())
 
+    def live_ticket(self, name: str) -> int:
+        """試験の process で、 生きている札（flock を持つ）を置く。"""
+        import fcntl
+        fd = os.open(R._slot_dir() / name, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def test_odd_things_with_a_ticket_name_do_not_block(self):
+        """札の名前の FIFO・dir では止まらず、 仮の札の残りは消す（#365 の Reviewer B の MINOR 1・2）。"""
+        d = R._slot_dir()
+        os.mkfifo(d / f"{R.TICKET_PREFIX}{'0' * 20}-1.lock")
+        (d / f"{R.TICKET_PREFIX}{'0' * 19}1-2.lock").mkdir()
+        tmp = d / f".{R.TICKET_PREFIX}{'0' * 20}-3.lock.tmp"
+        tmp.write_text("")
+        proc, log, _ = self.start("after", f'touch "{self.root}/after.ran"', "--no-wait", origin="ExampleOrg/tool-b")
+        self.assertEqual(proc.wait(60), 0, log.read_text(encoding="utf-8"))
+        self.assertFalse(tmp.exists(), "持ち主のいない仮の札が残った")
+
+    def test_slots_are_not_added_while_a_run_waits(self):
+        """生きている札（順番を待つ検査）があるときは、 順番のロックが空いていても枠を足さない（#365 の Reviewer B の
+        MINOR 3）。 持ち主のいない札は数えずに消す。"""
+        from unittest import mock
+        state = {"locks": []}
+        try:
+            stale = R._slot_dir() / f"{R.TICKET_PREFIX}{'0' * 20}-1.lock"
+            stale.write_text("")
+            with mock.patch.object(R, "_grab_free_slots", return_value=(1, 1)) as grab:
+                R._grow_slots(state, {"repository": "local/x"}, 2)
+                self.assertEqual(grab.call_count, 1, "待つ検査が無いのに足さなかった")
+                self.assertFalse(stale.exists())
+                self.live_ticket(f"{R.TICKET_PREFIX}{'0' * 20}-2.lock")
+                R._grow_slots(state, {"repository": "local/x"}, 2)
+                self.assertEqual(grab.call_count, 1, "順番を待つ検査があるのに枠を足した")
+        finally:
+            R._release_lock(state)
+
     def test_lock_files_are_opened_from_the_checked_dir(self):
         """錠のファイルは、 照らした dir の fd から開く（照らした後に名前の先を差し替えても、 照らした dir を使う。
         #365。 #358 の Reviewer B）。"""

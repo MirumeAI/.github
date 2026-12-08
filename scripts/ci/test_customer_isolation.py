@@ -1197,6 +1197,7 @@ def scenarios() -> "list[Scenario]":
         1, {"R-key"}, texts=("内訳: R-key 2",))
     add("N16i. デモの宣言は、 値の型によらずレシピで止める", n_files(case=a_case(demo=True)), 1, {"R-key"},
         texts=("内訳: R-key 1",))
+    add("N16j. デモの見方（view）もレシピに書かない", n_files(case=a_case(demo={"view": "center"})), 1, {"R-key"})
     c = a_case(nas={"enabled": False, "keep_back_days": 30}, ai_workers=1)
     c["profile"]["camera"]["camera1"].update(rotate=0, gain=0, apply_settings=True)
     add("N16c. 機体で上書きできる鍵の既定は、 レシピに書ける", n_files(case=c), 0)
@@ -1289,6 +1290,15 @@ def scenarios() -> "list[Scenario]":
     m["profile"]["demo"] = {"offered": True}
     add("N24j. 顧客に見せる機体の設定にも、 デモの宣言を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 2",))
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True, "view": "center"}
+    add("N24k. 開発の機体の設定（見本）には、 デモの見方（view）も書ける", n_files(example=e), 0)
+    m = a_machine()
+    m["profile"]["demo"] = {"view": "center"}
+    add("N24l. 据え付けた機体の設定には、 デモの見方（view）を書かない", n_files(machine=m), 1, {"M-key"})
+    m = b_machine()
+    m["profile"]["demo"] = {"offered": True, "view": "center"}
+    add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"})
     m = b_machine()
     m["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
     add("N24e. 機体の設定の plc.address を対応表で書かなければ、 照らせないので止める", nb_files(machine=m), 2,
@@ -1983,6 +1993,8 @@ MUTATIONS = [
      "        return dev and (len(p) == 1 or p in DEV_PATHS)", "        return len(p) == 1 or p in DEV_PATHS"),
     ("M-key: デモの宣言の下の鍵を何でも許す",
      "        return dev and (len(p) == 1 or p in DEV_PATHS)", "        return dev"),
+    ("M-key: デモの見方（demo.view）を開発の機体でも通さない",
+     'DEV_PATHS = (("demo", "offered"), ("demo", "view"))', 'DEV_PATHS = (("demo", "offered"),)'),
     ("R-key: レシピのデモの宣言を止めない",
      "    if p[0] in DEV_ROOT_KEYS:\n        return True ", "    if False:\n        return True "),
     ("M-key: paths.work を許す",

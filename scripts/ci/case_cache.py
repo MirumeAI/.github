@@ -93,8 +93,12 @@ from pathlib import Path
 #: 案件のフォルダの `.cache/` の直下に置いてよい物。 案件ごとに足すときは `--keep`
 #: （install_venvs は、 据え付けの道具〔deploy/bundle/install_venvs.py。 #248〕が一式の根に書く、 入れたときの記録。
 #: docs-build は、 顧客データを含む文書や図を作る案件の道具が、 作る途中の一時の物を走りごとの本人だけの dir に置く所。
-#: 道具が終わったときに消し、 強制終了で残った物は人か Agent が消すので、 この道具は消さない。 development-docs#832。 #376）
+#: 消す時機と消す人は development-docs の目標構造（customer_repository_structure.md）の `docs-build/` の行のとおりで、
+#: この道具は消さない。 development-docs#832。 #376）
 KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build")
+#: 顧客データの写しを置くので、 案件のフォルダの中の本当の dir でなければならない物。 symlink・別の file system なら
+#: 知らせ、 中の走りの dir（強制終了・電源断の残りかもしれない物）の数だけを知らせる（名前と中身は出さない。 #376）
+PRIVATE = ("docs-build",)
 CACHE = ".cache"
 RV_LOGS = "rv-logs"
 #: 検査の記録に付くファイル（案件の包みが書く `<名前>.log<これ>`）
@@ -646,13 +650,24 @@ def scan_cache(cache: Path, known: set, out: "Out") -> None:
         if st is None:
             continue
         if stat.S_ISLNK(st.st_mode):
-            if e.name not in known:
+            if e.name in PRIVATE:
+                out.notice.append(f"{_show(top)}: 案件のフォルダの中に置く物が symlink（先は見ない。 development-docs#832）")
+            elif e.name not in known:
                 out.notice.append(f"{_show(top)}: 決まりの一覧に無い（symlink。 先は見ない）")
             continue
         if cst is not None and st.st_dev != cst.st_dev:
-            if e.name not in known:
+            if e.name in PRIVATE:
+                out.notice.append(f"{_show(top)}: 案件のフォルダの中に置く物が別の file system（中は見ない。 development-docs#832）")
+            elif e.name not in known:
                 out.notice.append(f"{_show(top)}: 決まりの一覧に無い（別の file system。 中は見ない）")
             continue
+        if e.name in PRIVATE and stat.S_ISDIR(st.st_mode):
+            runs = _count_entries(e.path)
+            if runs is None:
+                out.notice.append(f"{_show(top)}: 中を読めない")
+            elif runs:
+                out.notice.append(f"{_show(top)}: 走りの dir などが {runs} 個（置いた道具が流れていなければ、強制終了・電源断の残り。"
+                                  f" 消す時機と消す人は development-docs の目標構造の行のとおり。 この道具は消さない）")
         m = measure(Path(e.path))
         kinds = []
         if m.git:
@@ -663,6 +678,15 @@ def scan_cache(cache: Path, known: set, out: "Out") -> None:
             out.notice.append(f"{_show(top)}: .cache/ に置かない物（{'・'.join(kinds)}）。 {_measured(m)}")
         elif e.name not in known:
             out.notice.append(f"{_show(top)}: 決まりの一覧に無い（{_measured(m)}）")
+
+
+def _count_entries(path: str) -> "int | None":
+    """dir の直下の物の数（名前と中身は見ない）。 読めなければ None。"""
+    try:
+        with os.scandir(path) as it:
+            return sum(1 for _ in it)
+    except OSError:
+        return None
 
 
 def scan_shared(user_cache: Path, out: "Out", named: "set[str] | None" = None) -> None:

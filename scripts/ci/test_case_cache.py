@@ -1231,6 +1231,25 @@ class ChecksRunningTest(unittest.TestCase):
 
 class NoticeTest(Base):
 
+    def test_docs_build_must_stay_in_the_case_folder(self) -> None:
+        cache = self.w.case / ".cache"
+        cache.mkdir(exist_ok=True)
+        (cache / "docs-build").mkdir()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(".cache/docs-build:", out)                                     # 空なら何も言わない
+        (cache / "docs-build").rmdir()
+        outside = self.w.base / "outside-docs"
+        (outside / "run-9").mkdir(parents=True)
+        (cache / "docs-build").symlink_to(outside)
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.w.snapshot(), before)
+        self.assertIn(".cache/docs-build: 案件のフォルダの中に置く物が symlink（先は見ない", out)
+        self.assertNotIn("run-9", out)
+        self.assertTrue((outside / "run-9").is_dir())
+
     def test_unknown_and_forbidden_things_are_reported_only(self) -> None:
         files = {".cache/drafts/pr-1.md": "x" * 5000, ".cache/drafts/pr-2.md": "y",
                  ".cache/clone/.git/HEAD": "ref", ".cache/clone/a.py": "a",
@@ -1252,9 +1271,11 @@ class NoticeTest(Base):
         self.assertIn(".cache/clone: .cache/ に置かない物（git の clone・作業ツリー .cache/clone/）", out)
         self.assertIn(".cache/wt: .cache/ に置かない物（git の clone・作業ツリー .cache/wt/）", out)
         self.assertIn(".cache/make_venvs: .cache/ に置かない物（仮想環境 .cache/make_venvs/v1/）", out)
-        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs", ".cache/install_venvs",
-                      ".cache/docs-build"):
+        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs", ".cache/install_venvs"):
             self.assertNotIn(f"{known}:", out)
+        self.assertIn(".cache/docs-build: 走りの dir などが 1 個", out)                # 残りは数だけ（名前は出さない）
+        self.assertNotIn("run-1", out)
+        self.assertNotIn("fig.png", out)
         rc, out, err = self.w.run(self.w.case, "--keep", "drafts", "--keep", "body.md")
         self.assertEqual(rc, 0, err)
         self.assertNotIn(".cache/drafts:", out)

@@ -247,6 +247,10 @@ MACHINE_PATHS = (("plc", "address"), ("plc", "address", "host"), ("plc", "addres
                  ("nas", "mount_path"), ("nas", "keep_back_days"))
 #: `kind: dev` の機体の設定（と見本）だけが書ける鍵（「開発の機体だけが書ける鍵」。 `sdk` は値が `file` のとき）。
 DEV_CAMERA_KEYS = ("folder", "loop")
+#: 同じく、 `profile` の根の鍵（デモの宣言。 撮像側の開発サーバの入口のデモの列。 MirumeAI/GDM-inspection-engine#884）。
+#: 下に書けるのは `DEV_PATHS` だけ。 レシピ（`recipes/case.yaml`）には書かない（全部の機体に効くので）。
+DEV_ROOT_KEYS = ("demo",)
+DEV_PATHS = (("demo", "offered"),)
 #: 機体の設定の `profile` で、 対応表でなければ止める上の段。
 MACHINE_SHAPES = (("camera",), ("plc",), ("plc", "address"), ("nas",), ("paths",))
 #: 製品のレシピ（`recipes/products/<製品>.yaml`）に書かない鍵。 作業ルートの撮像の条件のファイルの根の鍵で、
@@ -293,7 +297,7 @@ SHOWN_KEYS = frozenset({
     "schema_version", "case", "name", "profile", "product", "capture", "extract", "judge",
     "opt_level", "sam", "machine", "kind", "symbol", "work_root", "weights_root", "ports",
     "extra_origins", "paths", "dataset", "work", "mount_path", "device_index", "sdk", "folder",
-    "loop", *CASE_ASSEMBLED, *PRODUCT_TOP_KEYS, *OPT_PROFILE_KEYS,
+    "loop", *DEV_ROOT_KEYS, *(p[-1] for p in DEV_PATHS), *CASE_ASSEMBLED, *PRODUCT_TOP_KEYS, *OPT_PROFILE_KEYS,
     *(p[-1] for p in PRODUCT_PATHS)})
 #: 出力にそのまま出すファイルの道の部品。 ほかは `<伏せ#n>`。
 SHOWN_PARTS = frozenset({
@@ -1030,6 +1034,8 @@ def _case_forbidden(path: tuple, data) -> bool:
     if len(path) < 2 or path[0] != "profile":
         return False
     p = path[1:]
+    if p[0] in DEV_ROOT_KEYS:
+        return True                                      # 開発の機体だけが書ける鍵（下の鍵も）
     if len(p) == 1:
         return p[0] in CASE_ASSEMBLED or p[0] == "paths"
     if p[0] == "camera" and len(p) == 3:
@@ -1039,6 +1045,8 @@ def _case_forbidden(path: tuple, data) -> bool:
 
 def _machine_allowed(p: tuple, value, dev: bool) -> bool:
     """機体の設定の `profile` の鍵（`profile` の下の道）が、 機体に書ける鍵か。 **一覧に無い鍵は通さない**。"""
+    if p[0] in DEV_ROOT_KEYS:
+        return dev and (len(p) == 1 or p in DEV_PATHS)  # 開発の機体だけ。 下は決まった鍵だけ
     if len(p) == 1:
         return p[0] in MACHINE_ROOT_KEYS
     if p[0] == "camera":

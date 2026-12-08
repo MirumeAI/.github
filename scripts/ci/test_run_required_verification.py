@@ -1975,11 +1975,14 @@ class LockTest(E2E):
                       "1 本目の段の始まり", proc, log)
         return proc, log, head
 
+    def lock_file(self) -> Path:
+        """ほかの検査が流れている印にする錠（枠 0。 この組では枠は 1 つ。 前の版の道具のロックは #371 で外した）。"""
+        return R._slot_path(0)
+
     def hold_lock(self, record: bytes) -> int:
-        """試験の process でロックを持つ（record を持ち主の記録として書く）。 閉じれば外れる。"""
+        """試験の process で枠の錠を持つ（record を持ち主の記録として書く）。 閉じれば外れる。"""
         import fcntl
-        self.lock_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(self.lock_file(), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.ftruncate(fd, 0)
@@ -1991,7 +1994,7 @@ class LockTest(E2E):
 
     def assertLockIsFree(self):
         import fcntl
-        fd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
+        fd = os.open(self.lock_file(), os.O_RDWR)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # 取れなければ BlockingIOError で落ちる
         finally:
@@ -1999,13 +2002,13 @@ class LockTest(E2E):
 
     def test_the_lock_env_is_the_one_the_tests_use(self):
         self.assertEqual(R.LOCK_ENV, LOCK_ENV)
-        self.assertEqual(R._lock_path(), self.lock_dir / R.LOCK_NAME)
+        self.assertEqual(R._lock_base(), self.lock_dir)
 
     def test_the_default_place_is_under_the_cache_of_the_user(self):
         from unittest import mock
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "c")}):
             os.environ.pop(R.LOCK_ENV)
-            self.assertEqual(R._lock_path(), self.root / "c" / "mirumeai" / R.LOCK_NAME)
+            self.assertEqual(R._lock_base(), self.root / "c" / "mirumeai")
 
     def test_a_second_run_waits_for_the_first(self):
         at = self.root
@@ -2037,7 +2040,7 @@ class LockTest(E2E):
         # 同時に流す数（既定）は、 待ち終えた後に、 その時の空きメモリで決める（#219 の Reviewer A）
         self.assertLess(text.index("待ち終えました"), text.index("同時に流す job の数: 1（--jobs の既定"))
         self.assertLockIsFree()
-        self.assertEqual((self.lock_dir / R.LOCK_NAME).read_bytes(), b"", "終わったら持ち主の記録を消す")
+        self.assertEqual(self.lock_file().read_bytes(), b"", "終わったら持ち主の記録を消す")
 
     def test_no_wait_stops_while_another_runs(self):
         """`--no-wait` なら待たずに止まる。 持ち主が別の顧客 Repository なら、 その名前を出さない（架空の名前で確かめる）。"""
@@ -2321,13 +2324,6 @@ class LockTest(E2E):
                 fcntl.flock(qfd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # 順番のロックは外している
             finally:
                 os.close(qfd)
-            lfd = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
-            try:
-                with self.assertRaises(BlockingIOError):             # 前の版の道具のロックは共有の形で持つ
-                    fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(lfd, fcntl.LOCK_SH | fcntl.LOCK_NB)      # 新しい版どうしは持ち合える
-            finally:
-                os.close(lfd)
             raise RuntimeError("壊れた")
 
         out = io.StringIO()
@@ -2372,7 +2368,7 @@ class LockTest(E2E):
         t = self.ok_repo()
         p = self.run_it(t)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        lock = self.lock_dir / R.LOCK_NAME
+        lock = self.lock_file()
         self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
         lock.chmod(0o644)
         p = self.run_it(t)
@@ -2382,8 +2378,7 @@ class LockTest(E2E):
     def test_a_planted_link_is_not_followed(self):
         """ロックの道に置いた symlink・hard link の先のファイルを、 切り詰めない（流さずに止める）。"""
         t = self.ok_repo()
-        self.lock_dir.mkdir()
-        lock = self.lock_dir / R.LOCK_NAME
+        lock = self.lock_file()
         for kind in ("symlink", "hardlink"):
             with self.subTest(kind):
                 victim = self.root / f"victim-{kind}"
@@ -2413,7 +2408,6 @@ class SlotTest(E2E):
     wait_for = LockTest.wait_for
     wait_until_waiting_or_done = LockTest.wait_until_waiting_or_done
     first = LockTest.first
-    hold_lock = LockTest.hold_lock
 
     def setUp(self):
         super().setUp()
@@ -2617,27 +2611,22 @@ class SlotTest(E2E):
         proc, log, _ = ok("link-dir")
         self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
 
-    def test_an_old_tool_and_a_new_tool_do_not_overlap(self):
-        """前の版の道具（LOCK_NAME を排他で持つ）が流れている間、 新しい版は待つ。 新しい版が流れている間、 前の版の
-        取り方（排他）は取れない。"""
+    def test_the_lock_of_the_old_tool_is_not_used(self):
+        """前の版の道具のロック（1 本ずつの形）は持たず、 作らない（#371。 前の版の道具を使う検査は残っていない）。"""
         import fcntl
-        fd = self.hold_lock(b'{"repository": "ExampleOrg/tool-old", "head": "' + b"d" * 40 + b'"}')
+        old = self.lock_dir / "required-verification.lock"
+        t = LockTest.ok_repo(self)
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(old.exists())
+        self.lock_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(old, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            proc, log, _ = self.start("new", "echo ok", "--no-wait", origin="ExampleOrg/tool-b")
-            self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
-            self.assertIn(f"（ExampleOrg/tool-old・head {'d' * 12}", log.read_text(encoding="utf-8"))
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 前の版の取り方で持たれていても待たない
+            p = self.run_it(t, "--no-wait")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         finally:
             os.close(fd)
-        at = self.root
-        first, log1, _ = self.first(origin="ExampleOrg/tool-a")
-        old = os.open(self.lock_dir / R.LOCK_NAME, os.O_RDWR)
-        try:
-            with self.assertRaises(BlockingIOError):
-                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            os.close(old)
-        (at / "release").touch()
-        self.assertEqual(first.wait(120), 0, log1.read_text(encoding="utf-8"))
 
     def test_the_slots_env_must_be_a_positive_number(self):
         for bad in ("0", "-1", "x", ""):

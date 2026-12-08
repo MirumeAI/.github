@@ -96,8 +96,9 @@ from pathlib import Path
 #: 消す時機と消す人は development-docs の目標構造（customer_repository_structure.md）の `docs-build/` の行のとおりで、
 #: この道具は消さない。 development-docs#832。 #376）
 KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build")
-#: 顧客データの写しを置くので、 案件のフォルダの中の本当の dir でなければならない物。 symlink・別の file system なら
-#: 知らせ、 中の走りの dir（強制終了・電源断の残りかもしれない物）の数だけを知らせる（名前と中身は出さない。 #376）
+#: 顧客データの写しを置くので、 案件のフォルダの中の本当の dir でなければならない物。 symlink・別の file system・dir でない
+#: 物なら知らせ、 中の走りの dir（強制終了・電源断の残りかもしれない物）の数だけを知らせる。 中に git や仮想環境があっても
+#: 数だけを知らせる（どの知らせでも、 中の物の名前と中身は出さない。 #376）
 PRIVATE = ("docs-build",)
 CACHE = ".cache"
 RV_LOGS = "rv-logs"
@@ -661,13 +662,23 @@ def scan_cache(cache: Path, known: set, out: "Out") -> None:
             elif e.name not in known:
                 out.notice.append(f"{_show(top)}: 決まりの一覧に無い（別の file system。 中は見ない）")
             continue
-        if e.name in PRIVATE and stat.S_ISDIR(st.st_mode):
+        if e.name in PRIVATE:
+            if not stat.S_ISDIR(st.st_mode):
+                out.notice.append(f"{_show(top)}: 案件のフォルダの中に置く物が dir でない（development-docs#832）")
+                continue
             runs = _count_entries(e.path)
             if runs is None:
                 out.notice.append(f"{_show(top)}: 中を読めない")
-            elif runs:
+                continue
+            if runs:
                 out.notice.append(f"{_show(top)}: 走りの dir などが {runs} 個（置いた道具が流れていなければ、強制終了・電源断の残り。"
                                   f" 消す時機と消す人は development-docs の目標構造の行のとおり。 この道具は消さない）")
+            m = measure(Path(e.path))
+            kinds = [f"{what} {len(found)} 個" for what, found in
+                     (("git の clone・作業ツリー", m.git), ("仮想環境", m.venv)) if found]
+            if kinds:                                   # 場所は出さない（走りの dir の名前を出さない）
+                out.notice.append(f"{_show(top)}: .cache/ に置かない物（{'・'.join(kinds)}。 場所は出さない）。 {_measured(m)}")
+            continue
         m = measure(Path(e.path))
         kinds = []
         if m.git:

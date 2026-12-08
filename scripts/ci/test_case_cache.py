@@ -1249,6 +1249,43 @@ class NoticeTest(Base):
         self.assertIn(".cache/docs-build: 案件のフォルダの中に置く物が symlink（先は見ない", out)
         self.assertNotIn("run-9", out)
         self.assertTrue((outside / "run-9").is_dir())
+        (cache / "docs-build").unlink()
+        (cache / "docs-build").write_text("x", encoding="utf-8")                  # dir でない
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(".cache/docs-build: 案件のフォルダの中に置く物が dir でない", out)
+        (cache / "docs-build").unlink()
+        run = cache / "docs-build" / "techspec-secret1"
+        (run / "clone" / ".git").mkdir(parents=True)
+        (run / "venv").mkdir()
+        (run / "venv" / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(".cache/docs-build: 走りの dir などが 1 個", out)
+        self.assertIn(".cache/docs-build: .cache/ に置かない物（git の clone・作業ツリー 1 個・仮想環境 1 個。 場所は出さない）", out)
+        self.assertNotIn("techspec-secret1", out)                                   # 走りの dir の名前を出さない
+        real = C._lstat
+
+        def other_fs(p):                                                         # docs-build だけ別の file system
+            st = real(p)
+            if st is not None and str(p).endswith("docs-build"):
+                vals = list(st)
+                vals[2] = st.st_dev + 1                                          # st_dev
+                return os.stat_result(vals)
+            return st
+        with mock.patch.object(C, "_lstat", side_effect=other_fs):
+            rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(".cache/docs-build: 案件のフォルダの中に置く物が別の file system（中は見ない", out)
+        self.assertNotIn("techspec-secret1", out)
+        if os.geteuid() != 0:                                                    # root は読めてしまう
+            (cache / "docs-build").chmod(0o000)
+            try:
+                rc, out, err = self.w.run(self.w.case)
+            finally:
+                (cache / "docs-build").chmod(0o700)
+            self.assertEqual(rc, 0, err)
+            self.assertIn(".cache/docs-build: 中を読めない", out)
 
     def test_unknown_and_forbidden_things_are_reported_only(self) -> None:
         files = {".cache/drafts/pr-1.md": "x" * 5000, ".cache/drafts/pr-2.md": "y",

@@ -896,8 +896,8 @@ class ReusableWorkflowTest(E2E):
         p = self.run_it(self._caller("t2", "with: {flag: true}"), canonical=canon)
         self.assertEqual(p.returncode, 1, "呼び出し側が true を渡したら、 守りの段が流れる")
 
-    def _inner(self, x_run: str, y_if: str) -> Path:
-        """中に x と y（needs: x）を持つ再利用 workflow（#360）。"""
+    def _inner(self, x_run: str, y_if: str, x_if: str = "${{ true }}") -> Path:
+        """中に x と y（needs: x）を持つ再利用 workflow（#360）。 y は流れると印を置く。"""
         return _repo(self.root, {
             "tool.txt": "canonical",
             ".github/workflows/two-reusable.yml": f"""\
@@ -906,6 +906,7 @@ class ReusableWorkflowTest(E2E):
                 jobs:
                   x:
                     runs-on: ubuntu-latest
+                    if: {x_if}
                     steps:
                       - run: {x_run}
                   y:
@@ -916,59 +917,83 @@ class ReusableWorkflowTest(E2E):
                       - run: touch "{self.root}/y.ran"
                 """}, {}, name="canonical-two")
 
-    def _two_caller(self, name: str, caller: str = "", after: str = "") -> Path:
+    def _two_caller(self, name: str, caller: str = "", after: str = "", pre_run: str = "echo pre") -> Path:
         return _repo(self.root, self.wf(f"""\
             on: pull_request
             jobs:
               pre:
                 runs-on: ubuntu-latest
                 steps:
-                  - run: echo pre
+                  - run: {pre_run}
               checks:
                 needs: pre
                 uses: MirumeAI/.github/.github/workflows/two-reusable.yml@main
                 {caller}
             {after}"""), {}, name=name)
 
+    def _reader(self, want: str) -> str:
+        """呼ぶ job の結果を読む job（always()）と、 条件の無い job（暗黙の success()。 流れると印を置く）。"""
+        return f"""  after:
+                runs-on: ubuntu-latest
+                needs: checks
+                if: ${{{{ always() }}}}
+                steps:
+                  - if: ${{{{ needs.checks.result != '{want}' }}}}
+                    run: echo "result=${{{{ needs.checks.result }}}}"; exit 1
+              plain:
+                runs-on: ubuntu-latest
+                needs: checks
+                steps:
+                  - run: touch "{self.root}/plain.ran"
+            """
+
     def test_inner_always_job_runs_after_an_inner_failure(self):
-        """中の x が落ちても、 中の `needs: x`・`if: always()` の y は流れる（GitHub と同じ。 呼ぶ側の暗黙の success() を
-        中の needs で評価しない。 #360 の 1）。"""
+        """中の x が落ちても、 中の `needs: x`・`if: always()` の y は流れ、 呼ぶ job の結果は failure（GitHub と同じ。
+        MirumeAI/.github#374 で確かめた。 #360 の 1）。"""
         canon = self._inner("exit 1", "${{ always() }}")
-        p = self.run_it(self._two_caller("t1"), "--jobs", "2", canonical=canon)
+        p = self.run_it(self._two_caller("t1", "", self._reader("failure")), "--jobs", "2", canonical=canon)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertTrue((self.root / "y.ran").exists(), p.stdout)
+        self.assertIn("の job after: PASS", p.stdout)
+        self.assertFalse((self.root / "plain.ran").exists())
 
     def test_caller_condition_reads_the_callers_needs_once(self):
         """呼ぶ側の条件は、 呼ぶ側の needs で読む。 偽なら中の job は全部流れず、 呼ぶ job の結果は skipped（#360）。"""
         canon = self._inner("echo x", "${{ always() }}")
-        after = """  after:
-                runs-on: ubuntu-latest
-                needs: checks
-                if: ${{ always() }}
-                steps:
-                  - if: ${{ needs.checks.result != 'skipped' }}
-                    run: exit 1
-            """
-        p = self.run_it(self._two_caller("t1", "if: ${{ needs.pre.result != 'success' }}", after), "--jobs", "2",
-                        canonical=canon)
+        p = self.run_it(self._two_caller("t1", "if: ${{ needs.pre.result != 'success' }}", self._reader("skipped")),
+                        "--jobs", "2", canonical=canon)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("流さない（呼ぶ側の条件）", p.stdout)
         self.assertFalse((self.root / "y.ran").exists())
+        self.assertFalse((self.root / "plain.ran").exists())
 
-    def test_partly_skipped_inner_jobs_stop_the_reader(self):
-        """中の job の一部だけが条件で流れなかったとき、 呼ぶ job の結果を読む job は、 推測で流さずに止める（GitHub の
-        値を確かめていない。 #360 の 2）。"""
-        canon = self._inner("echo x", "false")
-        after = """  after:
-                runs-on: ubuntu-latest
-                needs: checks
-                steps:
-                  - run: echo after
-            """
-        p = self.run_it(self._two_caller("t1", "", after), "--jobs", "2", canonical=canon)
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn(R.UNKNOWN_RESULT, p.stdout)
-        self.assertIn("GitHub の値を確かめていない形で止めた job があります", p.stdout)
+    def test_partly_skipped_inner_jobs_give_success(self):
+        """中の job の一部だけが自分の条件で流れなかったとき、 呼ぶ job の結果は success で、 条件の無い後ろの job も
+        流れる（MirumeAI/.github#374 で確かめた値。 #360 の 2）。"""
+        canon = self._inner("echo x", "${{ false }}")
+        p = self.run_it(self._two_caller("t1", "", self._reader("success")), "--jobs", "2", canonical=canon)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse((self.root / "y.ran").exists())
+        self.assertTrue((self.root / "plain.ran").exists(), p.stdout)
+
+    def test_all_inner_jobs_skipped_by_their_own_condition_give_skipped(self):
+        """中の job が全部、 自分の条件で流れなかったとき、 呼ぶ job の結果は skipped（#374 で確かめた値。 #360 の 2）。"""
+        canon = self._inner("echo x", "${{ false }}", x_if="${{ false }}")
+        p = self.run_it(self._two_caller("t1", "", self._reader("skipped")), "--jobs", "2", canonical=canon)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("の job after: PASS", p.stdout)
+        self.assertFalse((self.root / "plain.ran").exists())
+
+    def test_inner_jobs_do_not_see_the_callers_needs(self):
+        """呼ぶ側が `if: always()` で、 呼ぶ側の needs が落ちたとき、 条件の無い中の job も流れる（中の job の暗黙の
+        success() は、 呼ぶ側の needs を見ない。 #374 で確かめた。 #360）。"""
+        canon = self._inner(f'touch "{self.root}/x.ran"', "${{ success() }}")
+        p = self.run_it(self._two_caller("t1", "if: ${{ always() }}", self._reader("success"), pre_run="exit 1"),
+                        "--jobs", "2", canonical=canon)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)   # pre が落ちた
+        self.assertTrue((self.root / "x.ran").exists(), p.stdout)
+        self.assertTrue((self.root / "y.ran").exists(), p.stdout)
+        self.assertIn("の job after: PASS", p.stdout)
 
     def test_caller_inputs_are_not_guessed(self):
         canon = self._canonical()
@@ -1289,14 +1314,19 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
     def test_checks_fails_unless_every_job_succeeded(self):
         gate = self.checks["steps"][0]
         others = sorted(k for k in self.jobs if k != "checks")
-        self.assertEqual(gate["if"], "${{ " + " || ".join(f"needs.{k}.result != 'success'" for k in others) + " }}")
+        cond = gate["if"]
+        self.assertTrue(cond.startswith("${{ ") and cond.endswith(" }}"), cond)
+        # 順によらず照らす（job を足すときに並べ直しを求めない。 #360 の Issue のコメント）
+        terms = cond[4:-3].split(" || ")
+        self.assertEqual(sorted(terms), [f"needs.{k}.result != 'success'" for k in others])
+        self.assertEqual(len(terms), len(set(terms)))
         self.assertEqual(gate["run"].strip().splitlines()[-1], "exit 1")
 
     def test_no_job_or_step_continues_on_error(self):
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 self.assertNotIn("continue-on-error", job)
-                for step in job["steps"]:
+                for step in job.get("steps", []):   # 再利用 workflow を呼ぶ job には steps が無い（#360 の Issue のコメント）
                     self.assertNotIn("continue-on-error", step)
 
 

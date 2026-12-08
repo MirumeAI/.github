@@ -1236,7 +1236,7 @@ class NoticeTest(Base):
                  ".cache/clone/.git/HEAD": "ref", ".cache/clone/a.py": "a",
                  ".cache/make_venvs/v1/pyvenv.cfg": "home = /usr", ".cache/nas/a.txt": "n",
                  ".cache/screen-walk/a.png": "p", ".cache/rv.lock": "", ".cache/body.md": "b",
-                 ".cache/install_venvs/install.log": "i"}
+                 ".cache/install_venvs/install.log": "i", ".cache/docs-build/run-1/fig.png": "f"}
         for rel, text in files.items():
             p = self.w.case / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -1252,7 +1252,8 @@ class NoticeTest(Base):
         self.assertIn(".cache/clone: .cache/ に置かない物（git の clone・作業ツリー .cache/clone/）", out)
         self.assertIn(".cache/wt: .cache/ に置かない物（git の clone・作業ツリー .cache/wt/）", out)
         self.assertIn(".cache/make_venvs: .cache/ に置かない物（仮想環境 .cache/make_venvs/v1/）", out)
-        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs", ".cache/install_venvs"):
+        for known in (".cache/nas", ".cache/screen-walk", ".cache/rv.lock", ".cache/rv-logs", ".cache/install_venvs",
+                      ".cache/docs-build"):
             self.assertNotIn(f"{known}:", out)
         rc, out, err = self.w.run(self.w.case, "--keep", "drafts", "--keep", "body.md")
         self.assertEqual(rc, 0, err)

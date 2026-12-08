@@ -91,8 +91,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: 案件のフォルダの `.cache/` の直下に置いてよい物。 案件ごとに足すときは `--keep`
-#: （install_venvs は、 据え付けの道具〔deploy/bundle/install_venvs.py。 #248〕が一式の根に書く、 入れたときの記録）
-KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs")
+#: （install_venvs は、 据え付けの道具〔deploy/bundle/install_venvs.py。 #248〕が一式の根に書く、 入れたときの記録。
+#: docs-build は、 顧客データを含む文書や図を作る案件の道具が、 作る途中の一時の物を走りごとの本人だけの dir に置く所。
+#: 道具が終わったときに消し、 強制終了で残った物は人か Agent が消すので、 この道具は消さない。 development-docs#832。 #376）
+KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build")
 CACHE = ".cache"
 RV_LOGS = "rv-logs"
 #: 検査の記録に付くファイル（案件の包みが書く `<名前>.log<これ>`）

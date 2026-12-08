@@ -139,11 +139,11 @@ SLOTS_ENV = "MIRUME_RV_SLOTS"
 QUEUE_NAME = "required-verification-queue.lock"
 #: 同じ Repository の検査を重ねないロックのファイルの名前の頭（#358。 試験が処理を印で数える Repository がある）
 REPO_PREFIX = "required-verification-repo-"
-#: 順番を待つ検査の番号札のファイルの名前の頭（#365）。 名前は来た時刻（ns）と process の番号で、 古い順に順番の
-#: ロックを取る（後から来た検査は、 先に来た生きている札があれば取らない）
+#: 順番を待つ検査の番号札のファイルの名前の頭（#365）。 名前は順番の段に着いた時刻（単調な時計の ns）と process の
+#: 番号で、 古い順に順番のロックを取る（後から着いた検査は、 先に着いた生きている札があれば取らない）
+TICKET_PREFIX = "required-verification-ticket-"
 #: 仮の札を、 持ち主のいない物として消してよい古さ（秒。 #365）
 TMP_TICKET_AGE = 60
-TICKET_PREFIX = "required-verification-ticket-"
 #: 流している間に空いた枠を見る間隔（秒。 #358）
 SLOT_POLL = 5.0
 #: ロックを待つ間に、 取れるかを確かめ直す間（秒）

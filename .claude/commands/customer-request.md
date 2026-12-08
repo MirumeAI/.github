@@ -15,14 +15,6 @@ argument-hint: [顧客要求の内容]
 | `Both` | 二つの Core または Core 間契約に変更が必要 |
 | `Customer only` | Core を変えず顧客固有差分だけで対応（設定・記録・製品アプリ。製品アプリは Core の公開の面の範囲だけ） |
 
-マシンビジョンの案件は、外観検査の 2 つの Core の代わりに次から選びます（`Customer only` は上と同じ）。
-
-| 対象 | 判断の目安 |
-|---|---|
-| `GDM-machine-vision` | 判定の部品、モデルを作る Web 画面 |
-| `GDM-machine-vision-engine` | 起動、機体の設定とポート、トップ画面、リアルタイムの流れ |
-| `Both` | マシンビジョンの 2 つの Core、またはその間の約束に変更が必要 |
-
 両 Core の責務境界は未確定です。コードを確認せずに断定せず、不明なら Architecture Review とする。
 
 ## Step 2 実装分類

@@ -1341,6 +1341,8 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
                 out += [f"{jname}: 段の continue-on-error" for st in j.get("steps", []) if "continue-on-error" in st]
                 if j is not job and "if" in j:
                     out.append(f"{jname}: 呼ばれる側の job の条件")
+                if j is not job and "uses" in j:     # 入れ子は奥を照らさないので認めない
+                    out.append(f"{jname}: 呼ばれる側の job がさらに再利用 workflow を呼ぶ")
         return out
 
     def test_no_continue_on_error_and_no_condition_in_called_jobs(self):
@@ -1358,6 +1360,7 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
             "呼ばれる側の段": ({"c": {"uses": "./.github/workflows/z.yml"}},
                                {"x": {"runs-on": "u", "steps": [{"run": "true", "continue-on-error": True}]}}),
             "呼ばれる側の job": ({"c": {"uses": "./.github/workflows/z.yml"}}, {"x": {**ok, "continue-on-error": True}}),
+            "入れ子": ({"c": {"uses": "./.github/workflows/z.yml"}}, {"x": {"uses": "./.github/workflows/w.yml"}}),
         }
         for what, (jobs, inner) in cases.items():
             with self.subTest(what):

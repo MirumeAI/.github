@@ -1322,12 +1322,48 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
         self.assertEqual(len(terms), len(set(terms)))
         self.assertEqual(gate["run"].strip().splitlines()[-1], "exit 1")
 
-    def test_no_job_or_step_continues_on_error(self):
-        for name, job in self.jobs.items():
-            with self.subTest(job=name):
-                self.assertNotIn("continue-on-error", job)
-                for step in job.get("steps", []):   # 再利用 workflow を呼ぶ job には steps が無い（#360 の Issue のコメント）
-                    self.assertNotIn("continue-on-error", step)
+    @staticmethod
+    def _problems(jobs: dict, load) -> list:
+        """continue-on-error（job・段。 呼ばれる側の job と段も）と、 呼ばれる側の job の条件を挙げる（#360）。
+
+        呼ばれる側の job が自分の条件で流れなくても、 GitHub は呼ぶ job を success にする（MirumeAI/.github#374）。
+        まとめの判定（!= 'success'）で気づけないので、 呼ばれる側の job に条件を置かない。 load は呼ばれる側の
+        jobs を返す（照らせるよう、 この Repository の中の再利用 workflow だけを認める）。"""
+        out = []
+        for name, job in jobs.items():
+            if "uses" in job and not job["uses"].startswith("./.github/workflows/"):
+                out.append(f"{name}: この Repository の中の再利用 workflow だけ")
+                continue
+            inner = load(job["uses"]) if "uses" in job else {}
+            for jname, j in [(name, job), *((f"{name}/{n}", j) for n, j in inner.items())]:
+                if "continue-on-error" in j:
+                    out.append(f"{jname}: continue-on-error")
+                out += [f"{jname}: 段の continue-on-error" for st in j.get("steps", []) if "continue-on-error" in st]
+                if j is not job and "if" in j:
+                    out.append(f"{jname}: 呼ばれる側の job の条件")
+        return out
+
+    def test_no_continue_on_error_and_no_condition_in_called_jobs(self):
+        load = lambda uses: R.yaml.safe_load((HERE.parents[1] / uses[2:]).read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual(self._problems(self.jobs, load), [])
+
+    def test_problems_finds_each_shape(self):
+        """上の照らしが、 それぞれの形を見つける（#360）。"""
+        ok = {"runs-on": "u", "steps": [{"run": "true"}]}
+        cases = {
+            "job": ({"a": {**ok, "continue-on-error": True}}, {}),
+            "段": ({"a": {"runs-on": "u", "steps": [{"run": "true", "continue-on-error": True}]}}, {}),
+            "外の再利用": ({"c": {"uses": "MirumeAI/.github/.github/workflows/z.yml@main"}}, {}),
+            "呼ばれる側の条件": ({"c": {"uses": "./.github/workflows/z.yml"}}, {"x": {**ok, "if": "false"}}),
+            "呼ばれる側の段": ({"c": {"uses": "./.github/workflows/z.yml"}},
+                               {"x": {"runs-on": "u", "steps": [{"run": "true", "continue-on-error": True}]}}),
+            "呼ばれる側の job": ({"c": {"uses": "./.github/workflows/z.yml"}}, {"x": {**ok, "continue-on-error": True}}),
+        }
+        for what, (jobs, inner) in cases.items():
+            with self.subTest(what):
+                self.assertEqual(len(self._problems(jobs, lambda _u, i=inner: i)), 1)
+        self.assertEqual(self._problems({"a": ok, "c": {"uses": "./.github/workflows/z.yml"}}, lambda _u: {"x": ok}),
+                         [])
 
 
 class ParallelJobsTest(E2E):

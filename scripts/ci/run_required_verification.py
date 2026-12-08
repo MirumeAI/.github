@@ -19,15 +19,15 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     残りは `if: always()` などの段だけを流す（CI と同じ）
   ・**同じ利用者の検査は、 CPU の枠を分け合い、 同じ Repository の検査は重ねない**（#219・#358）。
     job を流す前に、 利用者の cache の置き場（`XDG_CACHE_HOME` か `~/.cache` の下の `mirumeai/`）で、
-    前の版の道具のロック（共有の形。 前の版の道具と重ならない）→ 同じ Repository のロック → 順番のロック
+    同じ Repository のロック → 順番のロック
     → 同時に流す job の数の枠（使える CPU の数 − 2 個のうち）
     の順に取り、 枠を取ったら順番のロックを外す。 新しい形の錠は、 本人だけの dir `mirumeai/rv-locks/` に置く。
     枠は 1 つ以上・空いている分だけ取り、 流している間に、 順番を待つ検査が無ければ空いた枠を足す。 同時に
     流す job は、 持っている枠の数まで（`--jobs` は
     その上限）。 すぐ流せる job（needs を待つ job は数えない）と流している job が持っている枠より少なくなったら、
     余った枠を返す。 別の Repository の検査は、 空いた枠で同時に流れる。 順番を待つ検査は、 順番のロックの段に着いた
-    順に番号札（時刻は単調な時計）を取って並び、 先に着いた検査より先に枠を取らない（#365。 前の版のロックと同じ
-    Repository のロックを待つ間は札を持たない）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
+    順に番号札（時刻は単調な時計）を取って並び、 先に着いた検査より先に枠を取らない（#365。 同じ Repository の
+    ロックを待つ間は札を持たない）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
     使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
     head・始めた時刻。 別の顧客 Repository と GitHub の外の clone は名前を出さない）を出して、 終わるまで
     待つ。 `--no-wait` なら待たずに止める（終了コード 2）。 ロックは `flock` で、 道具が終われば（止め
@@ -123,9 +123,9 @@ SPARE_CPUS = 2
 #: `--jobs` の既定で、 同時に流す job 1 つに見込むメモリ（job ごとに venv を作って試験を流す。 #219）。
 #: **実測していない見込み**。 測ったら直す
 JOB_MEMORY = 2 * 1024 ** 3
-#: 同じ利用者の検査を重ねないロック（#219）。 置き場を変える環境変数（試験用）とファイルの名前
+#: 同じ利用者の検査の錠の置き場を変える環境変数（試験用。 #219）。 前の版の道具（1 本ずつの形）のロック
+#: `required-verification.lock` は #371 で使わなくなった
 LOCK_ENV = "MIRUME_RV_LOCK_DIR"
-LOCK_NAME = "required-verification.lock"
 #: 同じ利用者の検査が分け合う、 同時に流す job の枠（#358）。 枠ごとのロックのファイルの名前の頭と、 枠の数を変える
 #: 環境変数（試験用。 変えると、 ほかの検査と枠の数が食い違う）
 SLOT_PREFIX = "required-verification-slot-"
@@ -134,8 +134,7 @@ SLOT_PREFIX = "required-verification-slot-"
 #: ほかの人に照らさせない）
 SLOT_DIR = "rv-locks"
 SLOTS_ENV = "MIRUME_RV_SLOTS"
-#: 順番のロックのファイルの名前（#358）。 前の版の道具のロック（LOCK_NAME）は、 流す間ずっと共有の形で持ち、 前の版の
-#: 道具（1 本ずつ・LOCK_NAME を排他で持つ）と重ならない
+#: 順番のロックのファイルの名前（#358）
 QUEUE_NAME = "required-verification-queue.lock"
 #: 同じ Repository の検査を重ねないロックのファイルの名前の頭（#358。 試験が処理を印で数える Repository がある）
 REPO_PREFIX = "required-verification-repo-"
@@ -962,12 +961,12 @@ def _default_jobs(n_jobs: int) -> tuple:
     return max(1, min(n, n_jobs)), why
 
 
-def _lock_path() -> Path:
-    """同じ利用者の検査を重ねないロックのファイル（#219）。 利用者の cache の置き場の下。"""
+def _lock_base() -> Path:
+    """同じ利用者の検査の錠の置き場の親（#219）。 利用者の cache の置き場の下の `mirumeai/`。"""
     d = os.environ.get(LOCK_ENV)
     if d:
-        return Path(d) / LOCK_NAME
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai" / LOCK_NAME
+        return Path(d)
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai"
 
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -1018,13 +1017,11 @@ def _open_lock(state: dict, path: Path) -> int:
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
     いない）でなければ使わない**（置いた symlink・hard link の先のファイルを切り詰めない）。"""
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
-    if path.parent == _slot_dir_path():
-        # 新しい形の錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。
-        # #365。 #358 の Reviewer B）
-        fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, flags, 0o600)
+    # 錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。 #365。 #358 の
+    # Reviewer B）。 **錠の置き場の外の道は開かない**（照らしの弱い開き方を残さない。 #371 の Reviewer B）
+    if path.parent != _slot_dir_path():
+        raise OSError(f"錠は mirumeai/{SLOT_DIR} の下にだけ置きます")
+    fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
     state.setdefault("locks", []).append({"fd": fd, "held": False, "path": path})
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
@@ -1066,7 +1063,7 @@ def _drop(state: dict, fd: int) -> None:
 
 
 def _slot_dir_path() -> Path:
-    return _lock_path().parent / SLOT_DIR
+    return _lock_base() / SLOT_DIR
 
 
 def _private_dir_problem(st: os.stat_result) -> bool:
@@ -1307,32 +1304,6 @@ def _take_queue(state: dict, info: dict, wait: bool) -> bool:
         _drop(state, tfd)
 
 
-def _take_shared(state: dict, info: dict, wait: bool) -> bool:
-    """前の版の道具のロック（LOCK_NAME）を、 共有の形で取る（#358）。 前の版の道具は排他で取るので、 新しい版の検査が
-    流れている間は待ち、 新しい版の検査は前の版の検査が終わるまで待つ。 記録は書かない（新しい版どうしで持ち合う）。"""
-    fd = _open_lock(state, _lock_path())
-    shown, t0 = None, time.monotonic()
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            pass
-        who = _holder(fd, info["repository"])
-        if not wait:
-            print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
-                  file=sys.stderr)
-            return False
-        if who != shown:
-            print(f"同じ利用者の別の検査が流れているので、 終わるまで待ちます（{who}）。"
-                  " 待たずに止めるには --no-wait", flush=True)
-            shown = who
-        time.sleep(LOCK_POLL)
-    if shown is not None:
-        print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
-    return True
-
-
 def _grow_slots(state: dict, info: dict, want: int) -> None:
     """流している間に、 空いた枠を want まで足す（#358）。 **順番を待つ検査があれば足さない**（生きている番号札が
     無く、 順番のロックを取れたときだけ足す。 待っている検査に先に渡す。 #365）。"""
@@ -1356,7 +1327,7 @@ def _shrink_slots(state: dict, keep: int) -> None:
         _drop(state, e["fd"])
 
 
-def _take_lock(state: dict, info: dict, wait: bool, path: Path | None = None, same_repo: bool = False) -> bool:
+def _take_lock(state: dict, info: dict, wait: bool, path: Path, same_repo: bool = False) -> bool:
     """排他のロック（同じ Repository・順番。 #219・#358）を取る。 取れたら True、 `wait` が偽で取れなければ False。
 
     **flock なので、 道具が終われば（止められた・落ちたときも）OS が外す。** ファイルが残っても、 ロックは残らない。
@@ -1365,7 +1336,7 @@ def _take_lock(state: dict, info: dict, wait: bool, path: Path | None = None, sa
     待つ間は、 持ち主が変わるたびに何を待っているかを出す。
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
     いない）でなければ使わない**（置いた symlink・hard link の先のファイルを切り詰めない）。"""
-    fd = _open_lock(state, path or _lock_path())
+    fd = _open_lock(state, path)
     who_kind = "同じ Repository の別の検査" if same_repo else "同じ利用者の別の検査"
     shown, t0 = None, time.monotonic()
     while not _try(fd):
@@ -1826,8 +1797,6 @@ def _main(argv: list | None, state: dict) -> int:
         # 同じ Repository の検査は重ねない（試験が処理を印で数える Repository がある）。 次に順番のロックを取り、 同時に
         # 流す job の数を決めて、 その数の枠を取る。 枠を取ったら順番のロックを外す（ほかの Repository の検査は、
         # 空いた枠で同時に流れる。 #358）
-        if not _take_shared(state, info, wait=not a.no_wait):
-            return 2
         if not _take_lock(state, info, not a.no_wait, _repo_lock_path(a.target_slug), same_repo=True):
             return 2
         if not _take_queue(state, info, not a.no_wait):    # 来た順に取る（#365）
@@ -1854,7 +1823,7 @@ def _main(argv: list | None, state: dict) -> int:
         return 128 + stopped.get("got", signal.SIGINT)
     except OSError as e:
         print(f"流せません: 同じ利用者の検査の錠を取れません（{_show(e.strerror or e)}。"
-              f" 置き場は利用者の cache の下の mirumeai/{LOCK_NAME} と mirumeai/{SLOT_DIR}/）", file=sys.stderr)
+              f" 置き場は利用者の cache の下の mirumeai/{SLOT_DIR}/）", file=sys.stderr)
         return 2
     finally:
         signal.signal(signal.SIGTERM, old_term)

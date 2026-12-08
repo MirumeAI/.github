@@ -1281,7 +1281,7 @@ def scenarios() -> "list[Scenario]":
         texts=("内訳: M-key 2",))
     e = a_example()
     e["profile"]["demo"] = {"offered": True, "folder": "/path/to/samples"}
-    add("N24h. デモの宣言の下に書けるのは offered だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
+    add("N24h. デモの宣言の下に書けるのは offered と view だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
         texts=("内訳: M-key 1",))
     e = a_example()
     e["profile"]["demo"] = True
@@ -1295,10 +1295,12 @@ def scenarios() -> "list[Scenario]":
     add("N24k. 開発の機体の設定（見本）には、 デモの見方（view）も書ける", n_files(example=e), 0)
     m = a_machine()
     m["profile"]["demo"] = {"view": "center"}
-    add("N24l. 据え付けた機体の設定には、 デモの見方（view）を書かない", n_files(machine=m), 1, {"M-key"})
+    add("N24l. 据え付けた機体の設定には、 デモの見方（view）を書かない", n_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 2",))
     m = b_machine()
     m["profile"]["demo"] = {"offered": True, "view": "center"}
-    add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"})
+    add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 3",))
     m = b_machine()
     m["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
     add("N24e. 機体の設定の plc.address を対応表で書かなければ、 照らせないので止める", nb_files(machine=m), 2,

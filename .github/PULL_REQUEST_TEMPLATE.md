@@ -28,7 +28,8 @@ Closes #
 
 ## 顧客差分・Coreへの影響（該当する場合）
 
-- 対象Component: GDM-inspection / GDM-inspection-engine / Both / Customer only
+- 対象Component（外観検査の案件）: GDM-inspection / GDM-inspection-engine / Both / Customer only
+- 対象Component（マシンビジョンの案件）: GDM-machine-vision / GDM-machine-vision-engine / Both / Customer only
 - 分類: Config / Core / Core + Config / Plugin・Adapter / Architecture Review / 対象外
 - Coreへの還元:
 - Core Versionへの影響:

@@ -1282,6 +1282,13 @@ def scenarios() -> "list[Scenario]":
     e["profile"]["demo"] = {"offered": True, "folder": "/path/to/samples"}
     add("N24h. デモの宣言の下に書けるのは offered だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
         texts=("内訳: M-key 1",))
+    e = a_example()
+    e["profile"]["demo"] = True
+    add("N24i. デモの宣言を対応表で書かなければ、 照らせないので止める", n_files(example=e), 2, error="config-field")
+    m = b_machine()
+    m["profile"]["demo"] = {"offered": True}
+    add("N24j. 顧客に見せる機体の設定にも、 デモの宣言を書かない", nb_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 2",))
     m = b_machine()
     m["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
     add("N24e. 機体の設定の plc.address を対応表で書かなければ、 照らせないので止める", nb_files(machine=m), 2,

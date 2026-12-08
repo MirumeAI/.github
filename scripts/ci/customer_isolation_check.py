@@ -252,7 +252,7 @@ DEV_CAMERA_KEYS = ("folder", "loop")
 DEV_ROOT_KEYS = ("demo",)
 DEV_PATHS = (("demo", "offered"),)
 #: 機体の設定の `profile` で、 対応表でなければ止める上の段。
-MACHINE_SHAPES = (("camera",), ("plc",), ("plc", "address"), ("nas",), ("paths",))
+MACHINE_SHAPES = (("camera",), ("plc",), ("plc", "address"), ("nas",), ("paths",), ("demo",))
 #: 製品のレシピ（`recipes/products/<製品>.yaml`）に書かない鍵。 作業ルートの撮像の条件のファイルの根の鍵で、
 #: レシピでは根か `capture` の下に来るもの。
 PRODUCT_TOP_KEYS = ("name", "save_name", "verified", "extract_mark", "updated_at", "extract_history",

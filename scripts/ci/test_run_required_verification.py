@@ -2611,6 +2611,19 @@ class SlotTest(E2E):
         proc, log, _ = ok("link-dir")
         self.assertEqual(proc.wait(120), 2, log.read_text(encoding="utf-8"))
 
+    def test_a_lock_outside_the_place_is_not_opened(self):
+        """錠の置き場（mirumeai/rv-locks）の外の道は開かず、 作らない（#371 の Reviewer B）。"""
+        state = {}
+        outside = self.root / "elsewhere" / "x.lock"
+        with self.assertRaises(OSError):
+            R._open_lock(state, outside)
+        self.assertFalse(outside.parent.exists())
+        self.assertEqual(state.get("locks", []), [])
+        fd = R._open_lock(state, R._slot_path(0))
+        self.assertEqual([e["fd"] for e in state["locks"]], [fd])
+        R._drop(state, fd)
+        os.close(state.pop("dir_fd"))
+
     def test_the_lock_of_the_old_tool_is_not_used(self):
         """前の版の道具のロック（1 本ずつの形）は持たず、 作らない（#371。 前の版の道具を使う検査は残っていない）。"""
         import fcntl

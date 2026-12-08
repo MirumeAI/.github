@@ -1017,13 +1017,11 @@ def _open_lock(state: dict, path: Path) -> int:
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
     いない）でなければ使わない**（置いた symlink・hard link の先のファイルを切り詰めない）。"""
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
-    if path.parent == _slot_dir_path():
-        # 新しい形の錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。
-        # #365。 #358 の Reviewer B）
-        fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, flags, 0o600)
+    # 錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。 #365。 #358 の
+    # Reviewer B）。 **錠の置き場の外の道は開かない**（照らしの弱い開き方を残さない。 #371 の Reviewer B）
+    if path.parent != _slot_dir_path():
+        raise OSError(f"錠は mirumeai/{SLOT_DIR} の下にだけ置きます")
+    fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
     state.setdefault("locks", []).append({"fd": fd, "held": False, "path": path})
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:

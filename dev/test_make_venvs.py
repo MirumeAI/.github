@@ -2698,12 +2698,35 @@ class MachineVisionMain(CaseTmp):
         py = self.fake_python()
         self.assertEqual(self.main("--python", py, run=self.mv_runner(torch=False)[0])[0], 1)
         (self.tmp / ".venvs" / "mv" / "bin" / "python").unlink()      # venv を作る段で止まった形
-        rc, out, err = self.main("--python", py, run=self.mv_runner()[0])
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", py, run=run)
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("python がありません", err)
+        self.assertIn("venv を作る段で止まった物", err)      # torch の照らしの前に止める（traceback にしない）
+        self.assertEqual(self.installs(made), [])
 
+    def test_an_unreadable_torch_version_stops_before_installing(self):
+        py = self.fake_python()
+
+        class BadVersion(FakeMvRun):
+            def __call__(self, cmd, cwd=None, capture=False):
+                if "m.version('torch')" in " ".join(str(c) for c in cmd):
+                    self.calls.append([str(c) for c in cmd])
+                    return "2.5 --index-url x\n"
+                return super().__call__(cmd, cwd, capture)
+        made = []
+
+        def make(log):
+            r = BadVersion(log, clones={"gdm_machine_vision": self.core, "gdm_machine_vision_engine": self.engine})
+            made.append(r)
+            return r
+        rc, out, err = self.main("--python", py, run=make)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("torch の版を読めません", err)
+        self.assertEqual(self.installs(made), [])
+
+    @unittest.skipUnless(RECORD_CHECK.is_file(), NO_RECORD_CHECK)
     def test_the_keys_are_the_ones_of_the_record_check(self):
-        record = _load("release_record_check", Path(__file__).resolve().parents[1] / "scripts" / "ci" / "release_record_check.py")
+        record = _load("release_record_check", RECORD_CHECK)
         self.assertEqual(list(MV.MV_CORES), list(record.CORE_SETS[MV.MV_CORE_SET]))
 
     def test_a_venv_made_by_hand_is_not_touched(self):

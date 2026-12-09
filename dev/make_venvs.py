@@ -85,7 +85,8 @@ Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Cor
 1 のまま、 受ける鍵を versions.yaml の組で決める）。 2 つの Core を案件のフォルダの clone（GDM-machine-vision・
 GDM-machine-vision-engine）から直に editable で入れ（GDM-machine-vision は `[web,depth]`。 作業ツリーは作らない）、 clone の
 HEAD が開発の版の commit と違えば止める（checkout は動かさない）。 torch は入れず、 無ければ機体の CUDA に合う物を人が先に
-入れるよう言って止める（流し直すと続ける）。 Core の commit が替わったときは venv を消さずに入れ直す。 配布物の束・lock・
+入れるよう言って止める（流し直すと続ける）。 入れた torch は、 その版を書いた縛りのファイル（`.venvs/mv/.mirume-torch-constraint.txt`）を
+pip に渡して入れ替えさせない。 Core の commit が替わったときは venv を消さずに入れ直す。 配布物の束・lock・
 製品のパッケージは扱わない（マシンビジョンの案件は配布物を作らず、 製品のパッケージは凍結）。 確かめは pip check・torch を
 読めるか・2 つの Core が clone の src/ から読まれるか。 --only は使えない。
 
@@ -128,8 +129,10 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 流す venv のすべてで一緒に入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --check     何も作らずに、 計画と、 今ある venv の確かめだけを出す
   python3 dev/make_venvs.py --python <Python 3.10> --rebuild   版の違う venv・途中で止まった venv（この道具の印のある物
-                                                                だけ）を消して作り直す（マシンビジョンの組でも、 出来上がった
-                                                                venv は消さない）
+                                                                だけ）を消して作り直す（マシンビジョンの組では、 今の計画と同じ
+                                                                venv は消さないが、 別の版・途中の venv は人が入れた torch ごと
+                                                                消す。 --rebuild を付けなければ、 別の版の venv は消さずに
+                                                                入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
                                                                 流す。 --check・--rebuild・--only と一緒に使える）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
@@ -1680,7 +1683,8 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
     2 つの Core を案件のフォルダの clone から直に editable で入れる（作業ツリーを作らない。 GDM-machine-vision は `[web,depth]`）。
     clone の HEAD が開発の版の commit と違う・commit していない変更があるときは、 何も作る前に止める（この道具は clone の
     checkout を動かさない）。 torch は入れない（PyPI の torch が機体の CUDA に合わない物で入るのを防ぐ）: 無ければ venv を
-    作った所で止め、 人が機体の CUDA に合う torch を入れてから流し直すと続ける。 Core の commit が替わったときは、 venv を
+    作った所で止め、 人が機体の CUDA に合う torch を入れてから流し直すと続ける。 入れた torch は、 その版を書いた縛りの
+    ファイルを pip に渡して入れ替えさせない（Core の求める版に合わなければ pip が断って止まる）。 Core の commit が替わったときは、 venv を
     消さずに clone から入れ直す（人が入れた torch を消さない。 消して作り直すのは --rebuild だけ）。 配布物の束・lock・
     製品のパッケージは扱わない（マシンビジョンの案件は配布物を作らず、 製品のパッケージは凍結。 development-docs#804）。
     pip の流し方（-I・PIP_ を外す・設定を読まない）は外観検査の組と同じで、 依存は index から取る。"""

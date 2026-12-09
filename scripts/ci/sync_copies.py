@@ -47,10 +47,15 @@ Pull Request ができる前に止まった同期と、 merge されずに閉じ
   ・顧客 Repository の名前を出力に出さない（「顧客 Repository 1」と呼ぶ）。
     git・gh・検査の出力はそのまま出さず、 状態の置き場の `runs/<…>/logs/` に、
     名前を伏せて書く。 検査の出力は、 終わってから伏せて書く（途中で止めても、 伏せる
-    前の記録を残さない）。 **状態の置き場と検査の作業の置き場の中身は、 どれもそのまま
+    前の記録を残さない）。 名前を伏せる Repository の検査だけは、 門に渡せる形で PASS したとき、
+    伏せていない記録も状態の置き場の `runs/<…>/logs/<別名>-rv-<head12>.gate.log` に本人だけが
+    読める形（0600）で 1 つ残す（門の道具 `gate_record.py` の `--rv-log` に渡すため。 伏せた記録は
+    記録の行の形が崩れて門が読めない。 新しい head の検査を始める前に前の物を消し、 cleanup で消す。
+    今の head の物が無ければ、 検査を流し直して作る。 2026-12-09 の利用者の選択 4-a。 #383）。
+    **状態の置き場と検査の作業の置き場の中身は、 どれもそのまま
     表示・一覧しない**（記録〔`logs/`〕には伏せきれない値が残りうる。 本文のファイル〔`bodies/`〕・
-    `state.json`〔検査の記録の行〕・`aliases.json`・clone と作業ツリー・検査の道具の
-    段ごとの記録〔検査の作業の置き場。 伏せていない〕には名前が残る）。
+    `state.json`〔検査の記録の行〕・`aliases.json`・clone と作業ツリー・門のための記録
+    〔`*.gate.log`〕・検査の道具の段ごとの記録〔検査の作業の置き場。 伏せていない〕には名前が残る）。
     状態の置き場は、 道具が作るときは本人だけが読める形（0700）にし、 既にある置き場が
     そうでなければ、 権限を変えずに止まる。 検査ごとの作業の場所も、 本人だけが読める形で作る
   ・作業 Branch（`feature/<数>-…`）にだけ push する。 main へは push しない。
@@ -140,8 +145,11 @@ RETRY_SLEEP = 8
 #: 改名の前からの物で、 状態の置き場の clone の道なので変えない。 改名の前の名前（`PDM`・`Image-Acquisition-PDM`）と
 #: その URL を同じ Repository として受ける形は段 6 で外した（#281。 development-docs#687。 clone の origin が前の URL の
 #: ままなら `check_origin` が止める）
+#: マシンビジョンの 2 つの Core（顧客の名前ではない）は 2026-12-09 に足した（利用者の選択 4-a。 #383）。 その前に
+#: 伏せる名前として付けた別名（`aliases.json` の `o<数>`）があれば、 clone の道なのでそれを使い続ける
 KNOWN = {"development-docs": "dd", ".github-private": "private",
-         "GDM-inspection": "pdm", "GDM-inspection-engine": "ia"}
+         "GDM-inspection": "pdm", "GDM-inspection-engine": "ia",
+         "GDM-machine-vision": "mv", "GDM-machine-vision-engine": "mve"}
 
 #: `CLAUDE.md` の件数の行。 `test_guard_main.sh` と同じく、 最初の「<数> ケース」を見る。
 CASES = re.compile(r"([0-9]+)( *ケース)")
@@ -361,7 +369,7 @@ def discover(gh, state_dir: Path, mask: Masker) -> list:
     out = []
     for name in names:
         if name in KNOWN:
-            alias, label = KNOWN[name], name
+            alias, label = amap.get(name, KNOWN[name]), name
         else:
             kind = "c" if name.startswith("customer-") else "o"
             if name not in amap:
@@ -825,6 +833,8 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
     # 場所を <作業の場所>/job-NN/temp に作り、 その下に Unix ソケットを作る試験が、 道が長いと上限〔107 バイト〕を
     # 超えて落ちる。 #226）。 道の長さは、 流す前（main）に確かめた
     work = make_rv_work(ctx.work_root)
+    # 新しい検査の前に、 前の head の門のための記録を消す（新しい検査が落ちても、 前の head の伏せていない記録を残さない。 #383）
+    remove_gate_logs(ctx, ctx.state.setdefault("targets", {}).setdefault(t.alias, {}))
     # 片付け（cleanup）で消せるよう、 この同期の検査の作業の置き場の根と名前を状態に残す
     ctx.state["rv_work_root"] = str(ctx.work_root)
     ctx.state.setdefault("targets", {}).setdefault(t.alias, {}).setdefault("rv_work", []).append(work.name)
@@ -845,7 +855,71 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
                    " 正本の clone を main にしてから流し直してください")
     m = re.search(r"試験 ([0-9]+) 件・飛ばした試験 ([0-9]+) 件", line)
     summary = f"試験 {m.group(1)} 件・飛ばした {m.group(2)} 件" if m else "件数は記録の行に無い"
+    # 門に渡せる記録（PASS・基準を含む・道具が正本と同じ）のときだけ、 伏せていない記録を残す（#383）
+    write_gate_log(ctx, t, head, text)
     return line, summary
+
+
+def _gate_log_name(alias: str, head: str) -> str:
+    return f"{alias}-rv-{head[:12]}.gate.log"
+
+
+def write_gate_log(ctx: Ctx, t: Target, head: str, text: str) -> None:
+    """名前を伏せる Repository の検査の、 伏せていない記録を、 門の道具のために本人だけが読める形（0600）で残す
+    （伏せた記録は、 記録の行の Repository の名前が崩れて、 門の道具が読めない。 #383）。 前の head の物は消す。
+    名前を出してよい Repository（`KNOWN`）は、 伏せた記録をそのまま門に渡せるので作らない。 リンクはたどらない。"""
+    if t.label == t.name:
+        return
+    st = ctx.state.setdefault("targets", {}).setdefault(t.alias, {})
+    logs = ctx.run_dir / "logs"
+    name = _gate_log_name(t.alias, head)
+    remove_gate_logs(ctx, st, keep=name)
+    path = logs / name
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        raise Stop(f"門のための記録を書けません（{type(e).__name__}）") from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+    except OSError as e:
+        raise Stop(f"門のための記録を書けません（{type(e).__name__}）") from None
+    if name not in st.setdefault("rv_gate_logs", []):
+        st["rv_gate_logs"].append(name)
+    ctx.save()
+
+
+def has_gate_log(ctx: Ctx, t: Target, st: dict, head: str) -> bool:
+    """門のための記録が今の head にあるか（名前を出してよい Repository は要らないので真）。 前の版の道具で検査を済ませた
+    同期・PR の前に止まって片付けた同期では無いので、 apply は検査を流し直して作る（#383）。"""
+    if t.label == t.name:
+        return True
+    name = _gate_log_name(t.alias, head)
+    path = ctx.run_dir / "logs" / name
+    return name in st.get("rv_gate_logs", []) and path.is_file() and not path.is_symlink()
+
+
+def remove_gate_logs(ctx: Ctx, st: dict, keep: str = "") -> None:
+    """門のための記録（伏せていない）を消す。 道具が作った名前のものだけで、 リンクならたどらずに名前だけを外す。"""
+    logs = ctx.run_dir / "logs"
+    left = []
+    for name in st.get("rv_gate_logs", []):
+        if not (isinstance(name, str) and name == Path(name).name and name.endswith(".gate.log")):
+            continue
+        if name == keep:
+            left.append(name)
+            continue
+        path = logs / name
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+        except OSError as e:
+            raise Stop(f"門のための記録を消せません（{type(e).__name__}）") from None
+    if left:
+        st["rv_gate_logs"] = left
+    else:
+        st.pop("rv_gate_logs", None)
 
 
 def default_rv(canon_root: Path):
@@ -908,7 +982,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
             f.write(run.mask(f"# {t.alias} の写しと件数の行のほかの差: {', '.join(extra)}\n"))
         raise Stop(f"写しと件数の行のほかの差が {len(extra)} ファイルあります（道は記録: {run.log}。{LOG_NOTE}）。"
                    f" 写しでない直しが要る同期は、 この道具の外で、 作業ツリー {wt} から手で続けてください")
-    if st.get("rv_head") != head:
+    if st.get("rv_head") != head or not has_gate_log(ctx, t, st, head):
         st["rv_line"], st["rv_summary"] = run_rv(ctx, t, wt, head)
         st["rv_head"] = head
         ctx.save()
@@ -946,8 +1020,12 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
         ctx.gh(["pr", "edit", st["pr"], "-R", repo, "--body-file", body], retries=3, what="本文の更新")
         st["pr_head"] = head
         ctx.save()
+    gate = ""
+    if t.label != t.name:
+        gate = (f"・門の道具の --rv-log には {ctx.run_dir / 'logs' / _gate_log_name(t.alias, head)} を渡す"
+                "（伏せていない記録。 本人だけが読める。 そのまま表示しない）")
     return (f"Issue #{st['issue']}・Pull Request #{st['pr']}（Draft）・head {head[:12]}・"
-            f"Required Verification PASS（{st['rv_summary']}）")
+            f"Required Verification PASS（{st['rv_summary']}）{gate}")
 
 
 def remove_rv_work(ctx: Ctx, st: dict, done: str) -> None:
@@ -968,6 +1046,7 @@ def remove_rv_work(ctx: Ctx, st: dict, done: str) -> None:
                 raise Stop(f"検査の作業の置き場を消せません（{type(e).__name__}。{done}"
                            " 原因を直して同じ命令で続けてください）") from None
     st.pop("rv_work", None)
+    remove_gate_logs(ctx, st)
     ctx.save()
 
 
@@ -977,7 +1056,7 @@ def cleanup_one(ctx: Ctx, t: Target) -> str:
     run = ctx.run
     st = ctx.state.get("targets", {}).get(t.alias, {})
     if "pr" not in st:
-        if not st.get("rv_work"):
+        if not st.get("rv_work") and not st.get("rv_gate_logs"):
             return "同期の Pull Request が無い（片付けるものは無い）"
         remove_rv_work(ctx, st, "")
         return "同期の Pull Request が無い（検査の作業の置き場を片付けた。 作業ツリーと作業 Branch は触らない）"
@@ -987,7 +1066,7 @@ def cleanup_one(ctx: Ctx, t: Target) -> str:
                retries=3, what="Pull Request の状態")
     pr = json.loads(r.out or "{}")
     if pr.get("state") == "CLOSED":
-        if not st.get("rv_work"):
+        if not st.get("rv_work") and not st.get("rv_gate_logs"):
             return f"Pull Request #{st['pr']} は merge されずに閉じた（作業ツリーと作業 Branch は触らない）"
         remove_rv_work(ctx, st, "")
         return (f"Pull Request #{st['pr']} は merge されずに閉じた（検査の作業の置き場を片付けた。"

@@ -956,11 +956,131 @@ class SyncTest(unittest.TestCase):
         # 検査の出力は、 終わってから名前を伏せて書く（顧客 Repository の記録の行には名前が入る）
         code, out = self.w.main("apply", "--source", "97", "--only", "c2")
         self.assertEqual(code, 0, out)
-        (log,) = (self.w.state / "runs" / "github-97" / "logs").glob("c2-rv-*.log")
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        (log,) = [f for f in logs.glob("c2-rv-*.log") if not f.name.endswith(".gate.log")]
         text = log.read_text(encoding="utf-8")
         self.assertIn(S.RECORD, text)
         self.assertIn("顧客 Repository 2", text)
         self.assertNoSecret(text)
+
+    def test_gate_log_keeps_the_record_line_for_the_gate_tool(self) -> None:
+        # 名前を伏せる Repository は、 門の道具が読める伏せていない記録を、 本人だけが読める形で 1 つ残す（#383）
+        import gate_record as G
+        code, out = self.w.main("apply", "--source", "97", "--only", "c2,dd")
+        self.assertEqual(code, 0, out)
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        (gate,) = logs.glob("c2-rv-*.gate.log")
+        self.assertEqual(gate.stat().st_mode & 0o777, 0o600)
+        lines = [ln.strip() for ln in gate.read_text(encoding="utf-8").splitlines() if ln.strip().startswith(S.RECORD)]
+        m = G.RECORD.fullmatch(lines[-1])
+        self.assertIsNotNone(m, lines[-1])
+        self.assertEqual(m.group("slug"), f"{S.ORG}/{SECRET[1]}")
+        # 伏せた記録の行は門の道具が読めない（だから伏せていない記録が要る）
+        (masked,) = [f for f in logs.glob("c2-rv-*.log") if not f.name.endswith(".gate.log")]
+        self.assertFalse(any(G.RECORD.fullmatch(ln.strip()) for ln in masked.read_text(encoding="utf-8").splitlines()))
+        # 出力は道だけを示し、 名前を出さない。 名前を出してよい Repository には作らない
+        self.assertIn(str(gate), out)
+        self.assertNoSecret(out)
+        self.assertEqual(list(logs.glob("dd-rv-*.gate.log")), [])
+
+    def test_gate_log_of_the_previous_head_goes_before_the_next_check(self) -> None:
+        # 新しい head の検査が落ちても、 前の head の伏せていない記録を残さない（検査の前に消す。 #387 の Reviewer B）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        self.assertEqual(len(list(logs.glob("c2-rv-*.gate.log"))), 1)
+        rel = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(rel, v(rel, 3))
+        self.w.rv_fail = {SECRET[1]}
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 1)
+        self.assertEqual(list(logs.glob("*.gate.log")), [])
+        self.assertNotIn("rv_gate_logs", json.loads(self.w.state_file().read_text(encoding="utf-8"))["targets"]["c2"])
+
+    def test_gate_log_is_not_written_when_the_record_cannot_pass_the_gate(self) -> None:
+        # PASS でも、 基準を含まない・道具が正本と違う記録は門に渡せないので作らない（書くのは確かめの後。 #387 の Reviewer A）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        for variant in (("いいえ", "正本と同じ"), ("はい", "正本と違う")):
+            self.w.rv_line = {SECRET[1]: variant}
+            self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 1, variant)
+            self.assertEqual(list(logs.glob("*.gate.log")), [], variant)
+
+    def test_missing_gate_log_reruns_the_check(self) -> None:
+        # 前の版の道具で検査を済ませた同期（状態に門のための記録の名前が無い）は、 同じ head でも検査を流し直して作る。
+        # 無いファイルの道を示さない（#387 の Reviewer A・B）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        (gate,) = logs.glob("c2-rv-*.gate.log")
+        gate.unlink()
+        state = json.loads(self.w.state_file().read_text(encoding="utf-8"))
+        state["targets"]["c2"].pop("rv_gate_logs")
+        self.w.state_file().write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        before = len(self.w.rv_calls)
+        code, out = self.w.main("apply", "--source", "97", "--only", "c2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.w.rv_calls), before + 1)
+        self.assertTrue(gate.is_file())
+        self.assertIn(str(gate), out)
+        # あれば流し直さない
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        self.assertEqual(len(self.w.rv_calls), before + 1)
+
+    def test_gate_log_is_cleaned_for_closed_and_pr_less_syncs(self) -> None:
+        # 閉じた同期と、 PR ができる前に止まった同期の片付けでも消す（検査の作業の置き場が先に無くなっていても）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        for kind in ("closed", "no-pr"):
+            if not list(logs.glob("c2-rv-*.gate.log")):
+                self.w.main("apply", "--source", "97", "--only", "c2")
+            self.assertEqual(len(list(logs.glob("c2-rv-*.gate.log"))), 1, kind)
+            state = json.loads(self.w.state_file().read_text(encoding="utf-8"))
+            st = state["targets"]["c2"]
+            st.pop("rv_work", None)                              # 検査の作業の置き場だけが先に片付いた形
+            if kind == "closed":
+                self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"][0]["state"] = "CLOSED"
+            else:
+                st.pop("pr", None)
+            self.w.state_file().write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            code, out = self.w.main("cleanup", "--source", "97", "--only", "c2")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(list(logs.glob("*.gate.log")), [], kind)
+            self.assertNotIn("rv_gate_logs", json.loads(self.w.state_file().read_text(encoding="utf-8"))["targets"]["c2"])
+            if kind == "closed":
+                self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"][0]["state"] = "OPEN"
+
+    def test_gate_log_does_not_follow_a_link(self) -> None:
+        # 門のための記録の道がリンクなら、 たどらずに止まる（リンクの先を書き換えない）
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "run"
+            (run_dir / "logs").mkdir(parents=True)
+            outside = Path(td) / "outside.txt"
+            outside.write_text("keep\n", encoding="utf-8")
+            head = "a" * 40
+            (run_dir / "logs" / S._gate_log_name("c1", head)).symlink_to(outside)
+            ctx = mock.Mock(run_dir=run_dir, state={})
+            t = S.Target(SECRET[0], "c1", "顧客 Repository 1", run_dir / "clone")
+            with self.assertRaises(S.Stop) as cm:
+                S.write_gate_log(ctx, t, head, f"{S.ORG}/{SECRET[0]}\n")
+            self.assertNoSecret(str(cm.exception))
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
+
+    def test_gate_log_is_not_left_for_a_failed_check_and_is_replaced_and_cleaned(self) -> None:
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.w.rv_fail = {SECRET[1]}
+        self.w.main("apply", "--source", "97", "--only", "c2")
+        self.assertEqual(list(logs.glob("*.gate.log")), [])           # PASS しない記録は残さない
+        self.w.rv_fail = set()
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        (first,) = logs.glob("c2-rv-*.gate.log")
+        rel = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(rel, v(rel, 3))                            # 新しい commit（head が変わる）
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        (second,) = logs.glob("c2-rv-*.gate.log")
+        self.assertNotEqual(first.name, second.name)                   # 前の head の物は消す
+        pr = self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads(SECRET[1])[f"refs/heads/{pr['head']}"])
+        self.w.save()
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "c2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(list(logs.glob("*.gate.log")), [])           # 片付けで消す
 
     def test_default_rv_does_not_write_the_raw_output(self) -> None:
         # 正本の検査の道具の出力は、 ファイルに書かずに受け取る（途中で止めても、 伏せる前の記録が残らない）
@@ -1675,6 +1795,24 @@ class FormerCoreNamesTest(unittest.TestCase):
         self.assertEqual({n: a for n, a in S.KNOWN.items() if a in ("pdm", "ia")},
                          {"GDM-inspection": "pdm", "GDM-inspection-engine": "ia"})
         self.assertFalse({"PDM", "Image-Acquisition-PDM"} & set(S.KNOWN))
+
+    def test_machine_vision_cores_are_known_and_keep_an_older_alias(self) -> None:
+        """マシンビジョンの 2 つの Core は名前を伏せない（#383）。 前に伏せる名前として付けた別名は clone の道なので使い続ける。"""
+        self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= set(S.KNOWN))
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            (state / "aliases.json").write_text(json.dumps({"GDM-machine-vision": "o1", SECRET[0]: "c1"}), encoding="utf-8")
+            names = ["GDM-machine-vision", "GDM-machine-vision-engine", SECRET[0], "other-thing"]
+
+            def gh(args, **kw):
+                return S.Result(0, json.dumps([{"name": n, "isArchived": False} for n in names]), "")
+            mask = S.Masker()
+            got = {t.name: (t.alias, t.label) for t in S.discover(gh, state, mask)}
+        self.assertEqual(got["GDM-machine-vision"], ("o1", "GDM-machine-vision"))
+        self.assertEqual(got["GDM-machine-vision-engine"], ("mve", "GDM-machine-vision-engine"))
+        self.assertEqual(got[SECRET[0]], ("c1", "顧客 Repository 1"))
+        self.assertEqual(got["other-thing"][0], "o2")          # 前の別名（o1）と重ねない
+        self.assertEqual(mask("GDM-machine-vision と " + SECRET[0]), "GDM-machine-vision と 顧客 Repository 1")
 
 
 class MaskerTest(unittest.TestCase):

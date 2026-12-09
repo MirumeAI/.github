@@ -8,6 +8,8 @@ argument-hint: [顧客要求の内容]
 
 ## Step 1 対象Component
 
+外観検査の案件（`GDM-inspection` + `GDM-inspection-engine` + 顧客 Repository）では、次の表から選ぶ。
+
 | 対象 | 判断の目安 |
 |---|---|
 | `GDM-inspection` | Platform、Web、UI、システム管理、製品・検査管理（前の名前 `PDM`） |
@@ -19,12 +21,12 @@ argument-hint: [顧客要求の内容]
 
 | 対象 | 判断の目安 |
 |---|---|
-| `GDM-machine-vision` | 判定の部品・モデルを作る画面（Step 1 判定領域・Step 2 判定モデル・Step 3 オフラインテスト） |
-| `GDM-machine-vision-engine` | 起動・機体の設定とポート・トップ画面・実時間の流れ（画像を受ける → 判定 → 結果を出す）・過去の判定結果の画面 |
+| `GDM-machine-vision` | 判定の部品と、モデルを作る画面（画面の Step1 判定領域・Step2 判定モデル・Step3 オフラインテスト） |
+| `GDM-machine-vision-engine` | 起動・機体の設定とポート・トップ画面・リアルタイムの流れ（画像を受ける → 判定 → 結果を出す）・過去の判定結果の画面 |
 | `Both` | この 2 つの Core または Core 間の契約に変更が必要 |
 | `Customer only` | Core を変えず顧客固有差分だけで対応 |
 
-両 Core の責務境界は未確定です。コードを確認せずに断定せず、不明なら Architecture Review とする。
+どちらの組でも、2 つの Core の責務境界は未確定です。コードを確認せずに断定せず、不明なら Architecture Review とする。
 
 ## Step 2 実装分類
 
@@ -47,6 +49,8 @@ argument-hint: [顧客要求の内容]
 製品アプリ（起動・製品画面・API・Adapter）は顧客 Repository に置き、両 Core の `docs/public_api.md` の公開の面と入口だけを使う。Core の内部は、公開の面や入口ができた後も直に import しない（development-docs の `03_customer_development/customer_specific_development.md` の「顧客 Repository での開発」「Core の入口」）。
 
 認証とライセンスの門番を外さず、迂回しない。GDM 側の製品の API と画面は門番の内側に置く。門番の入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要る（development-docs の `03_customer_development/platform_evolution.md` の 2 章・3 章）。
+
+マシンビジョンの案件は、今は門番を付けず、2 つの Core の画面は `127.0.0.1` だけで待ち受け、Host と Origin を守る。ループバックの外で待ち受けられるようにする変更（コード・起動の引数・機体の設定・環境変数のどれでも）と、Host と Origin の守りを緩める変更は、`Config` に見えても守りの境として人の判断が要る（development-docs の `04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」）。今ある製品のパッケージは凍結していて、新しい変更を入れない（同じ `platform_evolution.md` の 10 章）。
 
 公開の面に無いものが要るときは、Core の内部を使わずに、顧客 Repository に改善依頼を書く（顧客の名前と値を書かない形で）。管理者として作業するときは、改善依頼を書いたセッションが受け持って分類し、Core の共通の不具合・機能の不足・入口の不足は Core の Issue にして、Core の変更を通し、各顧客の案件に知らせる（入口の不足は Architecture Review の後。写しの同期と各案件の受けの直しも全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ。同じ文書の 4 章と、development-docs の `CLAUDE.md` の「受け持ち」。共通プラットフォームのセッションを別に立てたとき・作業者のセッションが書いたときは、受け持つセッションを人が決める）。
 

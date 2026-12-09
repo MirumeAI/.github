@@ -20,6 +20,10 @@
 #   wheel_sha256（本体の wheel の sha256）。 どちらも Core の記録（releases/vX.Y.Z.json）の
 #   同じ名前の鍵から写す。 据え付けの入れ方は、 束と wheel をこの値と照らしてから、
 #   index を使わずに入れる（無い・違うときは入れずに止める）。 未選択の Core には書かない
+# - マシンビジョンの案件は形の版 4（core_set: machine_vision）で、 Core の節は gdm_machine_vision と
+#   gdm_machine_vision_engine（repository は MirumeAI/GDM-machine-vision-engine）。 engine の節が無ければ未選択として
+#   読む。 engine だけは選べない。 開発中の commit は versions.dev.yaml に gdm_machine_vision・gdm_machine_vision_engine の
+#   鍵で書く（開発の venv の道具〔make_venvs.py〕が、 案件のフォルダの 2 つの clone から .venvs/mv に入れる。 #351）
 # - 確かめる道具は MirumeAI/.github の scripts/ci/release_record_check.py
 schema_version: 3
 

@@ -361,6 +361,8 @@ def _yaml_sections(path: Path, cores) -> "tuple[dict[str, dict[str, str]], str |
         if not line.startswith(" "):
             section = key
             written.append(key)
+            if key == "core_set" and key in top:
+                raise Stop("versions.yaml に core_set が 2 つあります")
             top.setdefault(key, value)
             if section == "schema_version":
                 if version is not None:
@@ -1694,7 +1696,7 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
         if head != pins[key]:
             raise Stop(f"{clone.name} の clone の HEAD（{head[:12] or '読めない'}）が、 {source[key]} の commit"
                        f"（{pins[key][:12]}）と違います（この道具は clone の checkout を動かしません。 合わせるかは人が決めます）")
-        if git(clone, "status", "--porcelain", "--untracked-files=no", check=False):
+        if git(clone, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", check=False):
             raise Stop(f"{clone.name} の clone に commit していない変更があります（editable で読む木なので、 片付けてから流す）")
         say(f"{clone.name}: {pins[key][:12]}（{source[key]}）→ clone から editable で入れる")
     venvs = case / ".venvs" / TRY if opts.trial else case / ".venvs"
@@ -1715,9 +1717,12 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
     logdir.mkdir(parents=True, exist_ok=True)
     run = make_runner(logdir / f"{datetime.datetime.now():%Y%m%dT%H%M%S}.log")
     say(f"pip の出力: {run.log}")
-    if opts.rebuild and st != "none":
+    if opts.rebuild and st == "same":
+        say(f"{label}/{MV_VENV} は今の計画と同じなので、 --rebuild でも消しません（人が入れた torch を消さない。 作り直すときは、"
+            " 人が消してから流す）")
+    elif opts.rebuild and st != "none":
         remove_venv(venv, venvs)
-        say(f"{label}/{MV_VENV} を消しました（この道具が作った物。 torch も入れ直しが要ります）")
+        say(f"{label}/{MV_VENV} を消しました（この道具が作った、 途中・別の版の物。 torch も入れ直しが要ります）")
         st = "none"
     if st == "none":
         venvs.mkdir(parents=True, exist_ok=True)
@@ -1738,7 +1743,14 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
         if st == "other":
             say(f"{label}/{MV_VENV}: Core の commit が替わったので、 venv を消さずに clone から入れ直します")
         write_mark(venv, want, complete=False)
-        run(_pip(py) + [x for key in MV_CORES for x in ("-e", f"{clones[key]}{MV_EXTRAS[key]}")])
+        # 人が入れた torch を pip に入れ替えさせない（今の版に縛る。 Core の求める版に合わなければ、 pip が断って止まる）
+        torch_version = run([py, "-I", "-c", "import importlib.metadata as m; print(m.version('torch'))"], capture=True).strip()
+        if not re.fullmatch(r"[0-9A-Za-z.+!_-]+", torch_version or ""):
+            raise Stop(f"{label}/{MV_VENV} の torch の版を読めません（{torch_version!r}）")
+        pin = venv / ".mirume-torch-constraint.txt"
+        pin.write_text(f"torch=={torch_version}\n", encoding="utf-8")
+        say(f"torch {torch_version} はそのまま使います（pip に入れ替えさせない）")
+        run(_pip(py) + ["-c", str(pin)] + [x for key in MV_CORES for x in ("-e", f"{clones[key]}{MV_EXTRAS[key]}")])
     bad = mv_checked(venv, clones, run)
     for b in bad:
         say(f"  合わない: {b}")

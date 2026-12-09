@@ -681,8 +681,9 @@ def _dev_cores(p: Path, yaml) -> dict:
         d = yaml.safe_load(v.read_text(encoding="utf-8")) if v.is_file() else None
     except (OSError, ValueError, yaml.YAMLError):
         d = None
-    if isinstance(d, dict) and _is_version(d.get("schema_version"), (4,)) and d.get("core_set") in CORE_SETS:
-        return CORE_SETS[d["core_set"]]
+    core_set = d.get("core_set") if isinstance(d, dict) else None
+    if isinstance(d, dict) and _is_version(d.get("schema_version"), (4,)) and isinstance(core_set, str) and core_set in CORE_SETS:
+        return CORE_SETS[core_set]
     return VERSIONS_CORES
 
 

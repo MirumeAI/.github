@@ -2004,6 +2004,11 @@ class VersionsDevCoreSetTest(unittest.TestCase):
         code, out = self._run(f"schema_version: 1\ngdm_inspection: {self.A40}\n", _mv())
         self.assertEqual(code, 1, out)
         self.assertIn("gdm_inspection は versions.yaml の Core の組の鍵ではありません", out)
+        # core_set が字でない（リスト）versions.yaml の隣でも、 落ちずに外観検査の組の鍵で照らす（versions.yaml の誤りは別に知らせる）
+        code, out = self._run(f"schema_version: 1\ngdm_inspection: {self.A40}\n", _mv().replace("core_set: machine_vision", "core_set: [machine_vision]"))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("流れの形", out)
 
     def test_dev_pin_gives_the_machine_vision_commits(self) -> None:
         with tempfile.TemporaryDirectory() as td:

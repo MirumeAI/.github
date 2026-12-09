@@ -2566,6 +2566,8 @@ class FakeMvRun:
             return ""
         if cmd[-1] == "import torch" and not self.torch:
             raise MV.Stop("落ちました: python -I -c import torch …（ModuleNotFoundError）")
+        if "m.version('torch')" in " ".join(cmd):
+            return "2.5.1+cu121\n"
         if "find_spec" in " ".join(cmd):
             if self.where is not None:
                 return self.where
@@ -2621,7 +2623,9 @@ class MachineVisionMain(CaseTmp):
         self.assertEqual(rc, 0, out + err)
         (cmd,) = self.installs(made)
         self.assertEqual(cmd[-4:], ["-e", f"{self.core}[web,depth]", "-e", str(self.engine)])
-        self.assertNotIn("torch", " ".join(cmd))
+        pin = self.tmp / ".venvs" / "mv" / ".mirume-torch-constraint.txt"
+        self.assertEqual(cmd[cmd.index("-c") + 1], str(pin))           # 人が入れた torch を pip に入れ替えさせない
+        self.assertEqual(pin.read_text(encoding="utf-8"), "torch==2.5.1+cu121\n")
         self.assertEqual((self.mark("mv")["complete"], self.mark("mv")["cores"]),
                          (True, {"gdm_machine_vision": self.c1, "gdm_machine_vision_engine": self.e1}))
         self.assertFalse((self.tmp / ".venvs" / "src").exists())   # 作業ツリーを作らない
@@ -2631,6 +2635,11 @@ class MachineVisionMain(CaseTmp):
         rc, out, err = self.main("--python", py, "--check", run=self.mv_runner()[0])
         self.assertEqual(rc, 0, out + err)
         self.assertIn("確かめ: 合う", out)
+        (self.tmp / ".venvs" / "mv" / "kept-by-human").write_text("torch\n", encoding="utf-8")
+        rc, out, err = self.main("--python", py, "--rebuild", run=self.mv_runner()[0])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("--rebuild でも消しません", out)                 # 出来上がった venv と人の torch を消さない
+        self.assertTrue((self.tmp / ".venvs" / "mv" / "kept-by-human").is_file())
 
     def test_a_new_commit_reinstalls_without_removing_the_venv(self):
         py = self.fake_python()
@@ -2654,6 +2663,8 @@ class MachineVisionMain(CaseTmp):
             "gdm_machine_vision_engine の commit が": lambda: self.mv_versions(core=self.c1, engine=False),
             "知らない鍵 gdm_inspection": lambda: self.mv_versions(
                 core=self.c1, engine=self.e1, dev=f"schema_version: 1\ngdm_inspection: {self.c1}\n"),
+            "core_set が 2 つあります": lambda: self.write(
+                "repo/versions.yaml", (self.tmp / "repo/versions.yaml").read_text(encoding="utf-8") + "core_set: inspection\n"),
             "マシンビジョンの組の節でない鍵": lambda: self.write(
                 "repo/versions.yaml", (self.tmp / "repo/versions.yaml").read_text(encoding="utf-8")
                 + "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: null\n  commit: null\n"),

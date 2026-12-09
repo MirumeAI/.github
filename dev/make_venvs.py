@@ -79,6 +79,17 @@ Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Cor
 作業ツリーは `git worktree add --detach` で作る（案件のフォルダの clone の checkout は動かさない。 commit が clone に無ければ
 止める。 この道具は取りに行かない）。
 
+マシンビジョンの組（MirumeAI/.github#351 の利用者の決定 1-a）: versions.yaml が形の版 4 で `core_set: machine_vision` なら、
+上の外観検査の組の代わりに、 venv を 1 つ（`.venvs/mv`。 --try では `.venvs/try/mv`）作る（main_mv）。 Core の鍵は
+`gdm_machine_vision`・`gdm_machine_vision_engine`（versions.yaml の節と versions.dev.yaml の鍵。 versions.dev.yaml の形の版は
+1 のまま、 受ける鍵を versions.yaml の組で決める）。 2 つの Core を案件のフォルダの clone（GDM-machine-vision・
+GDM-machine-vision-engine）から直に editable で入れ（GDM-machine-vision は `[web,depth]`。 作業ツリーは作らない）、 clone の
+HEAD が開発の版の commit と違えば止める（checkout は動かさない）。 torch は入れず、 無ければ機体の CUDA に合う物を人が先に
+入れるよう言って止める（流し直すと続ける）。 入れた torch は、 その版を書いた縛りのファイル（`.venvs/mv/.mirume-torch-constraint.txt`）を
+pip に渡して入れ替えさせない。 Core の commit が替わったときは venv を消さずに入れ直す。 配布物の束・lock・
+製品のパッケージは扱わない（マシンビジョンの案件は配布物を作らず、 製品のパッケージは凍結）。 確かめは pip check・torch を
+読めるか・2 つの Core が clone の src/ から読まれるか。 --only は使えない。
+
 入れる前の照らし（どれか 1 つでも外れたら、 何も作らずに止める。 --check でも照らす）:
   - 撮像側の配布物（`wheelhouse/gdm-inspection-engine/<タグ>/` か、 v0.10.0 までの `wheelhouse/ia/<タグ>/`）と PDM の配布物
     （`wheelhouse/gdm-inspection/<タグ>/` か、 v0.10.0 までの `wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
@@ -118,7 +129,10 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 流す venv のすべてで一緒に入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --check     何も作らずに、 計画と、 今ある venv の確かめだけを出す
   python3 dev/make_venvs.py --python <Python 3.10> --rebuild   版の違う venv・途中で止まった venv（この道具の印のある物
-                                                                だけ）を消して作り直す
+                                                                だけ）を消して作り直す（マシンビジョンの組では、 今の計画と同じ
+                                                                venv は消さないが、 別の版・途中の venv は人が入れた torch ごと
+                                                                消す。 --rebuild を付けなければ、 別の版の venv は消さずに
+                                                                入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
                                                                 流す。 --check・--rebuild・--only と一緒に使える）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
@@ -130,12 +144,14 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 
 しないこと: `wheelhouse/` に書かない・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
 ほかの案件のフォルダの venv に触れない（作る・入れ直す・消すのは、 この Repository の親の案件のフォルダの `.venvs/web`・
-`.venvs/ai` だけ。 --try では `.venvs/try/web`・`.venvs/try/ai` だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
+`.venvs/ai`〔マシンビジョンの組は `.venvs/mv`〕だけ。 --try では `.venvs/try/` の下の同じ名前だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
 （捨ててよい物）。
 
 開発サーバでは、 案件のフォルダの `.venvs/web`・`.venvs/ai` が常駐の組の venv になる。 --check を付けずに流すと、 記録が古い
 製品のパッケージを入れ直し、 --rebuild では作り直すので、 その前に運用の決まり（development-docs の
-`04_environment/inspection_system_operation.md`）のとおり人に聞く（--check は何も変えない）。
+`04_environment/inspection_system_operation.md`）のとおり人に聞く（--check は何も変えない）。 マシンビジョンの実機 PC では
+`.venvs/mv` が組の venv で、 --try でも組と同じ案件のフォルダの 2 つの clone から入れる（clone の `src/*.egg-info` を書く）ので、
+流す前に同じ文書の「マシンビジョンの実機 PC」のとおり人に聞く（人が作った組の venv には印が無いので、 道具は触れずに止まる）。
 
 終了コード: 0 = 作った（か、 --check で合う）・1 = 止めた（理由を出す）か、 --check で合わない・作り直しが要る。
 """
@@ -203,6 +219,18 @@ VENVS = ("web", "ai")
 #: 管理者の試しの venv の置き場（案件のフォルダの .venvs/ の下。 組の .venvs/web・.venvs/ai と分ける。
 #: development-docs#779 の利用者の選択。 #313）
 TRY = "try"
+#: マシンビジョンの組（versions.yaml の形の版 4 の `core_set: machine_vision`。 MirumeAI/.github#351 の利用者の決定 1-a）:
+#: 道具の中の Core の名前 → 案件のフォルダの clone の名前。 versions.yaml の節の鍵・versions.dev.yaml の鍵も同じ
+MV_CORE_SET = "machine_vision"
+MV_SCHEMA = 4
+MV_CORES = {"gdm_machine_vision": "GDM-machine-vision", "gdm_machine_vision_engine": "GDM-machine-vision-engine"}
+#: import の名前（clone の src/ から読まれるかを照らす）と、 入れる extra
+MV_PACKAGES = {"gdm_machine_vision": "mirumeai_gdm_machine_vision",
+               "gdm_machine_vision_engine": "mirumeai_gdm_machine_vision_engine"}
+MV_EXTRAS = {"gdm_machine_vision": "[web,depth]", "gdm_machine_vision_engine": ""}
+#: マシンビジョンの組の venv（置き場の直下に 1 つ。 試しは .venvs/try/mv）と、 その印の形の版
+MV_VENV = "mv"
+MV_MARK_SCHEMA = 1
 
 
 def where(venvs: Path) -> str:
@@ -316,35 +344,47 @@ def _versions_yaml_sections(path: Path) -> "dict[str, dict[str, str]]":
     """versions.yaml（形の版 3）の各 Core の節の鍵と値（道具の中の Core の名前 → `鍵: 値` の値の側。 値は注釈を外す前の字の
     まま）。 すべての行を strict_line で照らし、 Core の節が 2 つある・Core の節の中で同じ鍵が 2 度ある・schema_version が 2 つ
     あるときは止める（版を選ぶ所と照らす所が、 別の行を拾いうるため）。 形の版と前の鍵を versions_schema で照らす。"""
+    sections, version, written, _ = _yaml_sections(path, CORES)
+    versions_schema(version, written)
+    return sections
+
+
+def _yaml_sections(path: Path, cores) -> "tuple[dict[str, dict[str, str]], str | None, list[str], dict[str, str]]":
+    """versions.yaml の Core の節（cores の鍵の節だけ）の鍵と値・schema_version の値（字のまま）・一番上に書いた鍵の並び・
+    一番上の鍵の値（字のまま）。 照らし方は _versions_yaml_sections の説明のとおり（形の版は呼び手が照らす。 #351 で、
+    マシンビジョンの組の節を読むために分けた）。"""
     sections: "dict[str, dict[str, str]]" = {}
     written: "list[str]" = []
+    top: "dict[str, str]" = {}
     section = version = None
     for n, line in enumerate(strict_text("versions.yaml", path.read_text(encoding="utf-8")), 1):
         if not line.strip(" ") or line.lstrip(" ").startswith("#"):
             continue
         if "\t" in line[:len(line) - len(line.lstrip(" ")) + 1]:
             raise Stop(f"versions.yaml の {n} 行目: 字下げにタブがあります")
-        strict_line("versions.yaml", n, line, section, tuple(CORES))
+        strict_line("versions.yaml", n, line, section, tuple(cores))
         key, _, value = line.strip(" ").partition(":")
         if not line.startswith(" "):
             section = key
             written.append(key)
+            if key == "core_set" and key in top:
+                raise Stop("versions.yaml に core_set が 2 つあります")
+            top.setdefault(key, value)
             if section == "schema_version":
                 if version is not None:
                     raise Stop("versions.yaml に schema_version が 2 つあります")
                 version = value
-            if section in CORES:
+            if section in cores:
                 if section in sections:
                     raise Stop(f"versions.yaml に {section} の節が 2 つあります")
                 sections[section] = {}
             continue
-        if section not in CORES:
+        if section not in cores:
             continue
         if key in sections[section]:
             raise Stop(f"versions.yaml の {section} の節に {key} が 2 つあります")
         sections[section][key] = value
-    versions_schema(version, written)
-    return sections
+    return sections, version, written, top
 
 
 def _versions_yaml(path: Path) -> "dict[str, str]":
@@ -353,7 +393,7 @@ def _versions_yaml(path: Path) -> "dict[str, str]":
             if "commit" in keys and _commit(keys["commit"])}
 
 
-def _versions_dev_yaml(path: Path) -> "dict[str, str]":
+def _versions_dev_yaml(path: Path, cores=CORES) -> "dict[str, str]":
     """versions.dev.yaml（schema 1。 一番上の鍵に、 Core ごとの 40 桁の commit だけ。 任意）の commit。 すべての行を versions.yaml
     と同じ strict の読み方（strict_text・strict_line）で照らし、 字下げした行・字のままでない鍵（引用符・`?` など。 YAML では
     同じ鍵になりうる）・知らない鍵（schema_version と Core の鍵のほか。 書き違えた Core の鍵も）・Core の値が 40 桁の commit で
@@ -375,10 +415,10 @@ def _versions_dev_yaml(path: Path) -> "dict[str, str]":
         key, _, value = line.partition(":")
         if key in FORMER_KEYS:
             raise Stop(f"versions.dev.yaml の {key} は前の鍵なので読みません（段 6 で替えました。 Core の鍵は "
-                       f"{'・'.join(CORES)}。 黙って versions.yaml の版に落とさない）")
-        if key != "schema_version" and key not in CORES:
+                       f"{'・'.join(cores)}。 黙って versions.yaml の版に落とさない）")
+        if key != "schema_version" and key not in cores:
             raise Stop(f"versions.dev.yaml の {n} 行目: 知らない鍵 {key} です（書けるのは schema_version と Core の鍵 "
-                       f"{'・'.join(CORES)}。 黙って versions.yaml の版に落とさない）")
+                       f"{'・'.join(cores)}〔versions.yaml の Core の組の鍵。 #351〕。 黙って versions.yaml の版に落とさない）")
         if key in seen:
             raise Stop(f"versions.dev.yaml に {key} が 2 つあります")
         seen.add(key)
@@ -1189,8 +1229,8 @@ def write_mark(venv: Path, want: dict, complete: bool) -> None:
 
 
 def remove_venv(venv: Path, venvs: Path) -> None:
-    """この道具の印のある venv だけを消す（置き場〔組の `.venvs/`・試しの `.venvs/try/`〕の直下の web・ai に限る）。"""
-    if venv.parent != venvs or venv.name not in VENVS or venv.is_symlink() or not (venv / MARK).is_file():
+    """この道具の印のある venv だけを消す（置き場〔組の `.venvs/`・試しの `.venvs/try/`〕の直下の web・ai・mv に限る）。"""
+    if venv.parent != venvs or venv.name not in (*VENVS, MV_VENV) or venv.is_symlink() or not (venv / MARK).is_file():
         raise Stop(f"消せません（この道具が作った {where(venvs)}/ の venv ではない）: {venv}")
     shutil.rmtree(venv)
 
@@ -1545,9 +1585,193 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
 
 
 STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
+              "torch": "torch を入れるのを待っている（マシンビジョンの組）",
               "former": "Core の鍵を替える前の印で作った（この道具は前の印を読めないので、 作り直しが要る）"}
 #: 作り直しが要る venv の今（--rebuild で、 この道具が作った venv だけを消して作り直す）
 REBUILD_STATES = ("other", "partial", "former")
+
+
+# ---------------------------------------------------------------- マシンビジョンの組（#351）
+
+def core_set_of(repo: Path) -> "str | None":
+    """versions.yaml の形の版 4 の Core の組（`core_set` の値。 形の版 4 でない・ファイルが無いときは None）。 一番上の行だけ
+    を見て道を分ける（行の形と節の照らしは、 分けた先の読み方〔_versions_yaml_sections・mv_sections〕がする）。"""
+    path = repo / "versions.yaml"
+    if not path.is_file():
+        return None
+    top: "dict[str, str]" = {}
+    for line in strict_text("versions.yaml", path.read_text(encoding="utf-8")):
+        if not line.strip(" ") or line.startswith((" ", "#")):
+            continue
+        key, _, value = line.partition(":")
+        top.setdefault(key, value.split("#", 1)[0].strip(" ").strip("'\""))
+    return top.get("core_set") if top.get("schema_version") == str(MV_SCHEMA) else None
+
+
+def mv_sections(path: Path) -> "dict[str, dict[str, str]]":
+    """マシンビジョンの組の versions.yaml（形の版 4・core_set: machine_vision）の Core の節。 組の節でない鍵があれば止める。
+    engine の節は無くてよい（未選択。 記録の検査と同じ。 #351）。"""
+    sections, version, written, top = _yaml_sections(path, MV_CORES)
+    if (version or "").split("#", 1)[0].strip(" ") != str(MV_SCHEMA):
+        raise Stop(f"versions.yaml の schema_version が {MV_SCHEMA} ではありません（マシンビジョンの組は形の版 {MV_SCHEMA}）")
+    if top.get("core_set", "").split("#", 1)[0].strip(" ").strip("'\"") != MV_CORE_SET:
+        raise Stop(f"versions.yaml の core_set が {MV_CORE_SET} ではありません")
+    extra = [k for k in written if k not in ("schema_version", "core_set", *MV_CORES)]
+    if extra:
+        raise Stop(f"versions.yaml に、 マシンビジョンの組の節でない鍵（{'・'.join(extra)}）があります"
+                   f"（書けるのは schema_version・core_set と {'・'.join(MV_CORES)}）")
+    if "gdm_machine_vision" not in sections:
+        raise Stop("versions.yaml に gdm_machine_vision の節がありません")
+    return sections
+
+
+def read_mv_pins(repo: Path) -> "tuple[dict[str, str], dict[str, str]]":
+    """マシンビジョンの組の 2 つの Core の開発の版の commit と、 それを読んだファイルの名前（versions.dev.yaml にあればそれ、
+    無ければ versions.yaml。 versions.dev.yaml が受ける鍵はこの組の鍵だけ。 #351 の決定 1-a の ②）。"""
+    sections = mv_sections(repo / "versions.yaml")
+    dev = (_versions_dev_yaml(repo / "versions.dev.yaml", MV_CORES)
+           if (repo / "versions.dev.yaml").is_file() else {})
+    rel = {k: _commit(v["commit"]) for k, v in sections.items() if "commit" in v and _commit(v["commit"])}
+    pins, source = {}, {}
+    for key in MV_CORES:
+        if key in dev:
+            pins[key], source[key] = dev[key], "versions.dev.yaml"
+        elif key in rel:
+            pins[key], source[key] = rel[key], "versions.yaml"
+        else:
+            raise Stop(f"{key} の commit が versions.dev.yaml にも versions.yaml（{key} の節）にもありません"
+                       "（マシンビジョンの組の venv には 2 つの Core が要ります。 開発中なら versions.dev.yaml に書く）")
+    return pins, source
+
+
+def _read_mark(venv: Path) -> dict:
+    try:
+        d = json.loads((venv / MARK).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def mv_checked(venv: Path, clones: "dict[str, Path]", run) -> "list[str]":
+    """マシンビジョンの組の venv の確かめ: 依存が満たされる（pip check）・torch を読める・2 つの Core が案件のフォルダの
+    clone の src/ から読まれる。 合わない所の並びを返す（空なら合う）。"""
+    py = venv / "bin" / "python"
+    if not py.is_file():
+        raise Stop(f"{where(venv.parent)}/{MV_VENV} に python がありません（印のある venv を人が確かめて消してから、 作り直す）")
+    bad = []
+    try:
+        run([py, "-I", "-m", "pip", "check"])
+    except Stop as e:
+        bad.append(f"依存が満たされません（{e}）")
+    try:
+        run([py, "-I", "-c", "import torch"])
+    except Stop:
+        bad.append("torch を読めません")
+    for key, clone in clones.items():
+        try:
+            where_ = run([py, "-I", "-c", "import importlib.util, sys; print(importlib.util.find_spec(sys.argv[1]).origin)",
+                          MV_PACKAGES[key]], capture=True).strip()
+        except Stop:
+            where_ = ""
+        if not _inside(where_, clone / "src"):
+            bad.append(f"{MV_PACKAGES[key]} が {clone.name} の clone の src/ から読まれません（{where_ or '読めない'}）")
+    return bad
+
+
+def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
+    """マシンビジョンの組の venv（`.venvs/mv`。 --try では `.venvs/try/mv`）を作る（MirumeAI/.github#351 の利用者の決定 1-a）。
+    2 つの Core を案件のフォルダの clone から直に editable で入れる（作業ツリーを作らない。 GDM-machine-vision は `[web,depth]`）。
+    clone の HEAD が開発の版の commit と違う・commit していない変更があるときは、 何も作る前に止める（この道具は clone の
+    checkout を動かさない）。 torch は入れない（PyPI の torch が機体の CUDA に合わない物で入るのを防ぐ）: 無ければ venv を
+    作った所で止め、 人が機体の CUDA に合う torch を入れてから流し直すと続ける。 入れた torch は、 その版を書いた縛りの
+    ファイルを pip に渡して入れ替えさせない（Core の求める版に合わなければ pip が断って止まる）。 Core の commit が替わったときは、 venv を
+    消さずに clone から入れ直す（人が入れた torch を消さない。 消して作り直すのは --rebuild だけ）。 配布物の束・lock・
+    製品のパッケージは扱わない（マシンビジョンの案件は配布物を作らず、 製品のパッケージは凍結。 development-docs#804）。
+    pip の流し方（-I・PIP_ を外す・設定を読まない）は外観検査の組と同じで、 依存は index から取る。"""
+    if opts.only:
+        raise Stop("--only は外観検査の組の venv（web・ai）だけに使えます（マシンビジョンの組の venv は mv の 1 つ）")
+    check_case(case, repo)
+    pyver = python_version(opts.python)
+    if tuple(pyver[:2]) != PYTHON:
+        raise Stop(f"Python {PYTHON[0]}.{PYTHON[1]} で流してください（今は {'.'.join(map(str, pyver))}）")
+    pins, source = read_mv_pins(repo)
+    clones = {key: case / name for key, name in MV_CORES.items()}
+    for key, clone in clones.items():
+        if not (clone / ".git").exists():
+            raise Stop(f"案件のフォルダに {clone.name} の clone がありません（{clone}）")
+        head = git(clone, "rev-parse", "HEAD", check=False)
+        if head != pins[key]:
+            raise Stop(f"{clone.name} の clone の HEAD（{head[:12] or '読めない'}）が、 {source[key]} の commit"
+                       f"（{pins[key][:12]}）と違います（この道具は clone の checkout を動かしません。 合わせるかは人が決めます）")
+        if git(clone, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", check=False):
+            raise Stop(f"{clone.name} の clone に commit していない変更があります（editable で読む木なので、 片付けてから流す）")
+        say(f"{clone.name}: {pins[key][:12]}（{source[key]}）→ clone から editable で入れる")
+    venvs = case / ".venvs" / TRY if opts.trial else case / ".venvs"
+    # 置き場は案件のフォルダの中で閉じる（外観検査の道の plan と同じ照らし。 リンクの先に作らない・消さない）
+    for path in dict.fromkeys((case / ".venvs", venvs, venvs / MV_VENV)):
+        if path.is_symlink():
+            raise Stop(f"{path} がリンクです（案件のフォルダの中で完結させる。 リンクの先を変えない）")
+    if venvs.exists() and not _inside(str(venvs), case):
+        raise Stop(f"{venvs} が案件のフォルダの外にあります")
+    label, venv = where(venvs), venvs / MV_VENV
+    want = {"schema": MV_MARK_SCHEMA, "core_set": MV_CORE_SET, "cores": dict(pins)}
+    st = venv_state(venv, want)
+    if st == "partial" and _read_mark(venv).get("waiting") == "torch":
+        st = "torch"
+    say(f"{label}/{MV_VENV}: {STATE_TEXT[st]}")
+    if opts.check:
+        bad = mv_checked(venv, clones, make_runner(None)) if st == "same" else []
+        say(f"{label}/{MV_VENV} の確かめ: {'合う' if st == 'same' and not bad else '合わない'}")
+        for b in bad:
+            say(f"  {b}")
+        say("--check なので何も作っていません" + ("" if st == "same" and not bad else "（作るか直しが要ります）"))
+        return 0 if st == "same" and not bad else 1
+    logdir = case / ".cache" / "make_venvs" / TRY if opts.trial else case / ".cache" / "make_venvs"
+    logdir.mkdir(parents=True, exist_ok=True)
+    run = make_runner(logdir / f"{datetime.datetime.now():%Y%m%dT%H%M%S}.log")
+    say(f"pip の出力: {run.log}")
+    if opts.rebuild and st == "same":
+        say(f"{label}/{MV_VENV} は今の計画と同じなので、 --rebuild でも消しません（人が入れた torch を消さない。 作り直すときは、"
+            " 人が消してから流す）")
+    elif opts.rebuild and st != "none":
+        remove_venv(venv, venvs)
+        say(f"{label}/{MV_VENV} を消しました（この道具が作った、 途中・別の版の物。 torch も入れ直しが要ります）")
+        st = "none"
+    if st == "none":
+        venvs.mkdir(parents=True, exist_ok=True)
+        venv.mkdir(parents=True)
+        write_mark(venv, {**want, "waiting": "torch"}, complete=False)
+        run([opts.python, "-I", "-m", "venv", str(venv)])
+        say(f"{label}/{MV_VENV} を作りました")
+        st = "torch"
+    py = venv / "bin" / "python"
+    if st != "same" and not py.is_file():
+        raise Stop(f"{label}/{MV_VENV} に python がありません（venv を作る段で止まった物。 --rebuild で消して作り直す）")
+    if st != "same":
+        try:
+            run([py, "-I", "-c", "import torch"])
+        except Stop:
+            write_mark(venv, {**want, "waiting": "torch"}, complete=False)
+            raise Stop(f"{label}/{MV_VENV} に torch がありません。 この道具は torch を入れません（機体の CUDA に合う物を選ぶため）。"
+                       f" 機体の CUDA に合う torch を人が先に入れてから（{py} -m pip install torch に、 CUDA に合う index を渡す）、"
+                       " 流し直してください（作った venv はそのまま使います）") from None
+        if st == "other":
+            say(f"{label}/{MV_VENV}: Core の commit が替わったので、 venv を消さずに clone から入れ直します")
+        write_mark(venv, want, complete=False)
+        # 人が入れた torch を pip に入れ替えさせない（今の版に縛る。 Core の求める版に合わなければ、 pip が断って止まる）
+        torch_version = run([py, "-I", "-c", "import importlib.metadata as m; print(m.version('torch'))"], capture=True).strip()
+        if not re.fullmatch(r"[0-9A-Za-z.+!_-]+", torch_version or ""):
+            raise Stop(f"{label}/{MV_VENV} の torch の版を読めません（{torch_version!r}）")
+        pin = venv / ".mirume-torch-constraint.txt"
+        pin.write_text(f"torch=={torch_version}\n", encoding="utf-8")
+        say(f"torch {torch_version} はそのまま使います（pip に入れ替えさせない）")
+        run(_pip(py) + ["-c", str(pin)] + [x for key in MV_CORES for x in ("-e", f"{clones[key]}{MV_EXTRAS[key]}")])
+    bad = mv_checked(venv, clones, run)
+    for b in bad:
+        say(f"  合わない: {b}")
+    finish(MV_VENV, venv, want, bad)
+    say(f"{label}/{MV_VENV}: 確かめが通りました。 起こし方は 2 つの Core の README と、 顧客 Repository の dev/README.md")
+    return 0
 
 
 def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -> int:
@@ -1572,6 +1796,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
         if opts.check and opts.rebuild:
             raise Stop("--check と --rebuild は一緒に使えません")
         case = repo.parent
+        if core_set_of(repo) == MV_CORE_SET:
+            return main_mv(opts, case, repo, make_runner, say)
         only = (opts.only,) if opts.only else VENVS
         p = plan(case, repo, python_version(opts.python), only, trial=opts.trial)
         label = where(p["venvs"])

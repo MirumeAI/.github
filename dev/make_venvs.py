@@ -128,7 +128,8 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 流す venv のすべてで一緒に入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --check     何も作らずに、 計画と、 今ある venv の確かめだけを出す
   python3 dev/make_venvs.py --python <Python 3.10> --rebuild   版の違う venv・途中で止まった venv（この道具の印のある物
-                                                                だけ）を消して作り直す
+                                                                だけ）を消して作り直す（マシンビジョンの組でも、 出来上がった
+                                                                venv は消さない）
   python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
                                                                 流す。 --check・--rebuild・--only と一緒に使える）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
@@ -140,12 +141,14 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 
 しないこと: `wheelhouse/` に書かない・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
 ほかの案件のフォルダの venv に触れない（作る・入れ直す・消すのは、 この Repository の親の案件のフォルダの `.venvs/web`・
-`.venvs/ai` だけ。 --try では `.venvs/try/web`・`.venvs/try/ai` だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
+`.venvs/ai`〔マシンビジョンの組は `.venvs/mv`〕だけ。 --try では `.venvs/try/` の下の同じ名前だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
 （捨ててよい物）。
 
 開発サーバでは、 案件のフォルダの `.venvs/web`・`.venvs/ai` が常駐の組の venv になる。 --check を付けずに流すと、 記録が古い
 製品のパッケージを入れ直し、 --rebuild では作り直すので、 その前に運用の決まり（development-docs の
-`04_environment/inspection_system_operation.md`）のとおり人に聞く（--check は何も変えない）。
+`04_environment/inspection_system_operation.md`）のとおり人に聞く（--check は何も変えない）。 マシンビジョンの実機 PC では
+`.venvs/mv` が組の venv で、 --try でも組と同じ案件のフォルダの 2 つの clone から入れる（clone の `src/*.egg-info` を書く）ので、
+流す前に同じ文書の「マシンビジョンの実機 PC」のとおり人に聞く（人が作った組の venv には印が無いので、 道具は触れずに止まる）。
 
 終了コード: 0 = 作った（か、 --check で合う）・1 = 止めた（理由を出す）か、 --check で合わない・作り直しが要る。
 """
@@ -1700,6 +1703,12 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
             raise Stop(f"{clone.name} の clone に commit していない変更があります（editable で読む木なので、 片付けてから流す）")
         say(f"{clone.name}: {pins[key][:12]}（{source[key]}）→ clone から editable で入れる")
     venvs = case / ".venvs" / TRY if opts.trial else case / ".venvs"
+    # 置き場は案件のフォルダの中で閉じる（外観検査の道の plan と同じ照らし。 リンクの先に作らない・消さない）
+    for path in dict.fromkeys((case / ".venvs", venvs, venvs / MV_VENV)):
+        if path.is_symlink():
+            raise Stop(f"{path} がリンクです（案件のフォルダの中で完結させる。 リンクの先を変えない）")
+    if venvs.exists() and not _inside(str(venvs), case):
+        raise Stop(f"{venvs} が案件のフォルダの外にあります")
     label, venv = where(venvs), venvs / MV_VENV
     want = {"schema": MV_MARK_SCHEMA, "core_set": MV_CORE_SET, "cores": dict(pins)}
     st = venv_state(venv, want)
@@ -1732,6 +1741,8 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
         say(f"{label}/{MV_VENV} を作りました")
         st = "torch"
     py = venv / "bin" / "python"
+    if st != "same" and not py.is_file():
+        raise Stop(f"{label}/{MV_VENV} に python がありません（venv を作る段で止まった物。 --rebuild で消して作り直す）")
     if st != "same":
         try:
             run([py, "-I", "-c", "import torch"])

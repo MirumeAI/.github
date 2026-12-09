@@ -2022,6 +2022,7 @@ class VersionsDevCoreSetTest(unittest.TestCase):
                          (0, f"gdm_machine_vision={self.A40}\ngdm_machine_vision_engine={self.B40}\n"), r.stderr)
 
 
+@unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
 class DevPinEntryTest(unittest.TestCase):
     """`--dev-pin` の入口（#166）。 `versions.dev.yaml` の 1 ファイルだけを、 記録の検査と同じ決まりで確かめる。"""
 

@@ -2684,6 +2684,28 @@ class MachineVisionMain(CaseTmp):
         self.assertEqual(rc, 1)
         self.assertIn("--only は外観検査の組", err)
 
+    def test_places_stay_inside_the_case(self):
+        outside = self.tmp.parent / (self.tmp.name + "-outside")
+        outside.mkdir()
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (self.tmp / ".venvs").symlink_to(outside)
+        rc, out, err = self.main("--python", self.fake_python(), run=self.mv_runner()[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("がリンクです", err)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_venv_left_without_python_says_so(self):
+        py = self.fake_python()
+        self.assertEqual(self.main("--python", py, run=self.mv_runner(torch=False)[0])[0], 1)
+        (self.tmp / ".venvs" / "mv" / "bin" / "python").unlink()      # venv を作る段で止まった形
+        rc, out, err = self.main("--python", py, run=self.mv_runner()[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("python がありません", err)
+
+    def test_the_keys_are_the_ones_of_the_record_check(self):
+        record = _load("release_record_check", Path(__file__).resolve().parents[1] / "scripts" / "ci" / "release_record_check.py")
+        self.assertEqual(list(MV.MV_CORES), list(record.CORE_SETS[MV.MV_CORE_SET]))
+
     def test_a_venv_made_by_hand_is_not_touched(self):
         venv = self.tmp / ".venvs" / "mv"
         venv.mkdir(parents=True)

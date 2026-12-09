@@ -1188,6 +1188,8 @@ class CoreNamesTest(unittest.TestCase):
             self.assertFalse(hasattr(G, name), name)
         self.assertEqual(G.FORMER, ("PDM", "Image-Acquisition-PDM"))
         self.assertTrue({"GDM-inspection", "GDM-inspection-engine", *G.FORMER} <= G.KNOWN)
+        # マシンビジョンの 2 つの Core も名前を出してよい（写しの同期の道具と同じ。 #383）
+        self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= G.KNOWN)
 
 
 class CustomerRepositoryTest(unittest.TestCase):

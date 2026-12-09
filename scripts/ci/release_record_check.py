@@ -24,7 +24,9 @@ PDM→GDM の名前替えの互換の期間に受けた schema 2（前の鍵 `im
 前の Repository の名前は、 段 6 で外した（#281。 development-docs#687。 書けば止める）。
 schema 4 は、 製品が使う Core の組（`core_set`）を宣言し、 その組の Core の節だけを書く（#317）。
 外観検査の組 `inspection` は schema 3 と同じ節と照らし、 マシンビジョンの組 `machine_vision` は
-`gdm_machine_vision`（`MirumeAI/GDM-machine-vision`）の節 1 つ（撮像側の lock に当たる物は無い）。
+`gdm_machine_vision`（`MirumeAI/GDM-machine-vision`）と `gdm_machine_vision_engine`（`MirumeAI/GDM-machine-vision-engine`）の
+節（撮像側の lock に当たる物は無い）。 engine の節は無くてよく、 無ければ未選択として読んで知らせる。 engine だけを選ぶのは
+断る（#351）。
 
     versions.yaml     schema_version が字のままの版の数字でない（YAML が同じ数と読む別の書き方も。 #276）
                       写しの道具の strict の読み方で読めない行がある（引用符・`?` の鍵・流れの形・
@@ -38,7 +40,9 @@ schema 4 は、 製品が使う Core の組（`core_set`）を宣言し、 そ�
 根の `versions.dev.yaml`（任意。開発中に使う Core の commit）も見る（#153）。
 **System Release は参照しない**ので、 開発の版は配置に流れない。 Core の鍵は versions.yaml の
 schema 3 と同じ `gdm_inspection_engine`・`gdm_inspection`（段 6 で前の鍵から替えた。 前の鍵
-`image_acquisition_pdm`・`pdm` は、 黙って読み飛ばさずに断る。 #281）。
+`image_acquisition_pdm`・`pdm` は、 黙って読み飛ばさずに断る。 #281）。 同じ dir の versions.yaml が
+schema 4 なら、 その組（core_set）の Core の鍵だけを受ける（マシンビジョンの組は `gdm_machine_vision`・
+`gdm_machine_vision_engine`。 形の版は 1 のまま。 #351）。
 
     versions.dev.yaml Core ごとの 40 桁の commit のほかの項目・形の違う値がある
                       schema_version が字のままの 1 でない（#276）
@@ -183,12 +187,21 @@ VERSIONS_CORES = {
 }
 #: `versions.yaml` の schema 4 の Core の組（`core_set`）→ その組の Core の節の鍵と Repository（#317）。 製品が使う Core の
 #: 組を宣言し、 組の節だけを書く。 外観検査の組は schema 3 と同じ節と照らし（撮像側の lock）。 マシンビジョンの組は
-#: Core 1 つで、 lock に当たる物は無い（タグ・commit と、 任意の配布物の hash を Core の記録と照らす）。 写しの道具
-#: （dev/make_venvs.py・deploy/bundle/install_venvs.py）と versions.dev.yaml は schema 3 の外観検査の組だけを扱う
+#: GDM-machine-vision と GDM-machine-vision-engine の 2 つで、 lock に当たる物は無い（タグ・commit と、 任意の配布物の hash を
+#: Core の記録と照らす）。 engine の節は無くてよく、 無ければ engine 未選択として読んで知らせる（engine の節を足す前に書いた
+#: 案件の検査を落とさない。 #351）。 engine だけを選ぶのは断る（engine は GDM-machine-vision 無しで動かない）。
+#: versions.dev.yaml が受ける Core の鍵は、 同じ dir の versions.yaml の組で決める（_dev_cores。 #351）。 据え付けの道具
+#: （deploy/bundle/install_venvs.py）は schema 3 の外観検査の組だけを扱う。 開発の venv の道具（dev/make_venvs.py）は、
+#: schema 3 と、 schema 4 のマシンビジョンの組を扱う
 CORE_SETS = {
     "inspection": VERSIONS_CORES,
-    "machine_vision": {"gdm_machine_vision": "MirumeAI/GDM-machine-vision"},
+    "machine_vision": {"gdm_machine_vision": "MirumeAI/GDM-machine-vision",
+                       "gdm_machine_vision_engine": "MirumeAI/GDM-machine-vision-engine"},
 }
+#: 組の中で、 節が無くてよい Core（無ければ未選択として読み、 知らせる。 #351）
+OPTIONAL_CORES = ("gdm_machine_vision_engine",)
+#: 組の中で、 ほかの Core を選ばずに選べない Core（鍵 → 先に選ぶ Core。 #351）
+NEEDS_CORE = {"gdm_machine_vision_engine": "gdm_machine_vision"}
 #: 段 6 で替えた前の Core の鍵（versions.yaml の schema 2・versions.dev.yaml の前の鍵。 #281）。 受けず、 書いてあれば
 #: 新しい鍵を知らせて止める（黙って読み飛ばさない）
 FORMER_KEYS = ("image_acquisition_pdm", "pdm")
@@ -213,6 +226,7 @@ CORE_ROOT_ENV = {
     "gdm_inspection_engine": "CORE_ROOT_GDM_INSPECTION_ENGINE",
     "gdm_inspection": "CORE_ROOT_GDM_INSPECTION",
     "gdm_machine_vision": "CORE_ROOT_GDM_MACHINE_VISION",
+    "gdm_machine_vision_engine": "CORE_ROOT_GDM_MACHINE_VISION_ENGINE",
 }
 #: 段 6 で替えた前の変数の名前（#281）。 渡してあれば、 黙って照らさずに進めずに止める
 FORMER_CORE_ROOT_ENV = ("CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM")
@@ -658,8 +672,24 @@ def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None"
     return matched
 
 
+def _dev_cores(p: Path, yaml) -> dict:
+    """versions.dev.yaml（p）が受ける Core の鍵。 同じ dir の versions.yaml が schema 4 で、 知っている組（core_set）を書いて
+    いればその組の鍵、 そのほか（versions.yaml が無い・読めない・schema 3）は外観検査の組の鍵（VERSIONS_CORES。 #351。
+    versions.yaml の形の誤りは、 その検査が知らせる）。"""
+    v = p.parent / VERSIONS_REF
+    try:
+        d = yaml.safe_load(v.read_text(encoding="utf-8")) if v.is_file() else None
+    except (OSError, ValueError, yaml.YAMLError):
+        d = None
+    if isinstance(d, dict) and _is_version(d.get("schema_version"), (4,)) and d.get("core_set") in CORE_SETS:
+        return CORE_SETS[d["core_set"]]
+    return VERSIONS_CORES
+
+
 def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | None":
-    """開発中の固定。 Core ごとの 40 桁の commit だけを持つ（#153）。 読んだ中身を返す（読めなければ None）。"""
+    """開発中の固定。 Core ごとの 40 桁の commit だけを持つ（#153）。 受ける Core の鍵は、 同じ dir の versions.yaml の組で
+    決める（_dev_cores。 #351）。 読んだ中身を返す（読めなければ None）。"""
+    cores_ok = _dev_cores(p, yaml)
     d = _load(p, errors, yaml)
     if d is None:
         return None
@@ -673,12 +703,15 @@ def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | Non
         why = _strict_problem(VERSIONS_DEV, p.read_text(encoding="utf-8"), (), nested=False)
         if why:
             errors.append(f"{why}（開発の venv の道具と同じ読み方で読めないので受けません。 #306）")
-    unknown = sorted(str(k) for k in d if k not in ("schema_version", *VERSIONS_CORES))
+    unknown = sorted(str(k) for k in d if k not in ("schema_version", *cores_ok))
     if unknown:
-        # 段 6 で替えた前の鍵は受けない（黙って読み飛ばすと、 起動の道具が versions.yaml の版に落ちる。 #281）
-        errors.append(f"{VERSIONS_DEV}: Core の commit のほかの項目があります（{', '.join(unknown)}）"
+        # 段 6 で替えた前の鍵は受けない（黙って読み飛ばすと、 起動の道具が versions.yaml の版に落ちる。 #281）。 versions.yaml
+        # の組の鍵でない Core の鍵も受けない（#351）
+        others = sorted(k for k in unknown if any(k in c for c in CORE_SETS.values()))
+        hint = f"（{'・'.join(others)} は versions.yaml の Core の組の鍵ではありません）" if others else ""
+        errors.append(f"{VERSIONS_DEV}: Core の commit のほかの項目があります（{', '.join(unknown)}）{hint}"
                       f"{_former_keys_hint(unknown)}")
-    cores = [k for k in VERSIONS_CORES if k in d]
+    cores = [k for k in cores_ok if k in d]
     if not cores:
         errors.append(f"{VERSIONS_DEV}: Core の commit がありません")
     for key in cores:
@@ -739,6 +772,9 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
     chosen, chosen_hashes = {}, {}
     for key, repo in cores.items():
         node = d.get(key)
+        if node is None and key in OPTIONAL_CORES and key not in d:
+            notes.append(f"versions.yaml: {key} の節がありません（未選択として読みます。 選ぶときは節を足す。 #351）")
+            continue
         if not isinstance(node, dict):
             errors.append(f"versions.yaml: {key} の節がありません")
             continue
@@ -767,6 +803,9 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         else:
             chosen[key] = (tag, commit)
             chosen_hashes[key] = {h: node[h] for h in hashes if _sha256_ok(node[h])}
+    for key, first in NEEDS_CORE.items():
+        if key in chosen and first not in chosen:
+            errors.append(f"versions.yaml: {first} を選ばずに {key} だけを選べません（{key} は {first} 無しで動きません。 #351）")
     if "gdm_inspection" in chosen and "gdm_inspection_engine" not in chosen:
         errors.append("versions.yaml: 撮像側を選ばずに PDM だけを選べません"
                       f"（PDM は撮像側のタグの {IA_LOCK} に従います）")
@@ -1233,7 +1272,7 @@ def dev_pin(args: list) -> int:
               "参照してください。", file=sys.stderr)
         return 1
     # 確かめた中身そのもの（読み直さない）。 決まりを通った値は 40 桁の 16 進だけ（改行や空白を含まない）
-    for key in VERSIONS_CORES:
+    for key in _dev_cores(p, yaml):
         if key in d:
             print(f"{key}={d[key]}")
     for n in notes:

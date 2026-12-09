@@ -2548,6 +2548,148 @@ class BundlePlacesMain(CaseTmp):
                 shutil.rmtree(wh / short)
 
 
+class FakeMvRun:
+    """マシンビジョンの組の命令を流さずに記録する偽物（#351）。 venv を作る命令は偽の bin/python を作り、 torch の照らしは
+    torch が無い（`torch=False`）なら落とし、 import の照らしには clone の src/ の道を答える。"""
+
+    def __init__(self, log=None, clones=None, torch=True, where=None):
+        self.log, self.calls, self.clones, self.torch, self.where = log, [], clones or {}, torch, where
+
+    def __call__(self, cmd, cwd=None, capture=False):
+        cmd = [str(c) for c in cmd]
+        self.calls.append(cmd)
+        if "-m" in cmd and cmd[cmd.index("-m") + 1] == "venv":
+            py = Path(cmd[-1]) / "bin" / "python"
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text("#!/bin/sh\n", encoding="utf-8")
+            py.chmod(0o755)
+            return ""
+        if cmd[-1] == "import torch" and not self.torch:
+            raise MV.Stop("落ちました: python -I -c import torch …（ModuleNotFoundError）")
+        if "find_spec" in " ".join(cmd):
+            if self.where is not None:
+                return self.where
+            key = next(k for k, v in MV.MV_PACKAGES.items() if v == cmd[-1])
+            return str(self.clones[key] / "src" / cmd[-1] / "__init__.py")
+        return ""
+
+
+class MachineVisionMain(CaseTmp):
+    """versions.yaml が形の版 4 の `core_set: machine_vision` のとき、 マシンビジョンの組の venv（.venvs/mv）を作る（#351 の
+    利用者の決定 1-a）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.core, (self.c1,) = self.clone("GDM-machine-vision")
+        self.engine, (self.e1,) = self.clone("GDM-machine-vision-engine")
+        git("init", "-q", self.repo)
+        self.mv_versions(core=self.c1, engine=self.e1)
+
+    def mv_versions(self, core=None, engine=None, dev=None):
+        def node(key, repo, commit):
+            return (f"{key}:\n  repository: {repo}\n  tag: {'v0.1.0' if commit else 'null'}\n"
+                    f"  commit: {commit or 'null'}\n")
+        text = "schema_version: 4\ncore_set: machine_vision\n" + node("gdm_machine_vision", "MirumeAI/GDM-machine-vision", core)
+        if engine is not False:
+            text += node("gdm_machine_vision_engine", "MirumeAI/GDM-machine-vision-engine", engine)
+        self.write("repo/versions.yaml", text)
+        if dev is not None:
+            self.write("repo/versions.dev.yaml", dev)
+
+    def mv_runner(self, **kw):
+        made = []
+
+        def make(log):
+            r = FakeMvRun(log, clones={"gdm_machine_vision": self.core, "gdm_machine_vision_engine": self.engine}, **kw)
+            made.append(r)
+            return r
+        return make, made
+
+    def installs(self, made):
+        return [c for r in made for c in r.calls if "install" in c]
+
+    def test_waits_for_torch_then_installs_the_two_clones_editable(self):
+        py = self.fake_python()
+        run, made = self.mv_runner(torch=False)
+        rc, out, err = self.main("--python", py, run=run)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("torch がありません", err)
+        self.assertEqual(self.installs(made), [])               # torch の無いまま Core を入れない（PyPI の torch を入れない）
+        self.assertEqual(self.mark("mv").get("waiting"), "torch")
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", py, run=run)
+        self.assertEqual(rc, 0, out + err)
+        (cmd,) = self.installs(made)
+        self.assertEqual(cmd[-4:], ["-e", f"{self.core}[web,depth]", "-e", str(self.engine)])
+        self.assertNotIn("torch", " ".join(cmd))
+        self.assertEqual((self.mark("mv")["complete"], self.mark("mv")["cores"]),
+                         (True, {"gdm_machine_vision": self.c1, "gdm_machine_vision_engine": self.e1}))
+        self.assertFalse((self.tmp / ".venvs" / "src").exists())   # 作業ツリーを作らない
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", py, run=run)
+        self.assertEqual((rc, self.installs(made)), (0, []), out + err)   # 同じなら入れ直さない
+        rc, out, err = self.main("--python", py, "--check", run=self.mv_runner()[0])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("確かめ: 合う", out)
+
+    def test_a_new_commit_reinstalls_without_removing_the_venv(self):
+        py = self.fake_python()
+        self.assertEqual(self.main("--python", py, run=self.mv_runner()[0])[0], 0)
+        (self.tmp / ".venvs" / "mv" / "kept-by-human").write_text("torch\n", encoding="utf-8")
+        e2 = self.advance("GDM-machine-vision-engine")
+        self.mv_versions(core=self.c1, engine=False, dev=f"schema_version: 1\ngdm_machine_vision_engine: {e2}\n")
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", py, run=run)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("venv を消さずに clone から入れ直します", out)
+        self.assertEqual(len(self.installs(made)), 1)
+        self.assertTrue((self.tmp / ".venvs" / "mv" / "kept-by-human").is_file())
+        self.assertEqual(self.mark("mv")["cores"]["gdm_machine_vision_engine"], e2)
+
+    def test_stops_before_making_anything(self):
+        py = self.fake_python()
+        cases = {
+            "HEAD": lambda: self.mv_versions(core="c" * 40, engine=self.e1),
+            "commit していない変更": lambda: (self.core / "f.txt").write_text("changed\n", encoding="utf-8"),
+            "gdm_machine_vision_engine の commit が": lambda: self.mv_versions(core=self.c1, engine=False),
+            "知らない鍵 gdm_inspection": lambda: self.mv_versions(
+                core=self.c1, engine=self.e1, dev=f"schema_version: 1\ngdm_inspection: {self.c1}\n"),
+            "マシンビジョンの組の節でない鍵": lambda: self.write(
+                "repo/versions.yaml", (self.tmp / "repo/versions.yaml").read_text(encoding="utf-8")
+                + "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: null\n  commit: null\n"),
+        }
+        for words, setup in cases.items():
+            with self.subTest(words=words):
+                setup()
+                for extra in ((), ("--check",)):
+                    rc, out, err = self.main("--python", py, *extra, run=self.mv_runner()[0])
+                    self.assertEqual(rc, 1, out + err)
+                    self.assertIn(words, err)
+                self.assertFalse((self.tmp / ".venvs").exists())
+                git("checkout", "-q", "--", ".", cwd=self.core)
+                (self.repo / "versions.dev.yaml").unlink(missing_ok=True)
+                self.mv_versions(core=self.c1, engine=self.e1)
+        rc, out, err = self.main("--python", py, "--only", "web", run=self.mv_runner()[0])
+        self.assertEqual(rc, 1)
+        self.assertIn("--only は外観検査の組", err)
+
+    def test_a_venv_made_by_hand_is_not_touched(self):
+        venv = self.tmp / ".venvs" / "mv"
+        venv.mkdir(parents=True)
+        rc, out, err = self.main("--python", self.fake_python(), "--rebuild", run=self.mv_runner()[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("この道具が作った venv ではありません", err)
+        self.assertTrue(venv.is_dir())
+
+    def test_a_core_read_from_elsewhere_fails_the_check(self):
+        py = self.fake_python()
+        run, made = self.mv_runner(where=str(self.tmp / "site-packages" / "x" / "__init__.py"))
+        rc, out, err = self.main("--python", py, run=run)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("clone の src/ から読まれません", out)
+        self.assertFalse(self.mark("mv")["complete"])
+
+
 class PlanParts(PlanTests, CaseTmp):
     shape = "parts"
 

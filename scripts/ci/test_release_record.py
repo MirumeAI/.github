@@ -350,7 +350,8 @@ VERSIONS_UNSELECTED = ("schema_version: 3\n" + _node("gdm_inspection_engine", "M
                        + _node("gdm_inspection", "MirumeAI/GDM-inspection"))
 #: Core の写しを渡す環境の変数（今の名前と、 段 6 で替えた前の名前。 #281）。 試験の外の環境から持ち込まない
 CORE_ROOT_NAMES = ("CORE_ROOT_GDM_INSPECTION_ENGINE", "CORE_ROOT_GDM_INSPECTION",
-                   "CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM", "CORE_ROOT_GDM_MACHINE_VISION")
+                   "CORE_ROOT_IMAGE_ACQUISITION_PDM", "CORE_ROOT_PDM", "CORE_ROOT_GDM_MACHINE_VISION",
+                   "CORE_ROOT_GDM_MACHINE_VISION_ENGINE")
 
 
 def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
@@ -361,13 +362,16 @@ def _versions(ia=(None, None), pdm=(None, None), extra="") -> str:
             + _node("gdm_inspection", "MirumeAI/GDM-inspection", v(pdm[0]), v(pdm[1])) + extra)
 
 
-def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="") -> str:
-    """schema 4 のマシンビジョンの組の versions.yaml（#317）。"""
+def _mv(tag=None, commit=None, extra_node="", core_set="machine_vision", extra="", engine=None) -> str:
+    """schema 4 のマシンビジョンの組の versions.yaml（#317）。 engine は engine の節の (tag, commit)（None なら節を書かない。
+    #351）。"""
     def v(x):
         return "null" if x is None else x
+    eng = ("" if engine is None else
+           _node("gdm_machine_vision_engine", "MirumeAI/GDM-machine-vision-engine", v(engine[0]), v(engine[1])))
     return ("schema_version: 4\n"
             f"core_set: {core_set}\n"
-            + _node("gdm_machine_vision", "MirumeAI/GDM-machine-vision", v(tag), v(commit), extra_node) + extra)
+            + _node("gdm_machine_vision", "MirumeAI/GDM-machine-vision", v(tag), v(commit), extra_node) + eng + extra)
 
 
 def _v2(text: str) -> str:
@@ -827,6 +831,31 @@ class VersionsSchema4Test(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("gdm_machine_vision v1.0.0", out)
         self.assertIn("CORE_ROOT_GDM_MACHINE_VISION に渡したときだけ照らす", out)
+
+    def test_machine_vision_engine_section(self) -> None:
+        """engine の節（#351）: 無ければ未選択として読んで知らせ、 書けば Core と一緒に選べる。 engine だけは選べない。"""
+        code, out = self._run(_mv("v1.0.0", self.A40))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_machine_vision_engine の節がありません（未選択として読みます", out)
+        code, out = self._run(_mv("v1.0.0", self.A40, engine=(None, None)))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("gdm_machine_vision_engine の節がありません", out)
+        code, out = self._run(_mv("v1.0.0", self.A40, engine=("v0.1.0", "b" * 40)))
+        self.assertEqual(code, 0, out)
+        self.assertIn("gdm_machine_vision v1.0.0・gdm_machine_vision_engine v0.1.0", out)
+        self.assertIn("CORE_ROOT_GDM_MACHINE_VISION・CORE_ROOT_GDM_MACHINE_VISION_ENGINE に渡したときだけ照らす", out)
+        cases = {
+            _mv(engine=("v0.1.0", "b" * 40)): "gdm_machine_vision を選ばずに gdm_machine_vision_engine だけを選べません",
+            _mv(engine=("v0.1.0", None)): "gdm_machine_vision_engine.commit は 40 桁の commit SHA にします",
+            _mv(engine=(None, None)).replace("MirumeAI/GDM-machine-vision-engine", "MirumeAI/GDM-machine-vision"):
+                "gdm_machine_vision_engine.repository は MirumeAI/GDM-machine-vision-engine です",
+            _mv() + "gdm_machine_vision_engine:\n": "gdm_machine_vision_engine の節がありません",
+        }
+        for text, needle in cases.items():
+            with self.subTest(needle=needle):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(needle, out)
 
     def test_the_inspection_set_reads_like_schema_3(self) -> None:
         text = _versions(("v1.2.3", self.A40), ("v0.4.0", "b" * 40)).replace(
@@ -1956,6 +1985,38 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
 
 
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
+class VersionsDevCoreSetTest(unittest.TestCase):
+    """versions.dev.yaml が受ける Core の鍵は、 同じ dir の versions.yaml の組で決める（#351）。"""
+
+    A40, B40 = "a" * 40, "b" * 40
+
+    def _run(self, dev: str, versions: str) -> tuple:
+        return VersionsDevFileTest._run(self, dev, versions)
+
+    def test_machine_vision_keys_follow_the_core_set(self) -> None:
+        mv_dev = f"schema_version: 1\ngdm_machine_vision: {self.A40}\ngdm_machine_vision_engine: {self.B40}\n"
+        code, out = self._run(mv_dev, _mv())
+        self.assertEqual(code, 0, out)
+        self.assertIn("開発中の固定", out)
+        code, out = self._run(mv_dev, VERSIONS_UNSELECTED)
+        self.assertEqual(code, 1, out)
+        self.assertIn("gdm_machine_vision・gdm_machine_vision_engine は versions.yaml の Core の組の鍵ではありません", out)
+        code, out = self._run(f"schema_version: 1\ngdm_inspection: {self.A40}\n", _mv())
+        self.assertEqual(code, 1, out)
+        self.assertIn("gdm_inspection は versions.yaml の Core の組の鍵ではありません", out)
+
+    def test_dev_pin_gives_the_machine_vision_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "versions.yaml").write_text(_mv(), encoding="utf-8")
+            f = Path(td) / "versions.dev.yaml"
+            f.write_text(f"schema_version: 1\ngdm_machine_vision_engine: {self.B40}\ngdm_machine_vision: {self.A40}\n",
+                         encoding="utf-8")
+            r = subprocess.run([sys.executable, "-B", str(CHECKER), "--dev-pin", str(f)], capture_output=True, text=True,
+                               cwd=td, env=dict(os.environ, CI_ROOT=td))
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, f"gdm_machine_vision={self.A40}\ngdm_machine_vision_engine={self.B40}\n"), r.stderr)
+
+
 class DevPinEntryTest(unittest.TestCase):
     """`--dev-pin` の入口（#166）。 `versions.dev.yaml` の 1 ファイルだけを、 記録の検査と同じ決まりで確かめる。"""
 

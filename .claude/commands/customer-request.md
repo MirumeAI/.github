@@ -50,7 +50,7 @@ argument-hint: [顧客要求の内容]
 
 認証とライセンスの門番を外さず、迂回しない。GDM 側の製品の API と画面は門番の内側に置く。門番の入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要る（development-docs の `03_customer_development/platform_evolution.md` の 2 章・3 章）。
 
-マシンビジョンの案件は、今は門番を付けず、2 つの Core の画面は `127.0.0.1` だけで待ち受け、Host と Origin を守る。ループバックの外で待ち受けられるようにする変更（コード・起動の引数・機体の設定・環境変数のどれでも）と、Host と Origin の守りを緩める変更は、`Config` に見えても守りの境として人の判断が要る。Core を変えずに中継や転送で画面をループバックの外へ出す形（Host を書き換える reverse proxy・ほかの PC から使える転送など）も同じ扱い（development-docs の `04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」）。今ある製品のパッケージは凍結していて、新しい変更と Product Release を入れない。凍結した物に直しが要るとき（試験が落ちた・秘密や混入の是正など）と、凍結を解くのは人の決定（同じ `platform_evolution.md` の 10 章）。
+マシンビジョンの案件は、今は門番を付けず、2 つの Core の画面は `127.0.0.1` と、その機体の Tailscale の番地（engine の機体の設定で渡し、Tailscale の口に結び付ける）だけで待ち受け、Host と Origin を守る。この 2 つの外で待ち受けられるようにする変更（全ての口・LAN の番地・ほかの口。コード・起動の引数・機体の設定・環境変数のどれでも）と、Host と Origin の守りを緩める変更は、`Config` に見えても守りの境として人の判断が要る。Core を変えずに中継や転送で画面をこの 2 つの外へ出す形（Host を書き換える reverse proxy・ほかの PC から使える転送・`tailscale serve`/`funnel` など）も同じ扱い（development-docs の `04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」）。今ある製品のパッケージは凍結していて、新しい変更と Product Release を入れない。凍結した物に直しが要るとき（試験が落ちた・秘密や混入の是正など）と、凍結を解くのは人の決定（同じ `platform_evolution.md` の 10 章）。
 
 公開の面に無いものが要るときは、Core の内部を使わずに、顧客 Repository に改善依頼を書く（顧客の名前と値を書かない形で）。管理者として作業するときは、改善依頼を書いたセッションが受け持って分類し、Core の共通の不具合・機能の不足・入口の不足は Core の Issue にして、Core の変更を通し、各顧客の案件に知らせる（入口の不足は Architecture Review の後。写しの同期と各案件の受けの直しも全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ。同じ文書の 4 章と、development-docs の `CLAUDE.md` の「受け持ち」。共通プラットフォームのセッションを別に立てたとき・作業者のセッションが書いたときは、受け持つセッションを人が決める）。
 

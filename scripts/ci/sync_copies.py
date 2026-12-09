@@ -47,10 +47,11 @@ Pull Request ができる前に止まった同期と、 merge されずに閉じ
   ・顧客 Repository の名前を出力に出さない（「顧客 Repository 1」と呼ぶ）。
     git・gh・検査の出力はそのまま出さず、 状態の置き場の `runs/<…>/logs/` に、
     名前を伏せて書く。 検査の出力は、 終わってから伏せて書く（途中で止めても、 伏せる
-    前の記録を残さない）。 名前を伏せる Repository の検査だけは、 伏せていない記録も
-    `logs/<別名>-rv-<head12>.gate.log` に本人だけが読める形（0600）で 1 つ残す（門の道具
-    `gate_record.py` の `--rv-log` に渡すため。 伏せた記録は記録の行の形が崩れて門が読めない。
-    head が変われば前の物を消し、 cleanup で消す。 2026-12-09 の利用者の選択 4-a。 #383）。
+    前の記録を残さない）。 名前を伏せる Repository の検査だけは、 門に渡せる形で PASS したとき、
+    伏せていない記録も状態の置き場の `runs/<…>/logs/<別名>-rv-<head12>.gate.log` に本人だけが
+    読める形（0600）で 1 つ残す（門の道具 `gate_record.py` の `--rv-log` に渡すため。 伏せた記録は
+    記録の行の形が崩れて門が読めない。 新しい head の検査を始める前に前の物を消し、 cleanup で消す。
+    今の head の物が無ければ、 検査を流し直して作る。 2026-12-09 の利用者の選択 4-a。 #383）。
     **状態の置き場と検査の作業の置き場の中身は、 どれもそのまま
     表示・一覧しない**（記録〔`logs/`〕には伏せきれない値が残りうる。 本文のファイル〔`bodies/`〕・
     `state.json`〔検査の記録の行〕・`aliases.json`・clone と作業ツリー・門のための記録
@@ -832,6 +833,8 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
     # 場所を <作業の場所>/job-NN/temp に作り、 その下に Unix ソケットを作る試験が、 道が長いと上限〔107 バイト〕を
     # 超えて落ちる。 #226）。 道の長さは、 流す前（main）に確かめた
     work = make_rv_work(ctx.work_root)
+    # 新しい検査の前に、 前の head の門のための記録を消す（新しい検査が落ちても、 前の head の伏せていない記録を残さない。 #383）
+    remove_gate_logs(ctx, ctx.state.setdefault("targets", {}).setdefault(t.alias, {}))
     # 片付け（cleanup）で消せるよう、 この同期の検査の作業の置き場の根と名前を状態に残す
     ctx.state["rv_work_root"] = str(ctx.work_root)
     ctx.state.setdefault("targets", {}).setdefault(t.alias, {}).setdefault("rv_work", []).append(work.name)
@@ -876,12 +879,25 @@ def write_gate_log(ctx: Ctx, t: Target, head: str, text: str) -> None:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     except OSError as e:
         raise Stop(f"門のための記録を書けません（{type(e).__name__}）") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(text)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+    except OSError as e:
+        raise Stop(f"門のための記録を書けません（{type(e).__name__}）") from None
     if name not in st.setdefault("rv_gate_logs", []):
         st["rv_gate_logs"].append(name)
     ctx.save()
+
+
+def has_gate_log(ctx: Ctx, t: Target, st: dict, head: str) -> bool:
+    """門のための記録が今の head にあるか（名前を出してよい Repository は要らないので真）。 前の版の道具で検査を済ませた
+    同期・PR の前に止まって片付けた同期では無いので、 apply は検査を流し直して作る（#383）。"""
+    if t.label == t.name:
+        return True
+    name = _gate_log_name(t.alias, head)
+    path = ctx.run_dir / "logs" / name
+    return name in st.get("rv_gate_logs", []) and path.is_file() and not path.is_symlink()
 
 
 def remove_gate_logs(ctx: Ctx, st: dict, keep: str = "") -> None:
@@ -966,7 +982,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
             f.write(run.mask(f"# {t.alias} の写しと件数の行のほかの差: {', '.join(extra)}\n"))
         raise Stop(f"写しと件数の行のほかの差が {len(extra)} ファイルあります（道は記録: {run.log}。{LOG_NOTE}）。"
                    f" 写しでない直しが要る同期は、 この道具の外で、 作業ツリー {wt} から手で続けてください")
-    if st.get("rv_head") != head:
+    if st.get("rv_head") != head or not has_gate_log(ctx, t, st, head):
         st["rv_line"], st["rv_summary"] = run_rv(ctx, t, wt, head)
         st["rv_head"] = head
         ctx.save()

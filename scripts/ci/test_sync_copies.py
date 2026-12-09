@@ -983,6 +983,85 @@ class SyncTest(unittest.TestCase):
         self.assertNoSecret(out)
         self.assertEqual(list(logs.glob("dd-rv-*.gate.log")), [])
 
+    def test_gate_log_of_the_previous_head_goes_before_the_next_check(self) -> None:
+        # 新しい head の検査が落ちても、 前の head の伏せていない記録を残さない（検査の前に消す。 #387 の Reviewer B）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        self.assertEqual(len(list(logs.glob("c2-rv-*.gate.log"))), 1)
+        rel = ".claude/hooks/guard-main.sh"
+        self.w.canon_commit(rel, v(rel, 3))
+        self.w.rv_fail = {SECRET[1]}
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 1)
+        self.assertEqual(list(logs.glob("*.gate.log")), [])
+        self.assertNotIn("rv_gate_logs", json.loads(self.w.state_file().read_text(encoding="utf-8"))["targets"]["c2"])
+
+    def test_gate_log_is_not_written_when_the_record_cannot_pass_the_gate(self) -> None:
+        # PASS でも、 基準を含まない・道具が正本と違う記録は門に渡せないので作らない（書くのは確かめの後。 #387 の Reviewer A）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        for variant in (("いいえ", "正本と同じ"), ("はい", "正本と違う")):
+            self.w.rv_line = {SECRET[1]: variant}
+            self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 1, variant)
+            self.assertEqual(list(logs.glob("*.gate.log")), [], variant)
+
+    def test_missing_gate_log_reruns_the_check(self) -> None:
+        # 前の版の道具で検査を済ませた同期（状態に門のための記録の名前が無い）は、 同じ head でも検査を流し直して作る。
+        # 無いファイルの道を示さない（#387 の Reviewer A・B）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        (gate,) = logs.glob("c2-rv-*.gate.log")
+        gate.unlink()
+        state = json.loads(self.w.state_file().read_text(encoding="utf-8"))
+        state["targets"]["c2"].pop("rv_gate_logs")
+        self.w.state_file().write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        before = len(self.w.rv_calls)
+        code, out = self.w.main("apply", "--source", "97", "--only", "c2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.w.rv_calls), before + 1)
+        self.assertTrue(gate.is_file())
+        self.assertIn(str(gate), out)
+        # あれば流し直さない
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        self.assertEqual(len(self.w.rv_calls), before + 1)
+
+    def test_gate_log_is_cleaned_for_closed_and_pr_less_syncs(self) -> None:
+        # 閉じた同期と、 PR ができる前に止まった同期の片付けでも消す（検査の作業の置き場が先に無くなっていても）
+        logs = self.w.state / "runs" / "github-97" / "logs"
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "c2")[0], 0)
+        for kind in ("closed", "no-pr"):
+            if not list(logs.glob("c2-rv-*.gate.log")):
+                self.w.main("apply", "--source", "97", "--only", "c2")
+            self.assertEqual(len(list(logs.glob("c2-rv-*.gate.log"))), 1, kind)
+            state = json.loads(self.w.state_file().read_text(encoding="utf-8"))
+            st = state["targets"]["c2"]
+            st.pop("rv_work", None)                              # 検査の作業の置き場だけが先に片付いた形
+            if kind == "closed":
+                self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"][0]["state"] = "CLOSED"
+            else:
+                st.pop("pr", None)
+            self.w.state_file().write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            code, out = self.w.main("cleanup", "--source", "97", "--only", "c2")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(list(logs.glob("*.gate.log")), [], kind)
+            self.assertNotIn("rv_gate_logs", json.loads(self.w.state_file().read_text(encoding="utf-8"))["targets"]["c2"])
+            if kind == "closed":
+                self.w.db["prs"][f"{S.ORG}/{SECRET[1]}"][0]["state"] = "OPEN"
+
+    def test_gate_log_does_not_follow_a_link(self) -> None:
+        # 門のための記録の道がリンクなら、 たどらずに止まる（リンクの先を書き換えない）
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "run"
+            (run_dir / "logs").mkdir(parents=True)
+            outside = Path(td) / "outside.txt"
+            outside.write_text("keep\n", encoding="utf-8")
+            head = "a" * 40
+            (run_dir / "logs" / S._gate_log_name("c1", head)).symlink_to(outside)
+            ctx = mock.Mock(run_dir=run_dir, state={})
+            t = S.Target(SECRET[0], "c1", "顧客 Repository 1", run_dir / "clone")
+            with self.assertRaises(S.Stop) as cm:
+                S.write_gate_log(ctx, t, head, f"{S.ORG}/{SECRET[0]}\n")
+            self.assertNoSecret(str(cm.exception))
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
+
     def test_gate_log_is_not_left_for_a_failed_check_and_is_replaced_and_cleaned(self) -> None:
         logs = self.w.state / "runs" / "github-97" / "logs"
         self.w.rv_fail = {SECRET[1]}

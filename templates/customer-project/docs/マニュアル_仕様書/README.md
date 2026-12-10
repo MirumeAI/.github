@@ -10,10 +10,10 @@
 
 ## Git に入れない物
 
-このフォルダの `.gitignore` が、下の作業場所（`前の形/` など）も含めて次を外します。
+このフォルダの `.gitignore` が、下の作業場所（`前の形/` など）も含めて次を外します（外す形の全部は `.gitignore` に並べてあります）。
 
-- 画像（png・jpg・jpeg・bmp・gif・tif・tiff・webp。拡張子の大文字と小文字を問わない）・PDF・zip
-- Word・Excel・PowerPoint の資料（docx・doc・xlsx・xls・pptx・ppt）と、Office の一時のファイル（`~$` で始まる）
+- 画像（png・jpg・svg・heic など。拡張子の大文字と小文字を問わない）・PDF・zip
+- Word・Excel・PowerPoint の資料（docx・xlsx・pptx と、マクロ付き・古い形・型の形）と、Office の一時のファイル（`~$` で始まる）
 - `素材/images/` の下の物（`README.md` と `撮影の一覧.yaml` のほか）
 - `完成版/` の下の物（`README.md` のほか）と、`持ち出し/`
 

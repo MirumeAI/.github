@@ -718,6 +718,15 @@ t DENY  "cat > .husky/pre-push <<'EOF'"$'\n'"${_SH}EOF"
 t DENY  "cat > .envrc <<'EOF'"$'\n'"${_SH}EOF"
 t DENY  "cat >> ~/.bash_aliases <<'EOF'"$'\n'"${_SH}EOF"
 t DENY  "cat > .mcp.json <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat >> ~/.bash_logout <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > ~/.claude.json <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > scripts/githooks/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "CDPATH=.husky cd _ && cat > ../pre-push <<'EOF'"$'\n'"${_SH}EOF"
+_ESC=$'cat > $\'\\x2ehusky/pre-push\' <<\'EOF\'\n'
+t DENY  "${_ESC}${_SH}EOF"
+# 名前に hooks・envrc などを含むだけの文書は、 後で流れうる道でないので外す
+t ALLOW "cat > docs/webhooks.md <<'EOF'"$'\n'"${_DOC}EOF"
+t ALLOW "cat > docs/envrc_notes.md <<'EOF'"$'\n'"${_DOC}EOF"
 # gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
 # REST の読み出しの道の中の同じ綴りの語では止めない）
 t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"

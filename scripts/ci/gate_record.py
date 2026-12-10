@@ -41,14 +41,16 @@ follow-up の分け方）は、 渡されたとおりに書く。
       "skipped_reason": "飛ばした試験の理由（検査の記録の行の飛ばした試験が 0 でないときだけ。1 行）",
       "follow_up": {"in_pr": [], "post_merge": [], "external": ["..."], "backlog": ["..."]},
       "human_required": {"applies": false, "reason": "当たらない理由（1 行）",
-                         "readings": {"a": false, "b": false}}
+                         "readings": {"author": false, "a": false, "b": false}}
     }
 
-`readings` は、 Reviewer A・B がそれぞれ「人の判断が要る変更に当たる」と読んだか。
-作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要るものとして扱う（正本の「人の判断が要る変更」）。
-作成者の `applies` が false のまま Reviewer のどれかが true のときは止まる（作成者は `applies` を true に
-して、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断があれば門の記録を作り、
-読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く（#324）。
+`readings` は、 作成者（`author`）・Reviewer A（`a`）・B（`b`）がそれぞれ「人の判断が要る変更に当たる」と
+読んだか。 `applies` は、 人の判断に回すか。 作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要る
+ものとして扱う（正本の「人の判断が要る変更」）。 `applies` が false のまま読みのどれかが true のときは止まる
+（`applies` を true にして、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断が
+あれば門の記録を作り、 読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く
+（#324。 作成者の実際の読みを書くのは #421）。 `author` を書かない前の形では、 `applies` を作成者の読みとして
+扱う（前と同じ記録になる）。
 
 当たるときは `"applies": true` にし、 人の言葉のまま（1 行）と日時を
 `"adjudication": {"words": "...", "at": "..."}` に書く。 **言葉そのものが、 この
@@ -775,8 +777,10 @@ def load_record(path: str, wt: Path) -> dict:
         raise Fatal("human_required は applies・reason・readings（当たるときは adjudication も）で書いてください")
     hr["reason"] = _one_line(hr["reason"], "human_required.reason")
     rd = hr["readings"]
-    if not isinstance(rd, dict) or set(rd) != {"a", "b"} or any(type(v) is not bool for v in rd.values()):
-        raise Fatal("human_required.readings は a・b（Reviewer の読み。true か false）で書いてください")
+    if not isinstance(rd, dict) or set(rd) not in ({"a", "b"}, {"author", "a", "b"}) \
+            or any(type(v) is not bool for v in rd.values()):
+        raise Fatal("human_required.readings は a・b（Reviewer の読み）と任意の author（作成者の読み）を、"
+                    "true か false で書いてください")
     if hr["applies"]:
         adj = hr["adjudication"]
         if not isinstance(adj, dict) or set(adj) != {"words", "at"}:
@@ -1226,10 +1230,12 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if follow.get("in_pr"):
         raise Stop("In-PR の直しが残っています")
     hr = rec["human_required"]
-    split = any(v != hr["applies"] for v in hr["readings"].values())
-    if split and not hr["applies"]:
-        raise Stop("人の判断が要る変更かの読みが、作成者と Reviewer で分かれています（作成者は applies を true にして、"
-                   "人の判断に回してください）")
+    rd = hr["readings"]
+    seen = {"作成者": rd.get("author", hr["applies"]), "A": rd["a"], "B": rd["b"]}   # author が無い前の形は applies
+    split = len(set(seen.values())) > 1
+    if any(seen.values()) and not hr["applies"]:
+        raise Stop("人の判断が要る変更かの読みに「当たる」があります（作成者・A・B のどれかが当たると読んだら、"
+                   "applies を true にして、人の判断に回してください）")
     named = named_head(ctx, hr["adjudication"]["words"]) if hr["applies"] else ""
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
@@ -1249,8 +1255,10 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         adj = hr["adjudication"]
         if split:
             yn = {True: "当たる", False: "当たらない"}
-            seen = f"作成者 当たる・A {yn[hr['readings']['a']]}・B {yn[hr['readings']['b']]}"
-            head_line = f"当たるものとして扱う（読みが分かれた: {seen}。分かれたので人の判断に回した）。{hr['reason']}"
+            said = "・".join(f"{k} {yn[v]}" for k, v in seen.items())
+            head_line = f"当たるものとして扱う（読みが分かれた: {said}。分かれたので人の判断に回した）。{hr['reason']}"
+        elif not any(seen.values()):
+            head_line = f"当たるものとして扱う（作成者・A・B とも当たらないと読んだが、人の判断に回した）。{hr['reason']}"
         else:
             head_line = f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}"
         out += [head_line, "",

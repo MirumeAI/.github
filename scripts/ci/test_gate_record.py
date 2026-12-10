@@ -1249,6 +1249,43 @@ class GateTest(Base):
                     f"development-docs #8（head {h12}）の merge を承認します", readings=rd)), "#番号")
                 self.assertStops(self.w.gate(human_required=self.human("1 で進めてください", readings=rd)), "#番号")
 
+    def test_author_reading_is_written_as_it_was(self) -> None:
+        # 作成者の実際の読み（author）を、 applies（人の判断に回すか）と分けて書く（#421）
+        h12 = self.w.head[:12]
+        words = f"development-docs #7（head {h12}）の merge を承認します"
+        for rd, seen in (({"author": False, "a": True, "b": False}, "作成者 当たらない・A 当たる・B 当たらない"),
+                         ({"author": False, "a": False, "b": True}, "作成者 当たらない・A 当たらない・B 当たる"),
+                         ({"author": True, "a": False, "b": False}, "作成者 当たる・A 当たらない・B 当たらない")):
+            with self.subTest(rd=rd):
+                rc, out, err = self.w.gate(human_required=self.human(words, readings=rd))
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"当たるものとして扱う（読みが分かれた: {seen}。分かれたので人の判断に回した）。", out)
+        rc, out, err = self.w.gate(human_required=self.human(words, readings={"author": True, "a": True, "b": True}))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("当たる（作成者・A・B の読みが同じ）。", out)
+        # 3 つとも当たらないと読んでも、 作成者が人の判断に回したときは、 そのとおりに書く
+        rc, out, err = self.w.gate(human_required=self.human(words, readings={"author": False, "a": False, "b": False}))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("当たるものとして扱う（作成者・A・B とも当たらないと読んだが、人の判断に回した）。", out)
+        self.assertNotIn("読みが同じ", out)
+        rc, out, err = self.w.gate(human_required={"applies": False, "reason": "x",
+                                                   "readings": {"author": False, "a": False, "b": False}})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("当たらない（作成者・A・B の読みが同じ）。x", out)
+
+    def test_any_reading_that_applies_needs_applies(self) -> None:
+        # 3 つの読みのどれかが当たるのに applies が false なら止まる（#421）
+        for rd in ({"author": True, "a": False, "b": False}, {"author": False, "a": True, "b": False},
+                   {"author": False, "a": False, "b": True}, {"author": True, "a": True, "b": True}):
+            with self.subTest(rd=rd):
+                self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": rd}),
+                                 "applies を true にして")
+        for rd in ({"author": "no", "a": False, "b": False}, {"author": False, "a": False, "b": False, "c": False},
+                   {"author": False, "a": False}):
+            with self.subTest(rd=rd):
+                self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": rd}),
+                                 "readings", 2)
+
     def test_marks_of_human_judgment_only_in_adjudication(self) -> None:
         mark = "人の判断（人の言葉のまま）: 「承認します」"
         self.assertStops(self.w.gate(summary=f"直した。\n\n{mark}"), "印の言葉", 2)

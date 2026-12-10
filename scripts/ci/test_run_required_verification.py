@@ -3149,6 +3149,7 @@ class DefaultWorkAndNiceTest(E2E):
                 self.assertTrue(stat.S_ISDIR(st.st_mode), "リンクでない dir")
                 self.assertEqual(stat.S_IMODE(st.st_mode), 0o700, oct(st.st_mode))
         self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o2775, "既にある上のフォルダの権限は変えない")
+        self.assertNotIn("注意: 既定の作業の場所の置き場", p.stdout, "作った置き場は本人だけ（知らせることは無い）")
         self.assertEqual(sorted(x.name for x in work.iterdir()), ["logs"], "job の clone・venv・仮の HOME を消していない")
         summary = json.loads((work / "logs" / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["head"], _git(t, "rev-parse", "pr"), "片付けの道具が照らす記録")
@@ -3160,8 +3161,8 @@ class DefaultWorkAndNiceTest(E2E):
         self.assertTrue((work / "logs" / "summary.json").is_file(), "前の検査の記録はそのまま")
 
     def test_an_existing_group_writable_place_is_used_and_numbers_taken_are_skipped(self):
-        """umask 002 で案件の包みが作った置き場（グループに書ける setgid の dir）も使い（権限は変えない。 グループの権限は
-        照らさない）、 包みが取った番号は避ける。"""
+        """umask 002 で案件の包みが作った置き場（グループに書ける setgid の dir）も使い（権限は変えない）、 そのことを
+        1 行で知らせ（#415 の Reviewer B の MINOR-1）、 包みが取った番号は避ける。"""
         w = self.cache / "mirumeai" / R.WORK_PARENT
         w.mkdir(parents=True)
         for d in (w.parent, w):
@@ -3169,6 +3170,10 @@ class DefaultWorkAndNiceTest(E2E):
         (w / "1").mkdir()
         p = self.run_default(self.nice_repo())
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        notes = [ln for ln in p.stdout.splitlines() if ln.startswith("注意: 既定の作業の場所の置き場")]
+        self.assertEqual(notes, ["注意: 既定の作業の場所の置き場の mirumeai/ にグループが書けます（使います）。"
+                                 " w/ にグループが書けます（使います）。 作業の場所は本人だけの 700 で作ります"
+                                 "（ほかの人と使うグループなら、 置き場を 755 か 700 にしてください）"], "1 行で知らせる")
         self.assertIn(f"段ごとの記録: {w}/2/logs", p.stdout)
         self.assertEqual(stat.S_IMODE((w / "2").stat().st_mode), 0o700)
         for d in (w.parent, w):
@@ -3320,6 +3325,142 @@ class DefaultWorkAndNiceTest(E2E):
         p = self.run_it(t)                          # --work（短い道）を渡せば、 既定の置き場は使わない
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue((at / "ran").exists())
+
+    def ok_repo(self, name: str = "target") -> Path:
+        at = self.root
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: touch "{at}/{name}.ran"
+            """), {}, name=name)
+
+    def test_a_place_others_can_write_is_refused_unless_sticky(self):
+        """既にある置き場（`mirumeai/`・`w/`）に others が書けて sticky でなければ、 ロックの前に、 何も作らず何も流さずに
+        止める（権限は変えない）。 sticky なら使い、 1 行で知らせる（#415 の Reviewer B の MINOR-1）。"""
+        m = self.cache / "mirumeai"
+        w = m / R.WORK_PARENT
+        w.mkdir(parents=True)
+        t = self.ok_repo()
+        for which, mode in (("mirumeai", 0o777), ("mirumeai", 0o707), (R.WORK_PARENT, 0o777), (R.WORK_PARENT, 0o2757)):
+            with self.subTest(place=which, mode=oct(mode)):
+                d = m if which == "mirumeai" else w
+                for x in (m, w):
+                    os.chmod(x, 0o700)
+                os.chmod(d, mode)
+                p = self.run_default(t)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"流せません: 既定の作業の場所の置き場 {w} の {which}/ に others が書けます（sticky でないので",
+                              p.stderr)
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), mode, "権限は変えない")
+                self.assertEqual(list(w.iterdir()), [], "何も作らない")
+                self.assertFalse((self.root / "target.ran").exists(), "何も流さない")
+                self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "ロックを待つ前に止める")
+        os.chmod(m, 0o755)
+        os.chmod(w, 0o1777)                         # /tmp と同じ形。 ほかの人は、 本人の名前を消せない・替えられない
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("注意: 既定の作業の場所の置き場の w/ に others が書けます（sticky なので使います）。", p.stdout)
+        self.assertEqual(stat.S_IMODE((w / "1").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(w.stat().st_mode), 0o1777, "権限は変えない")
+        self.assertTrue((self.root / "target.ran").exists())
+
+    def test_a_place_swapped_for_a_link_before_it_is_opened_is_refused(self):
+        """照らした後・開く前に `w/` が symlink に置き換わっても、 symlink を辿らずに開くので、 リンクの先に作らない。"""
+        from unittest import mock
+        root = self.short / "m" / R.WORK_PARENT
+        root.mkdir(parents=True, mode=0o700)
+        other = self.short / "other"
+        other.mkdir(mode=0o700)
+        real_make = R._make_private_dirs
+
+        def swap(d, parents=True):
+            real_make(d, parents)
+            os.rename(root, self.short / "m" / "w-old")
+            root.symlink_to(other)
+        with mock.patch.object(R, "_make_private_dirs", side_effect=swap):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("を開けません（", why)
+        self.assertEqual(list(other.iterdir()), [], "リンクの先に作らない")
+
+    def test_a_new_work_swapped_after_mkdir_is_refused_without_touching_the_swap(self):
+        """mkdir の後に、 作った名前が symlink に置き換わっても、 その先の権限を変えずに止める。 700 にした後に置き場の
+        道が別の dir に置き換わっても、 道の名前が作った物を指さないので止める（#415 の Reviewer B の MINOR-1）。"""
+        from unittest import mock
+        root = self.short / "m" / R.WORK_PARENT
+        root.mkdir(parents=True, mode=0o700)
+        other = self.short / "other"
+        other.mkdir(mode=0o755)
+        real_mkdir = os.mkdir
+
+        def mkdir_then_link(name, mode=0o777, *, dir_fd=None):
+            if dir_fd is None:
+                return real_mkdir(name, mode)
+            os.symlink(str(other), name, dir_fd=dir_fd)       # 作った名前が、 すぐ symlink に置き換わった形
+        with mock.patch.object(R.os, "mkdir", side_effect=mkdir_then_link):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("に作った作業の場所 1 が、 本人だけの dir ではありません", why)
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o755, "置き換えた先の権限を変えない")
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertTrue((root / "1").is_symlink(), "置き換わった物は消さない")
+        real_fchmod = os.fchmod
+
+        def fchmod_then_swap(fd, mode):
+            real_fchmod(fd, mode)
+            os.rename(root, self.short / "m" / "w-old")      # 置き場の道を、 同じ番号を持つ別の dir に替える
+            root.mkdir(mode=0o700)
+            (root / "2").mkdir(mode=0o700)
+        with mock.patch.object(R.os, "fchmod", side_effect=fchmod_then_swap):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("に作った作業の場所 2 が、 本人だけの dir ではありません", why)
+
+    def test_a_rerun_in_the_tool_venv_shows_the_value_before_lowering(self):
+        """PyYAML の無い Python で流すと、 道具は道具用の venv で自分を流し直す。 流し直した process も、 流し直す前に
+        下げた値（前 → 後）を出し（「変えません」と出さない）、 二重に下げない（#415 の Reviewer A の MINOR 1）。"""
+        parent = os.nice(0)
+        want = min(parent + 3, R.NICE_MAX)          # 「この値にする」形。 二重に下げると parent + 6 になる
+        m = self.cache / "mirumeai"
+        bin_dir = m / "required-verification-venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        os.chmod(m, 0o700)
+        log = self.root / "venv-python.log"
+        fake = bin_dir / "python"                   # PyYAML のある Python へ渡すだけの道具用の venv の Python
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        t = self.nice_repo()
+        env = {k: v for k, v in os.environ.items() if k not in (R.BOOTSTRAP_ENV, R.NICE_BEFORE_ENV)}
+        env["XDG_CACHE_HOME"] = str(self.cache)
+        # -S で site-packages を外し、 PyYAML が無い Python として流す
+        cmd = [sys.executable, "-S", "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main", "--canonical", str(t),
+               "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}", "--nice", str(want)]
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(str(RUNNER), log.read_text(encoding="utf-8"), "道具用の venv で流し直していない")
+        self.assertEqual(self.nice_of(), want, "二重に下げた")
+        if want > parent:
+            self.assertIn(f"優先度を下げて流します: nice {parent} → {want}（--nice {want}。", p.stdout)
+            self.assertNotIn("変えません", p.stdout)
+
+    def test_the_value_before_the_rerun_is_used_only_when_it_is_sound(self):
+        """流し直す前の値は、 流し直した印があり、 整数で、 nice の値の範囲で、 今の値より大きくないときだけ使う。
+        読んだら消す（入れ子の検査や次の main() に持ち越さない）。"""
+        from unittest import mock
+        boot, before = R.BOOTSTRAP_ENV, R.NICE_BEFORE_ENV
+        for env, want in (({before: "0"}, None), ({boot: "1", before: "0"}, 0), ({boot: "1", before: "-5"}, -5),
+                          ({boot: "1", before: "10"}, 10), ({boot: "1", before: "11"}, None),
+                          ({boot: "1", before: "-21"}, None), ({boot: "1", before: "x"}, None),
+                          ({boot: "1", before: " 3"}, None), ({boot: "1", before: "100"}, None), ({boot: "1"}, None)):
+            with self.subTest(env=env), mock.patch.dict(os.environ):
+                for k in (boot, before):
+                    os.environ.pop(k, None)
+                os.environ.update(env)
+                self.assertEqual(R._nice_before_bootstrap(10), want)
+                self.assertNotIn(before, os.environ, "読んだら消す")
 
     def test_a_linked_or_odd_place_is_refused_without_touching_it(self):
         """置き場（`mirumeai/`・`mirumeai/w/`）がリンク・dir でない物なら、 何も流さずに止め、 リンクの先に作らない。"""

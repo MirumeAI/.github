@@ -1771,7 +1771,8 @@ class ParallelJobsTest(E2E):
 
 
 class StoppedTest(E2E):
-    """SIGTERM で止めると、 流している段の process を止め、 次の段を始めず、 作業の場所を消す（#149）。"""
+    """SIGTERM で止めると、 流している段の process を止め、 次の段を始めず、 job の clone・venv・仮の HOME（`job-*`）を消す（#149）。
+    作業の場所と段ごとの記録 `logs/` は残り、 `summary.json` と記録の行は出ない（#429）。"""
 
     def test_sigterm_stops_the_running_steps_and_cleans_up(self):
         at = self.root
@@ -1817,6 +1818,10 @@ class StoppedTest(E2E):
             self.assertFalse((at / f"{n}.after").exists(), "止めた後に次の段を始めた")
         self.assertEqual(sorted(x.name for x in self.work.iterdir() if x.name.startswith("job-")), [],
                          "job の作業の場所を消していない")
+        # 作業の場所と段ごとの記録は残り、 summary.json と `段ごとの記録:` の行は出ない（#429。 説明と合わせる）
+        self.assertTrue((self.work / "logs").is_dir(), "段ごとの記録が残っていない")
+        self.assertFalse((self.work / "logs" / "summary.json").exists(), "止めたのに summary.json を書いた")
+        self.assertNotIn("段ごとの記録:", out)
 
     def test_a_previous_stop_does_not_carry_over(self):
         """同じ process で前に止めても、 次の main() は段を流す（止めた印を持ち越さない）。"""
@@ -1839,7 +1844,7 @@ class StoppedTest(E2E):
         self.assertIn(R.RECORD_PASS, out.getvalue())
 
     def test_a_second_signal_does_not_cut_the_cleanup_short(self):
-        """1 回目の合図の後に、 すぐ 2 回目（SIGTERM・SIGINT）が届いても、 段を止めて作業の場所を消し終える。"""
+        """1 回目の合図の後に、 すぐ 2 回目（SIGTERM・SIGINT）が届いても、 段を止めて `job-*` を消し終える。"""
         for second in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(second=second.name):
                 at = self.root / second.name

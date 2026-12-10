@@ -44,15 +44,7 @@ trap '_rc=$?; if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 2 ]; then
 fi' EXIT
 
 # 作業 Branch の形か。 これ以外の Branch は守る
-# Branch の名前に書けない字（空白・制御文字・~^:?*[\・..・@{）を含む名前は、 作業 Branch と見ない
-# （引用の切れ端などを Branch の名前と読み違えたときに、 作業 Branch の形に見えても通さない）
-is_work() {
-  case "$1" in
-    *[[:space:][:cntrl:]~^:?*[\\]*|*..*|*@\{*) return 1 ;;
-    feature/?*|fix/?*|experiment/?*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
+is_work() { case "$1" in feature/?*|fix/?*|experiment/?*) return 0 ;; *) return 1 ;; esac; }
 
 deny() {
   echo "MirumeAI 開発ルールにより拒否しました: $1" >&2
@@ -890,6 +882,12 @@ while IFS= read -r line; do
           case "$dst" in
             refs/heads/*) dst="${dst#refs/heads/}" ;;
             refs/*) deny "Branch でない ref への push ($dst)" "対象: $TARGET / 指定: $a" ;;
+          esac
+          # Branch の名前に書けない字（空白・制御文字・~^:?*[\・..・@{）を含む先は、 作業 Branch の形に
+          # 見えても通さない（引用の切れ端などを Branch の名前と読み違えたとき）
+          case "$dst" in
+            *[[:space:][:cntrl:]~^:?*[\\]*|*..*|*@\{*)
+              deny "push の先が Branch の名前に書けない字を含む（$a）" "対象: $TARGET" ;;
           esac
           if [ -z "$dst" ] || [ "$dst" = "HEAD" ]; then
             deny "push の先の Branch が分からない（$a）" "対象: $TARGET"

@@ -84,10 +84,10 @@
           照らせず、 読まない。 文字の形（.md・.yaml・.txt・.json・.csv・.py・.sh・.svg・.html・.xml など
           `DOCS_TEXT_FORMS` と、 拡張子の無い名前・点で始まる名前）は、 中身に NUL があっても文字として読む
           （NUL を入れて照らしを外す道にしない）。 ほかの形で中身の初めの 8000 バイトに NUL があるもの（字形・
-          .odt・動画など。 Git が文字でないとみなすのと同じ）は、 大きさの上限まで読んで照らし、 当たらなければ
-          参考として数える（上限を超えれば、 読まずに参考として数える。 止めない）。 中身に NUL のあるファイルは、
-          UTF-8 として読んだ字に加え、 NUL を除いた字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす
-          （#399）。 読まなかったものは、 名前を伏せて数を参考として出す（不合格に
+          .odt・動画など。 Git が文字でないとみなすのと同じ）は、 大きさによらず 1 MiB ずつ読んで照らし（区切りで
+          切るので IP と trig_ の語は切れない。 大きさの上限で止めず、 上限を超えても照らす。 所見の行は「-」）、
+          当たらなければ参考として数える。 中身に NUL のあるファイルは、 UTF-8 として読んだ字に加え、 NUL を除いた
+          字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす（#399）。 読まなかったものは、 名前を伏せて数を参考として出す（不合格に
           しない。 作業場所の .gitignore が外す形は Git から外すのが決まり）。 Git の根では Git に入っている
           （.gitignore で外れていない）ものを、 Git でない根では .gitignore で外れるものも数える。 下のリンクと、
           下の submodule（gitlink。 add していない入れ子の Repository も）は、 読まずに断る（中は別の
@@ -166,6 +166,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import codecs
 import ipaddress
 import json
 import os
@@ -338,6 +339,39 @@ def _docs_text_form(name: str) -> bool:
     """D で、 中身によらず文字として読む形か（DOCS_TEXT_FORMS・拡張子の無い名前・点で始まる名前）。"""
     low = name.lower()
     return low.startswith(".") or "." not in low or low.endswith(DOCS_TEXT_FORMS)
+
+
+#: D で、 文字でないファイルを少しずつ読む大きさ（全体を一度にメモリに載せない。 大きさの上限を超えても照らす。 #399）。
+DOCS_CHUNK_BYTES = 1024 * 1024
+#: 少しずつ読むときに、 区切り（IP と trig_ の語に入らない字）を探す終わりの側の長さ（字）。 区切りから後ろは次に回す。
+DOCS_CARRY_CHARS = 64 * 1024
+#: 終わりの側に区切りが無い（長い語の並び）ときに、 次にも重ねて照らす長さ（字）。 IP（網の `/<数>` も）より長い。
+DOCS_OVERLAP_CHARS = 256
+#: IP（網の `/<数>` も）と trig_ の語に入らない字。 ここで切れば、 照らしの結果は全体を一度に読んだのと同じ。
+_DOCS_SEP = re.compile(r"[^A-Za-z0-9_./]")
+
+
+class _DocsStream:
+    """D の、 少しずつ読んだ字の流れを、 区切りで切って `scan` に渡す（IP と trig_ の語を、 切る所で分けない）。"""
+
+    def __init__(self, scan) -> None:
+        self.scan, self.carry = scan, ""
+
+    def feed(self, text: str, final: bool) -> None:
+        buf = self.carry + text
+        if final:
+            self.scan(buf)
+            self.carry = ""
+            return
+        m = _DOCS_SEP.search(buf[-DOCS_CARRY_CHARS:][::-1])
+        if m is not None:
+            i = len(buf) - m.start() - 1            # 終わりに近い区切り。 区切りから後ろを次に回す
+            seg, self.carry = buf[:i], buf[i:]
+        else:
+            # 終わりの側に区切りが無い（長い語の並び）。 全部を照らし、 終わりの側を次にも重ねて照らす（見落とさない側。
+            # 語の途中で切れた所が、 宣言に無い語として出ることはある）
+            seg, self.carry = buf, buf[-DOCS_OVERLAP_CHARS:]
+        self.scan(seg)
 
 
 def _docs_texts(root: Path, rel: str) -> "list[str]":
@@ -1949,8 +1983,8 @@ class Checker:
     def delivery_docs(self) -> None:
         """D: 納品書類の作業場所（docs/。 development-docs#931）。 原稿と素材の中の、 宣言に無い IPv4 と `trig_` の語は
         不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない
-        （数を参考に出す）。 文字の形でなく中身の初めに NUL のあるファイルは、 上限まで読んで照らし、 当たらなければ
-        数を参考に出す（上限を超えれば読まずに数える）。 リンクと submodule は断る。"""
+        （数を参考に出す）。 文字の形でなく中身の初めに NUL のあるファイルは、 大きさによらず少しずつ読んで照らし、
+        当たらなければ数を参考に出す。 リンクと submodule は断る。"""
         root = self.root
         for rel in self.files:
             if rel != DOCS and not rel.startswith(DOCS_DIR):
@@ -1974,19 +2008,50 @@ class Checker:
             # 文字の形でなく、 中身の初めに NUL がある（字形・.odt・動画など、 並びに無い文字でない形。 #399）。
             # 文字の形（.md・.yaml など）は、 NUL があっても今までどおり文字として照らす（Reviewer B の MAJOR 1）
             binary = not _docs_text_form(name) and _docs_binary(root, rel)
-            if binary and p.stat().st_size > MAX_FILE_BYTES:
-                # 上限を超える文字でないファイル（動画など）は、 読まずに数を参考に出す（止めない）
-                self.unread.append(Finding("D-unread", rel))
-                continue
             before = len(self.findings)
-            for text in _docs_texts(root, rel):
-                # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
-                self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", text), "D-endpoint", "D-name", self.findings)
+            if binary:
+                # 文字でないファイルは、 大きさによらず少しずつ読んで照らす（上限で止めず、 上限を超えても照らしの外に
+                # 出さない。 #399 の Reviewer B の 2 回目の MINOR 1）
+                self.docs_stream(rel)
+            else:
+                for text in _docs_texts(root, rel):
+                    # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
+                    self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", text), "D-endpoint", "D-name", self.findings)
             if binary and len(self.findings) == before:
                 # 文字でないファイルの中に、 宣言に無い値は見つからなかった。 照らしきれた形ではないので参考に数える
                 self.unread.append(Finding("D-unread", rel))
                 continue
             self.counts["docs"] += 1
+
+    def docs_stream(self, rel: str) -> None:
+        """D の、 文字でないファイル（文字の形でなく、 初めに NUL がある）を、 大きさによらず DOCS_CHUNK_BYTES ずつ読んで
+        照らす（全体を一度にメモリに載せない。 #399 の Reviewer B の 2 回目の MINOR 1: 上限を超えるまで埋めて照らしを
+        外させない）。 照らす字は `_docs_texts` と同じ 3 つ（UTF-8・NUL を除いた字・UTF-16 の BOM があれば UTF-16 の字）。
+        行の番号は出さない（「-」）。"""
+        def scan(text: str) -> None:
+            self.generic(rel, "value", (), _RECORD_VERSION.sub(r"\1\2v\2", text), None, "D-endpoint", "D-name",
+                         self.findings)
+
+        def utf8():
+            return codecs.getincrementaldecoder("utf-8-sig")("replace")
+
+        try:
+            with open(self.root / rel, "rb") as fh:
+                bom = fh.read(2)
+                fh.seek(0)
+                streams = [(utf8(), lambda b: b, _DocsStream(scan)),
+                           (utf8(), lambda b: b.replace(b"\0", b""), _DocsStream(scan))]
+                if bom in (b"\xff\xfe", b"\xfe\xff"):
+                    streams.append((codecs.getincrementaldecoder("utf-16")("replace"), lambda b: b, _DocsStream(scan)))
+                while True:
+                    chunk = fh.read(DOCS_CHUNK_BYTES)
+                    final = not chunk
+                    for dec, pre, stream in streams:
+                        stream.feed(dec.decode(pre(chunk), final), final)
+                    if final:
+                        break
+        except OSError:
+            raise Stop("config-read", "ファイルを読めません", rel) from None
 
     def record_codes(self) -> None:
         """S5: 検証の記録の ID の案件の記号が、 記録どうしと release/ の System Release の記号と同じか。"""

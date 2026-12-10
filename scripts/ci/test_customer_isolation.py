@@ -422,10 +422,12 @@ class Scenario:
     """1 つの場面。 `commits` は commit ごとのファイルの全体（最後が検査の相手）。"""
 
     def __init__(self, name: str, commits: list, exit: int, codes=(), exact: bool = True,
-                 error: "str | None" = None, args=(), texts=(), absent=()) -> None:
+                 error: "str | None" = None, args=(), texts=(), absent=(), consts=None) -> None:
         self.name, self.commits, self.exit = name, commits, exit
         self.codes, self.exact, self.error = set(codes), exact, error
         self.args, self.texts, self.absent = tuple(args), tuple(texts), tuple(absent)
+        #: 流す間だけ小さくする検査の大きさ（名前 → 値。 大きなファイルを作らずに、 上限や区切りの形を試す。 #399）
+        self.consts = dict(consts or {})
 
 
 def scenarios() -> "list[Scenario]":
@@ -1456,9 +1458,22 @@ def scenarios() -> "list[Scenario]":
         work + "素材__字形.ttf": "\0\x01\0\0glyf\n", work + "素材__操作.mp4": "\0\0\0 ftypisom\n",
         work + "原稿__01.md": f"{A_IP}\n"}), 0,
         texts=("原稿と素材のファイル 1", "Git に入った読まない形のファイル 2", "参考 [D-unread]"))
-    add("Du. 大きさの上限を超える文字でないファイルも、 止めずに参考に数える", a_with(**{
-        work + "素材__操作.mov": "\0" * (I.MAX_FILE_BYTES + 1)}), 0,
-        texts=("Git に入った読まない形のファイル 1",))
+    # 大きさの上限と、 少しずつ読む大きさを小さくして試す（大きなファイルを作らない。 #399 の Reviewer B の 2 回目）
+    small = {"MAX_FILE_BYTES": 64 * 1024, "DOCS_CHUNK_BYTES": 4096, "DOCS_CARRY_CHARS": 1024}
+    add("Du. 大きさの上限を超える文字でないファイルも、 止めずに照らし、 値が無ければ参考に数える", a_with(**{
+        work + "素材__操作.mov": "\0" * (64 * 1024 + 1)}), 0,
+        texts=("Git に入った読まない形のファイル 1",), consts=small)
+    add("Du2. 上限を超える .dat の、 上限より後ろ（終わり）の宣言に無い IP は不合格", a_with(**{
+        work + "素材__x.dat": "\0" * (64 * 1024 + 100) + " " + B_IPS[0]}), 1, {"D-endpoint"}, consts=small,
+        texts=("line=-",), absent=("読まない形のファイル",))
+    add("Du3. 少しずつ読む区切りをちょうどまたぐ宣言に無い IP も不合格", a_with(**{
+        work + "素材__x.dat": "\0" * (4096 * 3 - 6) + B_IPS[1] + "\0\n"}), 1, {"D-endpoint"}, consts=small)
+    add("Du4. 区切りをまたぐ UTF-16（BOM つき・奇数の区切り）の宣言に無い IP も不合格", a_with(**{
+        work + "素材__x.dat": ("\ufeff" + "は" * 2043 + B_IPS[3] + "です\n").encode("utf-16-le")}), 1,
+        {"D-endpoint"}, consts={**small, "DOCS_CHUNK_BYTES": 4095})
+    add("Du5. 区切りの無い長い並びの中で区切りをまたぐ宣言に無い IP も不合格", a_with(**{
+        work + "素材__x.dat": "\0" + "a" * (4096 * 2 - 10) + B_IPS[4] + "a" * 3000 + "\n"}), 1,
+        {"D-endpoint"}, consts=small)
     add("Dv. 初めの 8000 バイトに NUL の無い文字のファイルは、 今までどおり照らす", a_with(**{
         work + "原稿__02.md": f"{B_IPS[2]}\n" + "x" * I.DOCS_SNIFF_BYTES + "\0\n"}), 1, {"D-endpoint"},
         absent=("読まない形のファイル",))
@@ -1476,6 +1491,8 @@ def scenarios() -> "list[Scenario]":
         work + "原稿__05.txt": f"\ufeffは{B_IPS[3]}です\n".encode("utf-16-le")}), 1, {"D-endpoint"})
     add("Dz. 字の間に NUL を挟んだ（BOM の無い UTF-16 の形）宣言に無い IP も不合格", a_with(**{
         work + "素材__y.bin": "".join(c + "\0" for c in f"{B_IPS[4]}\n")}), 1, {"D-endpoint"})
+    add("Dz2. 文字の形（.md）でも、 字の間に NUL を挟んだ宣言に無い IP は不合格", a_with(**{
+        work + "原稿__06.md": "".join(c + "\0" for c in f"{B_IPS[2]}\n")}), 1, {"D-endpoint"})
     return s
 
 
@@ -1573,7 +1590,10 @@ def problems(mod, sc: Scenario) -> "list[str]":
     if not shas:
         return []
     args = [a.replace("{base}", shas[0]) for a in sc.args]
-    code, out = run_in(mod, root, args)
+    with contextlib.ExitStack() as stack:
+        for k, v in sc.consts.items():
+            stack.enter_context(mock.patch.object(mod, k, v))
+        code, out = run_in(mod, root, args)
     got = set(re.findall(r"^NG \[([A-Za-z0-9-]+)\]", out, re.M))
     p = []
     if code != sc.exit:
@@ -2261,7 +2281,21 @@ MUTATIONS = [
      '            if _docs_binary(root, rel):\n                self.unread.append(Finding("D-unread", rel))\n'
      "                continue\n            binary = False\n"),
     ("D: NUL のある文字でないファイルを照らさず参考に回す",
-     "if binary and p.stat().st_size > MAX_FILE_BYTES:", "if binary:"),
+     "                self.docs_stream(rel)\n", "                pass\n"),
+    # ---- #399 の Reviewer B の 2 回目の MINOR 1: 上限を超える文字でないファイルも照らす
+    ("D: 上限を超える文字でないファイルを照らさず参考に回す（前の形に戻す）",
+     "                self.docs_stream(rel)\n",
+     "                if os.path.getsize(root / rel) <= MAX_FILE_BYTES:\n                    self.docs_stream(rel)\n"),
+    ("D: 少しずつ読むとき、 区切りから後ろを次に回さない（重なりを無くす）",
+     "seg, self.carry = buf[:i], buf[i:]", 'seg, self.carry = buf, ""'),
+    ("D: 少しずつ読むとき、 区切りの無い長い並びの終わりを次に重ねない",
+     "seg, self.carry = buf, buf[-DOCS_OVERLAP_CHARS:]", 'seg, self.carry = buf, ""'),
+    ("D: 少しずつ読むとき、 終わりに残った字を照らさない",
+     '            self.scan(buf)\n            self.carry = ""\n            return\n', "            return\n"),
+    ("D: 少しずつ読むとき、 NUL を除いた字を照らさない",
+     'lambda b: b.replace(b"\\0", b"")', "lambda b: b"),
+    ("D: 少しずつ読むとき、 UTF-16 の BOM があっても読み直さない",
+     'if bom in (b"\\xff\\xfe", b"\\xfe\\xff"):', "if False:"),
     ("D: 文字の形を見ない",
      'return low.startswith(".") or "." not in low or low.endswith(DOCS_TEXT_FORMS)', "return False"),
     ("D: 文字の形の大文字の拡張子を見ない",

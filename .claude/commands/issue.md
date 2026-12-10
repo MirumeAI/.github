@@ -1,7 +1,7 @@
 ---
 description: MirumeAI 標準の Issue を、Issue Form と同じ形式・最小限の分量で作成する
 argument-hint: [やりたいことの説明]
-allowed-tools: Bash(bash .claude/scripts/issue-form.sh:*), Bash(gh issue create:*), Bash(gh issue view:*)
+allowed-tools: Bash(bash ~/.claude/scripts/issue-form.sh:*), Bash(gh issue create:*), Bash(gh issue view:*)
 ---
 
 ユーザーの依頼「$ARGUMENTS」から Issue を作成してください。
@@ -17,10 +17,11 @@ allowed-tools: Bash(bash .claude/scripts/issue-form.sh:*), Bash(gh issue create:
 ラベルを自分で書かず、必ず正本から取得する。
 
 ```bash
-bash .claude/scripts/issue-form.sh skeleton <種別>
+bash ~/.claude/scripts/issue-form.sh skeleton <種別>
 ```
 
 標準出力が本文の雛形、標準エラーが title の接頭辞・Issue の種別・必須ラベル・選択肢。
+道具は個人の設定に置いた正本（`MirumeAI/.github` の `.claude/scripts/install-org-commands.py` が置く）。無ければ、自分で置かずに、人にその道具を流すよう頼む。
 
 ## 3. 形式のルール
 
@@ -61,13 +62,14 @@ Experiment の成功条件は、結果を見る前に数値で書く。
 作業範囲が大きすぎる場合は Issue の分割案を出す。
 
 顧客固有の要求を含む場合は `/customer-request` の二段階分類を行い、対象Componentと実装分類を `変更内容` に1行ずつ記載する。
+Core・雛形・共通の道具・決まりへの改善依頼は、`MirumeAI/development-docs` に、title の接頭辞の後に `改善依頼:` を付けて作る（例: `[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない。顧客 Repository には作らない）。
 
 ## 6. 検証してから作成する
 
 本文をファイルへ書き、形式を検証する。
 
 ```bash
-bash .claude/scripts/issue-form.sh check <種別> <ファイル>
+bash ~/.claude/scripts/issue-form.sh check <種別> <ファイル>
 ```
 
 `OK` になるまで作成しない。確認後、ユーザーの承認を得て作成する。

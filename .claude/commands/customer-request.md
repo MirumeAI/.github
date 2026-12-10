@@ -36,13 +36,15 @@ argument-hint: [顧客要求の内容]
   └─ NO
        ↓
   顧客名を除いても一般製品機能として成立するか
-       ├─ YES → Core / Core + Config
+       ├─ YES → Core / Core + Config（不具合の直しでなければ、顧客 Repository で作って改善依頼）
        └─ NO
             ↓
        特定顧客・PLC・設備・API 依存か
             ├─ YES → Plugin・Adapter 候補
             └─ NO  → Architecture Review
 ```
+
+`Core`・`Core + Config` でも、案件のセッションが Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。共通機能の不足は、まず顧客 Repository の製品のパッケージに作り、development-docs に改善依頼を書く。Core へ移すのは、プラットフォームのセッションの汎用化の見直し（development-docs の `01_getting_started/development_standard.md` の 5 章、`03_customer_development/customer_specific_development.md` の「Core」）。
 
 `Plugin・Adapter` 候補の差し込む仕組みは、Python の entry points の群にそろえると決めた（development-docs#392）。今ある群は GDM-inspection（前の名前 PDM）の追加の照合 `mirumeai_gdm_inspection.extra_checks`・切り出しの方式 `mirumeai_gdm_inspection.extract_methods`・製品の画面と API `mirumeai_gdm_inspection.web_extensions`（GDM の Web アプリに門番の内側で足す。MirumeAI/PDM#815）の 3 つで、撮像側には無い。群の頭 `mirumeai_gdm_inspection.` は GDM-inspection の `v0.10.0` からの新しい名前で、前の頭 `mirumeai_pdm.` は使わない（名前替えの段 6 で受けを外した〔GDM-inspection の `v0.11.0`。前の頭の群にだけ登録した部品は止まる〕。正本の道具は宣言の前の頭の群を止める。development-docs#687）。群の名前と部品の形は各 Core の `docs/public_api.md` に書く。群を足すときは、具体の要求で Architecture Review をする。差し込む部品は、顧客 Repository の製品のパッケージ（新しい形の `src/`）に置く。
 
@@ -52,21 +54,31 @@ argument-hint: [顧客要求の内容]
 
 マシンビジョンの案件は、今は門番を付けず、2 つの Core の画面は `127.0.0.1` と、Tailscale の口に結び付けたその機体の Tailscale の番地（engine の機体の設定で渡したときだけ）だけで待ち受け、Host と Origin を守る。この 2 つの外で待ち受けられるようにする変更（全ての口・LAN の番地・ほかの口。コード・起動の引数・機体の設定・環境変数のどれでも）、Tailscale の口への結び付けと番地・口の確かめを外す・緩める変更、Host と Origin の守りを緩める変更は、`Config` に見えても守りの境として人の判断が要る。Core を変えずに中継や転送で画面を出す形（Tailscale の番地の上で出すものも含む。Host を書き換える reverse proxy・ほかの PC から使える転送・どの端末の `tailscale serve`/`funnel` など）と、tailnet の外の端末がその番地に届くようにする設定（subnet router の経路など）も同じ扱い。Tailscale の番地で待ち受けを始めること・tailnet に端末や人を足す・共有する・ACL を広げることは、画面を操作できる人を増やすので、案件の責任者が決める（development-docs の `04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」）。今ある製品のパッケージは凍結していて、新しい変更と Product Release を入れない。凍結した物に直しが要るとき（試験が落ちた・秘密や混入の是正など）と、凍結を解くのは人の決定（同じ `platform_evolution.md` の 10 章）。
 
-公開の面に無いものが要るときは、Core の内部を使わずに、顧客 Repository に改善依頼を書く（顧客の名前と値を書かない形で）。管理者として作業するときは、改善依頼を書いたセッションが受け持って分類し、Core の共通の不具合・機能の不足・入口の不足は Core の Issue にして、Core の変更を通し、各顧客の案件に知らせる（入口の不足は Architecture Review の後。写しの同期と各案件の受けの直しも全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ。同じ文書の 4 章と、development-docs の `CLAUDE.md` の「受け持ち」。共通プラットフォームのセッションを別に立てたとき・作業者のセッションが書いたときは、受け持つセッションを人が決める）。
+公開の面に無いものが要るときは、Core の内部を使わずに、development-docs に改善依頼の Issue を書く（title は `[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない形で、Core か共通の側に渡せる文にする。顧客 Repository の Issue と `docs/core_requests.md` には新しく書かない）。分類と受け持ちは development-docs の `03_customer_development/platform_evolution.md` の 4 章のとおり:
+
+- Core の共通の不具合（A）は、案件のセッションが Core を直に直し、全部の Repository まで通す（2 つの Core にまたがるときは下の出力の 4）
+- 拡張の入口の不足（C）と責任の境の見直し（E）は、改善依頼の Issue を Architecture Review にして人に決定を頼む（問い・選べる形・おすすめを Issue の本文に、人の決定をコメントに書き、ファイルにしない）。C で決まった差し込みの口は、頼んだ案件のセッションが Core に足し、全部の Repository まで通す
+- 共通機能の不足（B）と、雛形・共通の開発環境・決まりへの改善（F）は、プラットフォームのセッションが汎用化の見直しで Core・`MirumeAI/.github`・development-docs へ移す。案件のセッションは待たずに、顧客 Repository の製品のパッケージで作って進める
+- 顧客固有（D）は顧客 Repository で作る
+- 守りの穴（ガード・守りの検査・秘密・混入の抜け）は改善依頼を待たず、すぐ人とプラットフォームのセッションに知らせる
+
+写しの同期と各案件の受けの直しは、変えたセッションが全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ（development-docs の `CLAUDE.md` の「受け持ち」と、`01_getting_started/development_standard.md` の 5 章・7 章）。
 
 ## 出力
 
 1. 対象Component と判断根拠
 2. 実装分類と判断根拠
 3. 確認すべきコード・設定の場所（製品アプリに置くときは、使う公開の面の項目）
-4. `Both` の場合: 顧客 Repository の Issue（1 つ）・各 Core の Pull Request・各 Core の Product Release（タグは人が打つ）・顧客 Repository の `versions.yaml` で選ぶ組合せ（撮像側の lock と合うことを確かめる）の構成案。Core 側で独立した Issue が要るのは、その Core 単独で意味のある変更になり他の顧客にも影響する場合と、Core の公開 Interface を変える場合（Architecture Review の対象）だけ（development-docs の `03_customer_development/customer_specific_development.md` の「Bothの場合」）
-5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、Core の Issue を作る: 2 件目の案件でも同じものが要る・Core の内部を直に使わないと作れない・System Release を作るときの見直しで上げられると分かった。還元の Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と Reviewer B で確かめる（同じ文書の「Coreへの還元」）
-6. Architecture Review が必要なら、決めるべき論点の一覧
+4. `Both` の場合（案件から `Both` にするのは、両 Core の不具合の直しか、両 Core に差し込みの口を足すときだけ。ほかは顧客 Repository で作り、改善依頼にする）: 顧客 Repository の Issue（1 つ）・各 Core の Pull Request・各 Core の Product Release（タグは人が打つ）・顧客 Repository の `versions.yaml` で選ぶ組合せ（撮像側の lock と合うことを確かめる）の構成案。Core 側で独立した Issue が要るのは、その Core 単独で意味のある変更になり他の顧客にも影響する場合と、Core の公開 Interface を変える場合（Architecture Review の対象）だけ（development-docs の `03_customer_development/customer_specific_development.md` の「Bothの場合」）
+5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 2 件目の案件でも同じものが要る・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と Reviewer B で確かめる（同じ文書の「Coreへの還元」）
+6. Architecture Review が必要なら、決めるべき論点の一覧（Issue の本文に問い・選べる形・おすすめを書き、人の決定はコメントで受ける。ファイルにしない）
 
 ## 禁止事項に該当しないか確認する
 
 - Core Source 全体のコピー
+- 案件のセッションが、Core の不具合の直しと差し込みの口のほかを、Core に直に入れること
 - Core 内の顧客名による `if` 分岐
+- Core に顧客を特定する名前（会社の名前とそのほかの呼び名、顧客 Repository の名前）を書くこと（Core は一般的な名前で実装する。部品の語のような一般の語は使ってよい。development-docs の `03_customer_development/customer_specific_development.md` の基本原則の 12）
 - Core Repository に顧客別の長期 Branch を新しく作ること（今ある長期 Branch は LEGACY として移行まで残す。入れてよいのは動いている機体の不具合と安全の直しだけで、Pull Request で入れて `main` にも戻す〔Core から外した案件の部品の所は、`main` の代わりに顧客 Repository の製品のパッケージへ〕。新しい機能は `main` に入れる。名前の変更・削除・作り直しはしない〔人が使い終えたと決めた物は、人が先端を注釈つきのタグで残してから消す。Agent は消さず、タグも打たない〕。merge はいつも人の判断の後。同じ文書の「今ある長期Branch（LEGACY）」）
 - 顧客 Repository のコードから Core の内部を直に import すること
 - 製品アプリが認証とライセンスの門番を外す・迂回すること

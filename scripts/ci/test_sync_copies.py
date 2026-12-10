@@ -140,7 +140,8 @@ def git(*args, cwd=None) -> str:
     return r.stdout.strip()
 
 
-#: 写しのうち、 道具が中身を使うもの（Issue の本文を確かめる）。 本物の中身に版の印を足す
+#: 正本の物のうち、 道具が中身を使うもの（Issue の本文を確かめる）。 本物の中身に版の印を足す。 写しでなくなっても
+#: 正本の見本には置く（#405）
 REAL = (".claude/scripts/issue-form.sh",)
 
 
@@ -187,7 +188,7 @@ class World:
             (work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, work / rel)
         for ver in (1, 2):
-            for rel in S.SHARED:
+            for rel in (*S.SHARED, *(r for r in REAL if r not in S.SHARED)):
                 (work / rel).parent.mkdir(parents=True, exist_ok=True)
                 (work / rel).write_bytes(v(rel, ver))
             git("-C", work, "add", "-A")
@@ -1155,11 +1156,12 @@ class SyncTest(unittest.TestCase):
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・回帰テストの件数の行）。",
                       bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
-                      "Issue Form の道具・共通の command・据え付けの道具・開発の venv の道具・納品書類の作業場所・"
-                      "回帰テストの件数の行）。",
+                      "Issue Form の道具・据え付けの道具・開発の venv の道具・納品書類の作業場所・回帰テストの件数の行）。",
                       bodies["development-docs"])
-        a = S.Analysis("x", files=[(".claude/commands/pr.md", "old")])
-        self.assertEqual(S.scope(a), "この Repository の写し（共通の command）。")
+        a = S.Analysis("x", files=[(".claude/scripts/issue-form.sh", "old")])
+        self.assertEqual(S.scope(a), "この Repository の写し（Issue Form の道具）。")
+        # 共通の command は写しでない（個人の設定にリンクで置く。 #405）
+        self.assertFalse([rel for rel in S.SHARED if rel.startswith(".claude/commands/")])
         a = S.Analysis("x", files=[("deploy/bundle/install_set.py", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（据え付けの道具）。")
         a = S.Analysis("x", files=[("dev/make_venvs.py", "old")])

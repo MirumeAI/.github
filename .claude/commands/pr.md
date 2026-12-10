@@ -53,7 +53,8 @@ gh api repos/MirumeAI/.github/contents/.github/PULL_REQUEST_TEMPLATE.md --jq .co
 - 自動テストが無い Repository では、その旨と実際に行った確認を書く
 - 該当しない項目は「対象外」と1行で書く。長い説明を付けない
 - Experiment は成功条件に対する結果を記載する
-- 顧客差分を含む場合は対象Componentと分類を記載する。`Both` の場合は、顧客 Repository の Issue（1 つ）と、各 Core の PR / Release と、顧客側で採用する Version 組合せを書く（Core 側で独立した Issue を作ったときは、それも書く）
+- 顧客差分を含む場合は対象Componentと分類を記載する。案件から Core に直に入れるのは、Core の不具合の直しと差し込みの口を足すこと（Architecture Review の後）だけで、`Both` もこのどちらかのときだけ。`Both` の場合は、顧客 Repository の Issue（1 つ）と、各 Core の PR / Release と、顧客側で採用する Version 組合せを書く（Core 側で独立した Issue を作ったときは、それも書く）
+- 案件のセッションは、ほかの共通機能を Core の PR にせず、顧客 Repository で作り、改善依頼にする（Core へ移すのはプラットフォームのセッションの汎用化の見直し）。2 件目の案件でも要りそうなら、development-docs の改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を関連に書く（development-docs の `01_getting_started/development_standard.md` の 5 章）
 
 ## 5. 検査の記録
 

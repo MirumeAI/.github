@@ -2,7 +2,7 @@
 
 MirumeAI の Repository が共通に使う検査の道具と、その試験（`test_*.py`・`test_*.sh`）の正本です。各道具の引数と終了コードの細部は、道具の冒頭の説明と `--help` にあります。ここには、道具の一覧と、よく使う道具の流し方をまとめます。
 
-各 Repository へ写す道具の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。
+各 Repository へ写す道具と共通のファイル（顧客案件の納品書類の作業場所の `.gitignore` など）の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。写しの同期の道具（`sync_copies.py`）は、写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。
 
 ## 道具の一覧
 

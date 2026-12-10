@@ -196,6 +196,28 @@ class ItFindsDriftTest(unittest.TestCase):
                 self.assertEqual(code, 1, out[-400:])
                 self.assertIn(rel, out)
 
+    def test_the_docs_workspace_ignore_is_covered(self) -> None:
+        """**納品書類の作業場所の `.gitignore` も対象であること**（#393）。
+
+        顧客の画像・完成版・持ち出し・Office の資料を外す型。 案件ごとに書くと、 外す物の直しが
+        一部の案件にだけ入る。 案件が外す行を消しても、 照合が止める（日本語の道でも読む）。
+        """
+        rel = "docs/マニュアル_仕様書/.gitignore"
+        self.assertIn(rel, C.SHARED)
+        self.assertTrue((ROOT / rel).is_file())
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            can, tgt = base / "can", base / "tgt"
+            _canonical_tree(can)
+            _canonical_tree(tgt)
+            f = tgt / rel
+            before = f.read_bytes()
+            f.write_bytes(before.replace(b"*.[pP][nN][gG]\n", b""))
+            self.assertNotEqual(f.read_bytes(), before)
+            code, out = self._run(tgt, can)
+            self.assertEqual(code, 1, out[-400:])
+            self.assertIn(rel, out)
+
     def test_every_shared_command_is_compared(self) -> None:
         """**共通 command と script は、 すべて照合の対象であること。**
 

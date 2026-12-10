@@ -233,6 +233,11 @@ class World:
                            capture_output=True)
         return r.stdout if r.returncode == 0 else b""
 
+    def remote_changed(self, name: str, br: str) -> set:
+        """main から作業 Branch までに変わった道。 -z で読む（日本語の道を引用の形にしない。 #393）。"""
+        out = git("--git-dir", self.remotes / f"{name}.git", "diff", "-z", "--name-only", f"main...{br}")
+        return {f for f in out.split("\0") if f}
+
     def remote_heads(self, name: str) -> dict:
         out = git("--git-dir", self.remotes / f"{name}.git", "for-each-ref", "--format=%(refname) %(objectname)",
                   "refs/heads")
@@ -464,12 +469,12 @@ class SyncTest(unittest.TestCase):
         ops = self.w.remote_show(dd, br, "00_management/current_github_operation.md")
         self.assertTrue(ops.startswith(b"\xef\xbb\xbf"))
         self.assertIn(OPS_ROW.format(257).encode(), ops)
-        changed = git("--git-dir", self.w.remotes / f"{dd}.git", "diff", "--name-only", f"main...{br}").split()
-        self.assertEqual(set(changed), set(S.SHARED) | {"CLAUDE.md", "00_management/current_github_operation.md"})
+        self.assertEqual(self.w.remote_changed(dd, br),
+                         set(S.SHARED) | {"CLAUDE.md", "00_management/current_github_operation.md"})
         # GDM-inspection は持っている写しだけ
         br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
-        changed = git("--git-dir", self.w.remotes / "GDM-inspection.git", "diff", "--name-only", f"main...{br}").split()
-        self.assertEqual(set(changed), {S.GUARD_TEST, ".claude/hooks/guard-main.sh", "CLAUDE.md"})
+        self.assertEqual(self.w.remote_changed("GDM-inspection", br),
+                         {S.GUARD_TEST, ".claude/hooks/guard-main.sh", "CLAUDE.md"})
         # 意図して違えた写しは触らない
         repo2 = SECRET[1]
         br = self.w.db["prs"][f"{S.ORG}/{repo2}"][0]["head"]
@@ -712,6 +717,32 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ほかの差が 1 ファイル", out)
         self.assertNoSecret(out)                                  # 道（beta を含む）を出さない
+
+    def test_a_copy_on_a_japanese_path_is_read_with_z(self) -> None:
+        """**日本語の道の写しを、 写しの外の差と取らない**（#393）。 `git diff --name-only` を -z なしで読むと、 ASCII で
+        ない名前が引用と 8 進の形（`"docs/\\343..."`）で返り、 納品書類の作業場所の `.gitignore` の写しだけの同期でも
+        止まった。 写しでない道の差は、 日本語と空白を含んでも 1 つの差として数えて止める（空白で割らない）。"""
+        rel = "docs/マニュアル_仕様書/.gitignore"
+        self.assertIn(rel, S.SHARED)
+        name = "customer-gamma-part"
+        self.w.add_repo(name, {rel: v(rel, 1), "README.md": b"x\n"})
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ほかの差", out)
+        self.assertNotIn(name, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/{name}"]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {rel})
+        self.assertEqual(self.w.remote_show(name, pr["head"], rel), v(rel, 2))
+        self.assertIn(f"`{rel}`", pr["body"])
+        self.assertIn("この Repository の写し（納品書類の作業場所）。", pr["body"])
+        wt = self.w.wt("c3")
+        (wt / "docs" / "マニュアル_仕様書" / "原稿 の 下書き.md").write_text("x\n", encoding="utf-8")
+        git("-C", wt, "add", "-A")
+        git("-C", wt, "commit", "-q", "-m", "写しでない直し")
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ほかの差が 1 ファイル", out)
+        self.assertNotIn("下書き", out)                            # 道は記録にだけ書く
 
     def test_remote_branch_with_unknown_commit_stops(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
@@ -1116,7 +1147,8 @@ class SyncTest(unittest.TestCase):
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・回帰テストの件数の行）。",
                       bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
-                      "Issue Form の道具・共通の command・据え付けの道具・開発の venv の道具・回帰テストの件数の行）。",
+                      "Issue Form の道具・共通の command・据え付けの道具・開発の venv の道具・納品書類の作業場所・"
+                      "回帰テストの件数の行）。",
                       bodies["development-docs"])
         a = S.Analysis("x", files=[(".claude/commands/pr.md", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（共通の command）。")
@@ -1124,6 +1156,13 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(S.scope(a), "この Repository の写し（据え付けの道具）。")
         a = S.Analysis("x", files=[("dev/make_venvs.py", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（開発の venv の道具）。")
+        a = S.Analysis("x", files=[("docs/マニュアル_仕様書/.gitignore", "old")])
+        self.assertEqual(S.scope(a), "この Repository の写し（納品書類の作業場所）。")
+        # どの写しも、 種類の名前が決まっている（「共通のファイル」に落ちない）
+        for rel in S.SHARED:
+            with self.subTest(rel=rel):
+                self.assertNotEqual(S.scope(S.Analysis("x", files=[(rel, "old")])),
+                                    "この Repository の写し（共通のファイル）。")
 
     def test_cleanup_removes_only_merged_and_unchanged(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm,dd")[0], 0)

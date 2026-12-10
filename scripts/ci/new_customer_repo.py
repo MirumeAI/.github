@@ -98,6 +98,10 @@ PACKAGE_DIR = f"src/{PACKAGE_PLACEHOLDER}/"
 #: `customer-<会社>-<部品>`。 英小文字・数字・ハイフンだけ。
 NAME_RE = re.compile(r"^customer-[a-z0-9]+(?:-[a-z0-9]+)+$")
 
+#: 納品書類の作業場所で Git に入れない物（#393）。 作業場所の README は雛形に置く（案件に依らない一般の文）。
+#: この型を雛形にも置くと、 正本と雛形の両方にあるので作れない（`build_tree`）。
+DOCS_GITIGNORE = "docs/マニュアル_仕様書/.gitignore"
+
 #: 正本から写すもの。 **雛形に複製を置かない。** 置くと正本と雛形の 2 つに
 #: なり、 片方だけが直る。 すべて照合の対象（`copy_sync_check.SHARED`）
 #: なので、 写した後のずれは新しい Repository の正本の検査（Required Verification）が見つける。
@@ -112,6 +116,7 @@ FROM_CANONICAL = (
     "scripts/ci/import_check.py",
     "scripts/ci/release_record_check.py",
     "scripts/ci/test_guard_main.sh",
+    DOCS_GITIGNORE,
 )
 
 #: 照合の対象のうち、 顧客案件へ写さないもの。 **理由を書く。** 照合の
@@ -674,7 +679,7 @@ def pr_body(plan: Plan) -> str:
 `MirumeAI/.github` の `{plan.commit[:12]}` から、`scripts/ci/new_customer_repo.py` で作った。
 
 - 雛形（`{TEMPLATE}/`）{plan.count("雛形")} ファイル。案件の題名は「{plan.title}」、案件の名前（開発の設定のファイルの名前・Core が案件を引く鍵）は `{plan.case}`、製品のパッケージの Python の名前は `{plan.package}`（`src/{plan.package}/`）
-- Claude Code 一式と、手元で実行する検査 {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる）
+- Claude Code 一式と、手元で実行する検査と、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる）
 - `{SETTINGS}`。正本に `*.lic` の拒否を足して作った
 - `{PROFILE}`（顧客の間の混入の検査の宣言）は値の無い初期形で、状態は人の確認待ち。混入の照合はまだ動かない（`run-isolation-check: false`）。始め方は `README.md` の「顧客の間の混入の検査を始める」
 
@@ -900,6 +905,11 @@ def check(api: Api, plan: Plan, audit=audit_one) -> int:
         # 製品のパッケージの骨組みは #216 で雛形に入れた。 それより前の雛形で作った Repository に無いのは正しい
         note = ("（前の雛形で作った Repository には製品のパッケージの骨組みが無いのが正しい。 足すかは人が決める）"
                 if PYPROJECT in missing else "")
+        # 納品書類の作業場所の骨組みは #393 で雛形に入れた。 今ある案件へは、 案件ごとの Pull Request で足す
+        # （2026-12-10 の利用者の選択 1-a。 写しの同期の道具は、 写しを持たない Repository に足さない）
+        if DOCS_GITIGNORE in missing:
+            note += ("（#393 より前の雛形で作った Repository には納品書類の作業場所の骨組みが無い。"
+                     " 案件ごとの Pull Request で足す）")
         add(NG, f"{base} に無い: {', '.join(missing)}{note}")
 
     _, now = api.get(f"/repos/{ORG}/{name}/properties/values")

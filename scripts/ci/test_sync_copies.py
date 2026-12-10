@@ -618,6 +618,14 @@ class SyncTest(unittest.TestCase):
         counts = S.Analysis("m", files=[(S.GUARD_TEST, "same")], counts=[("CLAUDE.md", 250, 257)])
         self.assertEqual(counts.changes(), [])
         text = body(counts)
+        # 門は `gate_record.py gate --sync` で照らし、 外れたら今の門で確かめる（MirumeAI/.github#410。 #412 の Reviewer B の
+        # MINOR-3）
+        self.assertTrue(text.startswith(
+            "\n\n- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しと決まった行〔回帰テストの件数の行。数だけ〕"
+            "だけ・中身が正本の main とバイトまで同じ・写しの道が `.ci-copy-allow` に無い・前の写しの中身が正本の main のその道の"
+            "版で、その後の正本の commit がどれも正本の Pull Request の merge commit）。照らしが通れば、Reviewer A・B と人の"
+            "判断を省く（development-docs#966 の利用者の決定 5）。照らしが外れたら、今の門で、次を確かめる\n"
+            "- 正本の中身をそのまま写す同期の Pull Request か（"), text)
         self.assertIn("`--source` の正本の Pull Request（`MirumeAI/.github#97`）の門の記録がある）", text)
         self.assertNotIn("中身を入れた", text)
         self.assertNotIn("それぞれ", text)

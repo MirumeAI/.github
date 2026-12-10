@@ -31,7 +31,10 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
   5. 作業 Branch を push し、 Draft の Pull Request を作る（head が変わったら、
      本文の記録の行を直す）
 
-**merge はしない。** Reviewer A・B と Merge の門は、 Pull Request ごとに通す。
+**merge はしない。** 門は Pull Request ごとに通す。 門の記録の道具（`gate_record.py gate --sync`）で照らし、 通れば
+Reviewer A・B と人の判断を省く（development-docs#966 の利用者の決定 5。 development-docs#972）。 照らしが外れたら
+（写しのほかの差・正本と違う中身・`.ci-copy-allow` の写し・出どころを辿れない写しなど）、 今の門（Reviewer A・B と、
+その中身による人の判断）で通す。
 
 `cleanup` は、 merge された同期の Pull Request の作業ツリーとローカルの作業 Branch と、
 その同期の検査の作業の場所（検査の作業の置き場〔`--work-dir`〕の下に道具が作った dir）を片付ける（merge されていない・
@@ -649,6 +652,10 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         f"- 関連Issue・PR・Release: {related}",
         "- Architecture Review: なし", "",
         "## Reviewerに確認してほしい点", "",
+        "- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しと決まった行〔回帰テストの件数の行。数だけ〕"
+        f"だけ・中身が正本の main とバイトまで同じ・写しの道が `{ALLOW_FILE}` に無い・前の写しの中身が正本の main のその道の"
+        "版で、その後の正本の commit がどれも正本の Pull Request の merge commit）。照らしが通れば、Reviewer A・B と人の"
+        "判断を省く（development-docs#966 の利用者の決定 5）。照らしが外れたら、今の門で、次を確かめる",
         "- 正本の中身をそのまま写す同期の Pull Request か（差が写しと決まった行〔回帰テストの件数の行。数だけ〕だけ・"
         f"中身が正本の main と同じ・写しの道が `{ALLOW_FILE}` に無い・{gates}）", "",
     ]
@@ -1268,7 +1275,8 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     if args.cmd == "apply":
         if CLAUDE_MARK not in ctx.footer:
             say(MARK_NOTICE)                    # 検査の長い出力の後でも見落とさないよう、 終わりにも出す
-        say("次: Pull Request ごとに Reviewer A・B と Merge の門を通す（この道具は merge しない）")
+        say("次: Pull Request ごとに門を通す（`gate_record.py gate --sync` で照らす。外れたら Reviewer A・B と今の門。"
+            "この道具は merge しない）")
     return 1 if failed else 0
 
 

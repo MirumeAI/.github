@@ -67,21 +67,26 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 加えて、 次を全部照らす:
 
   (a) 差（基準の main から head）が、 写し（`copy_sync_check.SHARED`）の中身の置き換えと、 決まった行
-      （写しの同期の道具 `sync_copies.py` が直す回帰テストの件数の行の数）だけ。 写しを足す・消す・mode を
-      変える差も外れる
+      （写しの同期の道具 `sync_copies.py` が直す回帰テストの件数の行の数）だけ。 写しを足す・消す・mode や
+      種類（symlink・submodule）を変える差も、 写しの置き換えが 1 つも無い差も外れる。 決まった行は、 head が
+      ガードの回帰テストの写しを照らしの対象として持つときだけ受け、 新しい数を正本の main の件数
+      （`sync_copies.guard_cases` と同じ数え方）と照らす
   (b) 変えた写しの head の中身が、 今の正本の main（gh で読んだ commit）の同じ道の中身とバイトまで同じ
   (c) 変えた写しの道が、 対象の `.ci-copy-allow` に無い
-  (d) 中身が正本の main にあることは、 (b) で足りる（今の正本の main の commit の中身そのものと比べる）。 写しの
-      中身を変えた正本の Pull Request と、 その門の記録のコメントは、 読むだけで辿って記録に出す（辿れなくても
-      止めない。 省く条件には入れない）
+  (d) 中身が正本の main にあることは、 (b) で足りる（今の正本の main の commit の中身そのものと比べる）。 加えて、
+      出どころを辿れること: 前の写しの中身が正本の main のその道の版で（手で直した写しは外れる。 置き換えて捨てる
+      中身は、 正本の門で判断されていない）、 その後にその道を変えた正本の commit が、 どれも題の番号の正本の
+      Pull Request の merge commit（gh の `pr view` で読むだけ）。 その Pull Request の門の記録のコメントは、 辿った
+      跡として記録に出す（省く条件に入れない。 書いた人が owner・member・collaborator のときだけ「門の記録あり」）
 
-正本の中身は、 この道具の置き場の clone（`CANONICAL_ROOT`）から読む（今の正本の main の commit が無ければ、
-origin の main を fetch する）。 照らしの道具（この道具・`copy_sync_check.py`・`sync_copies.py`）が正本の main と
-違えば照らさずに止まる。 全部通ったときだけ、 門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の
-照らし）」と書き、 head を固定した merge の命令を作る（Required Verification の PASS は今のまま要る）。 1 つでも
-外れたら文を作らずに止まり、 省かずに今の門（`--record`。 Reviewer A・B と、 その中身による人の判断）へ戻すと
-出す。 ガードの写し（`.claude/hooks/` とその回帰テスト）は、 通っても門の記録に目立つ形で、 前と後の中身の
-hash と一緒に出す（人が確かめる点。 development-docs#972）。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
+照らしの git は、 置き換えの ref（`refs/replace/`）を効かせない。 正本の中身は、 この道具の置き場の clone
+（`CANONICAL_ROOT`）から読む（今の正本の main の commit が無ければ、 origin の main を fetch する）。 照らしの道具
+（この道具・`copy_sync_check.py`・`sync_copies.py`）が正本の main と違えば照らさずに止まる。 全部通ったときだけ、
+門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の照らし）」と書き、 head を固定した merge の命令を
+作る（Required Verification の PASS は今のまま要る）。 1 つでも外れたら文を作らずに止まり、 省かずに今の門
+（`--record`。 Reviewer A・B と、 その中身による人の判断）へ戻すと出す。 ガードの写し（`.claude/hooks/` とその
+回帰テスト）も決定 5 のとおり省くが、 門の記録に前と後の中身の hash（記録と同期の後の確かめのため）と、 merge の
+後に手元のガードの hash と回帰テストを確かめることを書き添える。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
 
 検査の記録の行の飛ばした試験が 0 でなければ、 理由を確かめて `skipped_reason` に書くまで止まる
 （正本の「0 でなければ理由を確かめる」）。
@@ -278,7 +283,8 @@ CANONICAL_ROOT = HERE.parents[1]
 SYNC_TOOLS = ("scripts/ci/gate_record.py", "scripts/ci/copy_sync_check.py", "scripts/ci/sync_copies.py")
 #: 照らしが通ったときに、 門の記録に書く Reviewer A・B と人の判断の扱い（development-docs#972）
 SYNC_SKIP = "省く（写しの同期・道具の照らし）"
-#: 照らしが通っても、 門の記録に目立つ形で出す写しの種類（`sync_copies.KINDS` の名前。 人が確かめる点。 development-docs#972）
+#: 門の記録に、 前と後の中身の hash と merge の後の確かめを書き添える写しの種類（`sync_copies.KINDS` の名前。
+#: 決定 5 のとおり省く。 development-docs#972）
 GUARD_KINDS = ("ガード", "ガードの回帰テスト")
 #: 写しと件数の行のファイルとして受ける mode（普通のファイル。 symlink・submodule は受けない）
 REGULAR = ("100644", "100755")
@@ -736,6 +742,12 @@ def _cell(x: "dict | None") -> str:
 
 
 # ---------------------------------------------------------------- 写しの同期の照らし（gate --sync）
+#: 照らしの git の大域の旗。 手元の置き換えの ref（`refs/replace/`）で、 照らす中身と木をすり替えさせない
+NO_REPLACE = ("--no-replace-objects",)
+#: 門の記録のコメントとして数える、 コメントを書いた人の Organization との関わり（ほかの人の物は辿った跡にとどめる）
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def _sync_tools():
     """写しの一覧・`.ci-copy-allow` の読み方・件数の行の決まりを、 写しの同期の道具から読む（`--sync` のときだけ）。"""
     if str(HERE) not in sys.path:
@@ -744,27 +756,28 @@ def _sync_tools():
     return sync_copies
 
 
-def _blob(cwd: Path, ref: str) -> "bytes | None":
-    """`ref`（`<commit>:<道>` か blob）の中身のバイト。 読めなければ None。"""
+def _git_out(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    """置き換えの ref を効かせない git（出力はバイト）。"""
     try:
-        r = subprocess.run(["git", "cat-file", "blob", ref], cwd=cwd, capture_output=True)
+        return subprocess.run(["git", *NO_REPLACE, *args], cwd=cwd, capture_output=True)
     except OSError:
         raise Fatal("git を動かせません") from None
+
+
+def _blob(cwd: Path, ref: str) -> "bytes | None":
+    """`ref`（`<commit>:<道>` か blob）の中身のバイト。 読めなければ None。"""
+    r = _git_out(cwd, "cat-file", "blob", ref)
     return r.stdout if r.returncode == 0 else None
 
 
 def _has_commit(root: Path, commit: str) -> bool:
-    return _run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], root).returncode == 0
+    return _git_out(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
 
 
 def _diff_entries(wt: Path, base: str, head: str) -> list:
     """基準から head までの差（`(道, 前の mode, 後の mode, 前の blob, 後の blob, 種類)`）。 名前の変更は足すと消すに分ける。
     設定（`diff.*`）に左右されない plumbing で読み、 submodule の差も隠さない。"""
-    try:
-        r = subprocess.run(["git", "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none",
-                            base, head], cwd=wt, capture_output=True)
-    except OSError:
-        raise Fatal("git を動かせません") from None
+    r = _git_out(wt, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", base, head)
     if r.returncode != 0:
         raise Fatal("git diff-tree が失敗しました")
     items = r.stdout.split(b"\0")
@@ -778,54 +791,84 @@ def _diff_entries(wt: Path, base: str, head: str) -> list:
     return out
 
 
-def _trace(ctx: Ctx, canon: str, rel: str, old: str, prefix, cache: dict) -> "list | None":
-    """(d') 写しの前の中身（blob の `old`）の版から正本の main までに、 正本の main でその道を変えた commit を古い順に
-    辿り、 それぞれの正本の Pull Request と門の記録を、 読むだけで確かめた文にする（`sync_copies.Canonical.origins` と
-    同じ辿り方）。 前の中身が正本の main のその道の履歴に無ければ None。 辿れなくても止めない（省く条件ではない）。"""
-    log = _run(["git", "log", "--first-parent", "--format=%H%x00%s", canon, "--", rel], CANONICAL_ROOT)
+def _origins(canon: str, rel: str, old: str, prefix) -> "list | None":
+    """写しの前の中身（blob の `old`）の版から正本の main までに、 正本の main でその道を変えた commit を古い順に並べる
+    （`(題の Pull Request の番号か None, commit)`。 `sync_copies.Canonical.origins` と同じ辿り方）。 前の中身が正本の
+    main のその道の履歴に無い（手で直した写しなど）か、 履歴を読めなければ None。"""
+    log = _git_out(CANONICAL_ROOT, "log", "--first-parent", "--format=%H%x00%s", canon, "--", rel)
     if log.returncode != 0:
         return None
     found = []
-    for ln in log.stdout.splitlines():
+    for ln in log.stdout.decode("utf-8", "replace").splitlines():
         commit, _, subject = ln.partition("\0")
-        cur = _run(["git", "rev-parse", "--verify", "-q", f"{commit}:{rel}"], CANONICAL_ROOT).stdout.strip()
+        cur = _git_out(CANONICAL_ROOT, "rev-parse", "--verify", "-q", f"{commit}:{rel}").stdout.decode().strip()
         if cur == old:
-            break
+            return list(reversed(found))
         m = prefix.search(subject)
         found.append((int(m[1]) if m else None, commit))
-    else:
-        return None
-    return [_pr_trace(ctx, number, commit, cache) for number, commit in reversed(found)]
+    return None
 
 
-def _pr_trace(ctx: Ctx, number: "int | None", commit: str, cache: dict) -> str:
-    """正本の Pull Request が、 正本の main のこの commit で merge され、 merge した head を名指しした門の記録の
-    コメントがあるか（gh は `pr view` で読むだけ）。"""
-    if number is None:
-        return f"正本の commit `{commit[:12]}`（題に Pull Request の番号が無く、門の記録を辿れない）"
+def _pr_trace(ctx: Ctx, number: int, commit: str, cache: dict) -> str:
+    """(d) 正本の Pull Request が、 正本の main のこの commit で merge された物であること（gh は `pr view` で読むだけ）。
+    外れたら SyncMiss。 merge した head を名指しした門の記録のコメントは、 辿った跡として記録の文にする（省く条件では
+    ない。 書いた人が owner・member・collaborator のときだけ「門の記録あり」と書く）。"""
     name = f"`{CANONICAL}#{number}`"
     if number not in cache:
         r = _run(["gh", "pr", "view", str(number), "-R", CANONICAL, "--json",
                   "state,mergeCommit,headRefOid,comments"], ctx.wt)
         try:
-            cache[number] = json.loads(r.stdout) if r.returncode == 0 else None
+            info = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
-            cache[number] = None
+            info = None
+        if not isinstance(info, dict):
+            raise Stop(f"gh で正本の Pull Request {name} を読めません（流し直してください。読めないままなら、Reviewer A・B と"
+                       "人の判断を省かず、今の門〔`gate --record`〕へ戻してください）")
+        cache[number] = info
     info = cache[number]
-    if not isinstance(info, dict):
-        return f"{name}（gh で読めず、門の記録を辿れない）"
     if info.get("state") != "MERGED" or (info.get("mergeCommit") or {}).get("oid") != commit:
-        return f"{name}（merge commit が正本の main の commit `{commit[:12]}` と合わず、門の記録を辿れない）"
+        raise SyncMiss(f"(d) 正本の commit `{commit[:12]}` の題の Pull Request {name} が、その commit で merge された"
+                       "Pull Request ではなく、写しの中身の出どころを辿れません")
     head = str(info.get("headRefOid") or "")
     comments = info.get("comments") if isinstance(info.get("comments"), list) else []
-    if FULL.match(head) and any(isinstance(c, dict) and str(c.get("body") or "").startswith(GATE_HEADING)
-                                and f"`{head}`" in str(c.get("body")) for c in comments):
-        return f"{name}（門の記録あり）"
+    gates = [c for c in comments if isinstance(c, dict) and FULL.match(head)
+             and str(c.get("body") or "").startswith(GATE_HEADING) and f"`{head}`" in str(c.get("body"))]
+    if any(c.get("authorAssociation") in TRUSTED for c in gates):
+        return f"{name}（merge 済み。門の記録あり）"
+    if gates:
+        return (f"{name}（merge 済み。門の記録の形のコメントは、owner・member・collaborator でない人の物だけで、"
+                "辿った跡にとどめる）")
     return f"{name}（merge 済み。merge した head を名指しした門の記録のコメントは見つからない）"
 
 
+class _Run:
+    """`sync_copies.guard_cases` に渡す命令の流し方（置き換えの ref を効かせない。 出力は画面に出さない）。"""
+
+    log = "gate_record.py は記録のファイルを残さない"
+
+    def __call__(self, args, *, check: bool = True, binary: bool = False, env=None, **_):
+        args = [str(x) for x in args]
+        if args[0] == "git":
+            args[1:1] = NO_REPLACE
+        try:
+            r = subprocess.run(args, capture_output=True, env=env)
+        except OSError:
+            raise Fatal(f"{args[0]} を動かせません") from None
+        if check and r.returncode != 0:
+            raise Fatal(f"{args[0]} {args[1]} が失敗しました")
+        return type("Result", (), {"rc": r.returncode, "out": r.stdout if binary else r.stdout.decode("utf-8", "replace")})
+
+
+def _guard_cases(S, canon: str) -> int:
+    """正本の main のガードの回帰テストの件数（写しの同期の道具 `sync_copies.guard_cases` と同じ数え方）。"""
+    try:
+        return S.guard_cases(type("Canon", (), {"root": CANONICAL_ROOT, "commit": canon}), _Run(), None)
+    except S.Fatal:
+        raise SyncMiss("(a) 決まった行の数を照らす、正本の main のガードの回帰テストが通りません") from None
+
+
 def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
-    """写しの同期の Pull Request の照らし（(a)〜(c) と (d')）。 1 つでも外れたら SyncMiss で止める。"""
+    """写しの同期の Pull Request の照らし（(a)〜(d)）。 1 つでも外れたら SyncMiss で止める。"""
     S = _sync_tools()
     if not _has_commit(CANONICAL_ROOT, canon):
         _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
@@ -836,6 +879,8 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
         if (HERE / Path(rel).name).read_bytes() != _blob(CANONICAL_ROOT, f"{canon}:{rel}"):
             raise Stop(f"照らしの道具（`{rel}`）が正本の main と違います（正本の clone を最新にして、その clone の道具で"
                        "流し直してください。照らせないまま Reviewer A・B と人の判断を省きません）")
+    if _git_out(ctx.wt, "merge-base", "--is-ancestor", main, ctx.head).returncode != 0:
+        raise SyncMiss("(a) head が基準の main を含みません（置き換えの ref を効かせずに読んだ履歴）")
 
     entries = _diff_entries(ctx.wt, main, ctx.head)
     repo = ctx.slug.split("/", 1)[1]
@@ -851,24 +896,16 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
     for path, src, dst, _, _, status in entries:
         if status != "M" or src != dst or dst not in REGULAR:
             raise SyncMiss(f"(a) `{path}` の差が、普通のファイルの中身の置き換えではありません（足す・消す・種類や mode を変える）")
+    if not any(e[0] in S.SHARED for e in entries):
+        raise SyncMiss("(a) 写しの中身の置き換えがありません（決まった行だけの差は、写しの同期ではない）")
     allow = S.allowed(_blob(ctx.wt, f"{ctx.head}:{S.ALLOW_FILE}"))
-    copies, counts = [], []
+    copies, counts, traces, cache = [], [], {}, {}
     for path, _, _, old, new, _ in entries:
+        if path not in S.SHARED:
+            continue
         before, after = _blob(ctx.wt, old), _blob(ctx.wt, new)
         if before is None or after is None:
             raise Fatal("git で差の中身を読めません")
-        if path not in S.SHARED:
-            # 決まった行: 回帰テストの件数の行の数だけ（BOM も変えない）
-            pat, grp = lines[path]
-            try:
-                (bt, bb), (at, ab) = S._text(before), S._text(after)
-            except UnicodeDecodeError:
-                bt = at = None
-            mb, ma = (pat.search(bt), pat.search(at)) if bt is not None else (None, None)
-            if bb != ab or not mb or not ma or bt[:mb.start(grp)] + ma.group(grp) + bt[mb.end(grp):] != at:
-                raise SyncMiss(f"(a) `{path}` の差が、決まった行（回帰テストの件数の行）の数だけではありません")
-            counts.append((path, mb.group(grp), ma.group(grp)))
-            continue
         # (b) 正本の今の main とバイトまで同じ
         want = _blob(CANONICAL_ROOT, f"{canon}:{path}")
         if want is None:
@@ -879,18 +916,51 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
         if path in allow:
             raise SyncMiss(f"(c) 写しの道 `{path}` が、この Repository の `{S.ALLOW_FILE}` にあります"
                            "（意図して違える写しは、同期で変えない）")
+        # (d) 出どころ: 前の写しの中身が正本の main のこの道の版で、 その後にこの道を変えた正本の commit が、 どれも
+        # merge された正本の Pull Request の物（置き換えて捨てる中身と、 写す中身の門を辿れる）
+        found = _origins(canon, path, old, S.PR_SUFFIX)
+        if found is None:
+            raise SyncMiss(f"(d) 写し `{path}` の前の中身が、正本の main のこの道の履歴に無く、出どころを辿れません"
+                           "（手で直した写しなど。置き換えて捨てる中身は、正本の門で判断されていない）")
+        for number, commit in found:
+            if number is None:
+                raise SyncMiss(f"(d) 写し `{path}` の中身を変えた正本の commit `{commit[:12]}` の題に Pull Request の番号が無く、"
+                               "出どころを辿れません")
+        traces[path] = [_pr_trace(ctx, number, commit, cache) for number, commit in found]
         kind = next((k for k, start in S.KINDS if path.startswith(start)), "共通のファイル")
         copies.append((path, old, kind, hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()))
-    cache: dict = {}
-    traces = {path: _trace(ctx, canon, path, old, S.PR_SUFFIX, cache) for path, old, *_ in copies}
+    # 決まった行: 写しの同期の道具が直すとき（ガードの回帰テストの写しを持ち、 `.ci-copy-allow` に無い）だけ、 回帰テストの
+    # 件数の行の数だけ（BOM も変えない）を受け、 新しい数を正本の main の件数と照らす
+    holds = _blob(ctx.wt, f"{ctx.head}:{S.GUARD_TEST}") is not None and S.GUARD_TEST not in allow
+    cases = None
+    for path, _, _, old, new, _ in entries:
+        if path in S.SHARED:
+            continue
+        if not holds:
+            raise SyncMiss(f"(a) `{path}` の件数の行を変えていますが、この Repository はガードの回帰テストの写し"
+                           f"（`{S.GUARD_TEST}`）を照らしの対象として持ちません（写しの同期の道具が直す行ではない）")
+        pat, grp = lines[path]
+        try:
+            (bt, bb), (at, ab) = S._text(_blob(ctx.wt, old) or b""), S._text(_blob(ctx.wt, new) or b"")
+        except UnicodeDecodeError:
+            raise SyncMiss(f"(a) `{path}` が UTF-8 で読めず、決まった行（回帰テストの件数の行）の数だけの差かを照らせません") \
+                from None
+        mb, ma = pat.search(bt), pat.search(at)
+        if bb != ab or not mb or not ma or bt[:mb.start(grp)] + ma.group(grp) + bt[mb.end(grp):] != at:
+            raise SyncMiss(f"(a) `{path}` の差が、決まった行（回帰テストの件数の行）の数だけではありません")
+        cases = _guard_cases(S, canon) if cases is None else cases
+        if int(ma.group(grp)) != cases:
+            raise SyncMiss(f"(a) `{path}` の件数 {int(ma.group(grp))} が、正本の main のガードの回帰テストの件数 {cases} と"
+                           "違います")
+        counts.append((path, mb.group(grp), ma.group(grp)))
     return {"copies": copies, "counts": counts, "traces": traces,
             "guards": [c for c in copies if c[2] in GUARD_KINDS]}
 
 
 def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict) -> str:
     """照らしが通った写しの同期の Pull Request の門の記録。"""
-    held = "・".join(f"`{p}`" for p, *_ in s["copies"]) or "なし"
-    fixed = "・".join(f"`{p}`（{b} → {a}）" for p, b, a in s["counts"])
+    held = "・".join(f"`{p}`" for p, *_ in s["copies"])
+    fixed = "・".join(f"`{p}`（{b} → {a}。正本の main の件数と同じ）" for p, b, a in s["counts"])
     out = ["## Merge の門の記録（AUTO MERGE Gate・写しの同期）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}",
@@ -901,26 +971,27 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
            f"写し {held}" + (f"、決まった行 {fixed}" if fixed else ""),
            "- (b) 変えた写しの中身は、正本の main とバイトまで同じ",
            "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い",
-           "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）"]
-    if s["copies"]:
-        out.append("- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順。読むだけで辿った。"
-                   "省く条件には入れない）:")
-        for path, *_ in s["copies"]:
-            items = s["traces"][path]
-            text = "・".join(items) if items else "辿れない（前の写しの中身が、正本の main のこの道の履歴に無い）"
-            out.append(f"  - `{path}`: {text}")
+           "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）。前の写しの中身は"
+           "正本の main のこの道の版で、その後にこの道を変えた正本の commit は、どれも merge された正本の Pull Request の物",
+           "- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順。gh で読むだけで辿った。"
+           "門の記録のコメントは辿った跡で、省く条件には入れない）:"]
+    out += [f"  - `{path}`: {'・'.join(s['traces'][path]) or 'なし'}" for path, *_ in s["copies"]]
     out += ["", "### Reviewer と人の判断", "",
-            f"{SYNC_SKIP}。写しの中身の Reviewer A・B と人の判断は、その中身を入れた正本の Pull Request の門で済んでいる"
-            "（development-docs#972。development-docs#966 の利用者の決定 5）。"]
+            f"{SYNC_SKIP}。development-docs#966 の利用者の決定 5 により、正本とバイトまで同じ写しは、正本の門で判断が"
+            "済んだものとして扱う（development-docs#972）。"]
     if s["guards"]:
-        out += ["", "### ガードの写し（人が確かめる点）", "",
-                "**ガードの写しを含む。** 照らしは通ったが、ガードの写しの同期を同じ扱い（Reviewer A・B と人の判断を省く）に"
-                "するかは、人が確かめる点として残す（development-docs#972）。写した中身の hash（sha256。前の写し → 正本の "
-                f"main `{canon[:12]}` と同じ中身）:",
-                *(f"- `{path}`: `{before}` → `{after}`" for path, _, _, before, after in s["guards"])]
-    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・写しの同期の照らし〔(a)〜(c)〕）は満たす。"
+        out += ["", "### ガードの写し", "",
+                "**ガードの写しを含む。** 決定 5 により、ほかの写しと同じく Reviewer A・B と人の判断を省く。写した中身の hash"
+                f"（sha256。前の写し → 正本の main `{canon[:12]}` と同じ中身。記録と同期の後の確かめのため）:",
+                *(f"- `{path}`: `{before}` → `{after}`" for path, _, _, before, after in s["guards"]),
+                "",
+                "merge の後にすること: clone を `git pull --ff-only` で新しくしてから、手元の（有効な）ガードの hash が正本と"
+                "同じことと回帰テストを確かめる（development-docs の `01_getting_started/claude_code_admin.md` の"
+                "「ガードを変える」。個人設定のガードは development-docs の clone のファイルを指すので、development-docs の"
+                "同期の Pull Request の merge の後に新しくなる）。"]
+    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・写しの同期の照らし〔(a)〜(d)〕）は満たす。"
             "道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
-            "Product Release の手順の間でないかなど）と、人の確認が要る場面（development-docs の "
+            "Product Release の手順の間でないか・Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
             "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
             "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
     return "\n".join(out) + "\n"
@@ -970,8 +1041,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if a.sync:
         s = check_sync(ctx, main, canon)
         if s["guards"]:
-            ctx.notes.append("知らせ: ガードの写しを含みます（門の記録の「ガードの写し」を、人が確かめる点として残します。"
-                             "development-docs#972）")
+            ctx.notes.append("知らせ: ガードの写しを含みます。merge の後に、手元のガードの hash が正本と同じことと回帰テストを"
+                             "確かめてください（門の記録の「ガードの写し」）")
         return ctx, sync_record(ctx, m, skipped, reason, canon, s), merge_command(ctx, main, canon)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること

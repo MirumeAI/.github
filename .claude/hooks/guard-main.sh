@@ -17,7 +17,8 @@
 #   - `;` `&&` `||` `|` `&` と改行で区切って、 1つずつ見る（向け先の `>&`・`<&`・`&>` の & では区切らず、
 #     命令の名前の前の向け先も飾りとして剥がす。 何も外さない形でも、 向け先で命令を見落とさない）。
 #     引用の中の区切りで割れた git・gh は、 引用が閉じる所までをつないだ物も見る（足すだけ）。
-#     管の中・& で後ろに回した cd は、 後ろの命令の場所を変えない（bash では別の shell で流れる）
+#     cd は前と同じくすべて追い、 git は前の読み方が使う場所と、 確かでない cd（管の中・& で後ろに回した物
+#     など）を追わなかったときの場所でも調べる（止める側に足すだけ。 下の「cd の先」）
 #   - `git -C <dir>` と `cd <dir> &&` を追って、 **どの Repository に対する
 #     操作か**を特定してから Branch を調べる
 #   - 判断できないときは **拒否側へ倒す** (通してしまうより止めるほうが安い)。
@@ -148,7 +149,7 @@ CMD="${CMD#@@CMD@@}"
 # ------------------------------------------------------------ 前処理
 # 飾りを剥がし、 1行1コマンドへ分解する。
 SEGMENTS="$(python3 -I -X utf8 - "$CMD" <<'PY'
-import re, shlex, sys
+import bisect, re, shlex, sys
 
 print('@@SEG@@')
 
@@ -471,24 +472,24 @@ def _kept(body):
     が除く Python の関数の呼び出しの形だけは残さない）。 本文が
     shell の命令を流す関数（system・subprocess など）を書くときは、 Python の文字列の中身も同じく区切り、
     飾りを剥がした頭が git・gh の区切りを足す（前より広い。 足すのは git・gh だけで、 cd は足さない:
-    足すと、 後ろの命令の対象の Repository が前と変わる）"""
-    segs, ub = segments(body), re.sub(r'[(){}]', ' ', body)
-    out = [(a, c.strip()) for k, (a, c) in enumerate(segs) if _cmd_head(body[a:a + len(c)], c)
-           and (lead(c)[0] != 'cd' or _alone(ub, segs, k))]
+    足すと、 後ろの命令の対象の Repository が前と変わる）。 (本文の中の位置, 行) の並びを返す"""
+    out = [(a, c.strip()) for a, c in segments(body) if _cmd_head(body[a:a + len(c)], c)]
     if SHELL_CALL.search(body):
         for m in STRLIT.finditer(body):
             g = 2 if m.group(1) else 4
             text = m.group(g)
             out += [(m.start(g) + a, c.strip()) for a, c in segments(text)
                     if _cmd_head(text[a:a + len(c)], c) and lead(c)[0] != 'cd']
-    return ''.join(c + '\n' for _, c in sorted(out))
+    return [(a, c + '\n') for a, c in sorted(out)]
 
 
 def clean(s):
-    """bash が引数として渡さない向け先と、 読み飛ばしてよい heredoc の本文を外した文"""
+    """bash が引数として渡さない向け先と、 読み飛ばしてよい heredoc の本文を外した文と、 外した後の位置から
+    元の位置を引く表（(後の位置, 元の位置, 字ごとに同じか) の並び。 本文の行は、 本文の中の元の位置）"""
+    same = (s, [(0, 0, True)])
     try:
         if not simple(s):                          # 包みの中身（bash -c の文字列）も、 ここで見る
-            return s
+            return same
         toks = lex(s)[0]
         # 下の区切りは、 引用の中の ; | & と改行でも割る。 その形の語がある行も、 同じ理由で向け先を
         # 外さない。 行は、 引用の外の改行で数える
@@ -513,15 +514,22 @@ def clean(s):
                 continue                           # 先が引用・逃がしを含む語は外さない（前と同じ）
             cuts.append((t[1], nx[2], ' '))
         cuts += [(t[1], t[2], _kept(t[3]['body'])) for t in _skippable_bodies(toks, s)]
-        out, pos = [], 0
-        for a, b, rep in sorted(cuts):
+        out, pmap, pos, n = [], [], 0, 0
+        for a, b, rep in sorted(cuts, key=lambda x: x[:2]):
             if a < pos:
                 continue
-            out += [s[pos:a], rep]
+            pmap.append((n, pos, True))
+            out.append(s[pos:a])
+            n += a - pos
+            for off, r in ([(0, rep)] if isinstance(rep, str) else rep):
+                pmap.append((n, a + off, False))
+                out.append(r)
+                n += len(r)
             pos = b
-        return ''.join(out) + s[pos:]
+        pmap.append((n, pos, True))
+        return ''.join(out) + s[pos:], pmap
     except Exception:
-        return s                                   # 思わぬ失敗では外さない（前と同じ読み方）
+        return same                                # 思わぬ失敗では外さない（前と同じ読み方）
 
 # bash -c '...' / sh -c "..." / eval '...' の中身を取り出す (入れ子も追う)
 def unwrap(text, depth=0):
@@ -546,14 +554,42 @@ SEP = re.compile(r'\s*(?:\|\||&&|[;|]|(?<!(?<!\\)[<>])&(?!>)|\n)\s*')   # 向け
 REDIR_TOK = re.compile(r'(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|<&|>&|>>|>\||<|>)|&>>?')
 
 
-def _alone(u, segs, k):
-    """区切り k が今の shell で流れるか（u は segments に渡した文の括弧を空白にした物）。 管の中の命令と、
-    & で後ろに回した命令は、 bash では別の shell で流れる（その中の cd は、 後ろの命令の場所を変えない）"""
-    a, c = segs[k]
-    after = u[a + len(c):segs[k + 1][0]].strip() if k + 1 < len(segs) else ''
-    before = u[segs[k - 1][0] + len(segs[k - 1][1]):a].strip() if k > 0 else ''
+MAIN_SEP = re.compile(r'\s*(?:\|\||&&|[;|&]|\n)\s*')      # 前の読み方の区切り（& はどこでも割る）
+
+
+def _gaps(u, segs):
+    """区切りの間の字の並び（k: 区切り k の後ろ）。 区切りの字が引用の中か逃がした物なら ''。 u は segments
+    に渡した文の括弧を空白にした物。 引用の状態は前から 1 度だけたどる"""
+    out, st, pos = [], 0, 0
+    for k in range(len(segs) - 1):
+        e = segs[k][0] + len(segs[k][1])
+        st, pos = _quote_state(u, pos, e, st), e
+        g = u[e:segs[k + 1][0]]
+        out.append(g.strip() if _quote_state(u, e, e + len(g) - len(g.lstrip()), st) == 0 else '')
+    return out
+
+
+def _alone(g, k):
+    """区切り k が今の shell で流れるか（g は _gaps）。 管の中の命令と、 & で後ろに回した命令は、 bash の
+    既定では別の shell で流れる（lastpipe では管の最後の段が今の shell で流れる）"""
+    after = g[k] if k < len(g) else ''
+    before = g[k - 1] if k > 0 else ''
     return not ((after[:1] == '|' and after[:2] != '||') or after == '&'
                 or (before[-1:] == '|' and before[-2:] != '||'))
+
+
+def _main_cds(t):
+    """前の読み方（main のガード: & でも割り、 向け先も外さない）が追う cd の (元の位置, 先) の並び"""
+    u, out, pos = re.sub(r'[(){}]', ' ', t), [], 0
+    for m in list(MAIN_SEP.finditer(u)) + [None]:
+        c = u[pos:m.start() if m else len(u)]
+        if 'cd' in c:
+            toks = _lead(c)
+            if toks[:1] == ['cd'] and len(toks) > 1 and toks[1]:
+                out.append((pos + len(c) - len(c.lstrip()), toks[1]))
+        if m:
+            pos = m.end()
+    return out
 
 
 def segments(t):
@@ -610,8 +646,9 @@ def lead(c):
     return toks
 
 
-def _lead(c):
-    """1 つの区切りの語。 先頭の飾りを剥がし、 頭の語は名前だけにする（空なら []）"""
+def _lead(c, cd_ok=False):
+    """1 つの区切りの語。 先頭の飾りを剥がし、 頭の語は名前だけにする（空なら []）。 cd_ok は、 命令の
+    名前の前の向け先を剥がした cd も返す"""
     c = c.strip()
     if not c:
         return []
@@ -645,26 +682,67 @@ def _lead(c):
     toks = toks[i:]
     if toks:
         toks[0] = toks[0].lstrip('\\').rsplit('/', 1)[-1]
-        if redir and toks[0] == 'cd':
+        if redir and toks[0] == 'cd' and not cd_ok:
             return []                              # 前と同じく cd と読まない（向け先を剥がしたときだけ）
     return toks
 
 
-chunks = []
+# ---- cd の先（git を調べる場所） ----
+# 下の区切りは、 前と同じく cd をすべて追う（管の中・& で後ろに回した cd も追う）。 git の区切りは、 その
+# 場所に加えて、 次の場所でも調べる（止める側に足すだけ。 区切りの後ろに cd と git の組を足す）:
+#   - 前の読み方（& でも割り、 向け先も外さない）が、 その位置で追っていた cd の先（向け先を外した後と
+#     前で、 cd の読み方が変わっても、 前が止めた形を通さない）
+#   - 確かな cd（今の shell で流れる cd）の先と、 その後ろの確かでない cd の先のどれでも。 確かでない
+#     cd: 引用の外で逃がしていない管・& の中の cd（bash の既定では別の shell で流れ、 lastpipe では管の
+#     最後の段が今の shell で流れる）・Python の本文の行（shell ではない）・命令の名前の前の向け先の後ろの
+#     cd（前と同じく追わないが、 bash は追う）
+# 足す組が CD_MAX を超えたら、 止める（調べる数を抑え、 判断できない形として拒否する）
+CD_MAX = 64
+
+
+def _add(toks):
+    if len(seen) > CD_MAX:
+        return                                     # 上限を超えた（止める。 これより先は数えない）
+    for d in sorted({mt, base, *unc} - {w0}):
+        if (d, tuple(toks)) not in seen:
+            seen.add((d, tuple(toks)))
+            extra.extend((['cd', d], toks))
+
+
+chunks, extra, seen = [], [], set()
+mt = w0 = base = '.'                               # 前の読み方の場所・下の区切りの場所・確かな cd の先
+unc = set()                                        # 確かな cd の後ろの、 確かでない cd の先
 RAW_SIMPLE = simple(raw)
 budget = JOIN_MAX
 for t in unwrap(raw):
     # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
     # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
     # 単純な命令の並びのときだけ（包みが切り取った後ろの `eval $x` なども見る）
-    if RAW_SIMPLE:
-        t = clean(t)
-    segs, u = segments(t), re.sub(r'[(){}]', ' ', t)
+    mcds, mi = _main_cds(t), 0
+    t, pmap = clean(t) if RAW_SIMPLE else (t, [(0, 0, True)])
+    starts = [x[0] for x in pmap]
+    segs, u, gaps = segments(t), re.sub(r'[(){}]', ' ', t), None
     for k, (a, c) in enumerate(segs):
         toks = lead(c)
-        if toks[:1] == ['cd'] and not _alone(u, segs, k):
-            toks = []                              # 管の中・& の cd は、 後ろの命令の場所を変えない
+        x = a + len(c) - len(c.lstrip())           # 区切りの頭の、 外す前の文の中の位置
+        n0, o0, same = pmap[bisect.bisect_right(starts, x) - 1]
+        o = o0 + x - n0 if same else o0
+        while mi < len(mcds) and mcds[mi][0] <= o:
+            mt = mcds[mi][1]
+            mi += 1
+        cd = toks if toks[:1] == ['cd'] else _lead(c, True) if not toks and 'cd' in c else []
+        if cd[:1] == ['cd'] and len(cd) > 1 and cd[1]:
+            if gaps is None:
+                gaps = _gaps(u, segs)
+            if toks and same and _alone(gaps, k):
+                base, unc = cd[1], set()
+            else:
+                unc.add(cd[1])
+            if toks:
+                w0 = cd[1]
         chunks.append(toks)
+        if toks[:1] == ['git']:
+            _add(toks)
         # 引用の中の区切りで割れた git・gh の区切り（引用が閉じない）は、 その後ろの引数を読めない。
         # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）。
         # 引用の状態は前から 1 度だけたどり、 読む字の数が上限を超えたら、 つながない（前と同じ判定）
@@ -682,8 +760,13 @@ for t in unwrap(raw):
             if st == 0:
                 chunks.append(lead(u[a:end]))
             j += 1
+    while mi < len(mcds):
+        mt = mcds[mi][1]
+        mi += 1
 
-for toks in chunks:
+if len(seen) > CD_MAX:
+    extra = [['@@CD_MAX@@']]
+for toks in chunks + extra:
     if toks:
         print('\x1f'.join(toks))
 PY
@@ -701,6 +784,9 @@ while IFS= read -r line; do
   IFS=$'\x1f' read -r -a TOK <<< "$line"
   prog="${TOK[0]:-}"
 
+  if [ "$prog" = "@@CD_MAX@@" ]; then
+    deny "cd の先を決められない git が多すぎる（調べる場所の数の上限を超えた）" "命令を分けてください。"
+  fi
   # ---- cd の追跡 ----
   if [ "$prog" = "cd" ] && [ -n "${TOK[1]:-}" ]; then
     CWD_OVERRIDE="${TOK[1]}"

@@ -47,6 +47,9 @@ setup_repo "$WORK/on_legacy" legacy_line
 setup_repo "$WORK/on_demo" demo
 setup_repo "$WORK/on_fix" fix/2-y
 setup_repo "$WORK/on_exp" experiment/3-z
+# 名前に区切りの字（& と |）がある Repository（引用・逃がした区切りの字で cd の読み方を変えない）
+setup_repo "$WORK/f&x" feature/1-x
+setup_repo "$WORK/m|y" main
 # upstream がある作業 Branch（名前に / がある）と、 upstream が main の作業 Branch
 setup_upstream() {
   local dir="$1" branch="$2" up="$3"
@@ -448,7 +451,8 @@ t DENY  "git push origin feature/1-x '&>main'; echo \$?"
 t DENY  "git push origin 'feature/1-x &>main '; echo \$?"
 t DENY  "git push origin 'feature/1-x main'"
 t DENY  "git push origin 'feature/1-x..main'"
-# 命令の前の向け先を剥がした cd は、 前と同じく cd と読まない（管の中の cd は、 後ろの命令に効かない）
+# cd は前と同じくすべて追い、 git は、 前の読み方が使う場所と、 確かでない cd（引用の外で逃がしていない
+# 管・& の中・Python の本文の行・命令の名前の前の向け先の後ろ）を追わなかったときの場所でも調べる
 t DENY  ">/dev/null cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_main"
 t DENY  "cd $WORK/on_feature | true; git commit -m x"              "$WORK/on_main"
 t DENY  "true | cd $WORK/on_feature; git commit -m x"              "$WORK/on_main"
@@ -457,6 +461,33 @@ t ALLOW "cd $WORK/on_feature && git commit -m x 2>&1 | tail -1"    "$WORK/on_mai
 t ALLOW "cd $WORK/on_feature || exit 1; git commit -m x"           "$WORK/on_main"
 t DENY  "(>/dev/null cd $WORK/on_feature); git commit -m x"       "$WORK/on_main"
 t DENY  "python3 - <<'EOF'"$'\ncd '"$WORK/on_feature"$' | true\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
+t DENY  "true | cd $WORK/on_main; git commit -m x"                  "$WORK/on_feature"
+t DENY  "cd $WORK/on_main | true; git commit -m x"                  "$WORK/on_feature"
+t DENY  "cd $WORK/on_main & git push"                               "$WORK/on_feature"
+t DENY  "true | cd $WORK/on_main; cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_feature"
+t ALLOW "cd $WORK/on_main | true; cd $WORK/on_feature; git commit -m x"         "$WORK/on_main"
+t DENY  ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"
+t DENY  ">/dev/null cd $WORK/on_main && git commit -m \"\$m\""      "$WORK/on_feature"
+t DENY  "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"
+t DENY  "true 2>&cd $WORK/on_main; git commit -m x"                 "$WORK/on_feature"
+t DENY  "true >/dev/null >/dev/null 2>&cd $WORK/on_main; git commit -m x"   "$WORK/on_feature"
+t DENY  "python3 - <<'EOF'"$'\ncd = 1\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
+t ALLOW "cd \"$WORK/f&x\" && git commit -m x"                       "$WORK/on_main"
+t ALLOW "cd $WORK/f\\&x && git commit -m x"                         "$WORK/on_main"
+t DENY  "cd \"$WORK/m|y\" && git push"                              "$WORK/on_feature"
+t DENY  "cd '$WORK/m|y' && git push -u origin HEAD"                 "$WORK/on_feature"
+t DENY  "cd $WORK/m\\|y && git push"                                "$WORK/on_feature"
+# 外した向け先が長いと、 外した後の位置は前の読み方の cd より前に来る（外す前の位置で比べる）
+_LONG="$(printf 'a%.0s' $(seq 1 200))"
+t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"
+# Python の文字列の中の cd と、 本文の後ろの行の cd は、 その前・外の git の場所を変えない
+t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'
+t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("git commit -am x")\ncd '"$WORK/on_main"$'\nEOF'
+t ALLOW "python3 - <<'EOF'"$'\ngit commit -am x\ncd '"$WORK/on_main"$'\nEOF'
+# 足す組（cd の先と git）の数の上限（CD_MAX）。 超えたら、 判断できない形として止める
+_LOGS="$(for i in $(seq 1 64); do printf 'git log -1 a%s; ' "$i"; done)"
+t ALLOW "cd $WORK/on_feature | true; ${_LOGS}true"
+t DENY  "cd $WORK/on_feature | true; ${_LOGS}git log -1 a65"
 # heredoc の印（`<<'EOF'`）も引数として読まない
 t ALLOW $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'
 t DENY  $'git push origin main <<\'EOF\' 2>&1\nEOF'

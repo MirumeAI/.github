@@ -10,8 +10,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -36,6 +39,12 @@ LOCK_ENV = "MIRUME_RV_LOCK_DIR"
 _spec = importlib.util.spec_from_file_location("run_required_verification", RUNNER)
 R = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(R)
+
+#: 道具の優先度を下げる関数の本物（#415）。 同じ process で main() を呼ぶ試験が、 試験の process（とその後に流す
+#: 道具）の優先度を下げないよう、 試験の中の R._lower_priority は今の値を返すだけの物に替える。 段の process の
+#: 優先度は、 道具を別の process で流す試験（DefaultWorkAndNiceTest）で確かめ、 本物は同じ試験が直に呼ぶ
+_REAL_LOWER_PRIORITY = R._lower_priority
+R._lower_priority = lambda target: (os.nice(0), os.nice(0))
 
 
 def _git(repo: Path, *args) -> str:
@@ -3057,6 +3066,435 @@ class WaitReportTest(E2E):
                     self.assertNotIn("Traceback", p.stderr)
                     self.assertFalse(self.work.exists())
         self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "止めるときは錠の置き場を作らない")
+
+
+#: 既定の作業の場所を、 別の process から同時に取る（#415）。 引数: 道具・置き場・始める合図のファイル・取る数
+_CLAIM = """\
+import importlib.util, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("rv", sys.argv[1])
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+root, go = Path(sys.argv[2]), Path(sys.argv[3])
+while not go.exists():
+    time.sleep(0.005)
+for _ in range(int(sys.argv[4])):
+    work, why = r._claim_default_work(root)
+    print(work.name if work else "ERR " + why, flush=True)
+"""
+
+
+class DefaultWorkAndNiceTest(E2E):
+    """**引数を渡さずに流すと、 低い優先度で、 短い作業の場所で流れる**（#415）。 案件の包みが受け持っていた
+    `nice` と短い `--work` を道具が受け持ち、 案件のセッションが包みなしで道具を直に流せるようにする。"""
+
+    def setUp(self):
+        super().setUp()
+        # 利用者の cache は、 短い道の一時の dir に置く（既定の作業の場所の道は 44 バイトまで。 試験の一時の dir は、
+        # 検査の道具の中で流すと job の一時の場所の下になって長いので、 /tmp の下に作る）
+        self.short = Path(tempfile.mkdtemp(prefix="rv", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.short, True)
+        self.cache = self.short / "c"
+        self.cache.mkdir()
+
+    def nice_repo(self, name: str = "target") -> Path:
+        """段の process の nice の値と、 clone の置き場（GITHUB_WORKSPACE）を書き出す Repository。"""
+        at = self.root
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: nice > "{at}/{name}.nice"; echo "$GITHUB_WORKSPACE" > "{at}/{name}.ws"
+            """), {}, name=name)
+
+    def run_default(self, target: Path, *extra, cache: Path | None = None, preexec=None):
+        """`--work` も `--nice` も渡さずに流す（利用者の cache だけを試験の物にする）。"""
+        cmd = [sys.executable, "-B", str(RUNNER), str(target), "--head", "pr", "--base", "main",
+               "--canonical", str(target), "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}", *extra]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=600, preexec_fn=preexec,
+                              env=dict(os.environ, XDG_CACHE_HOME=str(cache or self.cache)))
+
+    def nice_of(self, name: str = "target") -> int:
+        return int((self.root / f"{name}.nice").read_text(encoding="utf-8").strip())
+
+    def test_default_runs_at_low_priority_in_a_short_private_work_place(self):
+        """引数なしで、 段の process が nice 10（今の値がそれ以上ならその値）で流れ、 clone が利用者の cache の下の
+        `mirumeai/w/1` に置かれる。 置き場と作業の場所は umask と上のフォルダの setgid によらず 700 で作り、 終わったら
+        job の物を消して段ごとの記録（logs/）だけを残す。 2 回目は、 記録の残る 1 を避けて 2 を取る。"""
+        parent = os.nice(0)
+        want = max(parent, 10)                      # 既定は 10（道具の定数から作らない。 定数を変えたら落ちる）
+        os.chmod(self.cache, 0o2775)                # 上のフォルダの setgid と群の権限を、 新しい dir が受け継がない
+        t = self.nice_repo()
+        old = os.umask(0o002)
+        try:
+            p = self.run_default(t)
+        finally:
+            os.umask(old)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(R.RECORD_PASS, p.stdout)
+        self.assertEqual(self.nice_of(), want, "段の process の nice の値")
+        if parent < 10:
+            self.assertIn(f"優先度を下げて流します: nice {parent} → {want}（--nice 10。", p.stdout)
+        else:
+            self.assertIn(f"優先度: nice {parent}（変えません。 --nice 10）", p.stdout)
+        work = self.cache / "mirumeai" / R.WORK_PARENT / "1"
+        self.assertTrue((self.root / "target.ws").read_text(encoding="utf-8").startswith(f"{work}/job-"),
+                        "clone を既定の作業の場所に置く")
+        self.assertLessEqual(len(os.fsencode(str(work))), R.WORK_PATH_MAX)
+        for d in (work, work.parent, work.parent.parent):
+            with self.subTest(dir=str(d.relative_to(self.cache))):
+                st = os.lstat(d)
+                self.assertTrue(stat.S_ISDIR(st.st_mode), "リンクでない dir")
+                self.assertEqual(stat.S_IMODE(st.st_mode), 0o700, oct(st.st_mode))
+        self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o2775, "既にある上のフォルダの権限は変えない")
+        self.assertNotIn("注意: 既定の作業の場所の置き場", p.stdout, "作った置き場は本人だけ（知らせることは無い）")
+        self.assertEqual(sorted(x.name for x in work.iterdir()), ["logs"], "job の clone・venv・仮の HOME を消していない")
+        summary = json.loads((work / "logs" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["head"], _git(t, "rev-parse", "pr"), "片付けの道具が照らす記録")
+        self.assertEqual([ln for ln in p.stdout.split("\n") if ln.startswith("段ごとの記録: ")],
+                         [f"段ごとの記録: {work}/logs"])
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f"段ごとの記録: {work.parent}/2/logs", p.stdout)
+        self.assertTrue((work / "logs" / "summary.json").is_file(), "前の検査の記録はそのまま")
+
+    def test_an_existing_group_writable_place_is_used_and_numbers_taken_are_skipped(self):
+        """umask 002 で案件の包みが作った置き場（グループに書ける setgid の dir）も使い（権限は変えない）、 そのことを
+        1 行で知らせ（#415 の Reviewer B の MINOR-1）、 包みが取った番号は避ける。"""
+        w = self.cache / "mirumeai" / R.WORK_PARENT
+        w.mkdir(parents=True)
+        for d in (w.parent, w):
+            os.chmod(d, 0o2775)
+        (w / "1").mkdir()
+        p = self.run_default(self.nice_repo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        notes = [ln for ln in p.stdout.splitlines() if ln.startswith("注意: 既定の作業の場所の置き場")]
+        self.assertEqual(notes, ["注意: 既定の作業の場所の置き場の mirumeai/ にグループが書けます（使います）。"
+                                 " w/ にグループが書けます（使います）。 作業の場所は本人だけの 700 で作ります"
+                                 "（ほかの人と使うグループなら、 置き場を 755 か 700 にしてください）"], "1 行で知らせる")
+        self.assertIn(f"段ごとの記録: {w}/2/logs", p.stdout)
+        self.assertEqual(stat.S_IMODE((w / "2").stat().st_mode), 0o700)
+        for d in (w.parent, w):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o2775, "既にある置き場の権限は変えない")
+        self.assertEqual(list((w / "1").iterdir()), [], "ほかの番号の中に触れない")
+
+    def test_nice_sets_the_value_and_never_raises_the_priority(self):
+        """`--nice N` は「N にする」形（足し算でない）。 今の値が N 以上なら変えない（優先度を上げない）。 `--nice 0`
+        は下げない。"""
+        parent = os.nice(0)
+        start = min(parent + 3, R.NICE_MAX)
+        cases = [("zero", ("--nice", "0"), None, parent),
+                 ("started-lower", (), lambda: os.nice(3), max(start, R.DEFAULT_NICE))]
+        if parent < R.NICE_MAX:
+            cases.append(("max", ("--nice", str(R.NICE_MAX)), None, R.NICE_MAX))
+        for name, extra, pre, want in cases:
+            with self.subTest(case=name):
+                p = self.run_default(self.nice_repo(name), *extra, preexec=pre)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.nice_of(name), want)
+                if name == "zero":
+                    self.assertIn(f"優先度: nice {parent}（変えません。 --nice 0）", p.stdout)
+
+    def test_nice_out_of_range_is_refused_as_an_argument_error(self):
+        """負の値（優先度を上げる）と 19 を超える値・整数でない値は、 待たず・流さず・何も作らずに止める（`--list` でも）。"""
+        t = self.nice_repo()
+        for bad in ("-1", "-20", "20", "x", "1.5", ""):
+            for extra in ((), ("--list",)):
+                with self.subTest(nice=bad, extra=extra):
+                    p = self.run_default(t, f"--nice={bad}", *extra)
+                    self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                    self.assertIn("--nice", p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    self.assertEqual(p.stdout, "", "止める前に何かを出した")
+        self.assertFalse((self.root / "target.nice").exists())
+        self.assertFalse((self.cache / "mirumeai").exists(), "止めるときは作業の場所を作らない")
+        self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "止めるときは錠の置き場を作らない")
+
+    def test_lower_priority_sets_the_value_and_never_raises(self):
+        """本物の関数は、 今の値が N より小さいときだけ差の分だけ下げ、 N 以上なら nice を呼ばない（読むだけ）。 下げ
+        られないときは、 流さずに止める（終了コード 2。 --nice 0 を案内する）。"""
+        from unittest import mock
+        self.assertEqual(R.DEFAULT_NICE, 10)
+        for start, target, calls, result in ((0, 10, [0, 10], (0, 10)), (3, 10, [0, 7], (3, 10)),
+                                             (13, 10, [0], (13, 13)), (5, 0, [0], (5, 5))):
+            with self.subTest(start=start, target=target):
+                now, seen = [start], []
+
+                def fake(inc):
+                    seen.append(inc)
+                    now[0] = min(now[0] + inc, R.NICE_MAX)
+                    return now[0]
+                with mock.patch.object(R.os, "nice", side_effect=fake):
+                    self.assertEqual(_REAL_LOWER_PRIORITY(target), result)
+                self.assertEqual(seen, calls)
+        import contextlib
+        import io
+        err = io.StringIO()
+        with mock.patch.object(R, "_lower_priority", side_effect=PermissionError(1, "Operation not permitted")), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = R.main([str(self.nice_repo()), "--head", "pr", "--base", "main"])
+        self.assertEqual(rc, 2)
+        self.assertIn("流せません: 優先度を下げられません（Operation not permitted。 下げずに流すときは --nice 0）",
+                      err.getvalue())
+
+    def test_two_claims_at_once_do_not_share_a_number(self):
+        """番号は mkdir で取る。 一覧を読んだ後に、 同時に流した検査が同じ番号を先に取っても、 次の番号にする。 別の
+        process から同時に取っても、 重ならず、 抜けもない。"""
+        from unittest import mock
+        root = self.short / "w"
+        first, why = R._claim_default_work(root)
+        self.assertIsNone(why)
+        self.assertEqual(first, root / "1")
+        with mock.patch.object(R.os, "listdir", return_value=[]):   # 1 は一覧に無いが、 もうある
+            second, why = R._claim_default_work(root)
+        self.assertIsNone(why)
+        self.assertEqual(second, root / "2")
+        go = self.short / "go"
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", _CLAIM, str(RUNNER), str(root), str(go), "10"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
+        go.touch()
+        names = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+            names += out.split()
+        self.assertEqual(sorted(names, key=int), [str(n) for n in range(3, 43)], "重なった・抜けた番号がある")
+        for n in names:
+            self.assertEqual(stat.S_IMODE((root / n).stat().st_mode), 0o700)
+
+    def test_the_limit_comes_from_the_socket_path_limit(self):
+        """上限の 44 バイトは、 ソケットの道の上限 107 バイトから、 その下で試験が足すいちばん長い道を引いた数。 44 バイトの
+        作業の場所の下には、 その形のソケットを作れ、 45 バイトの置き場には作らない。 番号は上限に収まる桁まで。"""
+        self.assertEqual(R.WORK_PATH_MAX, R.SOCKET_PATH_MAX - len(R.SOCKET_TAIL.encode("utf-8")))
+        self.assertEqual(R.WORK_PATH_MAX, 44)
+        base = os.path.realpath(self.short)
+        k = R.WORK_PATH_MAX - len(base) - 3          # 置き場の道は 42 バイト、 作業の場所（`/1`）は 44 バイト
+        root = Path(base) / ("a" * k)
+        work, why = R._claim_default_work(root)
+        self.assertIsNone(why)
+        self.assertEqual(len(os.fsencode(str(work))), R.WORK_PATH_MAX)
+        sock_path = str(work) + R.SOCKET_TAIL
+        os.makedirs(os.path.dirname(sock_path))
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(sock_path)                       # 上限ちょうど（107 バイト）でも作れる
+        with socket.socket(socket.AF_UNIX) as s, self.assertRaises(OSError):
+            s.bind(sock_path + "x")                 # 1 バイト長いと作れない（試験が落ちた形）
+        for n in range(2, 10):                      # 置き場の下は 1 桁まで。 9 まで取ると空いた番号が無い
+            self.assertEqual(R._claim_default_work(root), (root / str(n), None))
+        work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("空いた番号がありません", why)
+        self.assertFalse((root / "10").exists())
+        longer = Path(base) / ("b" * (k + 1))
+        work, why = R._claim_default_work(longer)
+        self.assertIsNone(work)
+        self.assertIn(f"作業の場所の道が {R.WORK_PATH_MAX + 1} バイトになり、 上限（{R.WORK_PATH_MAX} バイト）を超えます", why)
+        self.assertFalse(longer.exists(), "止めるときは置き場を作らない")
+
+    def test_a_too_long_default_place_stops_before_anything(self):
+        """既定の作業の場所の道（リンクをたどった形も）が上限を超えると、 ロックを待つ前に、 何も作らず何も流さずに止まる
+        （終了コード 2）。 `--work` に短い道を渡せば流せる。"""
+        at = self.root
+        t = _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: touch "{at}/ran"
+            """), {})
+        real = self.short / ("y" * 40)
+        real.mkdir()
+        link = self.short / "l"                     # 道は短いが、 たどった先が長い
+        link.symlink_to(real)
+        for name, cache, made in (("long", self.short / ("x" * 40), self.short / ("x" * 40)), ("link", link, real)):
+            with self.subTest(cache=name):
+                p = self.run_default(t, cache=cache)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"流せません: 既定の作業の場所の置き場 {cache}/mirumeai/{R.WORK_PARENT} の下の作業の場所の道が",
+                              p.stderr)
+                self.assertIn(f"上限（{R.WORK_PATH_MAX} バイト）を超えます", p.stderr)
+                self.assertIn("--work に渡してください", p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertNotIn("結果:", p.stdout, "何も流さない")
+                self.assertFalse((at / "ran").exists())
+                self.assertFalse((made / "mirumeai").exists(), "止めるときは何も作らない")
+                self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "ロックを待つ前に止める")
+        p = self.run_it(t)                          # --work（短い道）を渡せば、 既定の置き場は使わない
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((at / "ran").exists())
+
+    def ok_repo(self, name: str = "target") -> Path:
+        at = self.root
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: touch "{at}/{name}.ran"
+            """), {}, name=name)
+
+    def test_a_place_others_can_write_is_refused_unless_sticky(self):
+        """既にある置き場（`mirumeai/`・`w/`）に others が書けて sticky でなければ、 ロックの前に、 何も作らず何も流さずに
+        止める（権限は変えない）。 sticky なら使い、 1 行で知らせる（#415 の Reviewer B の MINOR-1）。"""
+        m = self.cache / "mirumeai"
+        w = m / R.WORK_PARENT
+        w.mkdir(parents=True)
+        t = self.ok_repo()
+        for which, mode in (("mirumeai", 0o777), ("mirumeai", 0o707), (R.WORK_PARENT, 0o777), (R.WORK_PARENT, 0o2757)):
+            with self.subTest(place=which, mode=oct(mode)):
+                d = m if which == "mirumeai" else w
+                for x in (m, w):
+                    os.chmod(x, 0o700)
+                os.chmod(d, mode)
+                p = self.run_default(t)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(f"流せません: 既定の作業の場所の置き場 {w} の {which}/ に others が書けます（sticky でないので",
+                              p.stderr)
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), mode, "権限は変えない")
+                self.assertEqual(list(w.iterdir()), [], "何も作らない")
+                self.assertFalse((self.root / "target.ran").exists(), "何も流さない")
+                self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "ロックを待つ前に止める")
+        os.chmod(m, 0o755)
+        os.chmod(w, 0o1777)                         # /tmp と同じ形。 ほかの人は、 本人の名前を消せない・替えられない
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("注意: 既定の作業の場所の置き場の w/ に others が書けます（sticky なので使います）。", p.stdout)
+        self.assertEqual(stat.S_IMODE((w / "1").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(w.stat().st_mode), 0o1777, "権限は変えない")
+        self.assertTrue((self.root / "target.ran").exists())
+
+    def test_a_place_swapped_for_a_link_before_it_is_opened_is_refused(self):
+        """照らした後・開く前に `w/` が symlink に置き換わっても、 symlink を辿らずに開くので、 リンクの先に作らない。"""
+        from unittest import mock
+        root = self.short / "m" / R.WORK_PARENT
+        root.mkdir(parents=True, mode=0o700)
+        other = self.short / "other"
+        other.mkdir(mode=0o700)
+        real_make = R._make_private_dirs
+
+        def swap(d, parents=True):
+            real_make(d, parents)
+            os.rename(root, self.short / "m" / "w-old")
+            root.symlink_to(other)
+        with mock.patch.object(R, "_make_private_dirs", side_effect=swap):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("を開けません（", why)
+        self.assertEqual(list(other.iterdir()), [], "リンクの先に作らない")
+
+    def test_a_new_work_swapped_after_mkdir_is_refused_without_touching_the_swap(self):
+        """mkdir の後に、 作った名前が symlink に置き換わっても、 その先の権限を変えずに止める。 700 にした後に置き場の
+        道が別の dir に置き換わっても、 道の名前が作った物を指さないので止める（#415 の Reviewer B の MINOR-1）。"""
+        from unittest import mock
+        root = self.short / "m" / R.WORK_PARENT
+        root.mkdir(parents=True, mode=0o700)
+        other = self.short / "other"
+        other.mkdir(mode=0o755)
+        real_mkdir = os.mkdir
+
+        def mkdir_then_link(name, mode=0o777, *, dir_fd=None):
+            if dir_fd is None:
+                return real_mkdir(name, mode)
+            os.symlink(str(other), name, dir_fd=dir_fd)       # 作った名前が、 すぐ symlink に置き換わった形
+        with mock.patch.object(R.os, "mkdir", side_effect=mkdir_then_link):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("に作った作業の場所 1 が、 本人だけの dir ではありません", why)
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o755, "置き換えた先の権限を変えない")
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertTrue((root / "1").is_symlink(), "置き換わった物は消さない")
+        real_fchmod = os.fchmod
+
+        def fchmod_then_swap(fd, mode):
+            real_fchmod(fd, mode)
+            os.rename(root, self.short / "m" / "w-old")      # 置き場の道を、 同じ番号を持つ別の dir に替える
+            root.mkdir(mode=0o700)
+            (root / "2").mkdir(mode=0o700)
+        with mock.patch.object(R.os, "fchmod", side_effect=fchmod_then_swap):
+            work, why = R._claim_default_work(root)
+        self.assertIsNone(work)
+        self.assertIn("に作った作業の場所 2 が、 本人だけの dir ではありません", why)
+
+    def test_a_rerun_in_the_tool_venv_shows_the_value_before_lowering(self):
+        """PyYAML の無い Python で流すと、 道具は道具用の venv で自分を流し直す。 流し直した process も、 流し直す前に
+        下げた値（前 → 後）を出し（「変えません」と出さない）、 二重に下げない（#415 の Reviewer A の MINOR 1）。"""
+        parent = os.nice(0)
+        want = min(parent + 3, R.NICE_MAX)          # 「この値にする」形。 二重に下げると parent + 6 になる
+        m = self.cache / "mirumeai"
+        bin_dir = m / "required-verification-venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        os.chmod(m, 0o700)
+        log = self.root / "venv-python.log"
+        fake = bin_dir / "python"                   # PyYAML のある Python へ渡すだけの道具用の venv の Python
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        t = self.nice_repo()
+        env = {k: v for k, v in os.environ.items() if k not in (R.BOOTSTRAP_ENV, R.NICE_BEFORE_ENV)}
+        env["XDG_CACHE_HOME"] = str(self.cache)
+        # -S で site-packages を外し、 PyYAML が無い Python として流す
+        cmd = [sys.executable, "-S", "-B", str(RUNNER), str(t), "--head", "pr", "--base", "main", "--canonical", str(t),
+               "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}", "--nice", str(want)]
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(str(RUNNER), log.read_text(encoding="utf-8"), "道具用の venv で流し直していない")
+        self.assertEqual(self.nice_of(), want, "二重に下げた")
+        if want > parent:
+            self.assertIn(f"優先度を下げて流します: nice {parent} → {want}（--nice {want}。", p.stdout)
+            self.assertNotIn("変えません", p.stdout)
+
+    def test_the_value_before_the_rerun_is_used_only_when_it_is_sound(self):
+        """流し直す前の値は、 流し直した印があり、 整数で、 nice の値の範囲で、 今の値より大きくないときだけ使う。
+        読んだら消す（入れ子の検査や次の main() に持ち越さない）。"""
+        from unittest import mock
+        boot, before = R.BOOTSTRAP_ENV, R.NICE_BEFORE_ENV
+        for env, want in (({before: "0"}, None), ({boot: "1", before: "0"}, 0), ({boot: "1", before: "-5"}, -5),
+                          ({boot: "1", before: "10"}, 10), ({boot: "1", before: "11"}, None),
+                          ({boot: "1", before: "-21"}, None), ({boot: "1", before: "x"}, None),
+                          ({boot: "1", before: " 3"}, None), ({boot: "1", before: "100"}, None), ({boot: "1"}, None)):
+            with self.subTest(env=env), mock.patch.dict(os.environ):
+                for k in (boot, before):
+                    os.environ.pop(k, None)
+                os.environ.update(env)
+                self.assertEqual(R._nice_before_bootstrap(10), want)
+                self.assertNotIn(before, os.environ, "読んだら消す")
+
+    def test_a_linked_or_odd_place_is_refused_without_touching_it(self):
+        """置き場（`mirumeai/`・`mirumeai/w/`）がリンク・dir でない物なら、 何も流さずに止め、 リンクの先に作らない。"""
+        at = self.root
+        t = _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: touch "{at}/ran"
+            """), {})
+        other = self.short / "other"
+        other.mkdir(mode=0o700)
+        m = self.cache / "mirumeai"
+        m.mkdir(mode=0o700)
+        w = m / R.WORK_PARENT
+        w.symlink_to(other)
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn(f"の {R.WORK_PARENT}/ がリンクです", p.stderr)
+        w.unlink()
+        w.write_text("x", encoding="utf-8")
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn(f"の {R.WORK_PARENT}/ が dir ではありません", p.stderr)
+        w.unlink()
+        m.rmdir()
+        m.symlink_to(other)
+        p = self.run_default(t)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("の mirumeai/ がリンクです", p.stderr)
+        self.assertEqual(list(other.iterdir()), [], "リンクの先に作らない")
+        self.assertFalse((at / "ran").exists())
 
 
 class ExprAndGlobTest(unittest.TestCase):

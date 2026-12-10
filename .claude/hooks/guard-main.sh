@@ -695,9 +695,43 @@ def _lead(c, cd_ok=False):
 #   - 確かな cd（今の shell で流れる cd）の先と、 その後ろの確かでない cd の先のどれでも。 確かでない
 #     cd: 引用の外で逃がしていない管・& の中の cd（bash の既定では別の shell で流れ、 lastpipe では管の
 #     最後の段が今の shell で流れる）・Python の本文の行（shell ではない）・命令の名前の前の向け先の後ろの
-#     cd（前と同じく追わないが、 bash は追う）
+#     cd（前と同じく追わないが、 bash は追う）。 cd の先のほかの読み方（引数の前の向け先を剥がした先と、
+#     引用の中の区切りで割れた道を、 引用が閉じる所までつないだ先）も、 確かでない cd の先として足す
 # 足す組が CD_MAX を超えたら、 止める（調べる数を抑え、 判断できない形として拒否する）
 CD_MAX = 64
+
+
+def _joined(u, segs, k):
+    """区切り k の引用が閉じないとき、 同じ行で引用が閉じる所までをつないだ文（無ければ None）。 引用の
+    状態は前から 1 度だけたどり、 読む字の数が文の全体で JOIN_MAX を超えたら、 つながない"""
+    global budget
+    a, c = segs[k]
+    if len(c) > budget:
+        return None
+    budget -= len(c)
+    st, pos = _quote_state(u, a, a + len(c), 0), a + len(c)
+    for j in range(k + 1, len(segs)):
+        if st == 0:
+            break
+        end = segs[j][0] + len(segs[j][1])
+        if end - pos > budget or '\n' in u[pos:end]:
+            break
+        budget -= end - pos
+        st, pos = _quote_state(u, pos, end, st), end
+        if st == 0:
+            return u[a:end]
+    return None
+
+
+def _dest(toks):
+    """cd の語の並びから、 bash が移る先（向け先を剥がした最初の語。 無ければ ''）"""
+    i = 1
+    while i < len(toks):
+        r = REDIR_TOK.match(toks[i])
+        if not r:
+            return toks[i]
+        i += 2 if r.end() == len(toks[i]) else 1
+    return ''
 
 
 def _add(toks):
@@ -740,26 +774,17 @@ for t in unwrap(raw):
                 unc.add(cd[1])
             if toks:
                 w0 = cd[1]
+            v = _joined(u, segs, k)
+            unc |= {_dest(cd), _dest(_lead(v, True)) if v else ''} - {cd[1], ''}
         chunks.append(toks)
         if toks[:1] == ['git']:
             _add(toks)
         # 引用の中の区切りで割れた git・gh の区切り（引用が閉じない）は、 その後ろの引数を読めない。
-        # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）。
-        # 引用の状態は前から 1 度だけたどり、 読む字の数が上限を超えたら、 つながない（前と同じ判定）
-        if len(c) > budget or (toks or [''])[0] not in ('git', 'gh'):
-            continue
-        budget -= len(c)
-        st, pos = _quote_state(u, a, a + len(c), 0), a + len(c)
-        j = k + 1
-        while st != 0 and j < len(segs):
-            end = segs[j][0] + len(segs[j][1])
-            if end - pos > budget or '\n' in u[pos:end]:
-                break
-            budget -= end - pos
-            st, pos = _quote_state(u, pos, end, st), end
-            if st == 0:
-                chunks.append(lead(u[a:end]))
-            j += 1
+        # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）
+        if (toks or [''])[0] in ('git', 'gh'):
+            v = _joined(u, segs, k)
+            if v:
+                chunks.append(lead(v))
     while mi < len(mcds):
         mt = mcds[mi][1]
         mi += 1

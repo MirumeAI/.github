@@ -477,6 +477,12 @@ t ALLOW "cd $WORK/f\\&x && git commit -m x"                         "$WORK/on_ma
 t DENY  "cd \"$WORK/m|y\" && git push"                              "$WORK/on_feature"
 t DENY  "cd '$WORK/m|y' && git push -u origin HEAD"                 "$WORK/on_feature"
 t DENY  "cd $WORK/m\\|y && git push"                                "$WORK/on_feature"
+# cd の先のほかの読み方（引数の前の向け先を剥がした先・引用の中の区切りで割れた道をつないだ先）でも調べる
+t DENY  "cd \"$WORK/m|y\" && git commit -m x"
+t DENY  "cd $WORK/m\\|y && git commit -m x"
+t DENY  "echo 'a|b' & cd &>/dev/null $WORK/on_main && git commit -m x"
+t DENY  "cd 2>/dev/null $WORK/on_main && git commit -m \"\$m\""
+t ALLOW "cd \"$WORK/m|y\" && cd $WORK/on_feature && git commit -m x"
 # 外した向け先が長いと、 外した後の位置は前の読み方の cd より前に来る（外す前の位置で比べる）
 _LONG="$(printf 'a%.0s' $(seq 1 200))"
 t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"

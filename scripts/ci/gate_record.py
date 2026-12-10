@@ -7,6 +7,8 @@
         [--prev <前の head> --fixed <直したこと> ...] [--out <ファイル>]
     python3 scripts/ci/gate_record.py gate <作業ツリー> --pr <番号> --rv-log <検査の出力>
         --record <JSON> [--out <ファイル>]
+    python3 scripts/ci/gate_record.py gate <作業ツリー> --pr <番号> --rv-log <検査の出力>
+        --sync [--skipped-reason <理由>] [--out <ファイル>]
     python3 scripts/ci/gate_record.py merged <作業ツリー> --pr <番号> --head <40 桁>
         [--note <文>] [--out <ファイル>]
     python3 scripts/ci/gate_record.py body <作業ツリー> --pr <番号> --rv-log <検査の出力>
@@ -16,7 +18,7 @@
 頼みと記録へ手で写していた。 head が変わるたびに書き直し、 門の記録の前に main が
 進んでいたのに気づかず merge したこともある（development-docs #254 の振り返り。 #105）。
 
-**文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view` と、 正本の main を読む決まった `api` の GET だけ）。 投稿・本文の
+**文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view`〔`--sync` では正本の Pull Request も〕と、 正本の main を読む決まった `api` の GET だけ）。 投稿・本文の
 差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
 機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
 残り・人の判断の後の head）は、 文を作る前に確かめ、 1 つでも外れたら文を作らずに
@@ -59,6 +61,28 @@ Agent が head を別の欄に書いて、 人が名指ししたことにする�
 人の判断が Pull Request のコメントの形（`Human Adjudication: MERGE APPROVED` と対象の head）の
 ときも、 この道具の外（決まりの形で手で書く）。 言葉が番号（`#<番号>` など）を含まないので `gate` が止まる。
 
+`gate --sync` は、 写しの同期の Pull Request（正本〔`MirumeAI/.github` の main〕の中身をそのまま写す物）を、
+Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通す（development-docs#972。 development-docs#966 の
+利用者の決定 5）。 `--record` の代わりに渡す。 上の機械の条件（head・検査の記録・main と正本の進み・人の確認）に
+加えて、 次を全部照らす:
+
+  (a) 差（基準の main から head）が、 写し（`copy_sync_check.SHARED`）の中身の置き換えと、 決まった行
+      （写しの同期の道具 `sync_copies.py` が直す回帰テストの件数の行の数）だけ。 写しを足す・消す・mode を
+      変える差も外れる
+  (b) 変えた写しの head の中身が、 今の正本の main（gh で読んだ commit）の同じ道の中身とバイトまで同じ
+  (c) 変えた写しの道が、 対象の `.ci-copy-allow` に無い
+  (d) 中身が正本の main にあることは、 (b) で足りる（今の正本の main の commit の中身そのものと比べる）。 写しの
+      中身を変えた正本の Pull Request と、 その門の記録のコメントは、 読むだけで辿って記録に出す（辿れなくても
+      止めない。 省く条件には入れない）
+
+正本の中身は、 この道具の置き場の clone（`CANONICAL_ROOT`）から読む（今の正本の main の commit が無ければ、
+origin の main を fetch する）。 照らしの道具（この道具・`copy_sync_check.py`・`sync_copies.py`）が正本の main と
+違えば照らさずに止まる。 全部通ったときだけ、 門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の
+照らし）」と書き、 head を固定した merge の命令を作る（Required Verification の PASS は今のまま要る）。 1 つでも
+外れたら文を作らずに止まり、 省かずに今の門（`--record`。 Reviewer A・B と、 その中身による人の判断）へ戻すと
+出す。 ガードの写し（`.claude/hooks/` とその回帰テスト）は、 通っても門の記録に目立つ形で、 前と後の中身の
+hash と一緒に出す（人が確かめる点。 development-docs#972）。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
+
 検査の記録の行の飛ばした試験が 0 でなければ、 理由を確かめて `skipped_reason` に書くまで止まる
 （正本の「0 でなければ理由を確かめる」）。
 
@@ -82,6 +106,7 @@ Agent が head を別の欄に書いて、 人が名指ししたことにする�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -245,6 +270,21 @@ SKIPPED = re.compile(r"・飛ばした試験 ([0-9]+) 件・")
 CANONICAL = "MirumeAI/.github"
 CANONICAL_MAIN = ("api", f"repos/{CANONICAL}/commits/main", "--jq", ".sha")
 
+HERE = Path(__file__).resolve().parent
+#: 写しの同期の照らし（`gate --sync`）で、 正本の中身を読む clone（この道具の置き場。 試験は差し替える）
+CANONICAL_ROOT = HERE.parents[1]
+#: 写しの同期の照らしが、 正本の main と同じであることを求める道具（照らしそのもの・写しの一覧と `.ci-copy-allow` の
+#: 読み方・件数の行の決まりを持つ。 古い道具で照らして省かないため）
+SYNC_TOOLS = ("scripts/ci/gate_record.py", "scripts/ci/copy_sync_check.py", "scripts/ci/sync_copies.py")
+#: 照らしが通ったときに、 門の記録に書く Reviewer A・B と人の判断の扱い（development-docs#972）
+SYNC_SKIP = "省く（写しの同期・道具の照らし）"
+#: 照らしが通っても、 門の記録に目立つ形で出す写しの種類（`sync_copies.KINDS` の名前。 人が確かめる点。 development-docs#972）
+GUARD_KINDS = ("ガード", "ガードの回帰テスト")
+#: 写しと件数の行のファイルとして受ける mode（普通のファイル。 symlink・submodule は受けない）
+REGULAR = ("100644", "100755")
+#: 正本の Pull Request の門の記録のコメントの見出し（下の `cmd_gate` が作る記録の頭）
+GATE_HEADING = "## Merge の門の記録"
+
 FOLLOW = (("in_pr", "In-PR Required Fix"), ("post_merge", "Post-Merge"),
           ("external", "External Task"), ("backlog", "Backlog"))
 HEX = re.compile(r"^[0-9a-f]{7,40}$")
@@ -258,6 +298,14 @@ class Stop(Exception):
 
 class Fatal(Exception):
     """流せない（終了コード 2）。"""
+
+
+class SyncMiss(Stop):
+    """写しの同期の照らしが通らない（省かずに今の門へ戻す。 終了コード 1）。"""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"写しの同期の照らしが通りません: {why}。Reviewer A・B と人の判断を省かず、今の門"
+                         "（`gate --record`。Reviewer A・B と、その中身による人の判断）へ戻してください")
 
 
 # ---------------------------------------------------------------- git と gh
@@ -687,21 +735,222 @@ def _cell(x: "dict | None") -> str:
     return f"{x['result']}（BLOCKER {x['blocker']}・MAJOR {x['major']}・IN-PR {x['in_pr']}）"
 
 
+# ---------------------------------------------------------------- 写しの同期の照らし（gate --sync）
+def _sync_tools():
+    """写しの一覧・`.ci-copy-allow` の読み方・件数の行の決まりを、 写しの同期の道具から読む（`--sync` のときだけ）。"""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import sync_copies                                     # noqa: E402（写しの一覧は copy_sync_check から読む）
+    return sync_copies
+
+
+def _blob(cwd: Path, ref: str) -> "bytes | None":
+    """`ref`（`<commit>:<道>` か blob）の中身のバイト。 読めなければ None。"""
+    try:
+        r = subprocess.run(["git", "cat-file", "blob", ref], cwd=cwd, capture_output=True)
+    except OSError:
+        raise Fatal("git を動かせません") from None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _has_commit(root: Path, commit: str) -> bool:
+    return _run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], root).returncode == 0
+
+
+def _diff_entries(wt: Path, base: str, head: str) -> list:
+    """基準から head までの差（`(道, 前の mode, 後の mode, 前の blob, 後の blob, 種類)`）。 名前の変更は足すと消すに分ける。
+    設定（`diff.*`）に左右されない plumbing で読み、 submodule の差も隠さない。"""
+    try:
+        r = subprocess.run(["git", "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none",
+                            base, head], cwd=wt, capture_output=True)
+    except OSError:
+        raise Fatal("git を動かせません") from None
+    if r.returncode != 0:
+        raise Fatal("git diff-tree が失敗しました")
+    items = r.stdout.split(b"\0")
+    out = []
+    for i in range(0, len(items) - 1, 2):
+        meta = items[i].decode("ascii", "replace")
+        parts = meta[1:].split(" ") if meta.startswith(":") else []
+        if len(parts) != 5:
+            raise Fatal("git diff-tree の出力を読めません")
+        out.append((items[i + 1].decode("utf-8", "surrogateescape"), *parts))
+    return out
+
+
+def _trace(ctx: Ctx, canon: str, rel: str, old: str, prefix, cache: dict) -> "list | None":
+    """(d') 写しの前の中身（blob の `old`）の版から正本の main までに、 正本の main でその道を変えた commit を古い順に
+    辿り、 それぞれの正本の Pull Request と門の記録を、 読むだけで確かめた文にする（`sync_copies.Canonical.origins` と
+    同じ辿り方）。 前の中身が正本の main のその道の履歴に無ければ None。 辿れなくても止めない（省く条件ではない）。"""
+    log = _run(["git", "log", "--first-parent", "--format=%H%x00%s", canon, "--", rel], CANONICAL_ROOT)
+    if log.returncode != 0:
+        return None
+    found = []
+    for ln in log.stdout.splitlines():
+        commit, _, subject = ln.partition("\0")
+        cur = _run(["git", "rev-parse", "--verify", "-q", f"{commit}:{rel}"], CANONICAL_ROOT).stdout.strip()
+        if cur == old:
+            break
+        m = prefix.search(subject)
+        found.append((int(m[1]) if m else None, commit))
+    else:
+        return None
+    return [_pr_trace(ctx, number, commit, cache) for number, commit in reversed(found)]
+
+
+def _pr_trace(ctx: Ctx, number: "int | None", commit: str, cache: dict) -> str:
+    """正本の Pull Request が、 正本の main のこの commit で merge され、 merge した head を名指しした門の記録の
+    コメントがあるか（gh は `pr view` で読むだけ）。"""
+    if number is None:
+        return f"正本の commit `{commit[:12]}`（題に Pull Request の番号が無く、門の記録を辿れない）"
+    name = f"`{CANONICAL}#{number}`"
+    if number not in cache:
+        r = _run(["gh", "pr", "view", str(number), "-R", CANONICAL, "--json",
+                  "state,mergeCommit,headRefOid,comments"], ctx.wt)
+        try:
+            cache[number] = json.loads(r.stdout) if r.returncode == 0 else None
+        except ValueError:
+            cache[number] = None
+    info = cache[number]
+    if not isinstance(info, dict):
+        return f"{name}（gh で読めず、門の記録を辿れない）"
+    if info.get("state") != "MERGED" or (info.get("mergeCommit") or {}).get("oid") != commit:
+        return f"{name}（merge commit が正本の main の commit `{commit[:12]}` と合わず、門の記録を辿れない）"
+    head = str(info.get("headRefOid") or "")
+    comments = info.get("comments") if isinstance(info.get("comments"), list) else []
+    if FULL.match(head) and any(isinstance(c, dict) and str(c.get("body") or "").startswith(GATE_HEADING)
+                                and f"`{head}`" in str(c.get("body")) for c in comments):
+        return f"{name}（門の記録あり）"
+    return f"{name}（merge 済み。merge した head を名指しした門の記録のコメントは見つからない）"
+
+
+def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
+    """写しの同期の Pull Request の照らし（(a)〜(c) と (d')）。 1 つでも外れたら SyncMiss で止める。"""
+    S = _sync_tools()
+    if not _has_commit(CANONICAL_ROOT, canon):
+        _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
+        if not _has_commit(CANONICAL_ROOT, canon):
+            raise Stop("今の正本（MirumeAI/.github の main）の commit が、この道具の置き場の clone にありません（clone を最新に"
+                       "して流し直してください。照らせないまま Reviewer A・B と人の判断を省きません）")
+    for rel in SYNC_TOOLS:
+        if (HERE / Path(rel).name).read_bytes() != _blob(CANONICAL_ROOT, f"{canon}:{rel}"):
+            raise Stop(f"照らしの道具（`{rel}`）が正本の main と違います（正本の clone を最新にして、その clone の道具で"
+                       "流し直してください。照らせないまま Reviewer A・B と人の判断を省きません）")
+
+    entries = _diff_entries(ctx.wt, main, ctx.head)
+    repo = ctx.slug.split("/", 1)[1]
+    lines = {"CLAUDE.md": (S.CASES, 1), **{rel: (pat, 2) for rel, pat in S.EXTRA_COUNT_LINES.get(repo, ())}}
+    # (a) 差は、 写しの中身の置き換えと、 決まった行だけ
+    if not entries:
+        raise SyncMiss("(a) 基準の main との差がありません")
+    others = [e[0] for e in entries if e[0] not in S.SHARED and e[0] not in lines]
+    if others:
+        # 顧客 Repository の道は、 名前を含みうるので数だけを出す
+        shown = "" if ctx.masked else "（" + "・".join(f"`{p}`" for p in others) + "）"
+        raise SyncMiss(f"(a) 写しと決まった行のほかの差が {len(others)} 個あります{shown}")
+    for path, src, dst, _, _, status in entries:
+        if status != "M" or src != dst or dst not in REGULAR:
+            raise SyncMiss(f"(a) `{path}` の差が、普通のファイルの中身の置き換えではありません（足す・消す・種類や mode を変える）")
+    allow = S.allowed(_blob(ctx.wt, f"{ctx.head}:{S.ALLOW_FILE}"))
+    copies, counts = [], []
+    for path, _, _, old, new, _ in entries:
+        before, after = _blob(ctx.wt, old), _blob(ctx.wt, new)
+        if before is None or after is None:
+            raise Fatal("git で差の中身を読めません")
+        if path not in S.SHARED:
+            # 決まった行: 回帰テストの件数の行の数だけ（BOM も変えない）
+            pat, grp = lines[path]
+            try:
+                (bt, bb), (at, ab) = S._text(before), S._text(after)
+            except UnicodeDecodeError:
+                bt = at = None
+            mb, ma = (pat.search(bt), pat.search(at)) if bt is not None else (None, None)
+            if bb != ab or not mb or not ma or bt[:mb.start(grp)] + ma.group(grp) + bt[mb.end(grp):] != at:
+                raise SyncMiss(f"(a) `{path}` の差が、決まった行（回帰テストの件数の行）の数だけではありません")
+            counts.append((path, mb.group(grp), ma.group(grp)))
+            continue
+        # (b) 正本の今の main とバイトまで同じ
+        want = _blob(CANONICAL_ROOT, f"{canon}:{path}")
+        if want is None:
+            raise SyncMiss(f"(b) 写し `{path}` が、正本の main（`{canon[:12]}`）にありません")
+        if after != want:
+            raise SyncMiss(f"(b) 写し `{path}` の中身が、正本の main（`{canon[:12]}`）とバイトまで同じではありません")
+        # (c) 意図して違える写しではない
+        if path in allow:
+            raise SyncMiss(f"(c) 写しの道 `{path}` が、この Repository の `{S.ALLOW_FILE}` にあります"
+                           "（意図して違える写しは、同期で変えない）")
+        kind = next((k for k, start in S.KINDS if path.startswith(start)), "共通のファイル")
+        copies.append((path, old, kind, hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()))
+    cache: dict = {}
+    traces = {path: _trace(ctx, canon, path, old, S.PR_SUFFIX, cache) for path, old, *_ in copies}
+    return {"copies": copies, "counts": counts, "traces": traces,
+            "guards": [c for c in copies if c[2] in GUARD_KINDS]}
+
+
+def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict) -> str:
+    """照らしが通った写しの同期の Pull Request の門の記録。"""
+    held = "・".join(f"`{p}`" for p, *_ in s["copies"]) or "なし"
+    fixed = "・".join(f"`{p}`（{b} → {a}）" for p, b, a in s["counts"])
+    out = ["## Merge の門の記録（AUTO MERGE Gate・写しの同期）", "",
+           f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
+           f"- Required Verification: {m.group(0)}",
+           *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
+           "### 写しの同期の照らし（道具が確かめた）", "",
+           f"- 正本: `{CANONICAL}` の main `{canon}`（検査の記録の行の正本と同じ。merge の命令でも確かめ直す）",
+           f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、決まった行（回帰テストの件数の行の数）だけ: "
+           f"写し {held}" + (f"、決まった行 {fixed}" if fixed else ""),
+           "- (b) 変えた写しの中身は、正本の main とバイトまで同じ",
+           "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い",
+           "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）"]
+    if s["copies"]:
+        out.append("- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順。読むだけで辿った。"
+                   "省く条件には入れない）:")
+        for path, *_ in s["copies"]:
+            items = s["traces"][path]
+            text = "・".join(items) if items else "辿れない（前の写しの中身が、正本の main のこの道の履歴に無い）"
+            out.append(f"  - `{path}`: {text}")
+    out += ["", "### Reviewer と人の判断", "",
+            f"{SYNC_SKIP}。写しの中身の Reviewer A・B と人の判断は、その中身を入れた正本の Pull Request の門で済んでいる"
+            "（development-docs#972。development-docs#966 の利用者の決定 5）。"]
+    if s["guards"]:
+        out += ["", "### ガードの写し（人が確かめる点）", "",
+                "**ガードの写しを含む。** 照らしは通ったが、ガードの写しの同期を同じ扱い（Reviewer A・B と人の判断を省く）に"
+                "するかは、人が確かめる点として残す（development-docs#972）。写した中身の hash（sha256。前の写し → 正本の "
+                f"main `{canon[:12]}` と同じ中身）:",
+                *(f"- `{path}`: `{before}` → `{after}`" for path, _, _, before, after in s["guards"])]
+    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・写しの同期の照らし〔(a)〜(c)〕）は満たす。"
+            "道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
+            "Product Release の手順の間でないかなど）と、人の確認が要る場面（development-docs の "
+            "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
+            "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
+    return "\n".join(out) + "\n"
+
+
 def cmd_gate(a) -> "tuple[Ctx, str, str]":
     ctx = Ctx(a.worktree, a.pr, "state,headRefOid,baseRefName,isDraft", a.out)
+    ctx.notes = []
     ctx.need_open()
     if ctx.pr.get("baseRefName") != "main":
         raise Stop("base が main でない Pull Request（LEGACY の長期 Branch など）は、この道具の外です（決まりの形で手で書く）")
     check_record(ctx, m := read_record(a.rv_log))
-    rec = load_record(a.record, ctx.wt)
+    if a.sync:
+        rec = None
+        reason = _one_line(a.skipped_reason, "--skipped-reason") if a.skipped_reason is not None else None
+        where = "--skipped-reason"
+    else:
+        if a.skipped_reason is not None:
+            raise Fatal("--skipped-reason は --sync のときだけ使えます（--record では JSON の skipped_reason に書く）")
+        rec = load_record(a.record, ctx.wt)
+        reason = rec.get("skipped_reason")
+        where = "--record の skipped_reason"
     sk = SKIPPED.search(m.group(0))
     if sk is None:
         raise Stop("記録の行に飛ばした試験の件数がありません（正本の検査の道具の記録の行を渡してください）")
     skipped = int(sk[1])
-    if skipped and "skipped_reason" not in rec:
-        raise Stop(f"検査で飛ばした試験が {skipped} 件あります。理由を確かめて、--record の skipped_reason に書いてください"
+    if skipped and reason is None:
+        raise Stop(f"検査で飛ばした試験が {skipped} 件あります。理由を確かめて、{where} に書いてください"
                    "（正本は「0 でなければ理由を確かめる」）")
-    if not skipped and "skipped_reason" in rec:
+    if not skipped and reason is not None:
         raise Fatal("飛ばした試験が 0 件なのに、skipped_reason があります")
 
     # main が検査の基準から進んでいないか（進んでいたら、 取り込み・流し直し・確かめ直し）
@@ -718,6 +967,12 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を"
                    "流し直してください。head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
     check_human_verification(ctx, a.rv_log)
+    if a.sync:
+        s = check_sync(ctx, main, canon)
+        if s["guards"]:
+            ctx.notes.append("知らせ: ガードの写しを含みます（門の記録の「ガードの写し」を、人が確かめる点として残します。"
+                             "development-docs#972）")
+        return ctx, sync_record(ctx, m, skipped, reason, canon, s), merge_command(ctx, main, canon)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること
     last = {}
@@ -747,7 +1002,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}",
-           *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {rec['skipped_reason']}"] if skipped else []), "",
+           *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### Reviewer", "",
            "| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |",
            "|---|---|---|---|"]
@@ -778,13 +1033,16 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
             "人の確認そのものは人が書く）。"]
+    return ctx, "\n".join(out) + "\n", merge_command(ctx, main, canon)
 
+
+def merge_command(ctx: Ctx, main: str, canon: str) -> str:
+    """head を固定した merge の命令（main と正本の main が門の記録の後に進んでいたら、 merge まで進まない形）。"""
     ready = f"gh pr ready {ctx.number} && " if ctx.pr.get("isDraft") else ""
-    cmd = (f"cd {shlex.quote(str(ctx.wt))} && git {' '.join(FETCH_MAIN)}"
-           f" && [ \"$(git rev-parse origin/main)\" = \"{main}\" ]"
-           f" && [ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{canon}\" ]"
-           f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head}")
-    return ctx, "\n".join(out) + "\n", cmd
+    return (f"cd {shlex.quote(str(ctx.wt))} && git {' '.join(FETCH_MAIN)}"
+            f" && [ \"$(git rev-parse origin/main)\" = \"{main}\" ]"
+            f" && [ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{canon}\" ]"
+            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head}")
 
 
 # ---------------------------------------------------------------- merged・body
@@ -857,7 +1115,11 @@ def main(argv: "list | None" = None) -> int:
     p.add_argument("--out", help="文を書くファイル（顧客 Repository では必ず）")
     p = sub.add_parser("gate", help="門の記録と、head を固定した merge の命令")
     common(p, True)
-    p.add_argument("--record", required=True, help="Reviewer の結果と follow-up の JSON")
+    way = p.add_mutually_exclusive_group(required=True)
+    way.add_argument("--record", help="Reviewer の結果と follow-up の JSON")
+    way.add_argument("--sync", action="store_true",
+                     help="写しの同期の Pull Request を、Reviewer A・B と人の判断の代わりに道具の照らしで通す（development-docs#972）")
+    p.add_argument("--skipped-reason", help="--sync のとき、検査で飛ばした試験の理由（1 行。Agent が確かめた物）")
     p.add_argument("--out", help="門の記録を書くファイル（顧客 Repository では必ず）")
     p = sub.add_parser("merged", help="merge の後のコメント")
     common(p, False)
@@ -872,6 +1134,8 @@ def main(argv: "list | None" = None) -> int:
         if a.cmd == "gate":
             ctx, text, cmd = cmd_gate(a)
             emit(ctx, text, a.out)
+            for note in ctx.notes:
+                print(note, file=sys.stderr)
             if ctx.masked:
                 # 顧客 Repository では、 作業ツリーの道も画面に出さない
                 _write(a.out + ".merge", cmd + "\n")

@@ -152,8 +152,9 @@ class PassAndRecordTest(E2E):
         self.assertEqual(before, _state(t), "元の clone を変えてはいけない")
 
     def test_the_step_logs_carry_the_repository_and_head_for_the_gate_tool(self):
-        """段ごとの記録の場所の `summary.json` は、 記録の行の Repository と head を持ち、 門の記録の道具
-        （`gate_record.py`）がこの検査の物と読む。 別の head の検査の物とは読まない（#425）。"""
+        """段ごとの記録の場所の `summary.json` は、 記録の行の Repository（GitHub の名前の大小のまま）・head・PASS・
+        基準・正本の commit を持ち、 門の記録の道具（`gate_record.py`）がこの検査の物と読む。 別の head・別の基準・
+        別の正本の commit の検査の物とは読まない（#425。 #427 の Reviewer A の MINOR-1）。"""
         t = _repo(self.root, self.wf("""\
             on: pull_request
             jobs:
@@ -162,6 +163,10 @@ class PassAndRecordTest(E2E):
                 steps:
                   - run: echo ok
             """), {})
+        # 門の記録の道具は、 Repository を Pull Request の URL の名前（大小のまま）で照らす。 書く側が大小を変えると
+        # 合わなくなるので、 大文字を含む GitHub の URL の origin で流す（取りには行かない）
+        slug = "MirumeAI/Sample-Target"
+        _git(t, "remote", "add", "origin", f"https://github.com/{slug}.git")
         p = self.run_it(t)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         gspec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
@@ -170,14 +175,25 @@ class PassAndRecordTest(E2E):
         line = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
         m = G.RECORD.match(line[-1])
         self.assertIsNotNone(m, line)
+        self.assertEqual(m["slug"], slug, "記録の行の Repository は、 GitHub の名前の大小のまま")
         logs = Path(G._unshow(G.STEP_LOGS.search(p.stdout)["dir"]))
         self.assertEqual(logs, self.work / "logs")
         head = _git(t, "rev-parse", "pr")
+        main = _git(t, "rev-parse", "main")
         self.assertTrue(head.startswith(m["head"]))
-        ours = types.SimpleNamespace(slug=m["slug"], head=head)
-        self.assertIsNone(G._summary_problem(ours, logs))
-        other = types.SimpleNamespace(slug=m["slug"], head=_git(t, "rev-parse", "main"))
-        self.assertIn("head が違う", G._summary_problem(other, logs))
+        ours = types.SimpleNamespace(slug=slug, head=head)       # 門の記録の道具の ctx（Pull Request の URL の名前）
+        fd = os.open(logs, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertIsNone(G._summary_problem(ours, m, fd))
+            self.assertIn("head が違う", G._summary_problem(types.SimpleNamespace(slug=slug, head=main), m, fd))
+            self.assertIn("Repository が違う",
+                          G._summary_problem(types.SimpleNamespace(slug=slug.lower(), head=head), m, fd))
+            for key, other in (("base", head[:12]), ("canon", "0" * 12)):
+                shifted = G.RECORD.match(line[-1][:m.start(key)] + other + line[-1][m.end(key):])
+                self.assertEqual(shifted[key], other)
+                self.assertIn("記録の行と違う", G._summary_problem(ours, shifted, fd))
+        finally:
+            os.close(fd)
 
     def test_python_of_the_workflow_is_used_in_a_fresh_venv(self):
         t = _repo(self.root, self.wf(f"""\

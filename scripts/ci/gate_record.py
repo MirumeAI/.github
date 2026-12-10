@@ -99,6 +99,14 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 ことの根拠にならない**（ほかの場面に当たるかは Agent が確かめる）。 そのため `gate` は、
 検査の出力にある段ごとの記録の場所を読む。 顧客 Repository で段ごとの記録が読めなければ止まる。
 
+段ごとの記録の場所は、 中の `summary.json`（検査の道具が書く、 検査の Repository と head）が、 この Pull Request の
+Repository と今の head（記録の行の head）と合うときだけ、 この検査の物として読む。 検査の作業の場所の名前
+（`mirumeai/w/<番号>`）は片付けの後に使い回されるので、 別の検査の段ごとの記録を照らさないため（#425）。
+`summary.json` が無い・リンク・ふつうのファイルでない・大きすぎる（`MAX_SUMMARY`）・読めない・形が違う・
+Repository か head が違うときは、 段ごとの記録が読めないものとして扱う: 顧客 Repository なら止まり、 顧客
+Repository でなければ読まずに知らせだけを出す（段ごとの記録の場所が無いときと同じく止めない。 混入の検査は
+顧客 Repository でだけ流れる）。
+
 終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない
 （引数・ファイル・git・gh）。
 
@@ -116,6 +124,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -153,6 +162,10 @@ KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GD
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)
+#: 検査の道具が段ごとの記録の場所の直下に書く、 検査の Repository と head を持つファイル（#425）
+SUMMARY = "summary.json"
+#: 読む `summary.json` の大きさの上限（片付けの道具 `case_cache.MAX_SUMMARY` と同じ）
+MAX_SUMMARY = 4 * 1024 * 1024
 #: 行を崩しうる字の種類（検査の道具と同じ）
 BREAKING = ("Cc", "Cf", "Zl", "Zp", "Cs")
 #: 検査の道具（`run_required_verification._show`）が escape した字の形。 `\\` は `\`、 `\uXXXX`・
@@ -502,6 +515,51 @@ def canonical_main(wt: Path) -> str:
     return sha
 
 
+def _summary_problem(ctx: Ctx, logs: Path) -> "str | None":
+    """段ごとの記録の場所が、 この検査の物と確かめられない理由（確かめられたら None。 #425）。
+
+    検査の道具は、 段ごとの記録の場所の直下に `summary.json`（検査の Repository と head）を書いてから、 その場所を
+    出力の終わりの行に出す。 作業の場所の名前（`mirumeai/w/<番号>`）は片付けの後に使い回されるので、 中の
+    `summary.json` の Repository と head を、 門の記録の対象（Pull Request の Repository と今の head。 記録の行の
+    Repository と head は `check_record` で照らし済み）と照らす。 リンクでないふつうのファイルだけを、 上限まで読む
+    （片付けの道具 `case_cache._read_nofollow` と同じ読み方）。 理由の文に、 道と Repository の名前を入れない。"""
+    try:
+        # O_NONBLOCK: FIFO などで待たない（ふつうのファイルでなければ、 下で読まずに断る）
+        fd = os.open(logs / SUMMARY, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return f"{SUMMARY} が無い"
+    except OSError:
+        return f"{SUMMARY} を開けない（リンクを含む）"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):      # dir・FIFO など
+            return f"{SUMMARY} がふつうのファイルでない"
+        chunks, size = [], 0
+        while size <= MAX_SUMMARY:                      # 上限を 1 バイト超えるまでしか読まない
+            chunk = os.read(fd, MAX_SUMMARY + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return f"{SUMMARY} を読めない"
+    finally:
+        os.close(fd)
+    if len(data) > MAX_SUMMARY:
+        return f"{SUMMARY} が大きすぎる"
+    try:
+        summary = json.loads(data.decode("utf-8"))      # 検査の道具は UTF-8 で書く（#121）
+    except (ValueError, RecursionError):
+        summary = None
+    if not isinstance(summary, dict):
+        return f"{SUMMARY} の形が違う"
+    if summary.get("repository") != ctx.slug:
+        return f"{SUMMARY} の Repository が違う（別の検査の場所）"
+    if summary.get("head") != ctx.head:
+        return f"{SUMMARY} の head が違う（別の検査の場所）"
+    return None
+
+
 def check_human_verification(ctx: Ctx, rv_log: str) -> None:
     """人の確認が要る Pull Request でないこと（要るものは、 この道具の外）。"""
     base = _git(ctx.wt, "merge-base", "origin/main", ctx.head)
@@ -515,6 +573,16 @@ def check_human_verification(ctx: Ctx, rv_log: str) -> None:
         if ctx.masked:
             raise Stop("検査の段ごとの記録が読めないので、PROFILE EXPANSION DETECTED が無いことを確かめられません（検査を流し直してください）")
         return              # 顧客 Repository でなければ、 混入の検査（宣言との照合）は流れない
+    why = _summary_problem(ctx, logs)
+    if why is not None:
+        # 別の検査の段ごとの記録は読まない（その場所に混入の知らせがあっても、 無くても、 この検査の物ではない）
+        if ctx.masked:
+            raise Stop(f"この検査の段ごとの記録が読めない（場所の {why}）ので、PROFILE EXPANSION DETECTED が無いことを"
+                       "確かめられません（検査を流し直してください）")
+        # 顧客 Repository でなければ、 段ごとの記録の場所が無いときと同じく止めない（混入の検査は流れない）
+        ctx.notes.append(f"知らせ: 検査の段ごとの記録を読みませんでした（場所の {why}）。顧客 Repository でないので"
+                         "止めません（混入の検査は顧客 Repository でだけ流れる）")
+        return
     for f in sorted(logs.rglob("*")):
         if f.is_file() and not f.is_symlink() and EXPANSION.encode() in f.read_bytes():
             raise Stop(f"検査が {EXPANSION} を出しています。人の確認（Human Verification）が要るので、この道具の外です")

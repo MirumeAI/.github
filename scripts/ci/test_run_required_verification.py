@@ -18,6 +18,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -149,6 +150,34 @@ class PassAndRecordTest(E2E):
         self.assertIn("を含む: はい", p.stdout)
         self.assertIn("正本と違う", p.stdout, "正本に無い道具で流したことを記録に出す")
         self.assertEqual(before, _state(t), "元の clone を変えてはいけない")
+
+    def test_the_step_logs_carry_the_repository_and_head_for_the_gate_tool(self):
+        """段ごとの記録の場所の `summary.json` は、 記録の行の Repository と head を持ち、 門の記録の道具
+        （`gate_record.py`）がこの検査の物と読む。 別の head の検査の物とは読まない（#425）。"""
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """), {})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        gspec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
+        G = importlib.util.module_from_spec(gspec)
+        gspec.loader.exec_module(G)
+        line = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        m = G.RECORD.match(line[-1])
+        self.assertIsNotNone(m, line)
+        logs = Path(G._unshow(G.STEP_LOGS.search(p.stdout)["dir"]))
+        self.assertEqual(logs, self.work / "logs")
+        head = _git(t, "rev-parse", "pr")
+        self.assertTrue(head.startswith(m["head"]))
+        ours = types.SimpleNamespace(slug=m["slug"], head=head)
+        self.assertIsNone(G._summary_problem(ours, logs))
+        other = types.SimpleNamespace(slug=m["slug"], head=_git(t, "rev-parse", "main"))
+        self.assertIn("head が違う", G._summary_problem(other, logs))
 
     def test_python_of_the_workflow_is_used_in_a_fresh_venv(self):
         t = _repo(self.root, self.wf(f"""\

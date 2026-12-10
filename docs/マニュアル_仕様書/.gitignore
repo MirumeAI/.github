@@ -14,7 +14,7 @@
 !**/素材/images/**/README.md
 !**/素材/images/**/撮影の一覧.yaml
 
-# 画像（拡張子の大文字と小文字を問わない）
+# 画像（拡張子の大文字と小文字を問わない。 スマートフォンの写真の形も）
 *.[pP][nN][gG]
 *.[jJ][pP][gG]
 *.[jJ][pP][eE][gG]
@@ -23,8 +23,14 @@
 *.[tT][iI][fF]
 *.[tT][iI][fF][fF]
 *.[wW][eE][bB][pP]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[aA][vV][iI][fF]
+*.[jJ][fF][iI][fF]
+*.[eE][mM][fF]
+*.[sS][vV][gG]
 
-# PDF と、 Word・Excel・PowerPoint の資料
+# PDF と、 Word・Excel・PowerPoint の資料（マクロ付きと型の形も）
 *.[pP][dD][fF]
 *.[dD][oO][cC]
 *.[dD][oO][cC][xX]
@@ -32,6 +38,15 @@
 *.[xX][lL][sS][xX]
 *.[pP][pP][tT]
 *.[pP][pP][tT][xX]
+*.[dD][oO][cC][mM]
+*.[dD][oO][tT][xX]
+*.[dD][oO][tT][mM]
+*.[xX][lL][sS][mM]
+*.[xX][lL][sS][bB]
+*.[xX][lL][tT][xX]
+*.[pP][pP][tT][mM]
+*.[pP][oO][tT][xX]
+*.[pP][pP][sS][xX]
 
 # Office が開いている間に作る一時のファイル
 ~$*

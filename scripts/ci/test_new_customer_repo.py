@@ -607,8 +607,9 @@ class TheFirstContentTest(unittest.TestCase):
 
 #: 作業場所のどこでも外す拡張子（#393。 2026-12-10 の利用者の選択 2-a: 画像・PDF・zip・Word・Excel・PowerPoint）。
 #: 期待値は `.gitignore` から取らない
-DOCS_IGNORED_EXTS = ("png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "pdf", "zip",
-                     "docx", "doc", "xlsx", "xls", "pptx", "ppt")
+DOCS_IGNORED_EXTS = ("png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "heic", "heif", "avif", "jfif", "emf",
+                     "svg", "pdf", "zip", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "docm", "dotx", "dotm", "xlsm",
+                     "xlsb", "xltx", "pptm", "potx", "ppsx")
 #: 納品書類の作業場所（`docs/マニュアル_仕様書/`）の中の道で、 `.gitignore` が外す物。 拡張子は小文字・大文字・頭だけ
 #: 大文字のどれも（`素材/images/` の外で）。 下の作業場所（`前の形/`）・`素材/images/` の下の README と撮影の一覧の
 #: ほかの物・完成版の下の dir・Office の一時のファイルも外れる

@@ -99,6 +99,17 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 ことの根拠にならない**（ほかの場面に当たるかは Agent が確かめる）。 そのため `gate` は、
 検査の出力にある段ごとの記録の場所を読む。 顧客 Repository で段ごとの記録が読めなければ止まる。
 
+段ごとの記録の場所は、 中の `summary.json`（検査の道具が書く、 検査の Repository・head・結果・基準・正本の commit）が、
+この Pull Request の Repository と今の head（記録の行の head）と合い、 検査が PASS で、 基準と正本の commit が記録の行と
+合うときだけ、 この検査の物として読む。 検査の作業の場所の名前（`mirumeai/w/<番号>`）は片付けの後に使い回されるので、
+別の検査（同じ head を流し直して落ちた検査・別の基準の検査も）の段ごとの記録を照らさないため（#425）。 場所は一度だけ
+リンクを辿らずに開き、 その fd から `summary.json` を読み、 同じ fd から中を歩く（読む間に道を差し替えられても、
+照らした場所と違う場所を読まない）。 中の物もリンクを辿らず、 ふつうのファイルだけを読む。 場所がリンク・権限で開けない・
+`summary.json` が無い・リンク・ふつうのファイルでない・大きすぎる（`MAX_SUMMARY`）・読めない・形が違う・上のどれかが
+合わない・中に読めない物があるときは、 段ごとの記録が読めないものとして扱う: 顧客 Repository なら止まり、 顧客
+Repository でなければ知らせだけを出す（段ごとの記録の場所が無いときと同じく止めない。 混入の検査は顧客 Repository で
+だけ流れる）。 止める文と知らせに、 道と Repository の名前を出さない。
+
 終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない
 （引数・ファイル・git・gh）。
 
@@ -111,11 +122,13 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -154,6 +167,10 @@ KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GD
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)
+#: 検査の道具が段ごとの記録の場所の直下に書く、 検査の Repository と head を持つファイル（#425）
+SUMMARY = "summary.json"
+#: 読む `summary.json` の大きさの上限（片付けの道具 `case_cache.MAX_SUMMARY` と同じ）
+MAX_SUMMARY = 4 * 1024 * 1024
 #: 行を崩しうる字の種類（検査の道具と同じ）
 BREAKING = ("Cc", "Cf", "Zl", "Zp", "Cs")
 #: 検査の道具（`run_required_verification._show`）が escape した字の形。 `\\` は `\`、 `\uXXXX`・
@@ -503,22 +520,166 @@ def canonical_main(wt: Path) -> str:
     return sha
 
 
-def check_human_verification(ctx: Ctx, rv_log: str) -> None:
-    """人の確認が要る Pull Request でないこと（要るものは、 この道具の外）。"""
+def _open_why(e: OSError) -> str:
+    """開けなかった理由の言い方（道は出さない）。 リンクと権限を分ける（#427 の Reviewer B の INFO-3）。"""
+    if e.errno == errno.ELOOP:          # O_NOFOLLOW で開いた物の最後がリンク
+        return "がリンク"
+    if e.errno in (errno.EACCES, errno.EPERM):
+        return "を権限で開けない"
+    return "を開けない"
+
+
+def _same_commit(full, short: str) -> bool:
+    """summary の 40 桁の commit が、 記録の行の頭（12 桁）と合うか。"""
+    return isinstance(full, str) and FULL.fullmatch(full) is not None and full.startswith(short)
+
+
+def _summary_problem(ctx: Ctx, m: "re.Match", logs_fd: int) -> "str | None":
+    """段ごとの記録の場所が、 この検査の物と確かめられない理由（確かめられたら None。 #425）。
+
+    検査の道具は、 段ごとの記録の場所の直下に `summary.json`（検査の Repository・head・結果・基準・正本の commit）を
+    書いてから、 その場所を出力の終わりの行に出す。 作業の場所の名前（`mirumeai/w/<番号>`）は片付けの後に使い回される
+    ので、 中の `summary.json` を、 門の記録の対象（Pull Request の Repository と今の head。 記録の行の Repository と
+    head は `check_record` で照らし済み）と、 記録の行（PASS・基準・正本の commit）と照らす。 同じ Repository と head を
+    流し直した別の検査（落ちた検査・別の基準の検査）の記録も読まない。 `logs_fd`（開いた場所）の直下の物を、 リンクを
+    辿らずに、 ふつうのファイルだけを上限まで読む（片付けの道具 `case_cache._read_nofollow` と同じ読み方）。 理由の文に、
+    道と Repository の名前を入れない。"""
+    try:
+        # O_NONBLOCK: FIFO などで待たない（ふつうのファイルでなければ、 下で読まずに断る）
+        fd = os.open(SUMMARY, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=logs_fd)
+    except FileNotFoundError:
+        return f"{SUMMARY} が無い"
+    except OSError as e:
+        return f"{SUMMARY} {_open_why(e)}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):      # dir・FIFO など
+            return f"{SUMMARY} がふつうのファイルでない"
+        chunks, size = [], 0
+        while size <= MAX_SUMMARY:                      # 上限を 1 バイト超えるまでしか読まない
+            chunk = os.read(fd, MAX_SUMMARY + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return f"{SUMMARY} を読めない"
+    finally:
+        os.close(fd)
+    if len(data) > MAX_SUMMARY:
+        return f"{SUMMARY} が大きすぎる"
+    try:
+        summary = json.loads(data.decode("utf-8"))      # 検査の道具は UTF-8 で書く（#121）
+    except (ValueError, RecursionError):
+        summary = None
+    if not isinstance(summary, dict):
+        return f"{SUMMARY} の形が違う"
+    if summary.get("repository") != ctx.slug:
+        return f"{SUMMARY} の Repository が違う（別の検査の場所）"
+    if summary.get("head") != ctx.head:
+        return f"{SUMMARY} の head が違う（別の検査の場所）"
+    if summary.get("passed") is not True:
+        return f"{SUMMARY} の検査が PASS でない（別の検査の場所）"
+    if not _same_commit(summary.get("base"), m["base"]):
+        return f"{SUMMARY} の基準が記録の行と違う（別の検査の場所）"
+    if not _same_commit(summary.get("canonical"), m["canon"]):
+        return f"{SUMMARY} の正本の commit が記録の行と違う（別の検査の場所）"
+    return None
+
+
+def _has_word(fd: int, word: bytes) -> bool:
+    """開いたファイルに word があるか（少しずつ読む。 読み分けの境をまたぐ word も見つける）。"""
+    tail = b""
+    while True:
+        chunk = os.read(fd, 1 << 20)
+        if not chunk:
+            return False
+        buf = tail + chunk
+        if word in buf:
+            return True
+        tail = buf[-(len(word) - 1):]
+
+
+def _expansion_in(logs_fd: int) -> "tuple[bool, str | None]":
+    """開いた段ごとの記録の場所（`logs_fd`）の中を、 リンクを辿らずに歩いて、 混入の知らせを探す（#427 の Reviewer B の
+    INFO-1。 summary を照らした場所と同じ物を読む）。 (見つけたか, 読めない物があったときの理由)。 リンク・FIFO など
+    ふつうのファイルでない物は読まない（前の `rglob` と同じ）。 開いた fd は全部閉じる。"""
+    word = EXPANSION.encode()
+    errors: list = []
+    walk = os.fwalk(".", dir_fd=logs_fd, follow_symlinks=False, onerror=errors.append)
+    try:
+        for _, _, files, sub in walk:
+            for name in sorted(files):
+                try:
+                    if not stat.S_ISREG(os.stat(name, dir_fd=sub, follow_symlinks=False).st_mode):
+                        continue            # リンク・FIFO などは読まない
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=sub)
+                except FileNotFoundError:
+                    continue                # 歩く間に消えた
+                except OSError as e:
+                    errors.append(e)        # 読めない物があっても、 ほかの物は読み続ける（知らせを見落とさない）
+                    continue
+                try:
+                    if stat.S_ISREG(os.fstat(fd).st_mode) and _has_word(fd, word):
+                        return True, None
+                except OSError as e:
+                    errors.append(e)
+                finally:
+                    os.close(fd)
+    except OSError as e:
+        errors.append(e)
+    finally:
+        walk.close()                        # 途中で抜けても、 歩く間に開いた dir の fd を閉じる
+    return False, (f"段ごとの記録の中の物{_open_why(errors[0])}" if errors else None)
+
+
+def check_human_verification(ctx: Ctx, rv_log: str, m: "re.Match") -> None:
+    """人の確認が要る Pull Request でないこと（要るものは、 この道具の外）。 `m` は記録の行（`read_record`）。"""
     base = _git(ctx.wt, "merge-base", "origin/main", ctx.head)
     changed = _git(ctx.wt, "diff", "--no-renames", "--name-only", "-z", base, ctx.head).split("\0")
     if any(Path(c).name == PROFILE for c in changed if c):
         raise Stop(f"{PROFILE} を変える Pull Request は、人の確認（Human Verification）が要るので、この道具の外です")
-    m = STEP_LOGS.search(_read_log(rv_log))
-    shown = _unshow(m["dir"]) if m else None
-    logs = Path(shown) if shown is not None else None
-    if logs is None or not logs.is_dir():           # NUL や道にできない字の道も、 is_dir は False
+    found = STEP_LOGS.search(_read_log(rv_log))
+    shown = _unshow(found["dir"]) if found else None
+    logs_fd, why = None, None
+    if shown is not None:
+        try:
+            # 場所を一度だけ、 リンクを辿らずに開き、 summary の照らしと中を歩くのに同じ fd を使う（読む間に道を
+            # 差し替えられても、 照らした場所と違う場所を読まない。 #427 の Reviewer B の INFO-1）
+            logs_fd = os.open(shown, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            # 無い（dir でない・NUL を含む道も）。 Linux は、 リンクを O_DIRECTORY|O_NOFOLLOW で開くと ENOTDIR を返す
+            # ので、 リンクは見分けて、 無いものとして扱わない
+            try:
+                if stat.S_ISLNK(os.lstat(shown).st_mode):
+                    why = "段ごとの記録の場所がリンク"
+            except (OSError, ValueError):
+                pass
+        except OSError as e:
+            why = f"段ごとの記録の場所{_open_why(e)}"
+    if logs_fd is None and why is None:
         if ctx.masked:
             raise Stop("検査の段ごとの記録が読めないので、PROFILE EXPANSION DETECTED が無いことを確かめられません（検査を流し直してください）")
         return              # 顧客 Repository でなければ、 混入の検査（宣言との照合）は流れない
-    for f in sorted(logs.rglob("*")):
-        if f.is_file() and not f.is_symlink() and EXPANSION.encode() in f.read_bytes():
-            raise Stop(f"検査が {EXPANSION} を出しています。人の確認（Human Verification）が要るので、この道具の外です")
+    try:
+        if why is None:
+            problem = _summary_problem(ctx, m, logs_fd)
+            why = f"場所の {problem}" if problem is not None else None
+        if why is None:
+            # 別の検査の段ごとの記録は読まない（その場所に混入の知らせがあっても、 無くても、 この検査の物ではない）
+            hit, why = _expansion_in(logs_fd)
+            if hit:
+                raise Stop(f"検査が {EXPANSION} を出しています。人の確認（Human Verification）が要るので、この道具の外です")
+    finally:
+        if logs_fd is not None:
+            os.close(logs_fd)
+    if why is not None:
+        if ctx.masked:
+            raise Stop(f"この検査の段ごとの記録が読めない（{why}）ので、PROFILE EXPANSION DETECTED が無いことを"
+                       "確かめられません（検査を流し直してください）")
+        # 顧客 Repository でなければ、 段ごとの記録の場所が無いときと同じく止めない（混入の検査は流れない）
+        ctx.notes.append(f"知らせ: 検査の段ごとの記録を読めませんでした（{why}）。顧客 Repository でないので"
+                         "止めません（混入の検査は顧客 Repository でだけ流れる）")
 
 
 # ---------------------------------------------------------------- review
@@ -1038,7 +1199,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if not canon.startswith(m["canon"]):
         raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を"
                    "流し直してください。head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
-    check_human_verification(ctx, a.rv_log)
+    check_human_verification(ctx, a.rv_log, m)
     if a.sync:
         s = check_sync(ctx, main, canon)
         if s["guards"]:

@@ -149,17 +149,32 @@ class World:
         return p
 
     def rv(self, steps: "str | None" = "ok\n", **kw) -> Path:
-        """検査の出力。 段ごとの記録（steps の中身の 1 段）も、 検査の道具と同じ形で置く。"""
+        """検査の出力。 段ごとの記録（steps の中身の 1 段）と、 その場所の `summary.json`（検査の Repository と
+        head）も、 検査の道具と同じ形で置く。 置いた場所は `self.logs`（#425）。"""
         dirname = kw.pop("dirname", None)
         step_line = kw.pop("step_line", None)
-        line = self.line(kw.pop("head", self.head), **kw)
+        head = kw.pop("head", self.head)
+        line = self.line(head, **kw)
         self.n += 1
-        logs = self.base / (dirname or f"rv-{self.n}") / "logs"
+        logs = self.logs = self.base / (dirname or f"rv-{self.n}") / "logs"
         if steps is not None:
             (logs / "01-basic-checks-checks").mkdir(parents=True)
             (logs / "01-basic-checks-checks" / "03.log").write_text(steps, encoding="utf-8")
+            self.summary(logs, slug=kw.get("slug"), head=head, base=kw.get("base"))
         step_line = step_line if step_line is not None else f"段ごとの記録: {R._show(logs)}"
         return self.file(f"結果: PASS（略）\n記録の行（PR に書く）:\n{line}\n{step_line}\n")
+
+    def summary(self, logs: Path, **over) -> Path:
+        """検査の道具が段ごとの記録の場所に書く `summary.json`（同じ鍵と、 同じ書き方）。 既定は、 この Pull Request の
+        Repository と今の head・PASS・記録の行と同じ基準と正本の commit（over で None を渡した鍵も既定）。"""
+        data = {"repository": self.slug, "head": self.head, "head_ref": "feature/7-x", "base": self.base_sha,
+                "merge_base": self.base_sha, "head_has_base": True, "canonical_ref": "origin/main",
+                "canonical": self.canon, "tool_blob": "b" * 40, "tool_same_as_canonical": True, "passed": True,
+                "jobs": [], "skipped_workflows": []}
+        data.update({k: v for k, v in over.items() if v is not None})
+        p = logs / G.SUMMARY
+        p.write_bytes(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+        return p
 
     def record(self, **over) -> Path:
         rec = {"rounds": [{"name": "1 回目", "head": self.first, "a": {"result": "FAIL", "blocker": 0, "major": 1, "in_pr": 1},
@@ -201,6 +216,69 @@ class World:
     def gate(self, **kw) -> "tuple[int, str, str]":
         return self.run("gate", self.wt, "--pr", 7, "--rv-log", kw.pop("rv", None) or self.rv(),
                         "--record", self.record(**kw))
+
+
+#: 混入の知らせ（検査の段ごとの記録に出る形）
+EXPANSION_STEP = "宣言との照合\nPROFILE EXPANSION DETECTED（宣言が増えています）\n"
+
+
+def another_check(w: World) -> list:
+    """段ごとの記録の場所が、 この検査の物と確かめられない場面（名前, summary.json を変える関数, 理由の言葉）。
+    別の検査の場所（作業の場所の名前は使い回される。 同じ head を流し直して落ちた検査・別の基準の検査も）と、
+    summary.json が読めない場面（#425・#427）。"""
+    def link(p: Path) -> None:
+        real = p.with_name("real.json")
+        p.rename(real)
+        p.symlink_to(real.name)             # 中身は合う summary でも、 リンクは辿らない
+
+    def too_big(p: Path) -> None:
+        with p.open("ab") as f:             # 合う summary の後ろを空白で上限より大きくする
+            f.write(b" " * G.MAX_SUMMARY)
+
+    def as_dir(p: Path) -> None:
+        p.unlink()
+        p.mkdir()
+
+    def fifo(p: Path) -> None:
+        p.unlink()
+        os.mkfifo(p)                        # 開くときも読むときも待たない
+
+    def without(key: str):
+        def change(p: Path) -> None:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            del data[key]
+            p.write_text(json.dumps(data), encoding="utf-8")
+        return change
+
+    return [
+        ("別の Repository", lambda p: w.summary(p.parent, repository="MirumeAI/other-part"),
+         "の Repository が違う（別の検査の場所）"),
+        ("Repository の大小が違う", lambda p: w.summary(p.parent, repository=w.slug.lower()), "の Repository が違う"),
+        ("別の head", lambda p: w.summary(p.parent, head=w.first), "の head が違う（別の検査の場所）"),
+        ("head の型が違う", lambda p: w.summary(p.parent, head=[w.head]), "の head が違う"),
+        ("落ちた検査", lambda p: w.summary(p.parent, passed=False), "の検査が PASS でない（別の検査の場所）"),
+        ("結果が文字", lambda p: w.summary(p.parent, passed="true"), "の検査が PASS でない"),
+        ("結果が無い", without("passed"), "の検査が PASS でない"),
+        ("別の基準", lambda p: w.summary(p.parent, base=w.first), "の基準が記録の行と違う（別の検査の場所）"),
+        ("基準が 12 桁だけ", lambda p: w.summary(p.parent, base=w.base_sha[:12]), "の基準が記録の行と違う"),
+        ("基準が無い", without("base"), "の基準が記録の行と違う"),
+        ("別の正本", lambda p: w.summary(p.parent, canonical="c" * 40), "の正本の commit が記録の行と違う（別の検査の場所）"),
+        ("正本が無い", without("canonical"), "の正本の commit が記録の行と違う"),
+        ("無い", lambda p: p.unlink(), "summary.json が無い"),
+        ("壊れた JSON", lambda p: p.write_text('{"repository": ', encoding="utf-8"), "の形が違う"),
+        ("JSON の形が違う", lambda p: p.write_text(json.dumps([w.slug, w.head]), encoding="utf-8"), "の形が違う"),
+        ("UTF-8 でない", lambda p: p.write_bytes(b'{"repository": "\xff"}'), "の形が違う"),
+        ("深い入れ子", lambda p: p.write_text("[" * 200000 + "]" * 200000, encoding="utf-8"), "の形が違う"),
+        ("リンク", link, "summary.json がリンク"),
+        ("大きすぎる", too_big, "が大きすぎる"),
+        ("dir", as_dir, "がふつうのファイルでない"),
+        ("FIFO", fifo, "がふつうのファイルでない"),
+    ]
+
+
+def fds() -> int:
+    """この process が開いている fd の数（Linux の /proc で数える）。"""
+    return len(os.listdir("/proc/self/fd"))
 
 
 class Base(unittest.TestCase):
@@ -565,6 +643,41 @@ class GateTest(Base):
         rv = self.w.rv(steps="宣言との照合\nPROFILE EXPANSION DETECTED（宣言が増えています）\n")
         self.assertStops(self.w.gate(rv=rv), "人の確認（Human Verification）が要る")
         self.assertEqual(self.w.gate(rv=self.w.rv(steps=None))[0], 0, "顧客 Repository でなければ、記録が無くても止めない")
+
+    def test_step_logs_of_another_check_are_not_read(self) -> None:
+        """段ごとの記録の場所の `summary.json` が、 この Pull Request の Repository と今の head・PASS・記録の行の基準と
+        正本の commit でなければ、 その場所は別の検査の物（作業の場所の名前は使い回される）。 顧客 Repository でなければ、
+        場所が無いときと同じく止めずに、 読めなかったことを知らせる。 別の検査の混入の知らせで止まらない（#425・#427）。"""
+        w = self.w
+        # この検査の物なら、 今までどおり読み、 知らせは出さない
+        rc, out, err = w.gate(rv=w.rv())
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("段ごとの記録を読めませんでした", err)
+        for name, change, word in another_check(w):
+            with self.subTest(name):
+                rv = w.rv(steps=EXPANSION_STEP)
+                change(w.logs / G.SUMMARY)
+                rc, out, err = w.gate(rv=rv)
+                self.assertEqual(rc, 0, err)
+                self.assertTrue(out.startswith("## Merge の門の記録"), out)
+                self.assertIn("知らせ: 検査の段ごとの記録を読めませんでした（場所の summary.json", err)
+                self.assertIn(word, err)
+                self.assertNotIn(str(w.base / "rv-"), err, "知らせに段ごとの記録の道を出さない")
+        # 場所そのものがリンク・中に読めない物があるときも、 止めずに知らせる
+        rv = w.rv(steps=EXPANSION_STEP)
+        w.logs.rename(w.logs.with_name("real-logs"))
+        w.logs.symlink_to("real-logs")
+        rc, out, err = w.gate(rv=rv)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("知らせ: 検査の段ごとの記録を読めませんでした（段ごとの記録の場所がリンク）", err)
+        if os.geteuid() != 0:               # root には権限が効かない
+            rv = w.rv()
+            locked = w.logs / "00-locked.log"
+            locked.write_text("x\n", encoding="utf-8")
+            locked.chmod(0)
+            rc, out, err = w.gate(rv=rv)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("知らせ: 検査の段ごとの記録を読めませんでした（段ごとの記録の中の物を権限で開けない）", err)
 
     def test_escaped_step_logs_are_read(self) -> None:
         """段ごとの記録の道は、 検査の道具が escape して出す。 戻して読み、 混入の知らせを見落とさない（#252）。"""
@@ -1275,6 +1388,113 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertEqual(rc, 1, err)
         self.assertIn("段ごとの記録が読めない", err)
         self.assertNotIn(SECRET, out + err)
+
+    def test_step_logs_of_another_check_stop(self) -> None:
+        """段ごとの記録の場所の `summary.json` が、 この Pull Request の Repository と今の head・PASS・記録の行の基準と
+        正本の commit でなければ止まる。 作業の場所の名前（`mirumeai/w/<番号>`）は片付けの後に使い回されるので、 別の
+        検査（同じ head を流し直して落ちた検査・別の基準の検査も）の記録を照らさない（#425・#427）。 無い・読めない・
+        リンク・ふつうのファイルでない・大きすぎる・形が違うときも、 段ごとの記録が読めないものとして止まる。 止める文に、
+        道と顧客 Repository の名前を出さない。"""
+        w = self.w
+        # 合う summary なら通る（下の外れは、 summary のほかは同じ形）
+        self.assertEqual(self.gate(w.rv())[0], 0)
+        for name, change, word in another_check(w):
+            with self.subTest(name):
+                rv = w.rv()
+                change(w.logs / G.SUMMARY)
+                self.assertUnreadable(self.gate(rv), "場所の summary.json", word)
+
+    def gate(self, rv: Path) -> "tuple[int, str, str]":
+        return self.w.run("gate", self.w.wt, "--pr", 7, "--rv-log", rv, "--record", self.w.record(),
+                          "--out", self.w.base / "o.md")
+
+    def assertUnreadable(self, got, where: str, word: str = "") -> None:
+        """この検査の段ごとの記録と確かめられないので止まる。 道と顧客 Repository の名前を出さない。"""
+        rc, out, err = got
+        self.assertEqual(rc, 1, err)
+        self.assertIn(f"この検査の段ごとの記録が読めない（{where}", err)
+        self.assertIn(word, err)
+        self.assertIn("PROFILE EXPANSION DETECTED が無いことを確かめられません", err)
+        for text in (SECRET, "alpha", "other-part", str(self.w.base)):
+            self.assertNotIn(text, out + err)
+
+    def test_the_place_is_opened_once_without_following_links(self) -> None:
+        """段ごとの記録の場所は一度だけリンクを辿らずに開き、 summary の照らしと中を歩くのに同じ場所を使う。 中の
+        リンクは辿らず、 読めない物があっても、 ほかの物の混入の知らせは見落とさない（#427 の Reviewer B の INFO-1・INFO-3）。"""
+        w = self.w
+        # 場所そのものがリンク（中は合う summary でも）
+        rv = w.rv()
+        w.logs.rename(w.logs.with_name("real-logs"))
+        w.logs.symlink_to("real-logs")
+        self.assertUnreadable(self.gate(rv), "段ごとの記録の場所がリンク")
+        # 中のリンクのファイルとリンクの dir は読まない（前の rglob と同じ。 リンクの先に混入の知らせがあっても）
+        rv = w.rv()
+        elsewhere = w.base / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "x.log").write_text(EXPANSION_STEP, encoding="utf-8")
+        (w.logs / "02-link.log").symlink_to(elsewhere / "x.log")
+        (w.logs / "03-dir").symlink_to(elsewhere)
+        rc, out, err = self.gate(rv)
+        self.assertEqual(rc, 0, err)
+        # 読み分けの境（1 MiB）をまたぐ混入の知らせも見つける（知らせの頭の 5 バイトが境の前に来る）
+        rv = w.rv(steps="x" * ((1 << 20) - 5) + G.EXPANSION + "\n")
+        self.assertIn("人の確認（Human Verification）が要る", self.gate(rv)[2])
+        # summary を照らした後に道を差し替えられても、 照らした場所（混入の知らせがある）を読む
+        rv = w.rv(steps=EXPANSION_STEP)
+        checked = G._summary_problem
+
+        def swap(ctx, m, fd):
+            got = checked(ctx, m, fd)
+            w.logs.rename(w.logs.with_name("checked"))
+            (w.logs / "01-basic-checks-checks").mkdir(parents=True)
+            (w.logs / "01-basic-checks-checks" / "03.log").write_text("ok\n", encoding="utf-8")
+            w.summary(w.logs)                # 合う summary と、 知らせの無い記録の場所に差し替える
+            return got
+        with mock.patch.object(G, "_summary_problem", swap):
+            rc, out, err = self.gate(rv)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("人の確認（Human Verification）が要る", err)
+        self.assertTrue((w.logs.with_name("checked") / G.SUMMARY).is_file(), "差し替えは起きた")
+        if os.geteuid() == 0:               # root には権限が効かない
+            return
+        # 権限で開けないときは、 リンクのときと分けて言う（道は出さない）
+        rv = w.rv()
+        (w.logs / G.SUMMARY).chmod(0)
+        self.assertUnreadable(self.gate(rv), "場所の summary.json を権限で開けない")
+        rv = w.rv()
+        w.logs.chmod(0)
+        self.addCleanup(w.logs.chmod, 0o700)
+        self.assertUnreadable(self.gate(rv), "段ごとの記録の場所を権限で開けない")
+        rv = w.rv()
+        locked = w.logs / "00-locked.log"
+        locked.write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        self.assertUnreadable(self.gate(rv), "段ごとの記録の中の物を権限で開けない")
+        # 読めない物があっても、 ほかの物は読み続ける（混入の知らせを見落とさない）
+        rv = w.rv(steps=EXPANSION_STEP)
+        locked = w.logs / "00-locked.log"
+        locked.write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        rc, out, err = self.gate(rv)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("人の確認（Human Verification）が要る", err)
+
+    @unittest.skipUnless(Path("/proc/self/fd").is_dir(), "fd を数えるのに /proc が要る")
+    def test_no_descriptor_is_left_open(self) -> None:
+        """場所と中の物を開いた fd は、 通る・止まる・読めないのどの道でも閉じる（#427）。"""
+        w = self.w
+        runs = [w.rv(), w.rv(steps=EXPANSION_STEP), w.rv()]
+        w.summary(w.logs, head=w.first)
+        before = fds()
+        for rv in runs:
+            self.gate(rv)
+        self.assertEqual(fds(), before)
+
+    def test_the_summary_limit_is_the_cleanup_tools(self) -> None:
+        """読む `summary.json` の大きさの上限は、 片付けの道具（`case_cache.py`）と同じ（#425）。"""
+        cache = (HERE / "case_cache.py").read_text(encoding="utf-8")
+        self.assertIn("MAX_SUMMARY = 4 * 1024 * 1024\n", cache)
+        self.assertEqual(G.MAX_SUMMARY, 4 * 1024 * 1024)
 
     def tearDown(self) -> None:
         for call in self.w.db["calls"]:

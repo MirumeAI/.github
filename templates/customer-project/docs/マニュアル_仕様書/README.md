@@ -19,7 +19,7 @@
 
 `.gitignore` の正本は `MirumeAI/.github` の同じ道で、写しの照合が正本と比べます。ここで直さず、この案件だけで外す物は根の `.gitignore` に足します。`.gitignore` は、まだ追跡していないファイルだけを外します。外した物を `git add -f` で入れません。
 
-顧客のデータ（画像を含む）と資格情報は、外した物の中にあっても、Issue・Pull Request・Release の添付と、Agent の報告と引き継ぎに載せません（正本は development-docs の `03_customer_development/data_and_models.md`）。組み立ての間の一時の物は、案件のフォルダの `.cache/docs-build/` に置きます（目標構造の「`.cache/` に置いてよい物と消す時機」）。
+顧客のデータ（画像を含む）と資格情報は、外した物の中にあっても、Issue・Pull Request の本文とコメント・Release の添付・commit の文・CI の記録と、Agent の報告と引き継ぎに載せません（正本は development-docs の `03_customer_development/data_and_models.md`）。組み立ての間の一時の物は、案件のフォルダの `.cache/docs-build/` に置きます（目標構造の「`.cache/` に置いてよい物と消す時機」）。
 
 Git に入る原稿・素材・組み立ての道具（文字のファイル）は、顧客の間の混入の検査が、根の `customer-profile.yaml`（この案件の宣言）と照らします。宣言に無い IP と `trig_` で始まる語は不合格です。ほかの案件の原稿と素材を写しません（正本は development-docs の `03_customer_development/customer_isolation_check.md`）。
 

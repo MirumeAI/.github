@@ -14,7 +14,9 @@
 #     `>/dev/null` など）と、 python3 がコードとして読む heredoc の本文（#400）。 bash と読み方が
 #     食い違うおそれのある形や、 下の区切りが中身を読めない命令があるときは、 何も外さない
 #     （前と同じ読み方。 下の simple・clean）
-#   - `;` `&&` `||` `|` と改行で区切って、 1つずつ見る
+#   - `;` `&&` `||` `|` `&` と改行で区切って、 1つずつ見る（向け先の `>&`・`<&`・`&>` の & では区切らず、
+#     命令の名前の前の向け先も飾りとして剥がす。 何も外さない形でも、 向け先で命令を見落とさない）。
+#     引用の中の区切りで割れた git・gh は、 引用が閉じる所までをつないだ物も見る（足すだけ）
 #   - `git -C <dir>` と `cd <dir> &&` を追って、 **どの Repository に対する
 #     操作か**を特定してから Branch を調べる
 #   - 判断できないときは **拒否側へ倒す** (通してしまうより止めるほうが安い)。
@@ -163,12 +165,14 @@ raw = sys.argv[1]
 #     出力を流すだけの命令で、 本文が展開されない（区切りの印が引用か、 本文に $ と ` が無い）とき。
 #     本文が shell として流れる形（`bash <<EOF`・`sh -s <<EOF`・`| bash` へつなぐ形・`python3 -c` などで
 #     本文を data として読む形）は外さず、 前と同じく本文の行を命令として調べる。 外す本文でも、
-#     shell の区切りの後で `git `・`gh ` で始まる所は残して調べる（下の _kept）
+#     前の読み方が判定に使う区切り（飾りを剥がした頭が git・gh・cd の物）は、 元の順で残して調べる
+#     （下の _kept。 Python の関数の呼び出しの形 `git(…)` だけを除く）
 # 外すのは、 元の命令の全体を bash と同じに読めて、 下の区切りが中身を読める単純な命令の並びのときだけ
 # （simple）。 読み方が食い違うおそれのある形（Bail: 逆引用符・二重引用符の中の $(…)・行の継ぎ・$[…]・
 # 閉じない引用・読めない区切りの印など）と、 括弧・`$(…)`・`{ }`・if などの複合の命令・展開（$x・${x}・
 # {a,b}）・eval・xargs・命令の名前を替える alias・hash・enable が 1 つでもあれば、 何も外さない（前と
-# 同じ読み方）。 前の読み方が読めない命令がほかにあると、 向け先の語や本文の行がたまたま止めていた形が、
+# 同じ読み方）。 外さない heredoc の本文（shell に流れうる）も、 同じく単純な命令の並びでなければ、
+# 何も外さない。 前の読み方が読めない命令がほかにあると、 向け先の語や本文の行がたまたま止めていた形が、
 # 外すと通ってしまうため。
 # 括弧の後ろ（印と本文の間も）の heredoc の印は Bail する（`$(…)` の中では、 bash は印で始まり `)` を
 # 含む行も本文の終わりと読む）
@@ -184,8 +188,9 @@ ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 OPS = re.compile(r'(?P<r>[0-9]*(?:<<<|<<-|<<|<>|<&|<\(|<|>>|>&|>\||>\(|>)|&>>|&>)'
                  r'|(?P<p>\|&|\|(?!\|))|(?P<s>\|\||&&|&|;;&|;;|;&|;)|(?P<g>[()])')
 META = frozenset(' \t\n;&|()<>')
+RENAME = re.compile(r'BASH_CMDS|BASH_ALIASES|^PATH(?:\+?=|$)')   # 命令の名前が指す物を替える代入
 SHELL_CALL = re.compile(r'system|popen|subprocess|check_output|check_call|getoutput|spawn|exec', re.I)
-QUOTED_GIT = re.compile(r'''(['"])((?:git|gh)[ \t][^\n]*?)(?:\1|$)''', re.M)
+STRLIT = re.compile(r'''("""|\'\'\')(.*?)\1|(["'])((?:\\.|[^\\\n])*?)\3''', re.S)   # Python の文字列
 
 
 class Bail(Exception):
@@ -317,8 +322,9 @@ def lex(s):
             if m:
                 if m.group('r'):
                     op = m.group(0).lstrip('0123456789')
-                    if op in ('<(', '>('):
-                        raise Bail
+                    fd = m.group(0)[:len(m.group(0)) - len(op)]
+                    if op in ('<(', '>(') or len(fd) >= 10:
+                        raise Bail                 # int に収まらない数字は、 bash は fd と読まず引数にする（10 桁から読まない）
                     if op in ('<<', '<<-'):
                         if cx:
                             raise Bail
@@ -348,13 +354,14 @@ def lex(s):
                 continue
             e, plain, dyn = _word(s, i)
             w = s[i:e]
+            at = head
             if plain and head and w in RESERVED:   # 閉じの語（} fi done esac）は必ず命令の頭に来る
                 cx = True
                 if pend:
                     raise Bail
             elif not (toks and toks[-1][0] == 'redir') and not ASSIGN.match(w):
                 head = False
-            toks.append(('w', i, e, plain, dyn))
+            toks.append(('w', i, e, plain, dyn, at))
             i = e
     except Bail:
         return toks, True, cx
@@ -420,34 +427,58 @@ def _skippable_bodies(toks, s):
 
 def _opaque(t, s):
     """下の区切りが中身を読めない語（展開（$・{a,b}）・引数を外から受ける eval・xargs・python3 などの
-    名前が指す物を替える alias・hash・enable）と、 引用しない heredoc の本文の展開"""
+    名前が指す物を替えうる alias・hash・enable・source・命令の頭の `.`・BASH_CMDS・BASH_ALIASES・PATH の
+    書き換え）と、 引用しない heredoc の本文の展開"""
     if t[0] == 'w':
-        return t[4] or (re.sub(r'''['"\\$]''', '', s[t[1]:t[2]]).rsplit('/', 1)[-1]
-                        in ('eval', 'xargs', 'alias', 'hash', 'enable'))
+        w = re.sub(r'''['"\\$]''', '', s[t[1]:t[2]])
+        return bool(t[4] or w.rsplit('/', 1)[-1] in ('eval', 'xargs', 'alias', 'hash', 'enable', 'source')
+                    or (t[5] and w == '.') or RENAME.search(w))
     if t[0] == 'body':
         hd = t[3]
         return not hd['quoted'] and ('$' in hd['body'] or '`' in hd['body'])
     return False
 
 
-def simple(s):
-    """文の全体を bash と同じに読めて、 単純な命令の並び（複合の命令・展開・_opaque の語が無い）か"""
+def simple(s, depth=0):
+    """文の全体を bash と同じに読めて、 単純な命令の並び（複合の命令・展開・_opaque の語が無い）か。
+    外さない heredoc の本文（shell に流れうる。 下の区切りが命令として読む）も、 同じく単純な並びか"""
     try:
         toks, bailed, cx = lex(s)
-        return not (bailed or cx or any(_opaque(t, s) for t in toks))
+        if bailed or cx or any(_opaque(t, s) for t in toks):
+            return False
+        skip = _skippable_bodies(toks, s)
+        return all(depth < 4 and simple(t[3]['body'], depth + 1) for t in toks
+                   if t[0] == 'body' and not any(t is u for u in skip))
     except Exception:
         return False
 
 
+def _cmd_head(orig, c):
+    """前の読み方が判定に使う区切りか（飾りを剥がした頭が git・gh・cd）。 ただし、 その頭の語のすぐ後に `(` が
+    ある区切り（Python の関数の呼び出し `git("-c", …)`。 shell では書けない形）は除く（#400 の 2）"""
+    head = (lead(c) or [''])[0]
+    if head not in ('git', 'gh', 'cd'):
+        return False
+    m = re.search(r'(?<![\w./-])' + head + r'(?![\w.-])', orig)
+    return not (m and re.match(r'\s*\(', orig[m.end():]))
+
+
 def _kept(body):
-    """読み飛ばす Python の本文のうち、 命令として調べる所（Python の文字列に書いた shell の命令を os.system など
-    で流す形を止める）: shell の区切り（行の頭・; && || | &）の後で `git `・`gh ` で始まる所（前と同じ）と、
-    本文が shell の命令を流す関数（system・subprocess など）を書くときは、 引用の頭から `git `・`gh ` で
-    始まる文字列（同じ引用の閉じか行の終わりまで）"""
-    out = [c.strip() for c in re.split(r'\|\||&&|[;|&]|\n', body) if re.match(r'\s*(?:git|gh)[ \t]', c)]
+    """読み飛ばす Python の本文のうち、 命令として調べる所（本文の shell の文字列を os.system などで流す形を
+    止める）。 前の読み方が判定に使う区切り（下の segments で割り、 lead で飾りを剥がした頭が git・gh・cd の
+    物。 cd は後ろの git の対象の Repository を決める）を、 元の順でそのまま残す（前と同じ広さ。 _cmd_head
+    が除く Python の関数の呼び出しの形だけは残さない）。 本文が
+    shell の命令を流す関数（system・subprocess など）を書くときは、 Python の文字列の中身も同じく区切り、
+    飾りを剥がした頭が git・gh の区切りを足す（前より広い。 足すのは git・gh だけで、 cd は足さない:
+    足すと、 後ろの命令の対象の Repository が前と変わる）"""
+    out = [(a, c.strip()) for a, c in segments(body) if _cmd_head(body[a:a + len(c)], c)]
     if SHELL_CALL.search(body):
-        out += [m.group(2).strip() for m in QUOTED_GIT.finditer(body)]
-    return ''.join(c + '\n' for c in out)
+        for m in STRLIT.finditer(body):
+            g = 2 if m.group(1) else 4
+            text = m.group(g)
+            out += [(m.start(g) + a, c.strip()) for a, c in segments(text)
+                    if _cmd_head(text[a:a + len(c)], c) and lead(c)[0] != 'cd']
+    return ''.join(c + '\n' for _, c in sorted(out))
 
 
 def clean(s):
@@ -507,23 +538,36 @@ def unwrap(text, depth=0):
         return out
     return [text]
 
-chunks = []
-RAW_SIMPLE = simple(raw)
-for t in unwrap(raw):
-    # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
-    # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
-    # 単純な命令の並びのときだけ（包みが切り取った後ろの `eval $x` なども見る）
-    if RAW_SIMPLE:
-        t = clean(t)
-    # 括弧・波括弧を外す
-    t = re.sub(r'[(){}]', ' ', t)
-    # 区切りで分解
-    chunks.extend(re.split(r'\s*(?:\|\||&&|[;|&]|\n)\s*', t))
+SEP = re.compile(r'\s*(?:\|\||&&|[;|]|(?<!(?<!\\)[<>])&(?!>)|\n)\s*')   # 向け先の >&・<&・&> の & では区切らない
+                                                    # （逃がした \> \< の後の & は区切る）
+REDIR_TOK = re.compile(r'(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|<&|>&|>>|>\||<|>)|&>>?')
 
-for c in chunks:
+
+def segments(t):
+    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）"""
+    t = re.sub(r'[(){}]', ' ', t)
+    out, pos = [], 0
+    for m in SEP.finditer(t):
+        out.append((pos, t[pos:m.start()]))
+        pos = m.end()
+    out.append((pos, t[pos:]))
+    return out
+
+
+def _closed(c):
+    """引用が閉じているか（shlex で語に分けられるか）"""
+    try:
+        shlex.split(c)
+        return True
+    except ValueError:
+        return False
+
+
+def lead(c):
+    """1 つの区切りの語。 先頭の飾りを剥がし、 頭の語は名前だけにする（空なら []）"""
     c = c.strip()
     if not c:
-        continue
+        return []
     try:
         toks = shlex.split(c)
     except ValueError:
@@ -534,6 +578,10 @@ for c in chunks:
         t = toks[i]
         if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', t):
             i += 1; continue
+        r = REDIR_TOK.match(t)
+        if r:                                      # 命令の名前の前の向け先（先が離れていれば先も）
+            i += 2 if r.end() == len(t) else 1
+            continue
         base = t.lstrip('\\').rsplit('/', 1)[-1]
         if base in ('env', 'command', 'builtin', 'sudo', 'nohup', 'time', 'xargs',
                     'stdbuf', 'nice', 'setsid', 'exec'):
@@ -547,10 +595,37 @@ for c in chunks:
             continue
         break
     toks = toks[i:]
-    if not toks:
-        continue
-    toks[0] = toks[0].lstrip('\\').rsplit('/', 1)[-1]
-    print('\x1f'.join(toks))
+    if toks:
+        toks[0] = toks[0].lstrip('\\').rsplit('/', 1)[-1]
+    return toks
+
+
+chunks = []
+RAW_SIMPLE = simple(raw)
+for t in unwrap(raw):
+    # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
+    # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
+    # 単純な命令の並びのときだけ（包みが切り取った後ろの `eval $x` なども見る）
+    if RAW_SIMPLE:
+        t = clean(t)
+    segs, u = segments(t), re.sub(r'[(){}]', ' ', t)
+    for k, (a, c) in enumerate(segs):
+        chunks.append(c)
+        # 引用の中の区切りで割れた git・gh の区切り（引用が閉じない）は、 その後ろの引数を読めない。
+        # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）
+        if (lead(c) or [''])[0] in ('git', 'gh') and not _closed(c):
+            for a2, c2 in segs[k + 1:]:
+                m = u[a:a2 + len(c2)]
+                if '\n' in m:
+                    break
+                if _closed(m):
+                    chunks.append(m)
+                    break
+
+for c in chunks:
+    toks = lead(c)
+    if toks:
+        print('\x1f'.join(toks))
 PY
 )" || deny "python3 で命令を分けられない" "python3 -c 'print(1)' が動くかを確かめてください。"
 

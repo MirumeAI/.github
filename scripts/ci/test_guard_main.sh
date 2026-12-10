@@ -395,8 +395,13 @@ t DENY  "gh api -X POST repos/o/r/issues 2>&1"
 t DENY  "git push origin main>log"
 t DENY  "git push origin 2024&>/dev/null"
 t DENY  "git push origin '>legacy' 2>&1"
+# 先が引用・逃がし・記号を含む向け先は外さない（前と同じ読み方）
+t DENY  "git push origin feature/1-x >'main' 2>&1"
+t DENY  "git push origin feature/1-x >x:main"
 t DENY  "echo \\>|git push origin main"
 t DENY  "echo '>'&git push origin main"
+t DENY  "echo \\>&git push origin main"
+t DENY  "echo x\\<&git push origin main"
 # 前の読み方が中身を読めない命令（行の継ぎ・置き換え・変数・{a,b}・eval・xargs・引用の中の区切り）が
 # あるときは、 向け先を外さない（向け先の語がたまたま止めていた形を通さない）
 t DENY  $'git push >/dev/null 2>&1 \\\norigin main'
@@ -404,10 +409,34 @@ t DENY  "git push >/dev/null 2>&1 -o 'a;b' origin main"
 t DENY  "x='git push origin main'; git push origin feature/1-x 2>&1; eval \$x"
 t DENY  "echo main | xargs git push origin 2>&1"
 t DENY  "git push origin {feature/1-x,main} 2>&1"
+t DENY  "ssh h 'cd r; git push origin' 2>&1"
 t DENY  $'git push origin feature/1-x 2>&1\necho `git push origin main`'
+# 何も外さない形（前の読み方）でも、 向け先の & で命令を割らず、 命令の名前の前の向け先も剥がして調べる
+t DENY  'git push 2>&1 origin main "$x"'
+t DENY  'git push &>/dev/null origin main "$x"'
+t DENY  'git push 2>&1 -o "a;b" origin main'
+t DENY  'git push -o "a;b" origin main'
+t DENY  "git push -o 'a|b' origin main 2>&1 | tail -2"
+t ALLOW 'git push -o "a;b" origin feature/1-x'
+t ALLOW 'git commit -m "a; b" 2>&1 | tail -1'
+t DENY  'git commit -m "a; b" 2>&1 | tail -1'                 "$WORK/on_main"
+t DENY  "git push 2>&'1' origin main"
+t DENY  '>/dev/null git push origin main "$x"'
+t DENY  '2>&1 env git push origin main "$x"'
+t DENY  '2> /dev/null git commit -m "$x"'                     "$WORK/on_main"
+t DENY  $'x=1 python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push 2>&1 origin main'
+t ALLOW 'git status 2>&1 | head -3; echo "$x"'
+t ALLOW '>/dev/null git push origin feature/1-x'
 # heredoc の印（`<<'EOF'`）も引数として読まない
 t ALLOW $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'
 t DENY  $'git push origin main <<\'EOF\' 2>&1\nEOF'
+# 10 桁以上の数字の後の > は向け先と読まない（int に収まらないと、 bash は fd と読まず、 数字を引数として渡す）
+t DENY  "git push origin 99999999999>/dev/null"
+t DENY  "git push origin feature/1-x 99999999999>/dev/null"
+t DENY  "git push origin --delete 99999999999>/dev/null"
+t DENY  "git push origin 2147483647>/dev/null"
+t DENY  "git tag 2147483648>/dev/null"
+t DENY  "git branch -f 2147483648>/dev/null"
 # python3 がコードとして読む heredoc の本文は、 命令として読まない（Issue の 2）
 _PYB=$'import subprocess\ndef git(*a):\n    return subprocess.run(["git", *a])\ngit("-c", "x=y", "status")\n'
 t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"
@@ -416,17 +445,50 @@ t ALLOW "python3 <<'PY'"$'\n'"${_PYB}PY"
 t ALLOW "cd $WORK/on_feature && python3 - <<'EOF' 2>&1 | tail -5"$'\n'"${_PYB}EOF"
 t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"$'\n'"git push -q origin feature/1-x 2>&1 | tail -2"
 # 本文が shell として流れる形・本文を data として読む形・展開される本文は、 前と同じく本文の行を調べる
-t DENY  $'bash <<\'EOF\'\ngit push origin main\nEOF'
-t DENY  $'sh -s <<EOF\ngit push origin main\nEOF'
-t DENY  $'cat <<\'EOF\' | bash\ngit push origin main\nEOF'
-t DENY  $'python3 - <<\'EOF\' | bash\ngit push origin main\nEOF'
-t DENY  $'python3 - <<\'EOF\' |\ngit push origin main\nEOF\nbash'
-t DENY  $'python3 -c \'import os; os.system(input())\' <<\'EOF\'\ngit push origin main\nEOF'
-t DENY  $'{ python3 - <<\'EOF\'\ngit push origin main\nEOF\n} | bash'
-t DENY  $'python3 - <<EOF\nx = "$y"\ngit push origin main\nEOF'
-t DENY  $'bash <<\'EOF\' 2>&1\ngit push origin main\nEOF'
+t DENY  $'bash <<\'EOF\'\nenv git push origin main\nEOF'
+t DENY  $'sh -s <<EOF\nenv git push origin main\nEOF'
+t DENY  $'cat <<\'EOF\' | bash\nenv git push origin main\nEOF'
+t DENY  $'python3 - <<\'EOF\' | bash\nenv git push origin main\nEOF'
+t DENY  $'python3 - <<\'EOF\' | bash\nprint("""\nenv git push origin main\n""")\nEOF'
+t DENY  $'python3 - <<\'EOF\' |\nenv git push origin main\nEOF\nbash'
+t DENY  $'python3 -c \'import os; os.system(input())\' <<\'EOF\'\nenv git push origin main\nEOF'
+t DENY  $'{ python3 - <<\'EOF\'\nenv git push origin main\nEOF\n} | bash'
+t DENY  $'if true; then python3 - <<\'EOF\'\nenv git push origin main\nEOF\nfi | bash'
+t DENY  $'python3 - <<EOF\nx = "$y"\nenv git push origin main\nEOF'
+t DENY  $'bash <<\'EOF\' 2>&1\nenv git push origin main\nEOF'
+# 外さない形では、 本文の行を前の読み方で読むので、 印の行（Python の関数の呼び出しの形。 Issue の 2）も
+# 前と同じく止まる。 外す形と読み違えたときだけ、 この行は通る
+t DENY  $'python3 - <<\'EOF\' | bash\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'python3 - <<\'EOF\' 2>&1 | sh\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'python3 - <<\'EOF\' |\ngit("-c", "x=y", "status")\nEOF\nbash'
+t ALLOW $'python3 - <<\'EOF\' |\ngit("-c", "x=y", "status")\nEOF\ntail -2'
+t DENY  $'python3 -c \'import sys; exec(sys.stdin.read())\' <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'python3 -i <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'{ python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\n} | bash'
+t DENY  $'python3 - <<EOF\nx = "$y"\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'cat <<\'EOF\' | python3 -\ngit("-c", "x=y", "status")\nEOF'
+# 外さない本文（shell に流れうる）が、 前の読み方で読めない形（逆引用符・置き換え・展開・括弧など）を
+# 含むときも、 何も外さない（向け先の語がたまたま止めていた形を通さない）
+t DENY  $'git push origin feature/1-x 2>&1; sh <<\'EOF\'\n`git push origin main`\nEOF'
+t DENY  $'git push origin feature/1-x 2>&1; bash <<\'EOF\'\necho $(git push origin main)\nEOF'
+t DENY  $'sh 2>&1 <<-\'PY\' || git -C . push origin feature/1-x <<E\n`git push origin main`\nPY\nE'
+t ALLOW $'cat > notes.txt <<\'EOF\'\nplain words\nEOF\ngit push -q origin feature/1-x 2>&1 | tail -2'
+t DENY  $'python3 -c - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+# 引用しない本文の展開（$(…) は本文を渡す前に流れる）があるときも、 何も外さない
+t DENY  $'git push origin feature/1-x 2>&1 <<EOF\n$(git push origin main)\nEOF'
+# python3 などの名前が指す物を替えうる命令と代入（alias・hash・BASH_CMDS・BASH_ALIASES・PATH・source・.）が
+# あるときも、 何も外さない
 t DENY  $'alias python3=bash\npython3 - <<\'EOF\'\nenv git push origin main\nEOF'
-t DENY  $'hash -p /bin/bash python3; python3 - <<\'EOF\'\nenv git push origin main\nEOF'
+t DENY  $'BASH_CMDS[python3]=/bin/bash; python3 - <<\'EOF\'\nenv git push origin main\nEOF'
+t DENY  $'alias python3=bash\npython3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'hash -p /bin/bash python3; python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'BASH_CMDS[python3]=/bin/bash; python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'BASH_ALIASES[python3]=bash\npython3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'PATH=/nonexistent/bin:/usr/bin; python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'export PATH=/nonexistent/bin:/usr/bin\npython3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'source ./env.sh; python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'. ./env.sh && python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t ALLOW "git -C . push origin feature/1-x 2>&1 | tail -2"
 # 本文の後ろの命令は調べる。 注釈・引用の中の << と、 終わりの印でない行で、 本文の終わりを読み違えない
 t DENY  $'python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push origin main'
 t DENY  $'python3 - <<-\'EOF\'\nprint(1)\n\tEOF\ngit push origin main'
@@ -434,6 +496,22 @@ t DENY  $'python3 x.py # <<\'EOF\'\ngit push origin main\nEOF'
 t DENY  $'python3 -c \'x <<EOF\'\ngit push origin main\nEOF'
 t DENY  $'cat <<\'A\'\n A \npython3 - <<\'B\'\nA\ngit push origin main\nB'
 t DENY  $'x=$(python3 - <<\'EOF\'\nprint(1)\nEOF_X)\n)\ngit push origin main'
+# （印の行で捉える: 本文の中なら通し、 本文の外なら止まる）
+t DENY  $'python3 - <<\'EOF\'\nprint(1)\nEOF\ngit("-c", "x=y", "status")'
+t DENY  $'python3 - <<-\'EOF\'\nprint(1)\n\tEOF\ngit("-c", "x=y", "status")'
+t ALLOW $'python3 - <<\'EOF\'\nprint(1)\n EOF\ngit("-c", "x=y", "status")\nEOF'
+t ALLOW $'python3 - <<\'EOF\'\nprint(1)\n\tEOF\ngit("-c", "x=y", "status")\nEOF'
+t ALLOW $'python3 - <<\'EOF\'\nprint(1)\nEOF \ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\n EOF\npython3 - <<\'X\'\nEOF\ngit("-c", "x=y", "status")\nX'
+t DENY  $'python3 - # <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
+t DENY  $'python3 - # <<\'EOF\'\nenv git push origin main\nEOF'
+t ALLOW $'python3 - <<\'EOF\' # it\'s\ngit("-c", "x=y", "status")\nEOF'
+# 終わりの印が無い本文は、 文の終わりまで（bash と同じ）
+t ALLOW $'python3 - <<\'EOF\'\nprint(1)\ngit("-c", "x=y", "status")'
+t DENY  $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'
+t DENY  $'python3 - <<E"O"F\nprint(1)\nEOF\ngit("-c", "x=y", "status")'
+t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\npython3 - <<\'Y\'\nEOF\ngit("-c", "x=y", "status")\nY'
+t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\nenv git push origin main\nEOF'
 # 外す本文でも、 shell の区切りの後の git・gh は調べる（Python の文字列の shell の命令を os.system で流す形）
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("""\ngit push origin main\n""")\nEOF'
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && git push origin main")\nEOF'
@@ -442,6 +520,36 @@ t DENY  $'python3 - <<\'EOF\'\nimport os; os.system(\'git push origin main\')\nE
 t DENY  $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run("git push origin \'main\'", shell=True)\nEOF'
 t ALLOW $'python3 - <<\'EOF\' 2>&1\nimport subprocess\nsubprocess.run("git push origin feature/1-x", shell=True)\nEOF'
 t ALLOW $'python3 - <<\'EOF\'\nprint("git push origin main は止める")\nEOF'
+# 本文の shell の文字列の、 飾り付きの git・gh と、 cd の後の git も、 前と同じく調べる
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd . && env git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd . && GIT_TRACE=0 git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true; /usr/bin/git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true; command git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true; (git push origin main)")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true && \\\\git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("x; sudo git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("x; nohup git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("x; { git push origin main; }")\nEOF'
+t DENY  $'python3 - <<\'EOF\' > s.sh\nprint("""cd .\nenv git push origin main\n""")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run("cd x && env gh api -X DELETE repos/o/r/git/refs/heads/feature-1", shell=True)\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run("true; command gh release create v1", shell=True)\nEOF'
+t DENY  "python3 - <<'EOF'"$'\nimport subprocess\nsubprocess.run(\'\'\'\ncd '"$WORK/on_main"$'\ngit commit -am x\n\'\'\', shell=True)\nEOF'
+t DENY  "python3 - <<'EOF'"$'\nimport subprocess\nsubprocess.run(\'\'\'\ncd '"$WORK/on_main"$'\ngit push\n\'\'\', shell=True)\nEOF'
+t DENY  "python3 - <<'EOF'"$'\nimport os\nos.system(\'true; cd '"$WORK/on_main"$' && git commit -am x\')\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x; env git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && (git push origin main)")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run("cd x && GIT_TERMINAL_PROMPT=0 git push origin main", shell=True)\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && command git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && /usr/bin/git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("""\nenv git push origin main\n""")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("set -e; git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system(\'env git push origin main\')\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true && nohup git push origin main")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("{ git push origin main; }")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && git push --force origin feature/1-x")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("sudo -u me git push origin main")\nEOF'
+# 文字列の中の cd は、 その文字列の中だけで効く（後ろの命令の対象の Repository を変えない）
+t DENY  "cd $WORK/on_main && python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_feature"$' && git status")\nEOF\ngit commit -m x'
 
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
 # 環境を変えて流す。 古い bash の実機は CI に無いので、 版を低く装う環境変数で確かめる

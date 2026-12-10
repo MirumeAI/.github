@@ -10,6 +10,10 @@
 #
 # 判定の考え方:
 #   - 先頭の飾り (env / command / bash -c / 絶対パス / VAR=val / 括弧) を剥がす
+#   - 区切る前に、 bash が命令の引数として渡さない物を外す: 出力・入力の向け先（`2>&1`・
+#     `>/dev/null` など）と、 python3 がコードとして読む heredoc の本文（#400）。 bash と読み方が
+#     食い違うおそれのある形や、 下の区切りが中身を読めない命令があるときは、 何も外さない
+#     （前と同じ読み方。 下の simple・clean）
 #   - `;` `&&` `||` `|` と改行で区切って、 1つずつ見る
 #   - `git -C <dir>` と `cd <dir> &&` を追って、 **どの Repository に対する
 #     操作か**を特定してから Branch を調べる
@@ -147,6 +151,330 @@ print('@@SEG@@')
 
 raw = sys.argv[1]
 
+# ---- 出力・入力の向け先と heredoc の本文を外す（#400） ----
+# 下の区切りは引用も向け先も見ないので、 `2>&1` を `2>` と `1` に割り、 `>/dev/null` や heredoc の本文の
+# 行を命令の引数・命令として読んでいた（作業 Branch への push や Python のコードを止めていた）。
+# ここでは bash と同じ読み方で語と区切りを読み、 bash が引数として渡さない物だけを外してから、
+# 前と同じ区切りへ渡す（外した後の判定は、 向け先と本文を書かなかった命令への前の判定と同じ）。
+# 外すのは次の 2 つだけ:
+#   - 向け先（`2>&1`・`>/dev/null`・`> log`・`&>log`・`<in`・`<<<x` など）。 先が単純な語のとき
+#   - heredoc の本文。 python3 が本文をコードとして読み（`python3 -`・`python3` だけ）、 後ろの管の先が
+#     出力を流すだけの命令で、 本文が展開されない（区切りの印が引用か、 本文に $ と ` が無い）とき。
+#     本文が shell として流れる形（`bash <<EOF`・`sh -s <<EOF`・`| bash` へつなぐ形・`python3 -c` などで
+#     本文を data として読む形）は外さず、 前と同じく本文の行を命令として調べる。 外す本文でも、
+#     shell の区切りの後で `git `・`gh ` で始まる所は残して調べる（下の _kept）
+# 外すのは、 元の命令の全体を bash と同じに読めて、 下の区切りが中身を読める単純な命令の並びのときだけ
+# （simple）。 読み方が食い違うおそれのある形（Bail: 逆引用符・二重引用符の中の $(…)・行の継ぎ・$[…]・
+# 閉じない引用・読めない区切りの印など）と、 括弧・`$(…)`・`{ }`・if などの複合の命令・展開（$x・${x}・
+# {a,b}）・eval・xargs が 1 つでもあれば、 何も外さない（前と同じ読み方）。 前の読み方が読めない命令が
+# ほかにあると、 向け先の語や本文の行がたまたま止めていた形が、 外すと通ってしまうため。
+# 括弧の後ろ（印と本文の間も）の heredoc の印は Bail する（`$(…)` の中では、 bash は印で始まり `)` を
+# 含む行も本文の終わりと読む）
+HD_FLAGS = re.compile(r'-[BEIOPSsuq]+')            # python3 の値を取らない旗（-c・-m・-W・-X は外さない側）
+HD_PYTHON = re.compile(r'python3?(?:\.[0-9]+)?')
+PIPE_OK = ('cat', 'head', 'tail', 'grep', 'wc', 'tee')   # 受けた物を命令として流さない管の先
+SAFE = re.compile(r'[A-Za-z0-9_./~-]+')           # 外してよい向け先の先（引用・展開・区切りが無い語）
+DELIM = re.compile(r'''([A-Za-z0-9_.-]+)|'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)"|\\([A-Za-z0-9_.-]+)''')
+PARAM = re.compile(r'''\$\{[^\s"'`$(){}\\;&|<>]*\}''')
+RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'case', 'esac', 'while', 'until',
+            'for', 'select', 'function', 'coproc', 'time', '{', '}', '!', '[[', ']]'}
+ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
+OPS = re.compile(r'(?P<r>[0-9]*(?:<<<|<<-|<<|<>|<&|<\(|<|>>|>&|>\||>\(|>)|&>>|&>)'
+                 r'|(?P<p>\|&|\|(?!\|))|(?P<s>\|\||&&|&|;;&|;;|;&|;)|(?P<g>[()])')
+META = frozenset(' \t\n;&|()<>')
+
+
+class Bail(Exception):
+    """bash と読み方が食い違うおそれのある形。 そのときは何も外さない"""
+
+
+def _esc(s, i):
+    # \ の次の文字。 行の継ぎ（\ と改行）と文の終わりは読まない（bash は行をつなぐ）
+    if s[i + 1:i + 2] in ('', '\n'):
+        raise Bail
+    return i + 2
+
+
+def _param(s, i):
+    m = PARAM.match(s, i)
+    if not m:
+        raise Bail
+    return m.end()
+
+
+def _dq(s, i):
+    """二重引用の中（i は開きの次）。 (閉じの次の位置, 展開（$）があるか)。 中の $(…)・`…`・$[…] は読まない"""
+    dyn = False
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            return i + 1, dyn
+        if c == '\\':
+            i = _esc(s, i); continue
+        if c == '`' or (c == '$' and s[i + 1:i + 2] in ('(', '[')):
+            raise Bail
+        if c == '$':
+            dyn = True
+            if s[i + 1:i + 2] == '{':
+                i = _param(s, i); continue
+        i += 1
+    raise Bail
+
+
+def _word(s, i):
+    """1 つの語（i から）。 (終わりの位置, 引用・逃がし・展開の無い素の語か, 展開（$・{ }）があるか)"""
+    plain, dyn = True, False
+    while i < len(s):
+        c = s[i]
+        if c in META:
+            break
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                raise Bail
+            i = j + 1; plain = False; continue
+        if c == '"':
+            i, d = _dq(s, i + 1); plain = False; dyn = dyn or d; continue
+        if c == '\\':
+            i = _esc(s, i); plain = False; continue
+        if c == '`':
+            raise Bail
+        if c in '{}':                              # {a,b} の展開は、 1 つの語を幾つにも分ける
+            dyn = True
+        if c == '$':
+            plain = False
+            nx = s[i + 1:i + 2]
+            if nx != "'":
+                dyn = True
+            if nx == "'":                          # $'…'（中の \' は閉じではない）
+                j = i + 2
+                while True:
+                    if j >= len(s):
+                        raise Bail
+                    if s[j] == '\\':
+                        j = _esc(s, j); continue
+                    if s[j] == "'":
+                        break
+                    j += 1
+                i = j + 1; continue
+            if nx == '"':
+                i = _dq(s, i + 2)[0]; continue
+            if nx == '[':                          # $[…] は算術（中の << は heredoc ではない）
+                raise Bail
+            if nx == '{':
+                i = _param(s, i); continue
+            # $( は、 $ までを語にし、 ( を区切りとして読む（複合の命令として扱う）
+        i += 1
+    return i, plain, dyn
+
+
+def _body(s, i, hd, toks):
+    """heredoc の本文（i は本文の頭）。 終わりの印の行までを読み、 次の位置を返す"""
+    start, lines = i, []
+    while i < len(s):
+        j = s.find('\n', i)
+        e = len(s) if j < 0 else j
+        line = s[i:e]
+        if (line.lstrip('\t') if hd['strip'] else line) == hd['delim']:
+            hd['body'] = '\n'.join(lines)
+            toks.append(('body', start, len(s) if j < 0 else j + 1, hd))
+            return len(s) if j < 0 else j + 1
+        if not hd['quoted'] and line.endswith('\\'):
+            raise Bail                             # 引用しない印では、 行末の \ で行がつながる
+        lines.append(line)
+        i = e + 1
+    hd['body'] = '\n'.join(lines)                  # 終わりの印が無い: 文の終わりまでが本文
+    toks.append(('body', start, len(s), hd))
+    return len(s)
+
+
+def lex(s):
+    """語と区切りの並び・途中で止めたか・複合の命令があるか"""
+    # head: 命令の頭か（bash が予約語と読む所）。 代入の語と向け先の後も頭のままと見る（広めに取る）
+    toks, pend, cx, i, head = [], [], False, 0, True
+    try:
+        while i < len(s):
+            c = s[i]
+            if c in ' \t':
+                i += 1; continue
+            if c == '\n':
+                toks.append(('sep', i, i + 1, '\n'))
+                head = True
+                i += 1
+                for hd in pend:                    # heredoc の本文は、 その行の次の行から順に
+                    i = _body(s, i, hd, toks)
+                pend = []
+                continue
+            if c == '#':                           # 語の頭の # から行の終わりまでは注釈
+                j = s.find('\n', i)
+                i = len(s) if j < 0 else j
+                continue
+            m = OPS.match(s, i)
+            if m:
+                if m.group('r'):
+                    op = m.group(0).lstrip('0123456789')
+                    if op in ('<(', '>('):
+                        raise Bail
+                    if op in ('<<', '<<-'):
+                        if cx:
+                            raise Bail
+                        j = m.end()
+                        while j < len(s) and s[j] in ' \t':
+                            j += 1
+                        d = DELIM.match(s, j)
+                        if not d or (d.end() < len(s) and s[d.end()] not in META):
+                            raise Bail
+                        hd = {'delim': next(g for g in d.groups() if g), 'quoted': d.group(1) is None,
+                              'strip': op == '<<-', 'body': None}
+                        toks.append(('heredoc', i, d.end(), hd))
+                        pend.append(hd)
+                        i = d.end(); continue
+                    toks.append(('redir', i, m.end(), op))
+                elif m.group('p'):
+                    toks.append(('pipe', i, m.end(), m.group(0)))
+                    head = True
+                else:
+                    if m.group('g'):
+                        cx = True
+                    toks.append(('sep', i, m.end(), m.group(0)))
+                    head = True
+                i = m.end()
+                if cx and pend:
+                    raise Bail                     # heredoc の印の後の括弧（$( の中では本文の終わりの読み方が違う）
+                continue
+            e, plain, dyn = _word(s, i)
+            w = s[i:e]
+            if plain and head and w in RESERVED:   # 閉じの語（} fi done esac）は必ず命令の頭に来る
+                cx = True
+                if pend:
+                    raise Bail
+            elif not (toks and toks[-1][0] == 'redir') and not ASSIGN.match(w):
+                head = False
+            toks.append(('w', i, e, plain, dyn))
+            i = e
+    except Bail:
+        return toks, True, cx
+    return toks, False, cx
+
+
+def _words(stage, s):
+    """1 つの段の語（向け先とその先・heredoc の印を除く）。 素でない語は None"""
+    out, skip = [], False
+    for t in stage:
+        if skip:
+            skip = False
+            if t[0] == 'w':
+                continue
+        if t[0] == 'redir':
+            skip = True
+        elif t[0] == 'w':
+            out.append(s[t[1]:t[2]] if t[3] else None)
+    return out
+
+
+def _reads_code(words):
+    """python3 が標準入力（heredoc の本文）をコードとして読む形か（`python3`・`python3 -`・`python3 -u - 引数`）"""
+    if not words or words[0] is None or not HD_PYTHON.fullmatch(words[0].rsplit('/', 1)[-1]):
+        return False
+    for w in words[1:]:
+        if w == '-':
+            return True
+        if w is None or not HD_FLAGS.fullmatch(w):
+            return False
+    return True
+
+
+def _skippable_bodies(toks, s):
+    """読み飛ばしてよい heredoc の本文（toks は止めずに終わりまで読んだ並び）"""
+    pipes, cur, cont = [], [[]], False
+    for t in toks:
+        if t[0] == 'body':
+            continue
+        if t[0] == 'pipe':
+            cur.append([]); cont = True; continue
+        if t[0] == 'sep':
+            if cont and t[3] == '\n':              # 行末の | の後は、 本文の後ろの命令へつながる
+                continue
+            pipes.append(cur); cur, cont = [[]], False; continue
+        cur[-1].append(t); cont = False
+    if not cont:
+        pipes.append(cur)                          # | で終わるときの最後の並びは、 後ろが読めていない
+    ok = []
+    for p in pipes:
+        ws = [_words(st, s) for st in p]
+        for k, st in enumerate(p):
+            if not _reads_code(ws[k]):
+                continue
+            if any(not w or w[0] is None or w[0].rsplit('/', 1)[-1] not in PIPE_OK for w in ws[k + 1:]):
+                continue
+            for t in st:
+                hd = t[3] if t[0] == 'heredoc' else None
+                if hd and hd['body'] is not None and (hd['quoted'] or not any(x in hd['body'] for x in '$`')):
+                    ok.append(hd)
+    return [t for t in toks if t[0] == 'body' and any(t[3] is h for h in ok)]
+
+
+def _opaque(t, s):
+    """下の区切りが中身を読めない語（展開（$・{a,b}）・引数を外から受ける eval・xargs）と、 引用しない
+    heredoc の本文の展開"""
+    if t[0] == 'w':
+        return t[4] or re.sub(r'''['"\\$]''', '', s[t[1]:t[2]]).rsplit('/', 1)[-1] in ('eval', 'xargs')
+    if t[0] == 'body':
+        hd = t[3]
+        return not hd['quoted'] and ('$' in hd['body'] or '`' in hd['body'])
+    return False
+
+
+def simple(s):
+    """文の全体を bash と同じに読めて、 単純な命令の並び（複合の命令・展開・eval・xargs が無い）か"""
+    try:
+        toks, bailed, cx = lex(s)
+        return not (bailed or cx or any(_opaque(t, s) for t in toks))
+    except Exception:
+        return False
+
+
+def _kept(body):
+    """読み飛ばす Python の本文のうち、 前と同じく命令として調べる所: shell の区切り（行の頭・; && || | &）の
+    後で `git `・`gh ` で始まる所（Python の文字列に書いた shell の命令を os.system などで流す形を止める）"""
+    return ''.join(c.strip() + '\n' for c in re.split(r'\|\||&&|[;|&]|\n', body)
+                   if re.match(r'\s*(?:git|gh)[ \t]', c))
+
+
+def clean(s):
+    """bash が引数として渡さない向け先と、 読み飛ばしてよい heredoc の本文を外した文"""
+    try:
+        if not simple(s):                          # 包みの中身（bash -c の文字列）も、 ここで見る
+            return s
+        toks = lex(s)[0]
+        # 下の区切りは、 引用の中の ; | & と改行でも割る。 その形の語がある行も、 同じ理由で向け先を
+        # 外さない。 行は、 引用の外の改行で数える
+        lines, bad, ln = [], set(), 0
+        for t in toks:
+            lines.append(ln)
+            if t[0] == 'w' and any(ch in s[t[1]:t[2]] for ch in ';&|\n'):
+                bad.add(ln)                        # 引用・逃がしの中にだけ書ける
+            if t[0] == 'sep' and t[3] == '\n':
+                ln += 1
+        cuts = []
+        for k, t in enumerate(toks):
+            if t[0] != 'redir' or k + 1 >= len(toks) or lines[k] in bad:
+                continue
+            nx = toks[k + 1]
+            if nx[0] != 'w' or not nx[3] or not SAFE.fullmatch(s[nx[1]:nx[2]]):
+                continue                           # 先が引用・逃がしを含む語は外さない（前と同じ）
+            cuts.append((t[1], nx[2], ' '))
+        cuts += [(t[1], t[2], _kept(t[3]['body'])) for t in _skippable_bodies(toks, s)]
+        out, pos = [], 0
+        for a, b, rep in sorted(cuts):
+            if a < pos:
+                continue
+            out += [s[pos:a], rep]
+            pos = b
+        return ''.join(out) + s[pos:]
+    except Exception:
+        return s                                   # 思わぬ失敗では外さない（前と同じ読み方）
+
 # bash -c '...' / sh -c "..." / eval '...' の中身を取り出す (入れ子も追う)
 def unwrap(text, depth=0):
     if depth > 4:
@@ -166,7 +494,13 @@ def unwrap(text, depth=0):
     return [text]
 
 chunks = []
+RAW_SIMPLE = simple(raw)
 for t in unwrap(raw):
+    # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
+    # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
+    # 単純な命令の並びのときだけ（包みが切り取った後ろの `eval $x` なども見る）
+    if RAW_SIMPLE:
+        t = clean(t)
     # 括弧・波括弧を外す
     t = re.sub(r'[(){}]', ' ', t)
     # 区切りで分解

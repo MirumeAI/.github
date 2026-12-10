@@ -358,6 +358,80 @@ t ALLOW "python3 scripts/ci/basic_checks.py"
 t ALLOW "src/pdm/cli/test.py"           "$WORK/on_feature" Edit
 t ALLOW "git switch -c feature/3-z"
 
+echo "== 出力の向け先と heredoc の本文（#400。 bash が引数・命令として読まない物は外して読む） =="
+# 作業 Branch への向け先つきの push と、 向け先つきの一覧（Issue の 1）
+t ALLOW "git push -q origin feature/1-x 2>&1 | tail -2"
+t ALLOW "git -C $WORK/on_feature push -q origin feature/1-x 2>&1 | tail -2" "$WORK/on_main"
+t ALLOW "git push origin feature/1-x 2>/dev/null"
+t ALLOW "git push origin feature/1-x >push.log 2>&1"
+t ALLOW "git push origin feature/1-x > /dev/null 2>&1"
+t ALLOW "git push origin feature/1-x &>push.log"
+t ALLOW "git push 2>&1 origin feature/1-x"
+t ALLOW "git push -u origin HEAD 2>&1 | tail -2"
+t ALLOW "cd $WORK/on_feature && git push origin feature/1-x 2>&1 | tail -2 && echo done" "$WORK/on_main"
+t ALLOW "bash -c 'git push origin feature/1-x 2>&1'"
+t ALLOW "git tag 2>&1"
+t ALLOW "git branch -D feature/old >/dev/null 2>&1"
+# 向け先を付けても、 作業 Branch でない Branch への push・削除・付け替え・タグ・force は止める
+t DENY  "git push origin main 2>&1 | tail -2"
+t DENY  "git -C $WORK/on_feature push origin main 2>&1 | tail -2"
+t DENY  "git -C $WORK/on_main push 2>&1 | tail -2"
+t DENY  "git push 2>&1 | tail -2"                          "$WORK/on_main"
+t DENY  "git push origin legacy_line >/dev/null 2>&1"
+t DENY  "git push 2>&1 origin main"
+t DENY  "2>&1 git push origin main"
+t DENY  "git 2>&1 push origin main"
+t DENY  "git push origin feature/1-x main 2>&1"
+t DENY  "git push origin feature/1-x >/dev/null 2>&1 && git push origin main 2>&1"
+t DENY  "git push --force origin feature/1-x 2>&1"
+t DENY  "git push origin :main 2>&1"
+t DENY  "git push -d origin main 2>/dev/null"
+t DENY  "git push origin --tags 2>&1"
+t DENY  "git push origin v0.9.0 2>&1 | tail -2"
+t DENY  "git tag v1.2.3 >/dev/null 2>&1"
+t DENY  "git branch -D legacy_line 2>&1"
+t DENY  "git commit -m x 2>&1 | tail -1"                   "$WORK/on_main"
+t DENY  "gh api -X POST repos/o/r/issues 2>&1"
+t DENY  "git push origin main>log"
+t DENY  "git push origin 2024&>/dev/null"
+t DENY  "git push origin '>legacy' 2>&1"
+t DENY  "echo \\>|git push origin main"
+t DENY  "echo '>'&git push origin main"
+# 前の読み方が中身を読めない命令（行の継ぎ・置き換え・変数・{a,b}・eval・xargs・引用の中の区切り）が
+# あるときは、 向け先を外さない（向け先の語がたまたま止めていた形を通さない）
+t DENY  $'git push >/dev/null 2>&1 \\\norigin main'
+t DENY  "git push >/dev/null 2>&1 -o 'a;b' origin main"
+t DENY  "x='git push origin main'; git push origin feature/1-x 2>&1; eval \$x"
+t DENY  "echo main | xargs git push origin 2>&1"
+t DENY  "git push origin {feature/1-x,main} 2>&1"
+t DENY  $'git push origin feature/1-x 2>&1\necho `git push origin main`'
+# python3 がコードとして読む heredoc の本文は、 命令として読まない（Issue の 2）
+_PYB=$'import subprocess\ndef git(*a):\n    return subprocess.run(["git", *a])\ngit("-c", "x=y", "status")\n'
+t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"
+t ALLOW "python3 - <<EOF"$'\n'"${_PYB}EOF"
+t ALLOW "python3 <<'PY'"$'\n'"${_PYB}PY"
+t ALLOW "cd $WORK/on_feature && python3 - <<'EOF' 2>&1 | tail -5"$'\n'"${_PYB}EOF"
+t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"$'\n'"git push -q origin feature/1-x 2>&1 | tail -2"
+# 本文が shell として流れる形・本文を data として読む形・展開される本文は、 前と同じく本文の行を調べる
+t DENY  $'bash <<\'EOF\'\ngit push origin main\nEOF'
+t DENY  $'sh -s <<EOF\ngit push origin main\nEOF'
+t DENY  $'cat <<\'EOF\' | bash\ngit push origin main\nEOF'
+t DENY  $'python3 - <<\'EOF\' | bash\ngit push origin main\nEOF'
+t DENY  $'python3 - <<\'EOF\' |\ngit push origin main\nEOF\nbash'
+t DENY  $'python3 -c \'import os; os.system(input())\' <<\'EOF\'\ngit push origin main\nEOF'
+t DENY  $'{ python3 - <<\'EOF\'\ngit push origin main\nEOF\n} | bash'
+t DENY  $'python3 - <<EOF\nx = "$y"\ngit push origin main\nEOF'
+# 本文の後ろの命令は調べる。 注釈・引用の中の << と、 終わりの印でない行で、 本文の終わりを読み違えない
+t DENY  $'python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push origin main'
+t DENY  $'python3 - <<-\'EOF\'\nprint(1)\n\tEOF\ngit push origin main'
+t DENY  $'python3 x.py # <<\'EOF\'\ngit push origin main\nEOF'
+t DENY  $'python3 -c \'x <<EOF\'\ngit push origin main\nEOF'
+t DENY  $'cat <<\'A\'\n A \npython3 - <<\'B\'\nA\ngit push origin main\nB'
+t DENY  $'x=$(python3 - <<\'EOF\'\nprint(1)\nEOF_X)\n)\ngit push origin main'
+# 外す本文でも、 shell の区切りの後の git・gh は調べる（Python の文字列の shell の命令を os.system で流す形）
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("""\ngit push origin main\n""")\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && git push origin main")\nEOF'
+
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
 # 環境を変えて流す。 古い bash の実機は CI に無いので、 版を低く装う環境変数で確かめる
 # （bash 4.3 の実機では、 直す前の hook で、 引数の無い `git push` の 3 件が落ちた。 2026-10-22）。

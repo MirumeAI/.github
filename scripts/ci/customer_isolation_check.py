@@ -73,6 +73,18 @@
           相手が無いので止める（終了コード 2）。 検査する作業ツリーに Git の外の主の設定があるときも
           止める（新しい clone で流す Required Verification には無い。 Git に入らないので混入の道でない）。
           前の形で、 根に config/・dev/ の大文字小文字の書き違いの置き場があれば、 範囲の外なので止める
+    D     納品書類の作業場所（docs/。 development-docs#931 の人の決定 2-a）。 原稿と素材には案件の値が
+          入り、 どの案件でも同じ形で作るので、 ほかの案件から写す道になる。 記録（S5）と同じく、 宣言に
+          無い IPv4 と `trig_` で始まる語は不合格（説明の .md・README.md も同じ。 参考にしない）。 鍵
+          `version` の値は IPv4 とみなさない（地の文の 4 つの数の版〔`v1.2.0.3` など〕は IPv4 とみなして
+          落とす。 S5 と同じ。 直し方は、 この案件の宛先なら宣言に足し、 版なら `version: 1.2.0.3` の鍵の形で
+          書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
+          など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
+          （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、 文字でないので
+          照らせず、 読まない。 Git に入っている（.gitignore で外れていない）ものは、 名前を伏せて数を参考
+          として出す（不合格にしない。 Git から外すのが作業場所の決まり）。 下のリンクは読まずに断る。 大きすぎる・
+          読めないファイルは、 ほかの置き場と同じに止める（終了コード 2）。 ファイルの名前は照らさない。
+          新しい形でも前の形でも同じに照らし、 docs/ が無ければ何もしない
 
 置き場の名前は、 両 Core の v0.10.0 からの新しい名前（`config/gdm-inspection-engine/`・`config/gdm-inspection/`・
 `dev/config/gdm-inspection-engine/`・門番の設定 `gdm_guard_policy.json`）で書く。 PDM→GDM の名前替えの互換の期間に
@@ -280,6 +292,27 @@ RECORD_NOTES = ("deployment/README.md", "validation/README.md", "validation/prot
 #: IPv4 と同じ形なので、 S5 では IPv4 とみなさない（棚卸しの記録の package の版。 鍵が version のときだけ）。
 _RECORD_VERSION = re.compile(r"(?<![A-Za-z0-9_-])(version[\"']?[ \t]*:[ \t]*)([\"']?)"
                              r"[0-9][0-9A-Za-z.+!_-]*\2")
+#: D の、 納品書類の作業場所（development-docs#931 の人の決定 2-a）。 下のすべてのファイルを照らす。
+DOCS = "docs"
+DOCS_DIR = DOCS + "/"
+#: D で読まないファイルの形（大文字と小文字を問わない）。 作業場所の .gitignore の正本（この Repository の
+#: `docs/マニュアル_仕様書/.gitignore`）が外す拡張子から、 文字の形（DOCS_TEXT_SUFFIXES）を除いた物（画像・PDF・Word・
+#: Excel・PowerPoint・zip）。 文字でないので照らせない。 Git に入れても読まない（数を参考として出す）。 .gitignore の形を
+#: 変えたら、 ここも同じ変更で直す（試験が比べる）
+DOCS_SKIP_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif", ".jfif",
+    ".emf", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".docm", ".dotx", ".dotm",
+    ".xlsm", ".xlsb", ".xltx", ".pptm", ".potx", ".ppsx", ".zip")
+#: 同じく、 Office が開いている間に作る一時のファイル（名前の始め）。
+DOCS_SKIP_PREFIX = "~$"
+#: 作業場所の .gitignore が外すが、 文字なので D が読む形（SVG は XML の文字。 Git に入れたら照らす）。
+DOCS_TEXT_SUFFIXES = (".svg",)
+
+
+def _docs_skipped(name: str) -> bool:
+    """D で読まないファイルか（画像・PDF・Office の資料・zip と、 Office の一時のファイル）。"""
+    return name.startswith(DOCS_SKIP_PREFIX) or name.lower().endswith(DOCS_SKIP_SUFFIXES)
+
 
 #: Core の PLC の表の鍵（トリガごとの信号の名前）。 名前ではない。 **一覧で持つ**
 #: （道の形で信号とみなすと、 信号の位置に置いた別の案件の名前を見逃す）。 Core が
@@ -306,7 +339,7 @@ SHOWN_PARTS = frozenset({
     "config", "image-acquisition", "pdm", "pdm_guard_policy.json", "gdm-inspection-engine", "gdm-inspection",
     "gdm_guard_policy.json", "deploy",
     "defaults", "versions.yaml", "dev", PROFILE, "README.md", ".gitkeep", *IA_FIXED, *PDM_FACE_DIRS, *PDM_FIXED,
-    *NEW_DIRS, "products", "capture", "case.yaml", "dev.example.yaml"})
+    *NEW_DIRS, "products", "capture", "case.yaml", "dev.example.yaml", DOCS, "マニュアル_仕様書"})
 SHOWN_SUFFIXES = (".json", ".txt", ".md", ".yaml", ".yml", ".service", ".sh",
                   ".py", ".conf", ".ini", ".toml", ".cfg", ".env")
 
@@ -358,11 +391,16 @@ WHAT = {
     "M-example-endpoint": "見本 machines/dev.example.yaml の中の IPv4（見本には値を入れない）",
     "M-example-serial": "見本 machines/dev.example.yaml の中の製造番号（見本には値を入れない）",
     "M-example-path": "見本 machines/dev.example.yaml の中の、 /path/to/ で始まらない絶対の道",
+    # 納品書類の作業場所（docs/。 development-docs#931）
+    "D-endpoint": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無い IP（ほかの案件の値が入っていないか）",
+    "D-name": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無いトリガ・面の名前らしき語",
+    "D-link": "docs/ の下のリンク（読まずに断る）",
 }
 #: 参考として出すもの（不合格にしない）。 deploy/ と、 説明の .md の中の値。
 NOTE = {
     "note-endpoint": "宣言に無い IP らしきもの（deploy/ か説明の .md の中。 参考）",
     "note-name": "宣言に無いトリガ・面の名前らしき語（deploy/ か説明の .md の中。 参考）",
+    "D-unread": "docs/ の、 Git に入った読まない形のファイル（文字でないので照らしていない。 参考）",
 }
 
 _A = "A-Za-z0-9_"
@@ -818,8 +856,8 @@ def _is_case_stray(top: str) -> bool:
 
 
 def list_files(root: Path) -> "list[str]":
-    """config/・deploy/・deployment/・validation/・dev/・versions.yaml と、 新しい形の recipes/・machines/ の、
-    追跡しているもの + まだ add していない新しいもの。
+    """config/・deploy/・deployment/・validation/・dev/・versions.yaml・docs/ と、 新しい形の recipes/・machines/ の、
+    追跡しているもの + まだ add していない新しいもの（.gitignore で外れる物は載らない）。
 
     git のリポジトリでなければ、 フォルダをたどる（リンクはたどらず、 一覧に載せて断る）。
     """
@@ -833,7 +871,7 @@ def list_files_and_strays(root: Path) -> tuple:
     印（`:(icase)`）を付けて引く（呼び出しの数を増やさない）。 Git でなければ、 根の名前を見る。
     """
     specs = (":(icase)config", "deploy", "deployment", "validation", ":(icase)dev",
-             "versions.yaml") + NEW_DIRS
+             "versions.yaml", DOCS) + NEW_DIRS
     if (root / ".git").exists():
         # pathspec の印の扱いを変える環境の変数（`GIT_LITERAL_PATHSPECS` など）を外す。 残すと `:(icase)` が
         # 効かず、 config/・dev/ が一覧に載らずに黙って通る（#182 の Reviewer B の所見）
@@ -855,7 +893,7 @@ def list_files_and_strays(root: Path) -> tuple:
         return sorted(files), sorted(strays)
     strays = sorted(n for n in os.listdir(root) if _is_case_stray(n))
     out = ["versions.yaml"] if os.path.lexists(root / "versions.yaml") else []
-    for top in ("config", "deploy", "deployment", "validation", "dev") + NEW_DIRS:
+    for top in ("config", "deploy", "deployment", "validation", "dev", DOCS) + NEW_DIRS:
         if os.path.islink(root / top):
             out.append(top)                  # 根の外を読まない
             continue
@@ -1148,12 +1186,14 @@ class Checker:
         self.root, self.prof = root, prof
         self.findings: "list[Finding]" = []
         self.notes: "list[Finding]" = []
+        #: D で読まなかった、 Git に入った（.gitignore で外れていない）読まない形のファイル（参考。 #395）。
+        self.unread: "list[Finding]" = []
         #: 書いていないので照らさなかったもの（推測しない）。 (能力の名前, ファイル)
         self.skipped: "list[tuple[str, str]]" = []
         self.used: "dict[str, set]" = {k: set() for k in CATEGORIES}
         self.files: "list[str]" = []
         self.allowed: "set[str]" = set()
-        self.counts = {"config": 0, "refs": 0, "records": 0, "dev": 0, "new": 0}
+        self.counts = {"config": 0, "refs": 0, "records": 0, "dev": 0, "new": 0, "docs": 0}
         #: 新しい形（`recipes/case.yaml` がある。 #171）か。 `run` で決める。
         self.new_form = False
         #: 前の形で主の設定が無いとき、 主の設定の代わりに照らす開発の機体だけの設定（#182）。 `run` で決める。
@@ -1839,6 +1879,30 @@ class Checker:
                 self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", text),
                                 "S5-endpoint", "S5-name", self.findings)
         self.record_codes()
+        self.delivery_docs()
+
+    def delivery_docs(self) -> None:
+        """D: 納品書類の作業場所（docs/。 development-docs#931）。 原稿と素材の中の、 宣言に無い IPv4 と `trig_` の語は
+        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない。"""
+        root = self.root
+        for rel in self.files:
+            if rel != DOCS and not rel.startswith(DOCS_DIR):
+                continue
+            p = root / rel
+            if os.path.islink(p):
+                self.add("D-link", rel)
+                continue
+            name = rel.rsplit("/", 1)[-1]
+            if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):
+                continue
+            if _docs_skipped(name):
+                # 読まない（文字でない）。 黙って飛ばさず、 参考として数を出す（作業場所では Git に入れない形）
+                self.unread.append(Finding("D-unread", rel))
+                continue
+            self.counts["docs"] += 1
+            # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
+            self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", _read(root, rel)),
+                            "D-endpoint", "D-name", self.findings)
 
     def record_codes(self) -> None:
         """S5: 検証の記録の ID の案件の記号が、 記録どうしと release/ の System Release の記号と同じか。"""
@@ -2075,7 +2139,8 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
           f"・記録（deployment/・validation/）のファイル {ck.counts['records']}"
           f"・開発の機体だけの設定（dev/config/）のファイル {ck.counts['dev']}"
           + (f"・レシピと機体の設定（recipes/・machines/）のファイル {ck.counts['new']}"
-             if ck.new_form else ""))
+             if ck.new_form else "")
+          + f"・納品書類の作業場所（docs/）の原稿と素材のファイル {ck.counts['docs']}")
     for f in found[:MAX_SHOWN]:
         print(_show(f, masks, "NG", WHAT))
     if len(found) > MAX_SHOWN:
@@ -2099,6 +2164,14 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
               f"中の値を照らした結果 {len(notes)} か所）:")
         for f in notes[:MAX_SHOWN]:
             print("  " + _show(f, masks, "参考", NOTE))
+    unread = _unique(ck.unread)
+    if unread:
+        # 読まない形（文字でない）なので照らしていない。 不合格にしない（#395。 名前は伏せる）
+        print(f"参考（強制しません）: 納品書類の作業場所（docs/）の、 Git に入った読まない形のファイル {len(unread)}"
+              "（画像・PDF・Office の資料・zip・~$ で始まる物。 文字でないので照らしていません。 作業場所では"
+              " Git に入れない形なので、 Git から外します）:")
+        for f in unread[:MAX_SHOWN]:
+            print("  " + _show(f, masks, "参考", NOTE))
 
     lines = expansion(root, base, prof, yaml)
     for ln in lines:
@@ -2114,6 +2187,10 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
         return EXIT_PASS
     print("  値は出していません。 手元でファイルの該当の行を開いて確かめ、 この案件の値で"
           "なければ消し、 この案件の値なら customer-profile.yaml に宣言してください。")
+    if any(f.code in ("S5-endpoint", "D-endpoint") for f in found):
+        # 地の文の 4 つの数の版も IPv4 の形（#395。 記録と docs/ では、 鍵 version の値だけを版とみなす）
+        print("  4 つの数の版（v1.2.0.3 など）を IP とみなしたときは、 版を `version: 1.2.0.3` の鍵の形で"
+              "書きます（記録と docs/ では、 鍵 version の値を IP とみなしません）。")
     if report_only:
         print(f"結果: REPORT ONLY（混入の疑い {len(found)} か所。 --report-only なので"
               "終了コード 0）")

@@ -113,26 +113,20 @@ class ItFindsDriftTest(unittest.TestCase):
             self.assertEqual(code, 1, out[-400:])
             self.assertIn("scripts/ci/customer_data_check.py", out)
 
-    def test_the_issue_command_is_covered(self) -> None:
-        """**Issue を作る手順も対象であること。**
+    def test_the_commands_are_not_copied(self) -> None:
+        """**共通の command と Issue Form の道具は照合の対象でないこと**（#405）。
 
-        種別の対応（#38）では、 正本を直した後に 5 Repository へ 1 件ずつ
-        同期した。 照合しないと、 同期を忘れた Repository だけ種別の無い
-        Issue に戻り、 誰も気づけない。
+        各 Repository に写さず、 各自の個人の設定に、 この Repository の clone の正本へのリンクで置く
+        （`.claude/scripts/install-org-commands.py`）。 照合の対象に残すと、 写しを消した後も、 写しの同期の
+        Pull Request が command の直しのたびに出る（1 か月の同期の Pull Request のうち、 command だけの物が
+        108 本だった。 development-docs#966）。
         """
-        for rel in (".claude/scripts/issue-form.sh",
-                    ".claude/commands/issue.md"):
-            with self.subTest(file=rel), tempfile.TemporaryDirectory() as td:
-                self.assertIn(rel, C.SHARED)
-                base = Path(td)
-                can, tgt = base / "can", base / "tgt"
-                _canonical_tree(can)
-                _canonical_tree(tgt)
-                f = tgt / rel
-                f.write_bytes(f.read_bytes() + b"\n# drift\n")
-                code, out = self._run(tgt, can)
-                self.assertEqual(code, 1, out[-400:])
-                self.assertIn(rel, out)
+        for rel in (".claude/scripts/issue-form.sh", ".claude/commands/issue.md",
+                    ".claude/commands/pr.md", ".claude/commands/branch.md",
+                    ".claude/commands/docs-sync.md", ".claude/commands/customer-request.md"):
+            with self.subTest(file=rel):
+                self.assertTrue((ROOT / rel).is_file(), f"{rel} の正本が無い")
+                self.assertNotIn(rel, C.SHARED)
 
     def test_the_mutation_engine_is_covered(self) -> None:
         """**変異の確かめの仕組みとその試験も対象であること**（#206）。
@@ -218,19 +212,19 @@ class ItFindsDriftTest(unittest.TestCase):
             self.assertEqual(code, 1, out[-400:])
             self.assertIn(rel, out)
 
-    def test_every_shared_command_is_compared(self) -> None:
-        """**共通 command と script は、 すべて照合の対象であること。**
+    def test_only_the_guard_is_compared_under_claude(self) -> None:
+        """**`.claude/` の下で照合するのは、 ガードだけであること**（#405）。
 
-        新しい command を足したときに `SHARED` へ入れ忘れると、 その複製は
-        照合されないまま drift する（`customer-request.md` は正本に置かれて
-        おらず、 照合できない状態だった）。
+        共通の command と Issue Form の道具（と、 それを個人の設定に置く道具）は、 個人の設定のリンクで
+        配るので写さない。 `.claude/settings.json` は Repository ごとに違えるので写さない（下の試験）。
+        新しい command を足しても、 ここに足さない。
         """
-        for sub in (".claude/commands", ".claude/scripts"):
-            for f in sorted((ROOT / sub).iterdir()):
-                if f.is_file():
-                    with self.subTest(file=f.name):
-                        self.assertIn(f"{sub}/{f.name}", C.SHARED,
-                                      f"{sub}/{f.name} が照合の対象に無い")
+        under = sorted(rel for rel in C.SHARED if rel.startswith(".claude/"))
+        self.assertEqual(under, [".claude/hooks/guard-main.sh"])
+        for f in sorted((ROOT / ".claude" / "hooks").iterdir()):
+            if f.is_file():
+                with self.subTest(file=f.name):
+                    self.assertIn(f".claude/hooks/{f.name}", C.SHARED, f"ガード {f.name} が照合の対象に無い")
 
     def test_settings_json_is_not_compared(self) -> None:
         """**`.claude/settings.json` は対象外。**

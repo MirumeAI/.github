@@ -444,7 +444,7 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertEqual([p for p in PLAN.tree if "case_package" in p], [])
 
     def test_the_guard_comes_from_the_canonical(self) -> None:
-        """**hook と command は正本と 1 バイトも違わない。**
+        """**hook と検査の道具は正本と 1 バイトも違わない。**
 
         Plan 制約で branch protection が使えない Private な Repository では、
         hook が main を守る唯一の機械的な壁になる。 雛形に無かったので、
@@ -454,6 +454,13 @@ class TheFirstContentTest(unittest.TestCase):
             with self.subTest(file=rel):
                 self.assertEqual(PLAN.tree[rel][1], (ROOT / rel).read_bytes())
         self.assertEqual(PLAN.tree[".claude/hooks/guard-main.sh"][0], "100755")
+
+    def test_the_commands_are_not_copied(self) -> None:
+        """**共通の command と Issue Form の道具は写さない**（#405）。 各自の個人の設定に、 正本へのリンクで置く
+        （`.claude/scripts/install-org-commands.py`）。 写すと、 写しの同期の Pull Request が command の直しのたびに出る。"""
+        self.assertEqual([rel for rel in PLAN.tree if rel.startswith((".claude/commands/", ".claude/scripts/"))], [])
+        self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
+                         [".claude/hooks/guard-main.sh", N.SETTINGS])
 
     def test_they_are_not_copied_into_the_template(self) -> None:
         """**雛形に複製を置かない。** 正本と雛形の 2 つにすると、 片方だけ直る。"""

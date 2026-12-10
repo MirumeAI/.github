@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""個人の設定に共通の command と Issue Form の道具を置く道具（`.claude/scripts/install-org-commands.py`）の試験（#405）。
+
+守ること:
+  ・この clone で git が追跡している `.claude/commands/*.md` を個人の設定の `commands/` に、 `issue-form.sh` を
+    `scripts/` に、 この clone の正本へのリンクで置く（名前は変えない）。 追跡していない物と下のフォルダの物は置かない
+  ・`--copy` は、 最後の行に印のある写しで置く（道具の実行の権限も写す）。 `--copy` を付けずに流し直すとリンクに戻す
+  ・**読み込み元の clone が main で、 commit していない変更が無いときだけ置く**。 外すのはいつでもできる
+  ・何度流しても同じ。 前の clone を指す先の無いリンクは置き換え、 clone から消えた command のリンクは外す。
+    clone から消えた物の写しは消さずに知らせる
+  ・同じ名前で、 この道具が置いた物でない物（自分のファイル・別の所を指すリンク）があれば、 何も置かない
+  ・--uninstall は、 この道具が置いた物だけを外す。 --dry-run は何も変えない。 個人の設定のほかの物に触れない
+  ・正本の command は、 道具を置いた道（`~/.claude/scripts/issue-form.sh`）で呼ぶ
+
+本物の個人の設定には触れない（一時の HOME と --claude-dir で流す）。 道具は自分の clone が main であることを
+確かめるので、 一時フォルダに main の Repository を作り、 そこへ写して流す。
+"""
+from __future__ import annotations
+
+import os
+
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
+import importlib.util                                       # noqa: E402
+import re                                                   # noqa: E402
+import shutil                                               # noqa: E402
+import stat                                                 # noqa: E402
+import subprocess                                           # noqa: E402
+import sys                                                  # noqa: E402
+import tempfile                                             # noqa: E402
+import unittest                                             # noqa: E402
+from pathlib import Path                                    # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+TOOL = HERE / "install-org-commands.py"
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+_spec = importlib.util.spec_from_file_location("install_org_commands", TOOL)
+T = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(T)
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args],
+                   check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
+
+
+class InstallOrgCommandsTest(unittest.TestCase):
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        self.home = self.dir / "home"
+        self.claude = self.home / ".claude"
+        self.gh = self.fake_github(self.dir / "gh")
+        self.tool = self.gh / ".claude" / "scripts" / TOOL.name
+        self.cmd = self.gh / ".claude" / "commands"
+        self.form = self.gh / ".claude" / "scripts" / "issue-form.sh"
+
+    def fake_github(self, p: Path) -> Path:
+        """MirumeAI/.github の clone に見える、 main の Repository（道具を写す）。"""
+        (p / "scripts" / "ci").mkdir(parents=True)
+        (p / "scripts" / "ci" / "basic_checks.py").write_text("", encoding="utf-8")
+        (p / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
+        (p / ".github" / "ISSUE_TEMPLATE" / "config.yml").write_text("blank_issues_enabled: false\n", encoding="utf-8")
+        cmd = p / ".claude" / "commands"
+        (cmd / "sub").mkdir(parents=True)
+        for name in ("issue.md", "pr.md"):
+            (cmd / name).write_text(f"---\ndescription: {name}\n---\n\n{name} の手順\n", encoding="utf-8")
+        (cmd / "sub" / "nested.md").write_text("下のフォルダの物\n", encoding="utf-8")
+        (cmd / "README.txt").write_text("command でない物\n", encoding="utf-8")
+        scripts = p / ".claude" / "scripts"
+        scripts.mkdir()
+        (scripts / "issue-form.sh").write_text("#!/usr/bin/env bash\necho form\n", encoding="utf-8")
+        (scripts / "issue-form.sh").chmod(0o755)
+        (scripts / "other.sh").write_text("echo other\n", encoding="utf-8")
+        shutil.copy(TOOL, scripts / TOOL.name)
+        git(p, "init", "-q", "-b", "main")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "first")
+        (cmd / "untracked.md").write_text("追跡していない物\n", encoding="utf-8")
+        return p
+
+    def run_tool(self, *args: str, claude_dir: bool = True, env: "dict | None" = None,
+                 tool: "Path | None" = None) -> subprocess.CompletedProcess:
+        e = dict(os.environ, HOME=str(self.home), **GIT_ENV, **(env or {}))
+        argv = [sys.executable, str(tool or self.tool)] + (["--claude-dir", str(self.claude)] if claude_dir else [])
+        return subprocess.run([*argv, *args], capture_output=True, text=True, env=e)
+
+    def placed(self) -> "dict[str, Path]":
+        out = {}
+        for sub in ("commands", "scripts"):
+            d = self.claude / sub
+            if d.is_dir():
+                out.update({f"{sub}/{p.name}": p for p in d.iterdir()})
+        return out
+
+    def assert_links(self) -> None:
+        got = self.placed()
+        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh"])
+        for rel, p in got.items():
+            with self.subTest(rel=rel):
+                self.assertTrue(p.is_symlink(), f"{rel} がリンクでない")
+                src = self.cmd / p.name if rel.startswith("commands/") else self.form
+                self.assertEqual(os.readlink(p), str(src.resolve()))
+
+    def commit(self, msg: str = "change", *add: str) -> None:
+        """追跡している物の変更と、 名指しした物だけを commit する（追跡していない物を足さない）。"""
+        if add:
+            git(self.gh, "add", "--", *add)
+        git(self.gh, "commit", "-a", "-q", "-m", msg)
+
+    # ---- 置く
+    def test_it_links_the_tracked_commands_and_the_form_tool(self) -> None:
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_links()                       # 下のフォルダ・追跡していない物・.md でない物・ほかの道具は置かない
+        self.assertIn("/issue", r.stdout)
+        self.assertEqual((self.claude / "commands" / "issue.md").read_text(encoding="utf-8"),
+                         (self.cmd / "issue.md").read_text(encoding="utf-8"))
+
+    def test_it_is_idempotent(self) -> None:
+        self.assertEqual(self.run_tool().returncode, 0)
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("変えるものはありません", r.stdout)
+        self.assert_links()
+
+    def test_the_default_place_is_the_home_claude_dir(self) -> None:
+        r = self.run_tool(claude_dir=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_links()
+
+    def test_it_leaves_the_rest_of_the_personal_settings(self) -> None:
+        keep = {"CLAUDE.md": "# 個人の設定\n", "settings.json": "{}\n", "agents/mine.md": "自分の定義\n",
+                "commands/mine.md": "自分の command\n", "scripts/statusline.sh": "echo s\n"}
+        for rel, text in keep.items():
+            (self.claude / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.claude / rel).write_text(text, encoding="utf-8")
+        for args in ((), ("--copy",), ("--uninstall",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_tool(*args).returncode, 0)
+                for rel, text in keep.items():
+                    self.assertEqual((self.claude / rel).read_text(encoding="utf-8"), text)
+                    self.assertFalse((self.claude / rel).is_symlink())
+
+    # ---- 読み込み元の clone
+    def test_it_needs_the_clone_on_main_and_clean(self) -> None:
+        git(self.gh, "switch", "-q", "-c", "feature/1-x")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("main ではありません", r.stderr)
+        self.assertEqual(self.placed(), {})
+        git(self.gh, "switch", "-q", "main")
+        (self.cmd / "issue.md").write_text("review を通っていない手順\n", encoding="utf-8")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("commit していない変更", r.stderr)
+        self.assertEqual(self.placed(), {})
+
+    def test_an_inherited_git_dir_does_not_change_the_clone_it_checks(self) -> None:
+        other = self.dir / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "feature/2-y")
+        r = self.run_tool(env={"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_links()
+
+    def test_it_needs_to_be_in_a_github_clone(self) -> None:
+        git(self.gh, "rm", "-r", "-q", ".github")
+        self.commit("remove")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("MirumeAI/.github の clone の中にありません", r.stderr)
+        self.assertEqual(self.placed(), {})
+
+    def test_it_stops_when_the_form_tool_is_not_tracked(self) -> None:
+        git(self.gh, "rm", "-q", "--cached", ".claude/scripts/issue-form.sh")
+        self.commit("untrack")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("置く道具がありません", r.stderr)
+        self.assertEqual(self.placed(), {})
+
+    # ---- 自分の物
+    def test_it_does_not_overwrite_what_it_did_not_place(self) -> None:
+        mine = self.claude / "commands" / "pr.md"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("自分の /pr\n", encoding="utf-8")
+        elsewhere = self.dir / "elsewhere.sh"
+        elsewhere.write_text("echo mine\n", encoding="utf-8")
+        for dst, make in ((mine, None), (self.claude / "scripts" / "issue-form.sh", elsewhere)):
+            with self.subTest(dst=dst.name):
+                if make:
+                    mine.unlink()
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(make, dst)
+                for args in ((), ("--copy",)):
+                    r = self.run_tool(*args)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("この道具の置いた物ではない", r.stderr)
+                # 計画を全部作ってから置くので、 ほかの物も置かない
+                self.assertEqual(sorted(self.placed()), [f"{dst.parent.name}/{dst.name}"])
+                self.assertEqual(self.run_tool("--uninstall").returncode, 0)
+                self.assertTrue(dst.exists() or dst.is_symlink(), "自分の物を外した")
+
+    # ---- 写し
+    def test_copy_places_marked_copies_and_switches_both_ways(self) -> None:
+        self.assertEqual(self.run_tool().returncode, 0)
+        r = self.run_tool("--copy")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = self.placed()
+        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh"])
+        for rel, p in got.items():
+            with self.subTest(rel=rel):
+                self.assertFalse(p.is_symlink())
+                src = self.cmd / p.name if rel.startswith("commands/") else self.form
+                data = p.read_bytes()
+                self.assertTrue(data.startswith(src.read_bytes()), "正本の中身のまま写していない")
+                last = data.rstrip(b"\n").split(b"\n")[-1].decode("utf-8")
+                self.assertIn(T.MARK_KEY, last)
+                self.assertTrue(last.startswith("<!--" if rel.endswith(".md") else "# "), "印の行の書き方")
+        self.assertTrue(got["scripts/issue-form.sh"].stat().st_mode & stat.S_IXUSR, "実行の権限を写していない")
+        self.assertIn("変えるものはありません", self.run_tool("--copy").stdout)
+        # 正本が新しくなったら、 写しを流し直して合わせる
+        (self.cmd / "pr.md").write_text("新しい /pr\n", encoding="utf-8")
+        self.commit()
+        self.assertEqual(self.run_tool("--copy").returncode, 0)
+        self.assertTrue((self.claude / "commands" / "pr.md").read_bytes().startswith(b"\xe6\x96\xb0"))
+        # --copy を付けずに流すと、 リンクに戻す
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assert_links()
+
+    def test_copy_and_uninstall_cannot_be_given_together(self) -> None:
+        r = self.run_tool("--copy", "--uninstall")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.placed(), {})
+
+    # ---- clone を動かした・command が消えた
+    def test_a_dangling_link_from_a_moved_clone_is_replaced(self) -> None:
+        (self.claude / "commands").mkdir(parents=True)
+        os.symlink(self.dir / "moved-away" / ".claude" / "commands" / "issue.md", self.claude / "commands" / "issue.md")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_links()
+
+    def test_a_removed_command_loses_its_link_but_a_copy_is_only_reported(self) -> None:
+        self.assertEqual(self.run_tool().returncode, 0)
+        git(self.gh, "rm", "-q", ".claude/commands/pr.md")
+        self.commit("remove pr")
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(self.placed()), ["commands/issue.md", "scripts/issue-form.sh"])
+        # 写しで置いた後に消えた物は、 消さずに知らせる
+        (self.cmd / "pr.md").write_text("pr\n", encoding="utf-8")
+        self.commit("add pr", ".claude/commands/pr.md")
+        self.assertEqual(self.run_tool("--copy").returncode, 0)
+        git(self.gh, "rm", "-q", ".claude/commands/pr.md")
+        self.commit("remove pr")
+        r = self.run_tool("--copy")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.claude / "commands" / "pr.md").is_file())
+        self.assertIn("clone に無い物の写しが残っています", r.stdout)
+
+    # ---- 外す・見せるだけ
+    def test_uninstall_removes_only_what_it_placed_even_off_main(self) -> None:
+        self.assertEqual(self.run_tool().returncode, 0)
+        git(self.gh, "switch", "-q", "-c", "feature/3-z")
+        r = self.run_tool("--uninstall")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.placed(), {})
+        git(self.gh, "switch", "-q", "main")
+        self.assertEqual(self.run_tool("--copy").returncode, 0)
+        r = self.run_tool("--uninstall")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.placed(), {})
+
+    def test_dry_run_changes_nothing(self) -> None:
+        r = self.run_tool("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("リンクで置きます", r.stdout)
+        self.assertFalse(self.claude.exists())
+        self.assertEqual(self.run_tool().returncode, 0)
+        r = self.run_tool("--uninstall", "--dry-run")
+        self.assertIn("外します", r.stdout)
+        self.assert_links()
+
+
+class TheCanonicalCommandsTest(unittest.TestCase):
+    """この Repository の正本が、 道具の置く形に合っていること。"""
+
+    def test_it_places_every_command_and_the_form_tool_of_this_repository(self) -> None:
+        names = {p.name for p in (ROOT / ".claude" / "commands").iterdir() if p.is_file()}
+        self.assertTrue({"issue.md", "pr.md", "branch.md", "customer-request.md", "docs-sync.md"} <= names)
+        self.assertTrue(all(n.endswith(".md") for n in names))
+        self.assertTrue((ROOT / ".claude" / "scripts" / "issue-form.sh").is_file())
+        self.assertEqual([k[3] for k in T.KINDS], [None, ("issue-form.sh",)])
+        self.assertEqual([k[2] for k in T.KINDS], ["commands", "scripts"])
+
+    def test_the_commands_call_the_form_tool_where_it_is_placed(self) -> None:
+        """command は、 道具が置く道（`~/.claude/scripts/issue-form.sh`）で呼ぶ。 Repository の中の写し
+        （`.claude/scripts/issue-form.sh`）は、 写しを消した Repository には無い。"""
+        issue = (ROOT / ".claude" / "commands" / "issue.md").read_text(encoding="utf-8")
+        self.assertIn("Bash(bash ~/.claude/scripts/issue-form.sh:*)", issue)
+        self.assertIn("bash ~/.claude/scripts/issue-form.sh skeleton", issue)
+        self.assertIn("bash ~/.claude/scripts/issue-form.sh check", issue)
+        for p in sorted((ROOT / ".claude" / "commands").glob("*.md")):
+            with self.subTest(command=p.name):
+                text = p.read_text(encoding="utf-8")
+                self.assertEqual(re.findall(r"(?<![~/\w])\.claude/scripts/issue-form\.sh", text), [],
+                                 "Repository の中の写しの道で呼んでいる")
+
+
+if __name__ == "__main__":
+    unittest.main()

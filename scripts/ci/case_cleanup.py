@@ -17,9 +17,9 @@
      辿らない。 直下の clone を「案件のフォルダの clone」、 直下の作業ツリーの持ち主で外にある clone を「外の clone」と呼ぶ
   2. **作業ツリー**（`git worktree list`）。 案件のフォルダの中の作業ツリーを、 Branch の Pull Request の状態（merge
      済み・閉じた・開いている・無い・読めない）・commit していない変更と Git の外の物（追跡していない物・無視された物）
-     の数・push の状態とともに並べる。 push の状態は、 Branch の先が Pull Request の head か、 その祖先なら「push 済み」とする（merge の後は
-     GitHub の Branch が消えるので、 手元の remote の Branch とは比べない）。 clone そのもの（main の作業ツリー）は
-     数えない。 案件のフォルダの clone の、 案件のフォルダの外の作業ツリーと、 見ない置き場・clone の中の作業ツリー
+     の数・push の状態とともに並べる。 push の状態は、 Branch の先が Pull Request の head か、 その祖先なら「push
+     済み」とする（merge の後は GitHub の Branch が消えるので、 手元の remote の Branch とは比べない）。 clone
+     そのもの（main の作業ツリー）は数えない。 案件のフォルダの clone の、 案件のフォルダの外の作業ツリーと、 見ない置き場・clone の中の作業ツリー
      （組が読む `.venvs/src/` の Core の作業ツリーなど）は、 数えるだけで名前を書かず、 中で git を流さない
   3. **手元の Branch**（案件のフォルダの clone の物）。 作業 Branch の形（`feature/`・`fix/`・`experiment/` で始まる。
      ガードの作業 Branch と同じ）の物を、 Pull Request と push の状態とともに並べる。 ほかの形の Branch（`main` など）は
@@ -49,8 +49,8 @@
     名指しできる）
   ・ほかは消さない。 GitHub の Branch（`gh:`）・作業 Branch の形でない Branch・Pull Request の無い物・開いた Pull
     Request の物・変更か Git の外の物の残る作業ツリー・push していない commit のある物・読めない物は、 理由（Git の外の
-    物は数も）を一覧に書いて残し、 標準出力には理由の種類ごとの数を出す。
-    ガードが止める消し方（作業 Branch でない Branch の削除）を、 この道具で回さない
+    物は数も）を一覧に書いて残し、 標準出力には理由の種類ごとの数を出す。 ガードが止める消し方（作業 Branch でない
+    Branch の削除）を、 この道具で回さない
 
 出す物と出さない物。 **作業ツリー・Branch・Repository の名前は、 一覧のファイル（本人だけが読める 600）にだけ書く。**
 標準出力には数と一覧のファイルの置き場（案件のフォルダからの道）だけを出す。 一覧の名前は GitHub（Issue・Pull Request・

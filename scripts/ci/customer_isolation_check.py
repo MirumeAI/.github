@@ -1799,6 +1799,12 @@ class Checker:
             if (k == "key" and len(path) > 1 and path[0] == "profile"
                     and not _machine_allowed(path[1:], _get(doc.data, path), dev)):
                 self.add("M-key", rel, line, path)
+        # デモで判定する面（profile.demo.faces の各要素）は面の名前なので、 face_dict の鍵と同じく宣言の faces で照らす
+        # （#416 の Reviewer B の MINOR）。 文字でない要素は、 鍵の照らしと補いの照らしに任せる
+        for k, path, value, line in doc.entries:
+            if (k == "value" and len(path) == 4 and path[:3] == ("profile", "demo", "faces")
+                    and isinstance(path[3], int) and isinstance(value, str)):
+                self.member("faces", value, "S3-face", rel, line, path)
         view = _View(doc, ("profile",))
         self._at = ("profile",)
         try:

@@ -1313,14 +1313,18 @@ def scenarios() -> "list[Scenario]":
     add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 3",))
     e = a_example()
-    e["profile"]["demo"] = {"offered": True, "view": "center", "faces": ["f1"]}
+    e["profile"]["demo"] = {"offered": True, "view": "center", "faces": [A_TRIGGER]}
     add("N24n. 開発の機体の設定（見本）には、 デモで判定する面（faces）も書ける", n_files(example=e), 0)
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True, "faces": [A_TRIGGER, "face_example_" + "undeclared"]}
+    add("N24q. デモで判定する面（faces）は、 宣言に無い面の名前を書けば所見（face_dict の鍵と同じ照らし）",
+        n_files(example=e), 1, {"S3-face"})
     m = a_machine()
-    m["profile"]["demo"] = {"faces": ["f1"]}
+    m["profile"]["demo"] = {"faces": [A_TRIGGER]}
     add("N24o. 据え付けた機体の設定には、 デモで判定する面（faces）を書かない", n_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 2",))
     m = b_machine()
-    m["profile"]["demo"] = {"offered": True, "faces": ["f1"]}
+    m["profile"]["demo"] = {"offered": True, "faces": list(B_TRIGGERS[:1])}
     add("N24p. 顧客に見せる機体の設定にも、 デモで判定する面（faces）を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 3",))
     m = b_machine()
@@ -2184,6 +2188,9 @@ MUTATIONS = [
     ("M-key: デモで判定する面（demo.faces）を開発の機体でも通さない",
      'DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))',
      'DEV_PATHS = (("demo", "offered"), ("demo", "view"))'),
+    ("S3-face: デモで判定する面（demo.faces）を宣言の面と照らさない",
+     '                self.member("faces", value, "S3-face", rel, line, path)\n        view = _View(doc, ("profile",))',
+     '                pass\n        view = _View(doc, ("profile",))'),
     ("R-key: レシピのデモの宣言を止めない",
      "    if p[0] in DEV_ROOT_KEYS:\n        return True ", "    if False:\n        return True "),
     ("M-key: paths.work を許す",

@@ -420,6 +420,15 @@ t DENY  "git push -o 'a|b' origin main 2>&1 | tail -2"
 t ALLOW 'git push -o "a;b" origin feature/1-x'
 t ALLOW 'git commit -m "a; b" 2>&1 | tail -1'
 t DENY  'git commit -m "a; b" 2>&1 | tail -1'                 "$WORK/on_main"
+# 長い文（128KB に近い）でも、 判定は文の長さに比例する時間で終わる（つなぐ所が 2 乗で増えない）
+tt() {
+  local exp="$1" cmd="$2" limit="$3" s0=$SECONDS got
+  got="$(run_hook "$cmd" "$WORK/on_feature")"
+  if [ "$got" = "$exp" ] && [ $((SECONDS - s0)) -le "$limit" ]; then PASS=$((PASS+1));
+  else FAIL=$((FAIL+1)); printf '  NG  長い文（%s 字）: 期待=%s 実際=%s・%s 秒（上限 %s 秒）\n' "${#cmd}" "$exp" "$got" "$((SECONDS - s0))" "$limit"; fi
+}
+tt DENY  "git commit -m '$(printf ';x%.0s' $(seq 1 63000))' && git push origin main" 10
+tt ALLOW "git commit -m '$(printf 'a;%.0s' $(seq 1 12000))'" 10
 t DENY  "git push 2>&'1' origin main"
 t DENY  '>/dev/null git push origin main "$x"'
 t DENY  '2>&1 env git push origin main "$x"'
@@ -427,6 +436,27 @@ t DENY  '2> /dev/null git commit -m "$x"'                     "$WORK/on_main"
 t DENY  $'x=1 python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push 2>&1 origin main'
 t ALLOW 'git status 2>&1 | head -3; echo "$x"'
 t ALLOW '>/dev/null git push origin feature/1-x'
+t ALLOW 'cd "$R" && git push origin feature/1-x &>/dev/null'
+t ALLOW 'x=$(git rev-parse HEAD); git push origin feature/1-x &>/dev/null'
+t ALLOW 'git push -u origin feature/1-x &> out.log; echo $?'
+t ALLOW 'git branch -D feature/old &>/dev/null; echo $?'
+t DENY  'x=$(git rev-parse HEAD); git push origin main &>/dev/null'
+t DENY  'git push -u origin main &> out.log; echo $?'
+t DENY  'git branch -D legacy_line &>>/dev/null; echo $?'
+t DENY  'git push &>/dev/null; echo $?'                       "$WORK/on_main"
+t DENY  "git push origin feature/1-x '&>main'; echo \$?"
+t DENY  "git push origin 'feature/1-x &>main '; echo \$?"
+t DENY  "git push origin 'feature/1-x main'"
+t DENY  "git push origin 'feature/1-x..main'"
+# 命令の前の向け先を剥がした cd は、 前と同じく cd と読まない（管の中の cd は、 後ろの命令に効かない）
+t DENY  ">/dev/null cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_main"
+t DENY  "cd $WORK/on_feature | true; git commit -m x"              "$WORK/on_main"
+t DENY  "true | cd $WORK/on_feature; git commit -m x"              "$WORK/on_main"
+t DENY  "cd $WORK/on_feature & git commit -m x"                    "$WORK/on_main"
+t ALLOW "cd $WORK/on_feature && git commit -m x 2>&1 | tail -1"    "$WORK/on_main"
+t ALLOW "cd $WORK/on_feature || exit 1; git commit -m x"           "$WORK/on_main"
+t DENY  "(>/dev/null cd $WORK/on_feature); git commit -m x"       "$WORK/on_main"
+t DENY  "python3 - <<'EOF'"$'\ncd '"$WORK/on_feature"$' | true\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
 # heredoc の印（`<<'EOF'`）も引数として読まない
 t ALLOW $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'
 t DENY  $'git push origin main <<\'EOF\' 2>&1\nEOF'
@@ -548,6 +578,13 @@ t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("true && nohup git push orig
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("{ git push origin main; }")\nEOF'
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && git push --force origin feature/1-x")\nEOF'
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("sudo -u me git push origin main")\nEOF'
+# 頭の前の飾り（代入の値など）の中の `git(`・`cd(` の字で、 本物の頭の区切りを除かない
+t DENY  $'python3 - <<\'X\'\nimport os\nos.system(\'\'\'\nA=\'git(\' git push origin main\n\'\'\')\nX'
+t DENY  $'python3 - <<\'X\'\nimport os\nos.system(\'\'\'\nenv A=\'git(\' git push origin main\n\'\'\')\nX'
+t DENY  "python3 - <<'X'"$'\nimport os\nos.system(\'\'\'\nA=\'cd(\' cd '"$WORK/on_main"$'\ngit commit -am x\n\'\'\')\nX'
+t DENY  $'python3 - <<\'X\' > s.sh\nprint(\'\'\'\nA=\'git(\' git push origin main\n\'\'\')\nX\nbash s.sh'
+# 文字列の中の git と本文の区切り（cd など）は、 元の順で調べる（後ろの cd を前の git に効かせない）
+t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("git commit -am x")\ncd = 1\nEOF'   "$WORK/on_main"
 # 文字列の中の cd は、 その文字列の中だけで効く（後ろの命令の対象の Repository を変えない）
 t DENY  "cd $WORK/on_main && python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_feature"$' && git status")\nEOF\ngit commit -m x'
 

@@ -16,7 +16,8 @@
 #     （前と同じ読み方。 下の simple・clean）
 #   - `;` `&&` `||` `|` `&` と改行で区切って、 1つずつ見る（向け先の `>&`・`<&`・`&>` の & では区切らず、
 #     命令の名前の前の向け先も飾りとして剥がす。 何も外さない形でも、 向け先で命令を見落とさない）。
-#     引用の中の区切りで割れた git・gh は、 引用が閉じる所までをつないだ物も見る（足すだけ）
+#     引用の中の区切りで割れた git・gh は、 引用が閉じる所までをつないだ物も見る（足すだけ）。
+#     管の中・& で後ろに回した cd は、 後ろの命令の場所を変えない（bash では別の shell で流れる）
 #   - `git -C <dir>` と `cd <dir> &&` を追って、 **どの Repository に対する
 #     操作か**を特定してから Branch を調べる
 #   - 判断できないときは **拒否側へ倒す** (通してしまうより止めるほうが安い)。
@@ -43,7 +44,15 @@ trap '_rc=$?; if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 2 ]; then
 fi' EXIT
 
 # 作業 Branch の形か。 これ以外の Branch は守る
-is_work() { case "$1" in feature/?*|fix/?*|experiment/?*) return 0 ;; *) return 1 ;; esac; }
+# Branch の名前に書けない字（空白・制御文字・~^:?*[\・..・@{）を含む名前は、 作業 Branch と見ない
+# （引用の切れ端などを Branch の名前と読み違えたときに、 作業 Branch の形に見えても通さない）
+is_work() {
+  case "$1" in
+    *[[:space:][:cntrl:]~^:?*[\\]*|*..*|*@\{*) return 1 ;;
+    feature/?*|fix/?*|experiment/?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 deny() {
   echo "MirumeAI 開発ルールにより拒否しました: $1" >&2
@@ -454,13 +463,13 @@ def simple(s, depth=0):
 
 
 def _cmd_head(orig, c):
-    """前の読み方が判定に使う区切りか（飾りを剥がした頭が git・gh・cd）。 ただし、 その頭の語のすぐ後に `(` が
-    ある区切り（Python の関数の呼び出し `git("-c", …)`。 shell では書けない形）は除く（#400 の 2）"""
+    """前の読み方が判定に使う区切りか（飾りを剥がした頭が git・gh・cd）。 ただし、 区切りがそのまま頭の語と `(` で
+    始まる物（Python の関数の呼び出し `git("-c", …)`。 shell では書けない形）は除く（#400 の 2）。 頭の前に
+    飾り（代入・env など）がある区切りは除かない（飾りの中の字で、 本物の頭の区切りを除かない）"""
     head = (lead(c) or [''])[0]
     if head not in ('git', 'gh', 'cd'):
         return False
-    m = re.search(r'(?<![\w./-])' + head + r'(?![\w.-])', orig)
-    return not (m and re.match(r'\s*\(', orig[m.end():]))
+    return not re.match(r'\s*' + head + r'\s*\(', orig)
 
 
 def _kept(body):
@@ -471,7 +480,9 @@ def _kept(body):
     shell の命令を流す関数（system・subprocess など）を書くときは、 Python の文字列の中身も同じく区切り、
     飾りを剥がした頭が git・gh の区切りを足す（前より広い。 足すのは git・gh だけで、 cd は足さない:
     足すと、 後ろの命令の対象の Repository が前と変わる）"""
-    out = [(a, c.strip()) for a, c in segments(body) if _cmd_head(body[a:a + len(c)], c)]
+    segs, ub = segments(body), re.sub(r'[(){}]', ' ', body)
+    out = [(a, c.strip()) for k, (a, c) in enumerate(segs) if _cmd_head(body[a:a + len(c)], c)
+           and (lead(c)[0] != 'cd' or _alone(ub, segs, k))]
     if SHELL_CALL.search(body):
         for m in STRLIT.finditer(body):
             g = 2 if m.group(1) else 4
@@ -543,6 +554,16 @@ SEP = re.compile(r'\s*(?:\|\||&&|[;|]|(?<!(?<!\\)[<>])&(?!>)|\n)\s*')   # 向け
 REDIR_TOK = re.compile(r'(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|<&|>&|>>|>\||<|>)|&>>?')
 
 
+def _alone(u, segs, k):
+    """区切り k が今の shell で流れるか（u は segments に渡した文の括弧を空白にした物）。 管の中の命令と、
+    & で後ろに回した命令は、 bash では別の shell で流れる（その中の cd は、 後ろの命令の場所を変えない）"""
+    a, c = segs[k]
+    after = u[a + len(c):segs[k + 1][0]].strip() if k + 1 < len(segs) else ''
+    before = u[segs[k - 1][0] + len(segs[k - 1][1]):a].strip() if k > 0 else ''
+    return not ((after[:1] == '|' and after[:2] != '||') or after == '&'
+                or (before[-1:] == '|' and before[-2:] != '||'))
+
+
 def segments(t):
     """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）"""
     t = re.sub(r'[(){}]', ' ', t)
@@ -554,16 +575,50 @@ def segments(t):
     return out
 
 
-def _closed(c):
-    """引用が閉じているか（shlex で語に分けられるか）"""
-    try:
-        shlex.split(c)
-        return True
-    except ValueError:
-        return False
+JOIN_MAX = 1 << 16                                 # つなぐために読む字の数の上限（文の全体で）
+
+
+def _quote_state(s, i, j, st):
+    """s[i:j] を引用の状態 st から読んだ後の状態（shlex（posix）と同じ読み方。 0: 外・1: '…' の中・
+    2: "…" の中・3: \\ の後・4: "…" の中の \\ の後）。 0 で終われば引用が閉じている"""
+    for ch in s[i:j]:
+        if st == 0:
+            st = 3 if ch == '\\' else 1 if ch == "'" else 2 if ch == '"' else 0
+        elif st == 1:
+            st = 0 if ch == "'" else 1
+        elif st == 2:
+            st = 0 if ch == '"' else 4 if ch == '\\' else 2
+        elif st == 3:
+            st = 0
+        else:
+            st = 2
+    return st
+
+
+AMP_REDIR = re.compile(r'&>>?[ \t]*[A-Za-z0-9_./~-]+(?=\s|$)')   # &>・&>> の向け先（先が単純な語）
+
+
+def _drop_amp(c):
+    """引用の外の `&>`・`&>>` の向け先を外した区切り（前の区切りは & で割ったので、 この向け先を git・gh の
+    引数として読まなかった。 & で割らなくなった後も、 引数として読まない）。 引用の状態は前から 1 度だけたどる"""
+    out, last, st, pos = [], 0, 0, 0
+    for m in AMP_REDIR.finditer(c):
+        st, pos = _quote_state(c, pos, m.start(), st), m.start()
+        if st == 0:
+            out += [c[last:m.start()], ' ']
+            last = m.end()
+    return ''.join(out) + c[last:]
 
 
 def lead(c):
+    """1 つの区切りの語（_lead）。 頭が git・gh なら、 引用の外の &>・&>> の向け先を引数から外す"""
+    toks = _lead(c)
+    if toks and toks[0] in ('git', 'gh') and '&>' in c:
+        toks = _lead(_drop_amp(c))
+    return toks
+
+
+def _lead(c):
     """1 つの区切りの語。 先頭の飾りを剥がし、 頭の語は名前だけにする（空なら []）"""
     c = c.strip()
     if not c:
@@ -573,7 +628,7 @@ def lead(c):
     except ValueError:
         toks = c.split()
     # 先頭の飾りを剥がす: VAR=val / env / command / builtin / \ / 絶対パス / sudo / nohup / time / xargs
-    i = 0
+    i, redir = 0, False
     while i < len(toks):
         t = toks[i]
         if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', t):
@@ -581,6 +636,7 @@ def lead(c):
         r = REDIR_TOK.match(t)
         if r:                                      # 命令の名前の前の向け先（先が離れていれば先も）
             i += 2 if r.end() == len(t) else 1
+            redir = True
             continue
         base = t.lstrip('\\').rsplit('/', 1)[-1]
         if base in ('env', 'command', 'builtin', 'sudo', 'nohup', 'time', 'xargs',
@@ -597,11 +653,14 @@ def lead(c):
     toks = toks[i:]
     if toks:
         toks[0] = toks[0].lstrip('\\').rsplit('/', 1)[-1]
+        if redir and toks[0] == 'cd':
+            return []                              # 前と同じく cd と読まない（向け先を剥がしたときだけ）
     return toks
 
 
 chunks = []
 RAW_SIMPLE = simple(raw)
+budget = JOIN_MAX
 for t in unwrap(raw):
     # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
     # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
@@ -610,20 +669,29 @@ for t in unwrap(raw):
         t = clean(t)
     segs, u = segments(t), re.sub(r'[(){}]', ' ', t)
     for k, (a, c) in enumerate(segs):
-        chunks.append(c)
+        toks = lead(c)
+        if toks[:1] == ['cd'] and not _alone(u, segs, k):
+            toks = []                              # 管の中・& の cd は、 後ろの命令の場所を変えない
+        chunks.append(toks)
         # 引用の中の区切りで割れた git・gh の区切り（引用が閉じない）は、 その後ろの引数を読めない。
-        # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）
-        if (lead(c) or [''])[0] in ('git', 'gh') and not _closed(c):
-            for a2, c2 in segs[k + 1:]:
-                m = u[a:a2 + len(c2)]
-                if '\n' in m:
-                    break
-                if _closed(m):
-                    chunks.append(m)
-                    break
+        # 同じ行で引用が閉じる所までをつないだ物も調べる（足すだけ。 割った区切りも前と同じく見る）。
+        # 引用の状態は前から 1 度だけたどり、 読む字の数が上限を超えたら、 つながない（前と同じ判定）
+        if len(c) > budget or (toks or [''])[0] not in ('git', 'gh'):
+            continue
+        budget -= len(c)
+        st, pos = _quote_state(u, a, a + len(c), 0), a + len(c)
+        j = k + 1
+        while st != 0 and j < len(segs):
+            end = segs[j][0] + len(segs[j][1])
+            if end - pos > budget or '\n' in u[pos:end]:
+                break
+            budget -= end - pos
+            st, pos = _quote_state(u, pos, end, st), end
+            if st == 0:
+                chunks.append(lead(u[a:end]))
+            j += 1
 
-for c in chunks:
-    toks = lead(c)
+for toks in chunks:
     if toks:
         print('\x1f'.join(toks))
 PY

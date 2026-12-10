@@ -708,6 +708,16 @@ t DENY  "cat > .git/hooks/pre-commit <<'EOF'"$'\n'"${_SH}EOF"
 t DENY  "cat <<'EOF' | tee .githooks/pre-push"$'\n'"${_SH}EOF"
 t DENY  "cat > .claude/settings.local.json <<'EOF'"$'\n'"${_SH}EOF"
 t DENY  "cat >> ~/.bashrc <<'EOF'"$'\n'"${_SH}EOF"
+# 道の大文字と小文字の違い・glob の字・展開・ほかの自動で流れる置き場でも、 同じく本文の行を調べる
+t DENY  "cat > .GIT/HOOKS/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .gi?/hoo?s/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cd .gi[t]/hoo[k]s && cat > pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .gi*/ho*/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  'cat >> $HOME/.bashrc <<'"'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .husky/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .envrc <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat >> ~/.bash_aliases <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .mcp.json <<'EOF'"$'\n'"${_SH}EOF"
 # gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
 # REST の読み出しの道の中の同じ綴りの語では止めない）
 t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"
@@ -720,6 +730,9 @@ t DENY  "gh api 'graphql?query=mutation{x}'"
 t DENY  'gh api "$EP" --jq .mutation'
 t DENY  "gh api repos/o/r/contents/mutation%2Emd"
 t DENY  "gh api gr{a,}phql --jq .mutation"
+t DENY  "gh api repos/o/r/contents/mutation*.md"
+t DENY  "gh api repos/o/r/contents/mutation?.md"
+t DENY  "gh api repos/o/r/contents/mutation[1].md"
 t DENY  "gh api repos/o/r/contents/mutation.md -X DELETE"
 
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="

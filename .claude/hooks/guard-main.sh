@@ -188,10 +188,12 @@ PIPE_OK = ('cat', 'head', 'tail', 'grep', 'wc', 'tee')   # 受けた物を命令
 QUIET = PIPE_OK + ('echo', 'printf', 'true')       # 引数も受けた物も命令として流さない命令（#420）
 DATA_LOOK = QUIET + ('cd', 'mkdir', 'ls')          # 上に加えて、 ファイルを命令として流さない命令（#420）
 BRANCH_ONLY = ('commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am')   # 下の判定が今の Branch だけを見る子命令
-# 書いた物が後で命令として流れうる道（Git の hook・Claude Code の設定・shell の起動のファイル）。 語にあれば data の
-# 本文を外さない（#420）
-RUNS_LATER = re.compile(r'(?:^|/)(?:\.git|\.githooks|hooks|\.claude)(?:/|$)'
-                        r'|(?:^|/)\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|zlogin)$')
+# 書いた物が後で命令として流れうる道（Git の hook・Claude Code と MCP の設定・shell の起動のファイル）。 語にあれば
+# data の本文を外さない（#420）。 大文字と小文字を区別しない機械でも同じファイルになるので、 区別せずに見る
+RUNS_LATER = re.compile(r'(?:^|/)(?:\.git|\.githooks|\.husky|hooks|\.claude)(?:/|$)'
+                        r'|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile'
+                        r'|zshenv|zlogin|envrc|mcp\.json)$', re.I)
+GLOB = re.compile(r'[*?\[]')                       # 道を読みきれない語（glob。 語にあれば data の本文を外さない）
 DATA_OK = False                                    # data の本文を外してよい文か（下で元の文から決める。 _data_ok）
 SAFE = re.compile(r'[A-Za-z0-9_./~-]+')           # 外してよい向け先の先（引用・展開・区切りが無い語）
 DELIM = re.compile(r'''([A-Za-z0-9_.-]+)|'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)"|\\([A-Za-z0-9_.-]+)''')
@@ -430,16 +432,17 @@ def _heads(toks, s):
 
 def _data_ok(s):
     """本文を data として読む命令（cat など）の heredoc の本文を外してよい文か（#420）。 文のすべての命令の頭が、
-    引数・受けた物・ファイルを命令として流さない命令（DATA_LOOK。 素の名前だけ）で、 後で流れうる道（RUNS_LATER）を
-    語に書かないとき。 書いた本文を同じ文の中で流しうる形（bash・sh・./x・make・git・gh などが同じ文にある）は、
-    前と同じく本文の行を命令として調べる。 包み（bash -c など）の中身も、 元の文の頭で見る"""
+    引数・受けた物・ファイルを命令として流さない命令（DATA_LOOK。 素の名前だけ）で、 後で流れうる道（RUNS_LATER）と
+    道を読みきれない語（GLOB）を語に書かないとき。 書いた本文を同じ文の中で流しうる形（bash・sh・./x・make・git・gh
+    などが同じ文にある）は、 前と同じく本文の行を命令として調べる。 包み（bash -c など）の中身も、 元の文の頭で見る"""
     try:
         toks, bailed, cx = lex(s)
         if bailed or cx:
             return False
         if any(not t[3] or s[t[1]:t[2]] not in DATA_LOOK for t in _heads(toks, s)):
             return False
-        return not any(t[0] == 'w' and RUNS_LATER.search(re.sub(r'''['"\\]''', '', s[t[1]:t[2]])) for t in toks)
+        words = [re.sub(r'''['"\\]''', '', s[t[1]:t[2]]) for t in toks if t[0] == 'w']
+        return not any(RUNS_LATER.search(w) or GLOB.search(w) for w in words)
     except Exception:
         return False                               # 思わぬ失敗では外さない（前と同じ読み方）
 

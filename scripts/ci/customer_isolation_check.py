@@ -76,10 +76,13 @@
     D     納品書類の作業場所（docs/。 development-docs#931 の人の決定 2-a）。 原稿と素材には案件の値が
           入り、 どの案件でも同じ形で作るので、 ほかの案件から写す道になる。 記録（S5）と同じく、 宣言に
           無い IPv4 と `trig_` で始まる語は不合格（説明の .md・README.md も同じ。 参考にしない）。 鍵
-          `version` の値は IPv4 とみなさない。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・
-          組み立ての道具の .py・.sh など）を読む。 画像・PDF・Word・Excel・PowerPoint・zip と Office の
-          一時のファイル（作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、
-          Git に入っていても読まない（文字でないので照らせない）。 下のリンクは読まずに断る。 大きすぎる・
+          `version` の値は IPv4 とみなさない（地の文の 4 つの数の版〔`v1.2.0.3` など〕は IPv4 とみなして
+          落とす。 S5 と同じ。 直し方は、 この案件の宛先なら宣言に足し、 版なら `version: 1.2.0.3` の鍵の形で
+          書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
+          など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
+          （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、 文字でないので
+          照らせず、 読まない。 Git に入っている（.gitignore で外れていない）ものは、 名前を伏せて数を参考
+          として出す（不合格にしない。 Git から外すのが作業場所の決まり）。 下のリンクは読まずに断る。 大きすぎる・
           読めないファイルは、 ほかの置き場と同じに止める（終了コード 2）。 ファイルの名前は照らさない。
           新しい形でも前の形でも同じに照らし、 docs/ が無ければ何もしない
 
@@ -293,14 +296,17 @@ _RECORD_VERSION = re.compile(r"(?<![A-Za-z0-9_-])(version[\"']?[ \t]*:[ \t]*)([\
 DOCS = "docs"
 DOCS_DIR = DOCS + "/"
 #: D で読まないファイルの形（大文字と小文字を問わない）。 作業場所の .gitignore の正本（この Repository の
-#: `docs/マニュアル_仕様書/.gitignore`）が外す拡張子と同じ（画像・PDF・Word・Excel・PowerPoint・zip）。 文字でないので
-#: 照らせない。 Git に入れても読まない。 .gitignore の形を変えたら、 ここも同じ変更で直す（試験が比べる）
+#: `docs/マニュアル_仕様書/.gitignore`）が外す拡張子から、 文字の形（DOCS_TEXT_SUFFIXES）を除いた物（画像・PDF・Word・
+#: Excel・PowerPoint・zip）。 文字でないので照らせない。 Git に入れても読まない（数を参考として出す）。 .gitignore の形を
+#: 変えたら、 ここも同じ変更で直す（試験が比べる）
 DOCS_SKIP_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif", ".jfif",
-    ".emf", ".svg", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".docm", ".dotx", ".dotm",
+    ".emf", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".docm", ".dotx", ".dotm",
     ".xlsm", ".xlsb", ".xltx", ".pptm", ".potx", ".ppsx", ".zip")
 #: 同じく、 Office が開いている間に作る一時のファイル（名前の始め）。
 DOCS_SKIP_PREFIX = "~$"
+#: 作業場所の .gitignore が外すが、 文字なので D が読む形（SVG は XML の文字。 Git に入れたら照らす）。
+DOCS_TEXT_SUFFIXES = (".svg",)
 
 
 def _docs_skipped(name: str) -> bool:
@@ -394,6 +400,7 @@ WHAT = {
 NOTE = {
     "note-endpoint": "宣言に無い IP らしきもの（deploy/ か説明の .md の中。 参考）",
     "note-name": "宣言に無いトリガ・面の名前らしき語（deploy/ か説明の .md の中。 参考）",
+    "D-unread": "docs/ の、 Git に入った読まない形のファイル（文字でないので照らしていない。 参考）",
 }
 
 _A = "A-Za-z0-9_"
@@ -1179,6 +1186,8 @@ class Checker:
         self.root, self.prof = root, prof
         self.findings: "list[Finding]" = []
         self.notes: "list[Finding]" = []
+        #: D で読まなかった、 Git に入った（.gitignore で外れていない）読まない形のファイル（参考。 #395）。
+        self.unread: "list[Finding]" = []
         #: 書いていないので照らさなかったもの（推測しない）。 (能力の名前, ファイル)
         self.skipped: "list[tuple[str, str]]" = []
         self.used: "dict[str, set]" = {k: set() for k in CATEGORIES}
@@ -1884,7 +1893,11 @@ class Checker:
                 self.add("D-link", rel)
                 continue
             name = rel.rsplit("/", 1)[-1]
-            if not p.is_file() or _docs_skipped(name) or (name == ".gitkeep" and p.stat().st_size == 0):
+            if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):
+                continue
+            if _docs_skipped(name):
+                # 読まない（文字でない）。 黙って飛ばさず、 参考として数を出す（作業場所では Git に入れない形）
+                self.unread.append(Finding("D-unread", rel))
                 continue
             self.counts["docs"] += 1
             # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
@@ -2151,6 +2164,14 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
               f"中の値を照らした結果 {len(notes)} か所）:")
         for f in notes[:MAX_SHOWN]:
             print("  " + _show(f, masks, "参考", NOTE))
+    unread = _unique(ck.unread)
+    if unread:
+        # 読まない形（文字でない）なので照らしていない。 不合格にしない（#395。 名前は伏せる）
+        print(f"参考（強制しません）: 納品書類の作業場所（docs/）の、 Git に入った読まない形のファイル {len(unread)}"
+              "（画像・PDF・Office の資料・zip・~$ で始まる物。 文字でないので照らしていません。 作業場所では"
+              " Git に入れない形なので、 Git から外します）:")
+        for f in unread[:MAX_SHOWN]:
+            print("  " + _show(f, masks, "参考", NOTE))
 
     lines = expansion(root, base, prof, yaml)
     for ln in lines:
@@ -2166,6 +2187,10 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
         return EXIT_PASS
     print("  値は出していません。 手元でファイルの該当の行を開いて確かめ、 この案件の値で"
           "なければ消し、 この案件の値なら customer-profile.yaml に宣言してください。")
+    if any(f.code in ("S5-endpoint", "D-endpoint") for f in found):
+        # 地の文の 4 つの数の版も IPv4 の形（#395。 記録と docs/ では、 鍵 version の値だけを版とみなす）
+        print("  4 つの数の版（v1.2.0.3 など）を IP とみなしたときは、 版を `version: 1.2.0.3` の鍵の形で"
+              "書きます（記録と docs/ では、 鍵 version の値を IP とみなしません）。")
     if report_only:
         print(f"結果: REPORT ONLY（混入の疑い {len(found)} か所。 --report-only なので"
               "終了コード 0）")

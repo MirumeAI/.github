@@ -1409,10 +1409,12 @@ def scenarios() -> "list[Scenario]":
     add("De. 組み立ての道具（.sh・.py）も照らす", a_with(**{
         work + "build.sh": f"ping {B_IPS[2]}\n", work + "build.py": f"FACE = '{B_TRIGGERS[1]}'\n"}), 1,
         {"D-endpoint", "D-name"})
-    add("Df. 画像・PDF・Office の資料・zip と Office の一時のファイルは、 Git に入っていても読まない", a_with(**{
+    add("Df. 画像・PDF・Office の資料・zip と Office の一時のファイルは、 Git に入っていても読まず、 数を参考に出す", a_with(**{
         work + "素材__images__x.png": f"{B_IPS[0]}\n", work + "完成版__x.PDF": f"{B_IPS[0]}\n",
         work + "x.docx": f"{B_TRIGGERS[0]}\n", work + "持ち出し__x.Zip": f"{B_IPS[0]}\n",
-        work + "~$draft.txt": f"{B_IPS[0]}\n"}), 0, texts=("原稿と素材のファイル 0",))
+        work + "~$draft.txt": f"{B_IPS[0]}\n"}), 0,
+        texts=("原稿と素材のファイル 0", "Git に入った読まない形のファイル 5", "参考 [D-unread]",
+               "file=docs/マニュアル_仕様書/<伏せ#"))
     add("Dg. .gitignore で外した物は照らさない（Git に入らない）", a_with(**{
         work + ".gitignore": "下書き.md\n", work + "下書き.md": f"{B_IPS[3]}\n"}), 0,
         texts=("原稿と素材のファイル 1",))
@@ -1422,11 +1424,18 @@ def scenarios() -> "list[Scenario]":
     add("Dj. 鍵 version の値の 4 つの数の版は IP とみなさない", a_with(**{
         work + "素材__環境.yaml": f"packages:\n  - {{name: a, version: \"{VERSION4}\"}}\n"}), 0)
     add("Dk. 鍵 version の外の 4 つの数は IP とみなす", a_with(**{
-        work + "素材__環境.yaml": f"revision: '{VERSION4}'\n"}), 1, {"D-endpoint"})
+        work + "素材__環境.yaml": f"revision: '{VERSION4}'\n"}), 1, {"D-endpoint"},
+        texts=("版を `version: 1.2.0.3` の鍵の形で書きます",))
     add("Dl. 中身のある .gitkeep も照らす", a_with(**{"docs__.gitkeep": f"{B_IPS[4]}\n"}), 1, {"D-endpoint"})
-    add("Dm. docs/ が無い Repository は今のまま（数は 0）", a_files(), 0, texts=("原稿と素材のファイル 0",))
+    add("Dm. docs/ が無い Repository は今のまま（数は 0）", a_files(), 0, texts=("原稿と素材のファイル 0",),
+        absent=("読まない形のファイル", "版を `version:"))
     add("Dn. 新しい形でも照らす", n_with(**{
         "docs/マニュアル_仕様書/原稿/01.md": f"{B_IPS[0]} と {B_TRIGGERS[2]}\n"}), 1, {"D-endpoint", "D-name"})
+    add("Do. .svg は文字なので照らす（宣言に無い IP は不合格。 読まない形の数に入れない）", a_with(**{
+        work + "素材__図__構成.svg": f'<svg><text x="1" y="2">{B_IPS[1]}</text></svg>\n'}), 1, {"D-endpoint"},
+        texts=("原稿と素材のファイル 1",), absent=("読まない形のファイル",))
+    add("Dp. 自分の宣言の値だけの .svg は通る", a_with(**{
+        work + "素材__図__構成.SVG": f'<svg><text>{A_IP}</text></svg>\n'}), 0, texts=("原稿と素材のファイル 1",))
     return s
 
 
@@ -1648,6 +1657,7 @@ class SyntheticScenariosTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertEqual(set(re.findall(r"^NG \[([A-Za-z0-9-]+)\]", out, re.M)), {"D-endpoint"})
         self.assertIn("原稿と素材のファイル 1", out)
+        self.assertIn("読まない形のファイル 1", out)
         self.assertFalse([v for v in NOT_SHOWN if v in out])
 
     def test_docs_skip_follows_the_canonical_gitignore(self) -> None:
@@ -1659,7 +1669,10 @@ class SyntheticScenariosTest(unittest.TestCase):
             if m:
                 found.add("." + "".join(pair[1] for pair in re.findall(r"\[([A-Za-z]{2})\]", m.group(1))).lower())
         self.assertTrue(found)
-        self.assertEqual(found, set(I.DOCS_SKIP_SUFFIXES))
+        # 文字の形（.svg）は .gitignore が外すが、 D は読む。 読まない並びは .gitignore の並びから文字の形を除いた物
+        self.assertTrue(set(I.DOCS_TEXT_SUFFIXES) <= found)
+        self.assertEqual(found - set(I.DOCS_TEXT_SUFFIXES), set(I.DOCS_SKIP_SUFFIXES))
+        self.assertFalse(set(I.DOCS_TEXT_SUFFIXES) & set(I.DOCS_SKIP_SUFFIXES))
         self.assertIn(I.DOCS_SKIP_PREFIX + "*", text.splitlines())
 
     def test_a_symlinked_dev_config_is_not_used_for_the_main_config(self) -> None:
@@ -2128,7 +2141,7 @@ MUTATIONS = [
     ("D: docs そのもののリンクを見ない",
      "if rel != DOCS and not rel.startswith(DOCS_DIR):", "if not rel.startswith(DOCS_DIR):"),
     ("D: 画像・PDF・Office の資料・zip も読む",
-     "or _docs_skipped(name) or", "or"),
+     "            if _docs_skipped(name):\n", "            if False:\n"),
     ("D: 大文字の拡張子の物を読む",
      "name.lower().endswith(DOCS_SKIP_SUFFIXES)", "name.endswith(DOCS_SKIP_SUFFIXES)"),
     ("D: Office の一時のファイルを読む",
@@ -2136,7 +2149,19 @@ MUTATIONS = [
     ("D: 鍵 version の値も IP とみなす",
      '_RECORD_VERSION.sub(r"\\1\\2v\\2", _read(root, rel))', "_read(root, rel)"),
     ("D: 中身のある .gitkeep を飛ばす",
-     '_docs_skipped(name) or (name == ".gitkeep" and p.stat().st_size == 0)', '_docs_skipped(name) or (name == ".gitkeep")'),
+     '            if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):\n',
+     '            if not p.is_file() or (name == ".gitkeep"):\n'),
+    # ---- #395 のレビューの直し
+    ("D: Git に入った読まない形のファイルを参考に出さない（A・B の MINOR 1）",
+     '                self.unread.append(Finding("D-unread", rel))\n', ""),
+    ("D: 読まない形の参考の数を出さない",
+     "    if unread:\n", "    if False:\n"),
+    ("D: 読まない形を不合格にする",
+     'self.unread.append(Finding("D-unread", rel))', 'self.findings.append(Finding("D-unread", rel))'),
+    ("D: .svg を読まない並びに戻す（B の MINOR 1）",
+     '".emf", ".pdf",', '".emf", ".svg", ".pdf",'),
+    ("D: 4 つの数の版の直し方を出さない（A の MINOR 2）",
+     'if any(f.code in ("S5-endpoint", "D-endpoint") for f in found):', "if False:"),
 ]
 
 

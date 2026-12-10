@@ -14,6 +14,8 @@ allowed-tools: Bash(git switch:*), Bash(git pull:*), Bash(git status:*), Bash(gi
 
 開発サーバの常時起動の組の venv が editable で読む物（案件のフォルダの顧客 Repository の checkout と、`.venvs/src/` の Core の作業ツリー。読むかを確かめていないときは読む物として扱う）でこの手順を流すときは、始める前に、development-docs の `04_environment/inspection_system_operation.md`（案件とポートの対応表の後）の決まりのとおり人に聞く。この手順（手順 4 の扱いと手順 5 の命令）は、流した clone の checkout を動かすため。
 
+読み込み元の clone（個人の設定が読む development-docs と `MirumeAI/.github` の clone）では流さない。この 2 つは main のまま変更を置かず、作業は別の worktree か clone で行う（`MirumeAI/.github` の clone の Branch を変えると、個人の設定に置いた command とその道具も変わる）。
+
 1. Issue 番号が指定されていなければ、作成せずに番号を尋ねる。
 2. Issue の種別に応じて prefix を決める。不明なら尋ねる。
    - Feature → `feature/` / Bug → `fix/` / Experiment → `experiment/`

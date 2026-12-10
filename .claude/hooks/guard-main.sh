@@ -171,7 +171,7 @@ raw = sys.argv[1]
 #     （下の _kept。 Python の関数の呼び出しの形 `git(…)` だけを除く）
 #   - heredoc の本文。 cat など（PIPE_OK）が本文を data として読み、 後ろの管の先も PIPE_OK で、 本文が
 #     展開されず、 終わりの印で閉じ、 文の全体が DATA_OK（_data_ok。 命令の頭がすべて、 ファイルも命令として
-#     流さない命令で、 後で流れうる道を書かない）のとき。 本文の行はすべて外す（#420。 本文は文書などの data で、
+#     流さない命令で、 後で流れうる道を書かず、 書き先がすべて文書の拡張子の素の道）のとき。 本文の行はすべて外す（#420。 本文は文書などの data で、
 #     書いた後に流す形は文の中に無い）。 ほかのときは、 前と同じく本文の行を命令として調べる
 # 外すのは、 元の命令の全体を bash と同じに読めて、 下の区切りが中身を読める単純な命令の並びのときだけ
 # （simple）。 読み方が食い違うおそれのある形（Bail: 逆引用符・二重引用符の中の $(…)・行の継ぎ・$[…]・
@@ -195,6 +195,9 @@ RUNS_LATER = re.compile(r'(?:^|[/=])(?:\.git|\.husky|\.claude|[^/=]*hooks)(?:/|$
                         r'|(?:^|[/=])\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile'
                         r'|zshenv|zlogin|envrc|mcp\.json|claude\.json)$', re.I)   # = の後ろは代入の値の道
 GLOB = re.compile(r'[*?\[]')                       # 道を読みきれない語（glob。 語にあれば data の本文を外さない）
+# data の本文を外してよい書き先（文書の拡張子で終わる素の道）。 並べた置き場を避ける形ではなく、 許す形で決める
+# （名前の書き方の違い〔終わりの点や空白を落とす機械など〕や、 並べていない置き場で抜けないように。 #420）
+DOC_TARGET = re.compile(r'[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:md|markdown|rst|log|csv|tsv)', re.I)
 DATA_OK = False                                    # data の本文を外してよい文か（下で元の文から決める。 _data_ok）
 SAFE = re.compile(r'[A-Za-z0-9_./~-]+')           # 外してよい向け先の先（引用・展開・区切りが無い語）
 DELIM = re.compile(r'''([A-Za-z0-9_.-]+)|'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)"|\\([A-Za-z0-9_.-]+)''')
@@ -431,10 +434,43 @@ def _heads(toks, s):
             and not (k and toks[k - 1][0] == 'redir')]
 
 
+def _write_targets(toks, s):
+    """書き先の語の位置の並び（出力の向け先〔>・>>・>|・<>・&>・&>>、 fd の数か - でない >&・<& の先〕と、 tee の
+    選択肢でない引数）。 向け先の後ろに語が無ければ -1（書き先を読めない）"""
+    out, tee = [], False
+    for k, t in enumerate(toks):
+        if t[0] in ('sep', 'pipe'):
+            tee = False
+        elif t[0] == 'redir':
+            op = t[3]
+            nxt = toks[k + 1] if k + 1 < len(toks) else None
+            if op in ('<', '<<<'):
+                continue                           # 読むだけ
+            if nxt is None or nxt[0] != 'w':
+                out.append(-1)
+            elif op in ('>&', '<&') and re.fullmatch(r'[0-9]+-?|-', s[nxt[1]:nxt[2]]):
+                continue                           # fd の写し・閉じ
+            else:
+                out.append(k + 1)
+        elif t[0] == 'w':
+            w = s[t[1]:t[2]]
+            if t[5]:
+                tee = w == 'tee'
+            elif tee and not (k and toks[k - 1][0] == 'redir') and not w.startswith('-'):
+                out.append(k)
+    return out
+
+
+def _doc_target(toks, s, k):
+    """書き先の語が、 文書の拡張子（DOC_TARGET）で終わる素の道か"""
+    return k >= 0 and toks[k][3] and bool(DOC_TARGET.fullmatch(s[toks[k][1]:toks[k][2]]))
+
+
 def _data_ok(s):
     """本文を data として読む命令（cat など）の heredoc の本文を外してよい文か（#420）。 文のすべての命令の頭が、
     引数・受けた物・ファイルを命令として流さない命令（DATA_LOOK。 素の名前だけ）で、 後で流れうる道（RUNS_LATER）と
-    道を読みきれない語（GLOB と $）を語に書かないとき。 書いた本文を同じ文の中で流しうる形（bash・sh・./x・make・git・gh
+    道を読みきれない語（GLOB と $）を語に書かず、 書き先（出力の向け先と tee の引数）がすべて文書の拡張子で終わる
+    素の道（DOC_TARGET）のとき（書き先が無い〔画面に出すだけ〕のも外す）。 書いた本文を同じ文の中で流しうる形（bash・sh・./x・make・git・gh
     などが同じ文にある）は、 前と同じく本文の行を命令として調べる。 包み（bash -c など）の中身も、 元の文の頭で見る"""
     try:
         toks, bailed, cx = lex(s)
@@ -446,7 +482,9 @@ def _data_ok(s):
         if any('$' in w for w in raw):             # $'…' の逃がしなど、 道を読みきれない語
             return False
         words = [re.sub(r'''['"\\]''', '', w) for w in raw]
-        return not any(RUNS_LATER.search(w) or GLOB.search(w) for w in words)
+        if any(RUNS_LATER.search(w) or GLOB.search(w) for w in words):
+            return False
+        return all(_doc_target(toks, s, k) for k in _write_targets(toks, s))
     except Exception:
         return False                               # 思わぬ失敗では外さない（前と同じ読み方）
 

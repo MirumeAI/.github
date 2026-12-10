@@ -727,6 +727,21 @@ t DENY  "${_ESC}${_SH}EOF"
 # 名前に hooks・envrc などを含むだけの文書は、 後で流れうる道でないので外す
 t ALLOW "cat > docs/webhooks.md <<'EOF'"$'\n'"${_DOC}EOF"
 t ALLOW "cat > docs/envrc_notes.md <<'EOF'"$'\n'"${_DOC}EOF"
+# 書き先が文書の拡張子の素の道でないときは、 置き場の名前の書き方によらず、 本文の行を調べる
+t DENY  "cat > s.sh <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .husky./pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .envrc. <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > \".husky \"/pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "CDPATH=x:.husky cd _ && cat > ../pre-push <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > notes.md. <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat <<'EOF' | tee notes.md s.sh"$'\n'"${_SH}EOF"
+t DENY  "cat <<'EOF' >&out"$'\n'"${_SH}EOF"
+t DENY  "cat > out.txt <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat > .github/workflows/x.yml <<'EOF'"$'\n'"${_SH}EOF"
+t ALLOW "cat > docs/NOTES.MD <<'EOF'"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'EOF' > out.log 2>&1"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'EOF' | tee -a docs/log.md | head -3"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'EOF'"$'\n'"${_DOC}EOF"
 # gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
 # REST の読み出しの道の中の同じ綴りの語では止めない）
 t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"

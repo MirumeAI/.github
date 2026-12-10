@@ -2985,24 +2985,25 @@ class WaitReportTest(E2E):
 
     def test_the_wait_limit_is_for_the_sum_of_the_waits(self):
         """上限は 3 つの待ちの合計。 同じ Repository の錠を待った後に枠を待つと、 枠の待ちだけでは上限に届かなくても、
-        合計が超えたら止まる。"""
+        合計が超えたら止まる。 合計で数えれば錠が空いてから 4〜5 秒、 枠の待ちだけで数えれば 12 秒ほどで止まるので、
+        境の 9 秒の両側に 4 秒ほどの余裕を置く（混んだ機械で揺らがないように）。"""
         import re
         self.hold("repo")
         self.hold("slot")
-        proc, log, _ = self.start("sum", f'touch "{self.root}/sum.ran"', "--wait-limit", "6", origin=self.ORIGIN)
+        proc, log, _ = self.start("sum", f'touch "{self.root}/sum.ran"', "--wait-limit", "12", origin=self.ORIGIN)
         self.wait_for(lambda: self.lines(log, "同じ Repository の別の検査が流れているので"), "同じ Repository の待ち",
                       proc, log, timeout=30)
-        time.sleep(4)
+        time.sleep(8)
         self.release("repo")
         released = time.monotonic()
         self.assertEqual(proc.wait(30), 2, log.read_text(encoding="utf-8"))
         after = time.monotonic() - released
         text = log.read_text(encoding="utf-8")
         first = int(re.search(r"(?m)^待ち終えました（(\d+) 秒）$", text).group(1))
-        self.assertGreaterEqual(first, 3, text)
-        self.assertRegex(text, r"(?m)^流せません: 同じ利用者の別の検査が流れています（.*）。 待ちの上限（--wait-limit 6 秒）を"
+        self.assertGreaterEqual(first, 7, text)
+        self.assertRegex(text, r"(?m)^流せません: 同じ利用者の別の検査が流れています（.*）。 待ちの上限（--wait-limit 12 秒）を"
                                r"超えたので止めます（待った時間の合計 \d+ 秒）$")
-        self.assertLess(after, 5, "枠の待ちだけで上限まで待った（合計で数えていない）\n" + text)
+        self.assertLess(after, 9, "枠の待ちだけで上限まで待った（合計で数えていない）\n" + text)
         self.assertFalse((self.root / "sum.ran").exists())
         self.assertCleanedUp("slot")
 

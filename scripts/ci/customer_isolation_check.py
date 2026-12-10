@@ -81,10 +81,13 @@
           書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
           など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
           （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、 文字でないので
-          照らせず、 読まない。 並びに無い形でも、 中身の初めの 8000 バイトに NUL があるもの（字形・.odt・
-          動画など。 Git が文字でないとみなすのと同じ）は文字でないとみなして読まない（大きさの上限より前に
-          見るので、 大きくても止めない。 NUL の無いものは今までどおり読んで照らす。 UTF-16 の文字も NUL が
-          あるので、 ここに入る。 #399）。 読まなかったものは、 名前を伏せて数を参考として出す（不合格に
+          照らせず、 読まない。 文字の形（.md・.yaml・.txt・.json・.csv・.py・.sh・.svg・.html・.xml など
+          `DOCS_TEXT_FORMS` と、 拡張子の無い名前・点で始まる名前）は、 中身に NUL があっても文字として読む
+          （NUL を入れて照らしを外す道にしない）。 ほかの形で中身の初めの 8000 バイトに NUL があるもの（字形・
+          .odt・動画など。 Git が文字でないとみなすのと同じ）は、 大きさの上限まで読んで照らし、 当たらなければ
+          参考として数える（上限を超えれば、 読まずに参考として数える。 止めない）。 中身に NUL のあるファイルは、
+          UTF-8 として読んだ字に加え、 NUL を除いた字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす
+          （#399）。 読まなかったものは、 名前を伏せて数を参考として出す（不合格に
           しない。 作業場所の .gitignore が外す形は Git から外すのが決まり）。 Git の根では Git に入っている
           （.gitignore で外れていない）ものを、 Git でない根では .gitignore で外れるものも数える。 下のリンクと、
           下の submodule（gitlink。 add していない入れ子の Repository も）は、 読まずに断る（中は別の
@@ -319,6 +322,11 @@ DOCS_TEXT_SUFFIXES = (".svg",)
 
 #: D で、 中身が文字でないか（NUL があるか）を見る初めの大きさ（Git が文字でないとみなすのと同じ 8000 バイト）。
 DOCS_SNIFF_BYTES = 8000
+#: D で、 中身に NUL があっても文字として読む形（大文字と小文字を問わない。 拡張子の無い名前と、 点で始まる名前
+#: 〔`.gitignore`・`.gitkeep` など〕も）。 NUL を 1 バイト入れて照らしを外す道にしない（#399 の Reviewer B の MAJOR 1）
+DOCS_TEXT_FORMS = (
+    ".md", ".markdown", ".txt", ".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".ini", ".cfg", ".conf",
+    ".py", ".sh", ".bat", ".ps1", ".svg", ".html", ".htm", ".css", ".js", ".xml", ".rst", ".tex", ".log")
 
 
 def _docs_skipped(name: str) -> bool:
@@ -326,10 +334,32 @@ def _docs_skipped(name: str) -> bool:
     return name.startswith(DOCS_SKIP_PREFIX) or name.lower().endswith(DOCS_SKIP_SUFFIXES)
 
 
+def _docs_text_form(name: str) -> bool:
+    """D で、 中身によらず文字として読む形か（DOCS_TEXT_FORMS・拡張子の無い名前・点で始まる名前）。"""
+    low = name.lower()
+    return low.startswith(".") or "." not in low or low.endswith(DOCS_TEXT_FORMS)
+
+
+def _docs_texts(root: Path, rel: str) -> "list[str]":
+    """D で照らす字（大きさの上限は `_read` と同じ）。 UTF-8 として読んだ字（今までの読み方）に加え、 中身に NUL が
+    あれば、 NUL を除いた字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす（#399 の Reviewer B の
+    MAJOR 1。 NUL を入れても値を隠せない。 UTF-16 の文字も照らす）。 行の区切りは変えないので、 行の番号は合う。"""
+    text = _read(root, rel)
+    if "\0" not in text:
+        return [text]
+    out = [text, text.replace("\0", "")]
+    try:
+        raw = (root / rel).read_bytes()
+    except OSError:
+        raise Stop("config-read", "ファイルを読めません", rel) from None
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        out.append(raw.decode("utf-16", "replace"))
+    return out
+
+
 def _docs_binary(root: Path, rel: str) -> bool:
     """D で、 中身が文字でないか（初めの DOCS_SNIFF_BYTES に NUL がある。 字形・.odt・動画など、 読まない並びに
-    無い形。 #399）。 大きさの上限より前に、 初めの部分だけを読んで決める（大きな動画などで止めない）。
-    NUL の無いものは文字として、 今までどおり読んで照らす。"""
+    無い形。 #399）。 大きさの上限より前に、 初めの部分だけを読んで決める（大きな動画などで止めない）。"""
     try:
         with open(root / rel, "rb") as fh:
             return b"\0" in fh.read(DOCS_SNIFF_BYTES)
@@ -1918,8 +1948,9 @@ class Checker:
 
     def delivery_docs(self) -> None:
         """D: 納品書類の作業場所（docs/。 development-docs#931）。 原稿と素材の中の、 宣言に無い IPv4 と `trig_` の語は
-        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip と、 中身の
-        初めに NUL のある文字でないファイルは読まない（数を参考に出す）。 リンクと submodule は断る。"""
+        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない
+        （数を参考に出す）。 文字の形でなく中身の初めに NUL のあるファイルは、 上限まで読んで照らし、 当たらなければ
+        数を参考に出す（上限を超えれば読まずに数える）。 リンクと submodule は断る。"""
         root = self.root
         for rel in self.files:
             if rel != DOCS and not rel.startswith(DOCS_DIR):
@@ -1936,15 +1967,26 @@ class Checker:
             name = rel.rsplit("/", 1)[-1]
             if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):
                 continue
-            if _docs_skipped(name) or _docs_binary(root, rel):
-                # 読まない（文字でない）。 黙って飛ばさず、 参考として数を出す（作業場所では Git に入れない形。
-                # 並びに無い形でも、 中身に NUL があれば文字でない。 #399）
+            if _docs_skipped(name):
+                # 読まない（文字でない）。 黙って飛ばさず、 参考として数を出す（作業場所では Git に入れない形）
+                self.unread.append(Finding("D-unread", rel))
+                continue
+            # 文字の形でなく、 中身の初めに NUL がある（字形・.odt・動画など、 並びに無い文字でない形。 #399）。
+            # 文字の形（.md・.yaml など）は、 NUL があっても今までどおり文字として照らす（Reviewer B の MAJOR 1）
+            binary = not _docs_text_form(name) and _docs_binary(root, rel)
+            if binary and p.stat().st_size > MAX_FILE_BYTES:
+                # 上限を超える文字でないファイル（動画など）は、 読まずに数を参考に出す（止めない）
+                self.unread.append(Finding("D-unread", rel))
+                continue
+            before = len(self.findings)
+            for text in _docs_texts(root, rel):
+                # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
+                self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", text), "D-endpoint", "D-name", self.findings)
+            if binary and len(self.findings) == before:
+                # 文字でないファイルの中に、 宣言に無い値は見つからなかった。 照らしきれた形ではないので参考に数える
                 self.unread.append(Finding("D-unread", rel))
                 continue
             self.counts["docs"] += 1
-            # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
-            self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", _read(root, rel)),
-                            "D-endpoint", "D-name", self.findings)
 
     def record_codes(self) -> None:
         """S5: 検証の記録の ID の案件の記号が、 記録どうしと release/ の System Release の記号と同じか。"""

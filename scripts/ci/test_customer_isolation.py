@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1451,8 +1452,8 @@ def scenarios() -> "list[Scenario]":
         "DOCS/原稿/01.md": f"{B_TRIGGERS[0]}\n"}), 2, error="config-missing", texts=("根に docs/ の書き違い",))
     add("Ds. docs/ の下の submodule は、 中を読まずに断る", a_with(**{
         work + "素材__外": Sub({"x.md": f"{B_IPS[1]}\n"})}), 1, {"D-submodule"})
-    add("Dt. 並びに無い文字でない形（中身に NUL。 字形・動画）は読まず、 数を参考に出す", a_with(**{
-        work + "素材__字形.ttf": f"\0\x01\0\0{B_IPS[0]}\n", work + "素材__操作.mp4": f"\0\0\0 ftyp{B_TRIGGERS[0]}\n",
+    add("Dt. 並びに無い文字でない形（中身に NUL。 字形・動画）で値が無ければ、 数を参考に出す", a_with(**{
+        work + "素材__字形.ttf": "\0\x01\0\0glyf\n", work + "素材__操作.mp4": "\0\0\0 ftypisom\n",
         work + "原稿__01.md": f"{A_IP}\n"}), 0,
         texts=("原稿と素材のファイル 1", "Git に入った読まない形のファイル 2", "参考 [D-unread]"))
     add("Du. 大きさの上限を超える文字でないファイルも、 止めずに参考に数える", a_with(**{
@@ -1461,6 +1462,20 @@ def scenarios() -> "list[Scenario]":
     add("Dv. 初めの 8000 バイトに NUL の無い文字のファイルは、 今までどおり照らす", a_with(**{
         work + "原稿__02.md": f"{B_IPS[2]}\n" + "x" * I.DOCS_SNIFF_BYTES + "\0\n"}), 1, {"D-endpoint"},
         absent=("読まない形のファイル",))
+    add("Dv2. 並びに無い形でも、 初めの 8000 バイトに NUL が無ければ原稿として数える", a_with(**{
+        work + "素材__表.dat": f"{A_IP}\n" + "x" * I.DOCS_SNIFF_BYTES + "\0\n"}), 0,
+        texts=("原稿と素材のファイル 1",), absent=("読まない形のファイル",))
+    # ---- #399 の Reviewer B の MAJOR 1: NUL を入れて照らしを外させない
+    add("Dw. 文字の形（.md）は、 初めに NUL があっても照らす（宣言に無い IP は不合格）", a_with(**{
+        work + "原稿__03.md": f"\0{B_IPS[3]}\n"}), 1, {"D-endpoint"}, absent=("読まない形のファイル",))
+    add("Dw2. 文字の形は、 NUL があって値が無くても原稿として数える（参考に回さない）", a_with(**{
+        work + "原稿__04.MD": f"\0{A_IP}\n"}), 0, texts=("原稿と素材のファイル 1",), absent=("読まない形のファイル",))
+    add("Dx. 並びに無い形（.bin）で NUL があっても、 宣言に無い trig_ の語は不合格", a_with(**{
+        work + "素材__x.bin": f"\0\0\0{B_TRIGGERS[3]}\n"}), 1, {"D-name"}, absent=("読まない形のファイル",))
+    add("Dy. UTF-16（BOM つき）の文字の、 宣言に無い IP は不合格", a_with(**{
+        work + "原稿__05.txt": f"\ufeffは{B_IPS[3]}です\n".encode("utf-16-le")}), 1, {"D-endpoint"})
+    add("Dz. 字の間に NUL を挟んだ（BOM の無い UTF-16 の形）宣言に無い IP も不合格", a_with(**{
+        work + "素材__y.bin": "".join(c + "\0" for c in f"{B_IPS[4]}\n")}), 1, {"D-endpoint"})
     return s
 
 
@@ -1484,6 +1499,8 @@ def _write(root: Path, snap: dict) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(body, Link):
             os.symlink(body.target, p)
+        elif isinstance(body, bytes):
+            p.write_bytes(body)
         elif isinstance(body, Sub):
             p.mkdir(parents=True)
             _write(p, body.files)
@@ -2201,23 +2218,25 @@ MUTATIONS = [
     ("D: docs そのもののリンクを見ない",
      "if rel != DOCS and not rel.startswith(DOCS_DIR):", "if not rel.startswith(DOCS_DIR):"),
     ("D: 画像・PDF・Office の資料・zip も読む",
-     "if _docs_skipped(name) or _docs_binary(root, rel):", "if _docs_binary(root, rel):"),
+     "            if _docs_skipped(name):\n", "            if False:\n"),
     ("D: 大文字の拡張子の物を読む",
      "name.lower().endswith(DOCS_SKIP_SUFFIXES)", "name.endswith(DOCS_SKIP_SUFFIXES)"),
     ("D: Office の一時のファイルを読む",
      "    return name.startswith(DOCS_SKIP_PREFIX) or ", "    return "),
     ("D: 鍵 version の値も IP とみなす",
-     '_RECORD_VERSION.sub(r"\\1\\2v\\2", _read(root, rel))', "_read(root, rel)"),
+     '_RECORD_VERSION.sub(r"\\1\\2v\\2", text), "D-endpoint"', 'text, "D-endpoint"'),
     ("D: 中身のある .gitkeep を飛ばす",
      '            if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):\n',
      '            if not p.is_file() or (name == ".gitkeep"):\n'),
     # ---- #395 のレビューの直し
     ("D: Git に入った読まない形のファイルを参考に出さない（A・B の MINOR 1）",
-     '                self.unread.append(Finding("D-unread", rel))\n', ""),
+     '（作業場所では Git に入れない形）\n                self.unread.append(Finding("D-unread", rel))\n',
+     "（作業場所では Git に入れない形）\n"),
     ("D: 読まない形の参考の数を出さない",
      "    if unread:\n", "    if False:\n"),
     ("D: 読まない形を不合格にする",
-     'self.unread.append(Finding("D-unread", rel))', 'self.findings.append(Finding("D-unread", rel))'),
+     '（作業場所では Git に入れない形）\n                self.unread.append(',
+     '（作業場所では Git に入れない形）\n                self.findings.append('),
     ("D: .svg を読まない並びに戻す（B の MINOR 1）",
      '".emf", ".pdf",', '".emf", ".svg", ".pdf",'),
     ("D: 4 つの数の版の直し方を出さない（A の MINOR 2）",
@@ -2235,7 +2254,24 @@ MUTATIONS = [
     ("D: docs/ の下の submodule を黙って飛ばす",
      '                self.add("D-submodule", rel.rstrip("/"))\n', ""),
     ("D: 中身に NUL のある文字でない形も文字として読む",
-     "if _docs_skipped(name) or _docs_binary(root, rel):", "if _docs_skipped(name):"),
+     "binary = not _docs_text_form(name) and _docs_binary(root, rel)", "binary = False"),
+    # ---- #399 の Reviewer B の MAJOR 1
+    ("D: 文字の形でも NUL で照らさず参考に回す（dc9ec8b の形に戻す）",
+     "            binary = not _docs_text_form(name) and _docs_binary(root, rel)\n",
+     '            if _docs_binary(root, rel):\n                self.unread.append(Finding("D-unread", rel))\n'
+     "                continue\n            binary = False\n"),
+    ("D: NUL のある文字でないファイルを照らさず参考に回す",
+     "if binary and p.stat().st_size > MAX_FILE_BYTES:", "if binary:"),
+    ("D: 文字の形を見ない",
+     'return low.startswith(".") or "." not in low or low.endswith(DOCS_TEXT_FORMS)', "return False"),
+    ("D: 文字の形の大文字の拡張子を見ない",
+     "low = name.lower()", "low = name"),
+    ("D: NUL を除いた字を照らさない",
+     'out = [text, text.replace("\\0", "")]', "out = [text]"),
+    ("D: UTF-16 の BOM があっても読み直さない",
+     'out.append(raw.decode("utf-16", "replace"))', "pass"),
+    ("D: 値の無い文字でないファイルを原稿と数える（参考に出さない）",
+     "if binary and len(self.findings) == before:", "if False:"),
     ("D: NUL を見る範囲をファイル全体にする（初めに NUL の無い文字を読まない）",
      'return b"\\0" in fh.read(DOCS_SNIFF_BYTES)', 'return b"\\0" in fh.read()'),
     ("D: 文字のファイルも文字でないとみなす",
@@ -2250,31 +2286,59 @@ class MutationTest(unittest.TestCase):
     def _all(self, mod) -> "dict[str, list[str]]":
         return {sc.name: problems(mod, sc) for sc in SCENARIOS}
 
-    def _first_failure(self, mod) -> "str | None":
-        """落ちる場面を 1 つ見つけたら止める（確かめるのは「どれかが落ちる」こと。 場面と変異の
-        数の積で時間が増え、 CI の job の時間の上限に近づいたため。 #171）。"""
-        for sc in SCENARIOS:
-            if problems(mod, sc):
-                return sc.name
+    #: 前の変異を捕まえた場面の、 いくつ前から巡り始めるか（下の `_first_failure`）。
+    BACK = 20
+
+    def _first_failure(self, mod, start: int) -> "int | None":
+        """落ちる場面を 1 つ見つけたら止め、 その番号を返す（確かめるのは「どれかが落ちる」こと。 場面と変異の
+        数の積で時間が増え、 CI の job の時間の上限に近づいたため。 #171）。
+
+        `start` の場面から順に、 終わりまで行けば初めに戻って、 全部の場面を巡る。 変異の表は場面と同じ並びの
+        ことが多いので、 前の変異を捕まえた場面の少し前から巡ると早く見つかる（#399 の Reviewer A の MINOR 1。
+        後ろの場面〔D など〕で捕まる変異が、 毎回ほぼ全部の場面を流していた）。 巡る順を替えるだけで、 試す場面の
+        集まりは全部のまま（落ちなければ全部を流す）なので、 捕まえる力は変わらない。"""
+        n = len(SCENARIOS)
+        for k in range(n):
+            j = (start + k) % n
+            if problems(mod, SCENARIOS[j]):
+                return j
         return None
 
     def test_breaking_a_guard_fails_a_scenario(self) -> None:
         src = CHECKER.read_text(encoding="utf-8")
+        memo: "dict[tuple, subprocess.CompletedProcess]" = {}
+
+        def run_once(cmd, *args, **kw):
+            """同じ git の呼び出し（命令・引数・場所・環境が同じ）の答えを、 この試験の中だけで覚える（#399 の
+            Reviewer A の MINOR 1）。 場面の Repository は試験の間に変わらず、 検査は読むだけの git
+            （ls-files・cat-file）しか呼ばないので、 答えは同じ。 命令や環境を変える変異は覚えた答えに当たらず、 git を呼ぶ。"""
+            env = kw.get("env")
+            key = (tuple(cmd), args, tuple(sorted((k, repr(v)) for k, v in kw.items() if k != "env")),
+                   None if env is None else tuple(sorted(env.items())))
+            if key not in memo:
+                memo[key] = subprocess.run(cmd, *args, **kw)
+            return memo[key]
+
         with tempfile.TemporaryDirectory() as td:
             def copy(tag: str, text: str):
                 d = Path(td) / tag
                 d.mkdir()
                 (d / CHECKER.name).write_text(text, encoding="utf-8")
-                return _load(d / CHECKER.name)
+                mod = _load(d / CHECKER.name)
+                # 写しの検査だけが覚えた答えを使う（ほかの試験と、 subprocess そのものは変えない）
+                mod.subprocess = types.SimpleNamespace(run=run_once)
+                return mod
 
             # 壊す前に、 写しで全部の場面が通ること（壊す前から落ちる場面は数えない）
             before = {k: v for k, v in self._all(copy("base", src)).items() if v}
             self.assertEqual(before, {}, "壊す前から落ちる場面があります")
+            start = 0
             for i, (what, old, new) in enumerate(MUTATIONS):
                 with self.subTest(what):
                     self.assertEqual(src.count(old), 1, "置換前が 1 か所だけ見つかりません（表が古い）")
-                    failed = self._first_failure(copy(f"m{i:02d}", src.replace(old, new)))
-                    self.assertTrue(failed, "壊しても、 どの場面も落ちません")
+                    failed = self._first_failure(copy(f"m{i:02d}", src.replace(old, new)), start)
+                    self.assertIsNotNone(failed, "壊しても、 どの場面も落ちません")
+                    start = (failed - self.BACK) % len(SCENARIOS)
 
 
 class SyntheticValuesTest(unittest.TestCase):

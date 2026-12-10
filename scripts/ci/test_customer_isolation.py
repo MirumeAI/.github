@@ -1208,6 +1208,7 @@ def scenarios() -> "list[Scenario]":
     add("N16i. デモの宣言は、 値の型によらずレシピで止める", n_files(case=a_case(demo=True)), 1, {"R-key"},
         texts=("内訳: R-key 1",))
     add("N16j. デモの見方（view）もレシピに書かない", n_files(case=a_case(demo={"view": "center"})), 1, {"R-key"})
+    add("N16k. デモで判定する面（faces）もレシピに書かない", n_files(case=a_case(demo={"faces": ["f1"]})), 1, {"R-key"})
     c = a_case(nas={"enabled": False, "keep_back_days": 30}, ai_workers=1)
     c["profile"]["camera"]["camera1"].update(rotate=0, gain=0, apply_settings=True)
     add("N16c. 機体で上書きできる鍵の既定は、 レシピに書ける", n_files(case=c), 0)
@@ -1291,7 +1292,7 @@ def scenarios() -> "list[Scenario]":
         texts=("内訳: M-key 2",))
     e = a_example()
     e["profile"]["demo"] = {"offered": True, "folder": "/path/to/samples"}
-    add("N24h. デモの宣言の下に書けるのは offered と view だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
+    add("N24h. デモの宣言の下に書けるのは offered・view・faces だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
         texts=("内訳: M-key 1",))
     e = a_example()
     e["profile"]["demo"] = True
@@ -1310,6 +1311,27 @@ def scenarios() -> "list[Scenario]":
     m = b_machine()
     m["profile"]["demo"] = {"offered": True, "view": "center"}
     add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 3",))
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True, "view": "center", "faces": [A_TRIGGER]}
+    add("N24n. 開発の機体の設定（見本）には、 デモで判定する面（faces）も書ける", n_files(example=e), 0)
+    e = a_example()
+    e["profile"]["demo"] = {"offered": True, "faces": [A_TRIGGER, "face_example_" + "undeclared"]}
+    add("N24q. デモで判定する面（faces）は、 宣言に無い面の名前を書けば所見（face_dict の鍵と同じ照らし）",
+        n_files(example=e), 1, {"S3-face"})
+    for name, bad in (("文字 1 つ", A_TRIGGER), ("入れ子の並び", [[A_TRIGGER]]), ("数の要素", [A_TRIGGER, 1]),
+                      ("対応表", {"name": A_TRIGGER})):
+        e = a_example()
+        e["profile"]["demo"] = {"offered": True, "faces": bad}
+        add(f"N24r. デモで判定する面（faces）を面の名前の並びで書かなければ、 照らせないので止める（{name}）",
+            n_files(example=e), 2, error="config-field")
+    m = a_machine()
+    m["profile"]["demo"] = {"faces": [A_TRIGGER]}
+    add("N24o. 据え付けた機体の設定には、 デモで判定する面（faces）を書かない", n_files(machine=m), 1, {"M-key"},
+        texts=("内訳: M-key 2",))
+    m = b_machine()
+    m["profile"]["demo"] = {"offered": True, "faces": list(B_TRIGGERS[:1])}
+    add("N24p. 顧客に見せる機体の設定にも、 デモで判定する面（faces）を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 3",))
     m = b_machine()
     m["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
@@ -2167,7 +2189,17 @@ MUTATIONS = [
     ("M-key: デモの宣言の下の鍵を何でも許す",
      "        return dev and (len(p) == 1 or p in DEV_PATHS)", "        return dev"),
     ("M-key: デモの見方（demo.view）を開発の機体でも通さない",
-     'DEV_PATHS = (("demo", "offered"), ("demo", "view"))', 'DEV_PATHS = (("demo", "offered"),)'),
+     'DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))',
+     'DEV_PATHS = (("demo", "offered"), ("demo", "faces"))'),
+    ("M-key: デモで判定する面（demo.faces）を開発の機体でも通さない",
+     'DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))',
+     'DEV_PATHS = (("demo", "offered"), ("demo", "view"))'),
+    ("config-field: デモで判定する面（demo.faces）の形を照らさない",
+     '        if dev and faces is not None and (not isinstance(faces, list)',
+     '        if False and faces is not None and (not isinstance(faces, list)'),
+    ("S3-face: デモで判定する面（demo.faces）を宣言の面と照らさない",
+     '                self.member("faces", value, "S3-face", rel, line, path)\n        view = _View(doc, ("profile",))',
+     '                pass\n        view = _View(doc, ("profile",))'),
     ("R-key: レシピのデモの宣言を止めない",
      "    if p[0] in DEV_ROOT_KEYS:\n        return True ", "    if False:\n        return True "),
     ("M-key: paths.work を許す",

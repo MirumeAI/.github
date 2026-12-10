@@ -8,6 +8,10 @@
     python3 scripts/ci/case_cache.py <案件のフォルダ> --apply         # 消せる物だけを消す
     python3 scripts/ci/case_cache.py <案件のフォルダ> --keep <名前>   # `.cache/` に置いてよい物を、 この案件で足す（何度でも）
 
+案件のフォルダの作業ツリー・手元の Branch・GitHub の Branch も含めて数えて一覧にし、 人が名指しした物だけを消すのは、
+`case_cleanup.py`（#402。 開発の標準の 4 章「片付け」の週 1 回の一覧）。 その道具は、 この道具を見るだけで流して
+`.cache/` の数を出す（`.cache/` の物を消すのは、 今までどおりこの道具の `--apply`）。
+
 なぜ要るのか。 検査の記録（1 回で数ファイル）・検査の作業の場所・Pull Request や Issue の下書きが、
 案件のフォルダの `.cache/` と利用者の cache にたまり続けた（ある案件で、 下書き約 860・検査の記録約 470・
 作業の場所 92。 #247）。 片付けは Agent の心がけと案件ごとの手作りの包みに頼っていて、 ほかの案件の
@@ -94,8 +98,9 @@ from pathlib import Path
 #: （install_venvs は、 据え付けの道具〔deploy/bundle/install_venvs.py。 #248〕が一式の根に書く、 入れたときの記録。
 #: docs-build は、 顧客データを含む文書や図を作る案件の道具が、 作る途中の一時の物を走りごとの本人だけの dir に置く所。
 #: 消す時機と消す人は development-docs の目標構造（customer_repository_structure.md）の `docs-build/` の行のとおりで、
-#: この道具は消さない。 development-docs#832。 #376）
-KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build")
+#: この道具は消さない。 development-docs#832。 #376。 case-cleanup.txt は、 片付けの一覧の道具〔case_cleanup.py〕が
+#: 書く一覧〔作業ツリー・Branch の名前が入る。 本人だけが読める 600〕。 次の一覧で置き換わる。 #402）
+KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build", "case-cleanup.txt")
 #: 顧客データの写しを置くので、 案件のフォルダの中の本当の dir でなければならない物。 symlink・別の file system・dir でない
 #: 物なら知らせ、 中の走りの dir（強制終了・電源断の残りかもしれない物）の数だけを知らせる。 中に git や仮想環境があっても
 #: 数だけを知らせる（どの知らせでも、 中の物の名前と中身は出さない。 #376）

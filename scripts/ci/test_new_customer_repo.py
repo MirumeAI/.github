@@ -576,6 +576,94 @@ class TheFirstContentTest(unittest.TestCase):
         subs = [line[4:].strip() for line in readme.splitlines() if line.startswith("### ")]
         self.assertIn("Core の置き方", subs)
         self.assertIn("顧客の間の混入の検査を始める", subs)
+        # 構成の表に、 納品書類の作業場所の行がある（#393）
+        self.assertIn("| `docs/マニュアル_仕様書/` | 納品書類", readme)
+
+    def test_the_docs_workspace_skeleton_is_there(self) -> None:
+        """**納品書類の作業場所の骨組み**（#393）: 雛形の README と、 正本とバイトで同じ `.gitignore`。
+
+        README は案件に依らない一般の文で、 作り方の正本（種類と置き場・スキル・撮像側の Core の README）と、
+        Git に入れない物の正本（`.gitignore`・顧客のデータ・一時の置き場）を指し、 案件が書く節を空けておく。
+        """
+        readme_rel = "docs/マニュアル_仕様書/README.md"
+        self.assertEqual(N.DOCS_GITIGNORE, "docs/マニュアル_仕様書/.gitignore")
+        self.assertIn(N.DOCS_GITIGNORE, N.FROM_CANONICAL)
+        self.assertEqual(PLAN.tree[N.DOCS_GITIGNORE], ("100644", (ROOT / N.DOCS_GITIGNORE).read_bytes()))
+        self.assertEqual(PLAN.origin[N.DOCS_GITIGNORE], "正本")
+        self.assertEqual(PLAN.origin[readme_rel], "雛形")
+        self.assertFalse((ROOT / N.TEMPLATE / N.DOCS_GITIGNORE).exists())
+        readme = PLAN.tree[readme_rel][1].decode("utf-8")
+        self.assertIn("example part の顧客に渡す文書", readme)
+        for needle in ("03_customer_development/case_documents.md", "`customer_repository_structure.md`（目標構造）の `docs/` の行",
+                       "スキル `mirumeai-docs`", "`.claude/skills/mirumeai-docs/`",
+                       "撮像側の Core（GDM-inspection-engine）の `docs/マニュアル_仕様書/README.md`",
+                       "`MirumeAI/.github` の同じ道", "根の `.gitignore` に足します", "`git add -f` で入れません",
+                       "`03_customer_development/data_and_models.md`", "`.cache/docs-build/`"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, readme)
+        heads = [line[3:].strip() for line in readme.splitlines() if line.startswith("## ")]
+        self.assertEqual(heads, ["作り方の正本", "Git に入れない物", "この案件の形"])
+
+
+#: 作業場所のどこでも外す拡張子（#393。 2026-12-10 の利用者の選択 2-a: 画像・PDF・zip・Word・Excel・PowerPoint）。
+#: 期待値は `.gitignore` から取らない
+DOCS_IGNORED_EXTS = ("png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "pdf", "zip",
+                     "docx", "doc", "xlsx", "xls", "pptx", "ppt")
+#: 納品書類の作業場所（`docs/マニュアル_仕様書/`）の中の道で、 `.gitignore` が外す物。 拡張子は小文字・大文字・頭だけ
+#: 大文字のどれも（`素材/images/` の外で）。 下の作業場所（`前の形/`）・`素材/images/` の下の README と撮影の一覧の
+#: ほかの物・完成版の下の dir・Office の一時のファイルも外れる
+DOCS_IGNORED = (
+    *(f"{d}/見本.{form(e)}" for e in DOCS_IGNORED_EXTS
+      for d, form in (("原稿", str.lower), ("共有", str.upper), ("素材", str.capitalize))),
+    "素材/images/manual/01_top.png", "素材/images/manual/メモ.txt", "素材/images/spec/説明.md",
+    "素材/images/manual/下/撮影の一覧.yml",
+    "共有/~$資料.md",
+    "完成版/操作マニュアル.docx", "完成版/メモ.txt", "完成版/下/x.md",
+    "持ち出し/一式.zip", "持ち出し/メモ.txt",
+    "前の形/素材/images/manual/01.png", "前の形/素材/images/manual/メモ.txt", "前の形/完成版/y.txt",
+    "前の形/持ち出し/z.md", "前の形/下/持ち出し/z.md",
+)
+#: 外さない物（`git add -A` で入る）。 原稿と素材の Markdown・撮影の一覧・README・組み立ての道具
+DOCS_KEPT = (
+    "素材/README.md", "素材/画面.md", "素材/画面の一覧.yaml", "素材/images/README.md",
+    "素材/images/manual/README.md", "素材/images/manual/撮影の一覧.yaml", "素材/images/spec/README.md",
+    "素材/images/manual/下/README.md",
+    "原稿/手順書.md", "原稿/仕様書.md", "共有/質問と依頼.md", "完成版/README.md",
+    "build.sh", "道具/make_figures.py",
+    "前の形/原稿/手順書.md", "前の形/素材/images/manual/README.md", "前の形/素材/images/manual/撮影の一覧.yaml",
+    "前の形/完成版/README.md",
+)
+
+
+class TheDocsWorkspaceIgnoresTest(unittest.TestCase):
+    """**作った Repository で、 納品書類の作業場所の `.gitignore` が型どおりに効くこと**（#393）。
+
+    `git check-ignore` で型を照らし（追跡している README と `.gitignore` も `--no-index` で照らす）、 `git ls-files
+    --others --exclude-standard` で、 `git add -A` が入れる物がちょうど外さない物だけであることを確かめる。
+    作業場所の外（`docs/` の直下・`tests/` の小さなダミー）には効かない。
+    """
+
+    def test_the_patterns_work_in_the_made_repository(self) -> None:
+        ws = Path(N.DOCS_GITIGNORE).parent.as_posix()
+        outside = ("docs/図.png", "tests/data/見本.png")
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            _materialize(PLAN.tree, tgt)
+            for rel in (*(f"{ws}/{r}" for r in (*DOCS_IGNORED, *DOCS_KEPT)), *outside):
+                p = tgt / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"x\n")
+            tracked = (f"{ws}/README.md", N.DOCS_GITIGNORE)
+            asked = [*(f"{ws}/{r}" for r in (*DOCS_IGNORED, *DOCS_KEPT)), *tracked, *outside]
+            r = subprocess.run(["git", "-C", str(tgt), "check-ignore", "--no-index", "-z", "--stdin"],
+                               input="\0".join(asked).encode("utf-8"), capture_output=True)
+            self.assertIn(r.returncode, (0, 1), r.stderr.decode("utf-8", "replace"))
+            ignored = {f for f in r.stdout.decode("utf-8").split("\0") if f}
+            self.assertEqual(ignored, {f"{ws}/{r}" for r in DOCS_IGNORED})
+            r = subprocess.run(["git", "-C", str(tgt), "ls-files", "-z", "--others", "--exclude-standard"],
+                               capture_output=True, check=True)
+            added = {f for f in r.stdout.decode("utf-8").split("\0") if f}
+            self.assertEqual(added, {f"{ws}/{r}" for r in DOCS_KEPT} | set(outside))
 
 
 class ItPassesTheFirstCITest(unittest.TestCase):
@@ -706,14 +794,24 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
 
     #: 開発の機体だけの根の物（期待値は道具の定数から取らない）
     DEV_ONLY = {".claude", "dev"}
+    #: 雛形の根にあるが、 既定の並びにも開発の機体だけの物にも入れない物。 機体に要るかを案件が決め、 要るなら根の
+    #: `pyproject.toml` の install-set-extra に書く（据え付けの道具の試験の、 案件が足す物の例も `docs`）。 #393 で
+    #: 雛形に納品書類の作業場所（`docs/マニュアル_仕様書/`）を足した。 今ある案件には、 install-set-extra に `docs` を
+    #: 書いて機体へ運ぶ物があり、 どちらかの並びに入れると、 その案件の一式を作る道具が止まる（並べ方を変えるかは
+    #: 道具の Pull Request で決める）
+    CASE_DECIDES = {"docs"}
 
     def test_the_default_list_is_the_root_of_the_first_content(self) -> None:
-        """既定の並びは、 雛形から作った最初の中身の根の物から、 開発の機体だけの物を除いた物。"""
+        """既定の並びは、 雛形から作った最初の中身の根の物から、 開発の機体だけの物と、 案件が決める物を除いた物。
+        案件が決める物は、 install-set-extra に書ける。"""
         IS = _load_install_tool("install_set")
         roots = {rel.split("/", 1)[0] for rel in PLAN.tree}
-        self.assertLessEqual(self.DEV_ONLY, roots)
-        self.assertEqual(sorted(IS.TREE_TOP), sorted(roots - self.DEV_ONLY))
+        self.assertLessEqual(self.DEV_ONLY | self.CASE_DECIDES, roots)
+        self.assertEqual(sorted(IS.TREE_TOP), sorted(roots - self.DEV_ONLY - self.CASE_DECIDES))
         self.assertEqual(set(IS.DEV_ONLY), self.DEV_ONLY)
+        for name in sorted(self.CASE_DECIDES):
+            with self.subTest(name=name):
+                self.assertEqual(IS.tree_list({"install_set_extra": [name]}), IS.TREE_TOP + (name,))
 
     def test_the_first_content_is_read_by_the_install_tools(self) -> None:
         """最初の中身の `pyproject.toml` を道具の読み方で読め（案件の名前と Python の名前。 extra・部品の登録・
@@ -1121,7 +1219,7 @@ class CheckTest(unittest.TestCase):
     def test_a_missing_profile_is_found(self) -> None:
         """宣言が main に無いと、 混入の検査を始める手順に入れない。 製品のパッケージの宣言が無いときは、 前の雛形で
         作った Repository には無いのが正しいことも添える（#216）。"""
-        for rel in ("customer-profile.yaml", "pyproject.toml"):
+        for rel in ("customer-profile.yaml", "pyproject.toml", N.DOCS_GITIGNORE):
             with self.subTest(rel=rel):
                 routes = _created()
                 routes[("GET", f"{REPO}/git/trees/main?recursive=1")] = (
@@ -1131,6 +1229,9 @@ class CheckTest(unittest.TestCase):
                 self.assertIn(f"main に無い: {rel}", out)
                 note = "前の雛形で作った Repository には製品のパッケージの骨組みが無いのが正しい"
                 (self.assertIn if rel == "pyproject.toml" else self.assertNotIn)(note, out)
+                # 納品書類の作業場所の骨組みは、 今ある案件へ案件ごとの Pull Request で足す（#393。 利用者の選択 1-a）
+                note = "納品書類の作業場所の骨組みが無い。 案件ごとの Pull Request で足す"
+                (self.assertIn if rel == N.DOCS_GITIGNORE else self.assertNotIn)(note, out)
 
     def test_a_changed_group_is_found_by_the_audit(self) -> None:
         """group を customer から変えると、 監査の所見で NG になる（#195）。"""

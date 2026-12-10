@@ -1,0 +1,43 @@
+# 納品書類の作業場所（案件の Repository の docs/マニュアル_仕様書/）で Git に入れない物。
+# **正本は MirumeAI/.github の同じ道。 ここで直さない**（写しの照合〔scripts/ci/copy_sync_check.py〕が正本とバイトで比べる）。
+# 案件だけの物は、 案件の Repository の根の .gitignore に足す。
+#
+# 外す範囲は 2026-12-10 の利用者の選択 2-a（MirumeAI/.github#393）: 顧客の画像・PDF・zip・Office の一時のファイル・
+# 完成版（README のほか）・持ち出しと、 Word・Excel・PowerPoint の資料。 原稿と素材の Markdown・撮影の一覧・
+# 組み立ての道具（*.sh・*.py など）は外さない。 既に追跡しているファイルは、 ここに書いても外れない。
+# 道の途中に / がある型はこのファイルの階にしか当たらないので、 **/ を付けて下の作業場所（前の形/ など）にも効かせる。
+
+# 素材/images/ の下は、 README.md と撮影の一覧だけを追跡する。 Git は外した dir の中を見ないので、
+# 下の dir を戻してから、 2 つを戻す
+**/素材/images/**
+!**/素材/images/**/
+!**/素材/images/**/README.md
+!**/素材/images/**/撮影の一覧.yaml
+
+# 画像（拡張子の大文字と小文字を問わない）
+*.[pP][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[bB][mM][pP]
+*.[gG][iI][fF]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[wW][eE][bB][pP]
+
+# PDF と、 Word・Excel・PowerPoint の資料
+*.[pP][dD][fF]
+*.[dD][oO][cC]
+*.[dD][oO][cC][xX]
+*.[xX][lL][sS]
+*.[xX][lL][sS][xX]
+*.[pP][pP][tT]
+*.[pP][pP][tT][xX]
+
+# Office が開いている間に作る一時のファイル
+~$*
+
+# 組み立てた完成版（README のほか）と、 Windows へ渡す持ち出しの zip（どれも作り直せる）
+**/完成版/*
+!**/完成版/README.md
+持ち出し/
+*.[zZ][iI][pP]

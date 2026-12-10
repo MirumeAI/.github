@@ -38,8 +38,8 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
 | `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（組み立て器と一緒に決めるまで、説明のほかは置かない） |
 | `deploy/` | 起動・配置の設定と、機体の記号の対応表 |
-| `evaluation/`・`requirements/`・`acceptance/` | 評価と値を選んだ記録、顧客要求と検査仕様・受入の記録 |
-| `release/`・`deployment/`・`validation/` | System Release・配置・検証の記録 |
+| `evaluation/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
+| `docs/マニュアル_仕様書/` | 納品書類（仕様書・操作マニュアルなど）の作業場所。顧客の画像・完成版・Office の資料は Git に入れない（`.gitignore` は正本の写し）。作り方は中の `README.md` |
 | `.claude/`・`scripts/ci/`・`.github/workflows/` | 正本（`MirumeAI/.github`）の写しと、共通の検査を呼ぶ workflow。ここでは直さない |
 
 Core の Source とその写しと、出所か版の分からない Core の Binary（配布物を含む）、顧客データ（画像を含む）、画像・Dataset・モデルと Model Weight の本体（試験用の小さなダミーは `tests/README.md`）、個人情報・機密契約資料、データの manifest そのものとデータの置き場の実際の道、ライセンスファイル（`*.lic`）・資格情報（パスワードを含む）は置きません（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`。各フォルダの README に、置く物と置かない物があります）。

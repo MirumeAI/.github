@@ -177,6 +177,7 @@ KINDS = (
     ("共通の command", ".claude/commands/"),
     ("据え付けの道具", "deploy/bundle/"),
     ("開発の venv の道具", "dev/"),
+    ("納品書類の作業場所", "docs/マニュアル_仕様書/"),
 )
 RECORD = "GitHub Actions unavailable — canonical verification PASS"
 #: Squash and merge の commit の題の終わりの Pull Request の番号
@@ -971,7 +972,10 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
         run(["git", "-C", wt, "add", "--", *touched])
         run(["git", "-C", wt, "commit", "-q", "-F", msg], what="commit")
     head = run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip()
-    diff = run(["git", "-C", wt, "diff", "--name-only", "origin/main...HEAD"]).out.split()
+    # **-z で読む**（#393。 `run_required_verification.py` の `_git_paths` と同じ。 #73）。 既定では ASCII でない名前が
+    # 引用と 8 進の形（`"docs/\343..."`）で返り、 日本語の道の写し（納品書類の作業場所の `.gitignore`）が写しの外の差と
+    # 取られて止まった。 空白を含む名前も 1 つのまま読む
+    diff = [f for f in run(["git", "-C", wt, "diff", "-z", "--name-only", "origin/main...HEAD"]).out.split("\0") if f]
     if not diff:
         return (f"差が無い（Issue #{st['issue']} と、 作っていれば Pull Request を、 確かめてから閉じてください）")
     expected = set(SHARED) | {rel for rel, _, _ in a.counts}

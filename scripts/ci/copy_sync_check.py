@@ -81,6 +81,11 @@ SHARED = (
     # 案件に依る所は案件の根の `pyproject.toml` から読む（据え付けの道具と同じ読み手）。
     "dev/make_venvs.py",
     "dev/test_make_venvs.py",
+    # 納品書類の作業場所で Git に入れない物（#393。 2026-12-10 の利用者の選択 2-a）。 撮像側の Core の作業場所の
+    # 雛形の物は完成版と持ち出しだけを外していて、 素材の顧客の画像が Git に入りえた。 案件ごとに書くと、 外す物の
+    # 直しが一部の案件にだけ入る。 案件だけの物は、 案件の根の `.gitignore` に足す。 今ある案件へは、 案件ごとの
+    # Pull Request で足す（利用者の選択 1-a。 写しを持たない Repository は照合しない）
+    "docs/マニュアル_仕様書/.gitignore",
 )
 
 ALLOW_FILE = ".ci-copy-allow"

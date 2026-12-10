@@ -81,10 +81,21 @@
           書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
           など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
           （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、 文字でないので
-          照らせず、 読まない。 Git に入っている（.gitignore で外れていない）ものは、 名前を伏せて数を参考
-          として出す（不合格にしない。 Git から外すのが作業場所の決まり）。 下のリンクは読まずに断る。 大きすぎる・
-          読めないファイルは、 ほかの置き場と同じに止める（終了コード 2）。 ファイルの名前は照らさない。
-          新しい形でも前の形でも同じに照らし、 docs/ が無ければ何もしない
+          照らせず、 読まない。 文字の形（.md・.yaml・.txt・.json・.csv・.py・.sh・.svg・.html・.xml など
+          `DOCS_TEXT_FORMS` と、 拡張子の無い名前・点で始まる名前）は、 中身に NUL があっても文字として読む
+          （NUL を入れて照らしを外す道にしない）。 ほかの形で中身の初めの 8000 バイトに NUL があるもの（字形・
+          .odt・動画など。 Git が文字でないとみなすのと同じ）は、 大きさによらず 1 MiB ずつ読んで照らし（区切りで
+          切るので IP と trig_ の語は切れない。 大きさの上限で止めず、 上限を超えても照らす。 所見の行は「-」）、
+          当たらなければ参考として数える。 中身に NUL のあるファイルは、 UTF-8 として読んだ字に加え、 NUL を除いた
+          字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす（#399）。 読まなかったものは、 名前を伏せて数を参考として出す（不合格に
+          しない。 作業場所の .gitignore が外す形は Git から外すのが決まり）。 Git の根では Git に入っている
+          （.gitignore で外れていない）ものを、 Git でない根では .gitignore で外れるものも数える。 下のリンクと、
+          下の submodule（gitlink。 add していない入れ子の Repository も）は、 読まずに断る（中は別の
+          Repository で照らせない。 #399）。 大きすぎる・読めない文字のファイルは、 ほかの置き場と同じに止める
+          （終了コード 2）。 ファイルの名前は照らさない。 新しい形でも前の形でも同じに照らし、 docs/ が無ければ
+          何もしない。 根に docs/ の大文字小文字の書き違いの置き場（`Docs/`・`DOCS/` など）があれば、 照らす
+          範囲の外なので止める（終了コード 2。 config/・dev/ の書き違いと同じ。 docs/ は新しい形でも照らすので、
+          新しい形でも止める。 #399）
 
 置き場の名前は、 両 Core の v0.10.0 からの新しい名前（`config/gdm-inspection-engine/`・`config/gdm-inspection/`・
 `dev/config/gdm-inspection-engine/`・門番の設定 `gdm_guard_policy.json`）で書く。 PDM→GDM の名前替えの互換の期間に
@@ -155,6 +166,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import codecs
 import ipaddress
 import json
 import os
@@ -309,9 +321,84 @@ DOCS_SKIP_PREFIX = "~$"
 DOCS_TEXT_SUFFIXES = (".svg",)
 
 
+#: D で、 中身が文字でないか（NUL があるか）を見る初めの大きさ（Git が文字でないとみなすのと同じ 8000 バイト）。
+DOCS_SNIFF_BYTES = 8000
+#: D で、 中身に NUL があっても文字として読む形（大文字と小文字を問わない。 拡張子の無い名前と、 点で始まる名前
+#: 〔`.gitignore`・`.gitkeep` など〕も）。 NUL を 1 バイト入れて照らしを外す道にしない（#399 の Reviewer B の MAJOR 1）
+DOCS_TEXT_FORMS = (
+    ".md", ".markdown", ".txt", ".yaml", ".yml", ".json", ".csv", ".tsv", ".toml", ".ini", ".cfg", ".conf",
+    ".py", ".sh", ".bat", ".ps1", ".svg", ".html", ".htm", ".css", ".js", ".xml", ".rst", ".tex", ".log")
+
+
 def _docs_skipped(name: str) -> bool:
     """D で読まないファイルか（画像・PDF・Office の資料・zip と、 Office の一時のファイル）。"""
     return name.startswith(DOCS_SKIP_PREFIX) or name.lower().endswith(DOCS_SKIP_SUFFIXES)
+
+
+def _docs_text_form(name: str) -> bool:
+    """D で、 中身によらず文字として読む形か（DOCS_TEXT_FORMS・拡張子の無い名前・点で始まる名前）。"""
+    low = name.lower()
+    return low.startswith(".") or "." not in low or low.endswith(DOCS_TEXT_FORMS)
+
+
+#: D で、 文字でないファイルを少しずつ読む大きさ（全体を一度にメモリに載せない。 大きさの上限を超えても照らす。 #399）。
+DOCS_CHUNK_BYTES = 1024 * 1024
+#: 少しずつ読むときに、 区切り（IP と trig_ の語に入らない字）を探す終わりの側の長さ（字）。 区切りから後ろは次に回す。
+DOCS_CARRY_CHARS = 64 * 1024
+#: 終わりの側に区切りが無い（長い語の並び）ときに、 次にも重ねて照らす長さ（字）。 IP（網の `/<数>` も）より長い。
+DOCS_OVERLAP_CHARS = 256
+#: IP（網の `/<数>` も）と trig_ の語に入らない字。 ここで切れば、 照らしの結果は全体を一度に読んだのと同じ。
+_DOCS_SEP = re.compile(r"[^A-Za-z0-9_./]")
+
+
+class _DocsStream:
+    """D の、 少しずつ読んだ字の流れを、 区切りで切って `scan` に渡す（IP と trig_ の語を、 切る所で分けない）。"""
+
+    def __init__(self, scan) -> None:
+        self.scan, self.carry = scan, ""
+
+    def feed(self, text: str, final: bool) -> None:
+        buf = self.carry + text
+        if final:
+            self.scan(buf)
+            self.carry = ""
+            return
+        m = _DOCS_SEP.search(buf[-DOCS_CARRY_CHARS:][::-1])
+        if m is not None:
+            i = len(buf) - m.start() - 1            # 終わりに近い区切り。 区切りから後ろを次に回す
+            seg, self.carry = buf[:i], buf[i:]
+        else:
+            # 終わりの側に区切りが無い（長い語の並び）。 全部を照らし、 終わりの側を次にも重ねて照らす（見落とさない側。
+            # 語の途中で切れた所が、 宣言に無い語として出ることはある）
+            seg, self.carry = buf, buf[-DOCS_OVERLAP_CHARS:]
+        self.scan(seg)
+
+
+def _docs_texts(root: Path, rel: str) -> "list[str]":
+    """D で照らす字（大きさの上限は `_read` と同じ）。 UTF-8 として読んだ字（今までの読み方）に加え、 中身に NUL が
+    あれば、 NUL を除いた字と、 UTF-16 の BOM があれば UTF-16 として読み直した字も照らす（#399 の Reviewer B の
+    MAJOR 1。 NUL を入れても値を隠せない。 UTF-16 の文字も照らす）。 行の区切りは変えないので、 行の番号は合う。"""
+    text = _read(root, rel)
+    if "\0" not in text:
+        return [text]
+    out = [text, text.replace("\0", "")]
+    try:
+        raw = (root / rel).read_bytes()
+    except OSError:
+        raise Stop("config-read", "ファイルを読めません", rel) from None
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        out.append(raw.decode("utf-16", "replace"))
+    return out
+
+
+def _docs_binary(root: Path, rel: str) -> bool:
+    """D で、 中身が文字でないか（初めの DOCS_SNIFF_BYTES に NUL がある。 字形・.odt・動画など、 読まない並びに
+    無い形。 #399）。 大きさの上限より前に、 初めの部分だけを読んで決める（大きな動画などで止めない）。"""
+    try:
+        with open(root / rel, "rb") as fh:
+            return b"\0" in fh.read(DOCS_SNIFF_BYTES)
+    except OSError:
+        raise Stop("config-read", "ファイルを読めません", rel) from None
 
 
 #: Core の PLC の表の鍵（トリガごとの信号の名前）。 名前ではない。 **一覧で持つ**
@@ -395,12 +482,13 @@ WHAT = {
     "D-endpoint": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無い IP（ほかの案件の値が入っていないか）",
     "D-name": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無いトリガ・面の名前らしき語",
     "D-link": "docs/ の下のリンク（読まずに断る）",
+    "D-submodule": "docs/ の下の submodule・入れ子の Repository（中は別の Repository で照らせないので断る）",
 }
 #: 参考として出すもの（不合格にしない）。 deploy/ と、 説明の .md の中の値。
 NOTE = {
     "note-endpoint": "宣言に無い IP らしきもの（deploy/ か説明の .md の中。 参考）",
     "note-name": "宣言に無いトリガ・面の名前らしき語（deploy/ か説明の .md の中。 参考）",
-    "D-unread": "docs/ の、 Git に入った読まない形のファイル（文字でないので照らしていない。 参考）",
+    "D-unread": "docs/ の、 読まない形のファイル（文字でないので照らしていない。 参考）",
 }
 
 _A = "A-Za-z0-9_"
@@ -842,8 +930,8 @@ def _schema_path(path: tuple) -> str:
 # ---------------------------------------------------------------- 設定のファイル
 
 
-#: 根の置き場のうち、 大文字小文字の書き違い（`Config/`・`DEV/` など）も見る物（#182）。
-_CASE_TOPS = ("config", "dev")
+#: 根の置き場のうち、 大文字小文字の書き違い（`Config/`・`DEV/`・`Docs/` など）も見る物（#182。 docs は #399）。
+_CASE_TOPS = ("config", "dev", DOCS)
 
 
 #: git の pathspec の印の扱いを変える環境の変数（一覧を引くときは外す。 #182）。
@@ -865,13 +953,13 @@ def list_files(root: Path) -> "list[str]":
 
 
 def list_files_and_strays(root: Path) -> tuple:
-    """`(list_files の一覧, 根の config・dev の大文字小文字の書き違いの名前)`（#182）。
+    """`(list_files の一覧, 根の config・dev・docs の大文字小文字の書き違いの名前)`（#182。 docs は #399）。
 
-    書き違いは、 同じ `git ls-files` の呼び出しで、 config と dev の pathspec に大文字小文字を問わない
+    書き違いは、 同じ `git ls-files` の呼び出しで、 config・dev・docs の pathspec に大文字小文字を問わない
     印（`:(icase)`）を付けて引く（呼び出しの数を増やさない）。 Git でなければ、 根の名前を見る。
     """
     specs = (":(icase)config", "deploy", "deployment", "validation", ":(icase)dev",
-             "versions.yaml", DOCS) + NEW_DIRS
+             "versions.yaml", ":(icase)" + DOCS) + NEW_DIRS
     if (root / ".git").exists():
         # pathspec の印の扱いを変える環境の変数（`GIT_LITERAL_PATHSPECS` など）を外す。 残すと `:(icase)` が
         # 効かず、 config/・dev/ が一覧に載らずに黙って通る（#182 の Reviewer B の所見）
@@ -1186,8 +1274,11 @@ class Checker:
         self.root, self.prof = root, prof
         self.findings: "list[Finding]" = []
         self.notes: "list[Finding]" = []
-        #: D で読まなかった、 Git に入った（.gitignore で外れていない）読まない形のファイル（参考。 #395）。
+        #: D で読まなかった読まない形のファイル（参考。 #395。 Git の根では .gitignore で外れていない物、
+        #: Git でない根では外れる物も。 #399）。
         self.unread: "list[Finding]" = []
+        #: 根が Git の作業ツリーか（一覧を Git から引いたか。 参考の文を替える。 #399）。 `run` で決める。
+        self.in_git = True
         #: 書いていないので照らさなかったもの（推測しない）。 (能力の名前, ファイル)
         self.skipped: "list[tuple[str, str]]" = []
         self.used: "dict[str, set]" = {k: set() for k in CATEGORIES}
@@ -1748,6 +1839,14 @@ class Checker:
         root = self.root
         listed, case_strays = list_files_and_strays(root)
         self.files = [f for f in listed if os.path.lexists(root / f)]
+        self.in_git = (root / ".git").exists()
+        # 根の docs/ の大文字小文字の書き違い（`Docs/`・`DOCS/` など。 #399）。 D は新しい形でも前の形でも
+        # 照らすので、 どちらの形でも、 照らす範囲の外に原稿を置いたまま合格にしない（config/・dev/ と同じ止め方）
+        docs_strays = [n for n in case_strays if n.lower() == DOCS]
+        if docs_strays:
+            raise Stop("config-missing", "根に docs/ の書き違い（大文字小文字）に見える置き場が"
+                       f" {len(docs_strays)} つあります。 照らす範囲の外なので、 合格にしません")
+        case_strays = [n for n in case_strays if n.lower() != DOCS]
         # **新しい形**（#171）: recipes/case.yaml があれば、 レシピと機体の設定を照らす。 前の形の主の設定は
         # 無くてよい（あれば前の形と同じに照らす。 移る間は両方ある）
         self.new_form = CASE in self.files or os.path.lexists(root / CASE)
@@ -1883,7 +1982,9 @@ class Checker:
 
     def delivery_docs(self) -> None:
         """D: 納品書類の作業場所（docs/。 development-docs#931）。 原稿と素材の中の、 宣言に無い IPv4 と `trig_` の語は
-        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない。"""
+        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない
+        （数を参考に出す）。 文字の形でなく中身の初めに NUL のあるファイルは、 大きさによらず少しずつ読んで照らし、
+        当たらなければ数を参考に出す。 リンクと submodule は断る。"""
         root = self.root
         for rel in self.files:
             if rel != DOCS and not rel.startswith(DOCS_DIR):
@@ -1892,6 +1993,11 @@ class Checker:
             if os.path.islink(p):
                 self.add("D-link", rel)
                 continue
+            if p.is_dir():
+                # Git の一覧に載るフォルダは、 submodule（gitlink）か、 add していない入れ子の Repository
+                # （`--others` が `<道>/` で出す）。 中は別の Repository で照らせないので、 黙って飛ばさずに断る（#399）
+                self.add("D-submodule", rel.rstrip("/"))
+                continue
             name = rel.rsplit("/", 1)[-1]
             if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):
                 continue
@@ -1899,10 +2005,53 @@ class Checker:
                 # 読まない（文字でない）。 黙って飛ばさず、 参考として数を出す（作業場所では Git に入れない形）
                 self.unread.append(Finding("D-unread", rel))
                 continue
+            # 文字の形でなく、 中身の初めに NUL がある（字形・.odt・動画など、 並びに無い文字でない形。 #399）。
+            # 文字の形（.md・.yaml など）は、 NUL があっても今までどおり文字として照らす（Reviewer B の MAJOR 1）
+            binary = not _docs_text_form(name) and _docs_binary(root, rel)
+            before = len(self.findings)
+            if binary:
+                # 文字でないファイルは、 大きさによらず少しずつ読んで照らす（上限で止めず、 上限を超えても照らしの外に
+                # 出さない。 #399 の Reviewer B の 2 回目の MINOR 1）
+                self.docs_stream(rel)
+            else:
+                for text in _docs_texts(root, rel):
+                    # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
+                    self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", text), "D-endpoint", "D-name", self.findings)
+            if binary and len(self.findings) == before:
+                # 文字でないファイルの中に、 宣言に無い値は見つからなかった。 照らしきれた形ではないので参考に数える
+                self.unread.append(Finding("D-unread", rel))
+                continue
             self.counts["docs"] += 1
-            # 版（鍵 version の値）は IPv4 とみなさない（S5 と同じ。 行は変えないので、 行の番号はそのまま）
-            self.text_lines(rel, _RECORD_VERSION.sub(r"\1\2v\2", _read(root, rel)),
-                            "D-endpoint", "D-name", self.findings)
+
+    def docs_stream(self, rel: str) -> None:
+        """D の、 文字でないファイル（文字の形でなく、 初めに NUL がある）を、 大きさによらず DOCS_CHUNK_BYTES ずつ読んで
+        照らす（全体を一度にメモリに載せない。 #399 の Reviewer B の 2 回目の MINOR 1: 上限を超えるまで埋めて照らしを
+        外させない）。 照らす字は `_docs_texts` と同じ 3 つ（UTF-8・NUL を除いた字・UTF-16 の BOM があれば UTF-16 の字）。
+        行の番号は出さない（「-」）。"""
+        def scan(text: str) -> None:
+            self.generic(rel, "value", (), _RECORD_VERSION.sub(r"\1\2v\2", text), None, "D-endpoint", "D-name",
+                         self.findings)
+
+        def utf8():
+            return codecs.getincrementaldecoder("utf-8-sig")("replace")
+
+        try:
+            with open(self.root / rel, "rb") as fh:
+                bom = fh.read(2)
+                fh.seek(0)
+                streams = [(utf8(), lambda b: b, _DocsStream(scan)),
+                           (utf8(), lambda b: b.replace(b"\0", b""), _DocsStream(scan))]
+                if bom in (b"\xff\xfe", b"\xfe\xff"):
+                    streams.append((codecs.getincrementaldecoder("utf-16")("replace"), lambda b: b, _DocsStream(scan)))
+                while True:
+                    chunk = fh.read(DOCS_CHUNK_BYTES)
+                    final = not chunk
+                    for dec, pre, stream in streams:
+                        stream.feed(dec.decode(pre(chunk), final), final)
+                    if final:
+                        break
+        except OSError:
+            raise Stop("config-read", "ファイルを読めません", rel) from None
 
     def record_codes(self) -> None:
         """S5: 検証の記録の ID の案件の記号が、 記録どうしと release/ の System Release の記号と同じか。"""
@@ -2166,10 +2315,16 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
             print("  " + _show(f, masks, "参考", NOTE))
     unread = _unique(ck.unread)
     if unread:
-        # 読まない形（文字でない）なので照らしていない。 不合格にしない（#395。 名前は伏せる）
-        print(f"参考（強制しません）: 納品書類の作業場所（docs/）の、 Git に入った読まない形のファイル {len(unread)}"
-              "（画像・PDF・Office の資料・zip・~$ で始まる物。 文字でないので照らしていません。 作業場所では"
-              " Git に入れない形なので、 Git から外します）:")
+        # 読まない形（文字でない）なので照らしていない。 不合格にしない（#395。 名前は伏せる）。 Git でない根では
+        # .gitignore で外れる物も一覧に載るので、 「Git に入った」とは言わない（#399）
+        kinds = ("画像・PDF・Office の資料・zip・~$ で始まる物と、 中身の初めに NUL のある文字でない物〔字形・"
+                 "動画など〕。 文字でないので照らしていません")
+        if ck.in_git:
+            print(f"参考（強制しません）: 納品書類の作業場所（docs/）の、 Git に入った読まない形のファイル {len(unread)}"
+                  f"（{kinds}。 作業場所の .gitignore が外す形は Git から外し、 ほかも要らなければ外します）:")
+        else:
+            print(f"参考（強制しません）: 納品書類の作業場所（docs/）の、 読まない形のファイル {len(unread)}"
+                  f"（Git でない根なので、 .gitignore で外れる物も数えています。 {kinds}）:")
         for f in unread[:MAX_SHOWN]:
             print("  " + _show(f, masks, "参考", NOTE))
 

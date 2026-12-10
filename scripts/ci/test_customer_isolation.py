@@ -1390,6 +1390,43 @@ def scenarios() -> "list[Scenario]":
         texts=("置けるのは dev/config/gdm-inspection-engine/<名前>.json だけ",), absent=("image-acquisition",))
     add("F10. defaults/ を宣言した誤りの文は、 置き場の名前を言う", a_files(profile=declared), 2, error="profile-schema",
         texts=("config/gdm-inspection/defaults/ は Core の既定の置き場なので",), absent=("config/pdm/",))
+
+    # ---- D: 納品書類の作業場所（docs/。 development-docs#931 の人の決定 2-a）。 原稿と素材の中の、 ほかの案件の値
+    work = "docs__マニュアル_仕様書__"
+    add("Da. docs/ の原稿と素材に、 自分の宣言の値と一般の値だけなら通る", a_with(**{
+        work + "README.md": "# 納品書類の作業場所\n",
+        work + "原稿__01_概要.md": f"カメラ {A_IP}（{A_TRIGGER}）。 待ち受け 0.0.0.0、 網 255.255.255.0\n",
+        work + "素材__images__撮影の一覧.yaml": f"- {{face: {A_TRIGGER}, note: trig_bit}}\n",
+        work + ".gitignore": "*.png\n", "docs__.gitkeep": ""}), 0,
+        texts=("納品書類の作業場所（docs/）の原稿と素材のファイル 4",))
+    add("Db. 原稿の中の、 宣言に無い IP（ほかの案件の値）は不合格", a_with(**{
+        work + "原稿__02_構成.md": f"| PLC | {B_PLC_HOST} |\n"}), 1, {"D-endpoint"},
+        texts=("file=docs/マニュアル_仕様書/<伏せ#",))
+    add("Dc. 素材の YAML の中の、 宣言に無い trig_ の語は不合格", a_with(**{
+        work + "素材__images__撮影の一覧.yaml": f"- {{face: {B_TRIGGERS[0]}}}\n"}), 1, {"D-name"})
+    add("Dd. 説明の README.md の中の値も不合格（参考にしない）", a_with(**{
+        "docs__README.md": f"例 {B_IPS[1]}\n"}), 1, {"D-endpoint"})
+    add("De. 組み立ての道具（.sh・.py）も照らす", a_with(**{
+        work + "build.sh": f"ping {B_IPS[2]}\n", work + "build.py": f"FACE = '{B_TRIGGERS[1]}'\n"}), 1,
+        {"D-endpoint", "D-name"})
+    add("Df. 画像・PDF・Office の資料・zip と Office の一時のファイルは、 Git に入っていても読まない", a_with(**{
+        work + "素材__images__x.png": f"{B_IPS[0]}\n", work + "完成版__x.PDF": f"{B_IPS[0]}\n",
+        work + "x.docx": f"{B_TRIGGERS[0]}\n", work + "持ち出し__x.Zip": f"{B_IPS[0]}\n",
+        work + "~$draft.txt": f"{B_IPS[0]}\n"}), 0, texts=("原稿と素材のファイル 0",))
+    add("Dg. .gitignore で外した物は照らさない（Git に入らない）", a_with(**{
+        work + ".gitignore": "下書き.md\n", work + "下書き.md": f"{B_IPS[3]}\n"}), 0,
+        texts=("原稿と素材のファイル 1",))
+    add("Dh. docs/ の下のリンクは読まずに断る", a_with(**{
+        work + "原稿__01.md": Link("../../../versions.yaml")}), 1, {"D-link"})
+    add("Di. docs そのもののリンクは読まずに断る", a_with(**{"docs": Link("config")}), 1, {"D-link"})
+    add("Dj. 鍵 version の値の 4 つの数の版は IP とみなさない", a_with(**{
+        work + "素材__環境.yaml": f"packages:\n  - {{name: a, version: \"{VERSION4}\"}}\n"}), 0)
+    add("Dk. 鍵 version の外の 4 つの数は IP とみなす", a_with(**{
+        work + "素材__環境.yaml": f"revision: '{VERSION4}'\n"}), 1, {"D-endpoint"})
+    add("Dl. 中身のある .gitkeep も照らす", a_with(**{"docs__.gitkeep": f"{B_IPS[4]}\n"}), 1, {"D-endpoint"})
+    add("Dm. docs/ が無い Repository は今のまま（数は 0）", a_files(), 0, texts=("原稿と素材のファイル 0",))
+    add("Dn. 新しい形でも照らす", n_with(**{
+        "docs/マニュアル_仕様書/原稿/01.md": f"{B_IPS[0]} と {B_TRIGGERS[2]}\n"}), 1, {"D-endpoint", "D-name"})
     return s
 
 
@@ -1600,6 +1637,30 @@ class SyntheticScenariosTest(unittest.TestCase):
             code, out = run_in(I, root)
         self.assertEqual(code, 2, out)
         self.assertIn("ERROR [config-missing]", out)
+
+    def test_docs_outside_git(self) -> None:
+        """Git でない根でも、 docs/ の原稿を照らし、 画像などは読まない（development-docs#931）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            _write(root, {**a_files(), "docs/マニュアル_仕様書/原稿/01.md": f"{B_IPS[0]}\n",
+                          "docs/マニュアル_仕様書/素材/images/x.png": f"{B_IPS[1]}\n"})
+            code, out = run_in(I, root)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(set(re.findall(r"^NG \[([A-Za-z0-9-]+)\]", out, re.M)), {"D-endpoint"})
+        self.assertIn("原稿と素材のファイル 1", out)
+        self.assertFalse([v for v in NOT_SHOWN if v in out])
+
+    def test_docs_skip_follows_the_canonical_gitignore(self) -> None:
+        """D で読まない形が、 作業場所の .gitignore の正本の外す拡張子と同じ（片方だけ変えると落ちる）。"""
+        text = (HERE.parents[1] / "docs" / "マニュアル_仕様書" / ".gitignore").read_text(encoding="utf-8")
+        found = set()
+        for ln in text.splitlines():
+            m = re.fullmatch(r"\*\.((?:\[[A-Za-z]{2}\])+)", ln.strip())
+            if m:
+                found.add("." + "".join(pair[1] for pair in re.findall(r"\[([A-Za-z]{2})\]", m.group(1))).lower())
+        self.assertTrue(found)
+        self.assertEqual(found, set(I.DOCS_SKIP_SUFFIXES))
+        self.assertIn(I.DOCS_SKIP_PREFIX + "*", text.splitlines())
 
     def test_a_symlinked_dev_config_is_not_used_for_the_main_config(self) -> None:
         """Git の一覧にある開発の設定でも、 置き場の途中がリンクなら、 主の設定の代わりにしない（#182）。
@@ -2055,6 +2116,27 @@ MUTATIONS = [
      "have = [d for d in FORMER_PLACES if os.path.lexists(", "have = [d for d in FORMER_PLACES if os.path.exists("),
     ("#281: 撮像側の置き場で、 前の名前の門番の設定のファイルを許す",
      'IA_FIXED = ("config.json", "gdm_guard_policy.json", ', 'IA_FIXED = ("config.json", "gdm_guard_policy.json", "pdm_guard_policy.json", '),
+    # ---- 納品書類の作業場所（docs/）を照らす（development-docs#931）
+    ("D: docs/ を照らさない（直す前）",
+     "        self.delivery_docs()\n", ""),
+    ("D: 原稿と素材の中の値を参考に落とす",
+     '"D-endpoint", "D-name", self.findings', '"note-endpoint", "note-name", self.notes'),
+    ("D: ファイルを集めるときに docs/ を見ない",
+     '"versions.yaml", DOCS) + NEW_DIRS', '"versions.yaml") + NEW_DIRS'),
+    ("D: docs/ の下のリンクを読む",
+     '                self.add("D-link", rel)\n                continue\n', "                pass\n"),
+    ("D: docs そのもののリンクを見ない",
+     "if rel != DOCS and not rel.startswith(DOCS_DIR):", "if not rel.startswith(DOCS_DIR):"),
+    ("D: 画像・PDF・Office の資料・zip も読む",
+     "or _docs_skipped(name) or", "or"),
+    ("D: 大文字の拡張子の物を読む",
+     "name.lower().endswith(DOCS_SKIP_SUFFIXES)", "name.endswith(DOCS_SKIP_SUFFIXES)"),
+    ("D: Office の一時のファイルを読む",
+     "    return name.startswith(DOCS_SKIP_PREFIX) or ", "    return "),
+    ("D: 鍵 version の値も IP とみなす",
+     '_RECORD_VERSION.sub(r"\\1\\2v\\2", _read(root, rel))', "_read(root, rel)"),
+    ("D: 中身のある .gitkeep を飛ばす",
+     '_docs_skipped(name) or (name == ".gitkeep" and p.stat().st_size == 0)', '_docs_skipped(name) or (name == ".gitkeep")'),
 ]
 
 

@@ -69,7 +69,7 @@ python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out mer
 python scripts/ci/customer_isolation_check.py --root <顧客 Repository> --report-only
 ```
 
-PyYAML が要ります。終了コードは 0 が合格（`--report-only` のときは、混入の疑いがあっても 0。最後の行を見る）、1 が混入の疑い、2 が宣言・設定・検査の誤り（照らせないときは合格にしない）です。見るもの（層 1・S1〜S6、新しい形のレシピと機体の設定）は道具の冒頭、運用の決まり（人の確認・宣言の増え方・有効にする順）は development-docs の `03_customer_development/customer_isolation_check.md` にあります。宣言は次の例のように書きます（値は文書用の架空のもの）。
+PyYAML が要ります。終了コードは 0 が合格（`--report-only` のときは、混入の疑いがあっても 0。最後の行を見る）、1 が混入の疑い、2 が宣言・設定・検査の誤り（照らせないときは合格にしない）です。見るもの（層 1・S1〜S6、新しい形のレシピと機体の設定、納品書類の作業場所 `docs/` の原稿と素材〔D。宣言に無い IP と `trig_` で始まる語は不合格。画像・PDF・Office の資料・zip は読まない。development-docs#931〕）は道具の冒頭、運用の決まり（人の確認・宣言の増え方・有効にする順）は development-docs の `03_customer_development/customer_isolation_check.md` にあります。宣言は次の例のように書きます（値は文書用の架空のもの）。
 
 <!-- customer-profile.yaml の例 -->
 ```yaml

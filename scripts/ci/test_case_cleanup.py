@@ -11,8 +11,14 @@
   ・Pull Request が無い・開いている・読めない（gh が無い・認証・答えの形）物、 push していない commit のある物、
     変更か Git の外の物の残る作業ツリー、 GitHub の Branch、 作業 Branch の形でない Branch、 一覧に無い名前は消さず、
     理由を一覧に書き、 標準出力には理由の種類ごとの数だけを出す
-  ・作業ルート・`config/`・`.venvs/` などの見ない置き場の中は、 道具が開かない（lstat・listdir・git -C もしない）。
-    そこにある作業ツリーと、 案件のフォルダの外の作業ツリーは、 数えるだけで名前を書かない。 clone は消さない
+  ・見ない置き場（作業ルート〔`*_data`・`*_data_try`〕・`config/`・`.secrets/`・`.state/`・`.venvs/`・`weights/`・
+    `wheelhouse/`・`.tools/`・`.claude/`）の中は、 道具が開かない（lstat・listdir・git -C もしない）。 そこにある作業
+    ツリーと、 案件のフォルダの外の作業ツリーは、 数えるだけで名前を書かない。 clone は消さない
+  ・作業ツリーは `git worktree remove` の直前に見直し（一覧を作った後の gh への問いの間に、 無視された物・lock・
+    commit ができうる）、 何かあれば消さない。 `git worktree remove` に `--force` を付けない。 git の書き込みは、
+    名指しした物の `worktree remove` と `branch -D` だけ
+  ・一覧を書く先は、 消す前に確かめる（書けなければ何も消さない）。 `--out` は見ない置き場の下を断り、 既にある
+    ファイルはこの道具の一覧のときだけ置き換える
   ・`.cache/` は case_cache.py を見るだけで流し、 その数を出す（case_cache.py は一覧のファイルを決まった物と読む）
   ・gh は読むだけ（`pr list … --state all` と `api --method GET …/branches` のほかを呼ばない）
 
@@ -55,6 +61,12 @@ SLUG = "ExampleOrg/tool-a"
 RULES = "ExampleOrg/rules"
 #: 作業ルートに置く、 出てはいけない名前
 SECRET = "customer-zeta"
+#: 試験が作る見ない置き場（`.cache` を除く SKIP の全部と、 終わりの形の作業ルート）。 道具の SKIP から 1 つ外すと、
+#: 開かないことを照らす試験が落ちる。 道具に足したら、 ここにも足す（照らす試験がある）
+SKIPPED = (".claude", ".secrets", ".state", ".tools", ".venvs", "config", "weights", "wheelhouse", "sample_data",
+           "sample_data_try")
+#: その中に git の Repository を置く物（`.git` があっても見ない）
+SKIPPED_REPOS = ("sample_data", "sample_data_try", "config", ".secrets", ".tools", "wheelhouse")
 
 FAKE_GH = r'''
 import json, os, sys
@@ -272,9 +284,11 @@ class Case(Base):
         (case / ".venvs" / "src").mkdir(parents=True)
         git("worktree", "add", "-q", "--detach", case / ".venvs" / "src" / "tool-a-abc", "main", cwd=w.clone)
         w.worktree(w.base / "elsewhere" / "tool-a-99", "feature/99-out")
-        # 作業ルート・設定の置き場（中に git の Repository があっても見ない）
-        for d in ("label_data", "config", "weights"):
-            git("init", "-q", case / d)
+        # 作業ルート・設定の置き場などの見ない置き場（中に git の Repository があっても見ない）
+        for d in SKIPPED:
+            if d in SKIPPED_REPOS:
+                git("init", "-q", case / d)
+            (case / d).mkdir(exist_ok=True)
             (case / d / f"{SECRET}.txt").write_text("x\n", encoding="utf-8")
         # GitHub の Branch
         w.remote("feature/12-done", w.tips["feature/12-done"])
@@ -341,8 +355,7 @@ class ListTest(Case):
                     "clone: tool-a\tGitHub: ExampleOrg/tool-a",
                     ".cache/drafts: 決まりの一覧に無い"):
             self.assertIn(row, text)
-        for hidden in ("elsewhere", "tool-a-99", ".venvs", "tool-a-abc", "label_data", SECRET, "legacy", "deliver",
-                       "new.txt"):
+        for hidden in ("elsewhere", "tool-a-99", "tool-a-abc", SECRET, "legacy", "deliver", "new.txt", *SKIPPED):
             self.assertNotIn(hidden, text, hidden)
 
     def test_skipped_places_are_never_opened(self) -> None:
@@ -364,10 +377,18 @@ class ListTest(Case):
         with mock.patch.multiple(os, **{n: spy(n) for n in real}), mock.patch.object(K.subprocess, "run", run):
             rc, out, err = self.w.run(self.w.case)
         self.assertEqual(rc, 0, err)
-        for d in (".venvs", "label_data", "config", "weights"):
+        for d in SKIPPED:
+            self.assertTrue((self.w.case / d / f"{SECRET}.txt").is_file(), d)
             top = str(self.w.case / d)
             self.assertEqual([p for p in seen if p.startswith(top + os.sep) or p == top], [], d)
         self.assertNotIn(str(self.w.base / "elsewhere" / "tool-a-99"), seen)
+
+    def test_fixture_covers_every_skipped_name(self) -> None:
+        """試験の見ない置き場が、 道具の SKIP（`.cache` は case_cache.py が見るので除く）と終わりの形を全部持つ。"""
+        self.assertEqual(set(K.SKIP) - {".cache"}, {d for d in SKIPPED if not d.endswith(K.SKIP_SUFFIXES)})
+        for suffix in ("_data", "_data_try"):
+            self.assertIn(suffix, K.SKIP_SUFFIXES)
+            self.assertIn("sample" + suffix, SKIPPED)
 
     def test_case_cache_knows_the_list(self) -> None:
         self.assertIn(K.LIST_NAME, C.KNOWN)
@@ -476,6 +497,102 @@ class RemoveTest(Case):
         self.assertEqual(rc, 1)
         self.assertTrue(w.exists("feature/20-gone"))
         self.assertIn("先が変わった 1", out)
+
+    def _while_asking_github(self, change) -> list:
+        """GitHub の Branch への問い（作業ツリーの状態を見た後の、 一覧の最後の gh への問い）の途中で change を流す。"""
+        real = K.GitHub._run
+        done = []
+
+        def run(gh, args):
+            if args[0] == "api" and not done:
+                done.append(1)
+                change()
+            return real(gh, args)
+        return [mock.patch.object(K.GitHub, "_run", run), done]
+
+    def test_worktree_changed_while_asking_github_is_kept(self) -> None:
+        """一覧を作った後、 gh への問いの間にできた無視された物と lock は、 消す直前の見直しで止める（git worktree
+        remove は無視された物を --force 無しでも消す）。"""
+        w = self.w
+        (w.clone / ".git" / "info").mkdir(exist_ok=True)
+        (w.clone / ".git" / "info" / "exclude").write_text("made/\n", encoding="utf-8")
+
+        def change():
+            (w.case / "tool-a-12" / "made").mkdir()
+            (w.case / "tool-a-12" / "made" / "build.bin").write_text("b\n", encoding="utf-8")   # 無視された物
+            git("worktree", "lock", w.case / "tool-a-19", cwd=w.clone)
+        patch, done = self._while_asking_github(change)
+        with patch:
+            rc, out, err = w.run(w.case, "--remove", "wt:tool-a-12", "--remove", "wt:tool-a-19")
+        self.assertEqual(done, [1])
+        self.assertEqual(rc, 1)
+        self.assertTrue((w.case / "tool-a-12" / "made" / "build.bin").is_file(), "無視された物を消した")
+        self.assertTrue((w.case / "tool-a-19").is_dir())
+        self.assertIn("消した物: 作業ツリー 0・手元の Branch 0 ／ 消さなかった物 2（Git の外の物が残る 1・lock 1。", out)
+        text = w.listed()
+        self.assertIn("wt:tool-a-12\t消さない: 無視された物 1 がある（中は開かない。 人が確かめて片付ける）"
+                      "（消す直前の見直し）", text)
+        self.assertIn("wt:tool-a-19\t消さない: lock されている（git worktree lock）（消す直前の見直し）", text)
+        self.assertQuiet(out, err)
+
+    def test_commit_made_while_asking_github_is_kept(self) -> None:
+        w = self.w
+        patch, done = self._while_asking_github(lambda: w.commit(w.case / "tool-a-12", "late.txt", "late\n"))
+        with patch:
+            rc, out, err = w.run(w.case, "--remove", "wt:tool-a-12")
+        self.assertEqual(done, [1])
+        self.assertEqual(rc, 1)
+        self.assertTrue((w.case / "tool-a-12" / "late.txt").is_file())
+        self.assertIn("先が変わった 1", out)
+        self.assertIn("wt:tool-a-12\t消さない: 作業ツリーの Branch か先が一覧を作った時と違う", w.listed())
+
+    def test_git_writes_are_only_the_named_removals(self) -> None:
+        """git の書き込みは、 名指しした作業ツリーの `worktree remove`（`--force` 無し）と Branch の `branch -D` だけ。"""
+        calls = []
+        real_run = subprocess.run
+
+        def run(cmd, *a, **k):
+            if cmd and cmd[0] == "git":
+                calls.append(list(cmd))
+            return real_run(cmd, *a, **k)
+        with mock.patch.object(K.subprocess, "run", run):
+            rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/12-done")
+        self.assertEqual(rc, 0, err)
+        reads = {("rev-parse",), ("config", "--get"), ("worktree", "list"), ("for-each-ref",), ("merge-base",),
+                 ("status",)}
+        writes = []
+        for cmd in calls:
+            self.assertEqual(cmd[1], "-C", cmd)
+            args = cmd[3:]
+            if args[:2] in (["worktree", "remove"], ["branch", "-D"]):
+                writes.append(args)
+            else:
+                self.assertTrue(tuple(args[:1]) in reads or tuple(args[:2]) in reads, args)
+        self.assertEqual(len(writes), 2, writes)
+        self.assertEqual(writes[0][:2], ["worktree", "remove"])
+        self.assertEqual(len(writes[0]), 3, "worktree remove に旗を付けない（--force など）")
+        self.assertEqual(os.path.realpath(writes[0][2]), os.path.realpath(self.w.case / "tool-a-12"))
+        self.assertEqual(writes[1], ["branch", "-D", "feature/12-done"])
+
+    def test_unusable_list_stops_before_removing(self) -> None:
+        """一覧を書けないなら、 何も見ず・何も消さずに止める（消した後で書けないと気づかない）。"""
+        w = self.w
+        target = w.base / "target.txt"
+        target.write_text("keep\n", encoding="utf-8")
+        w.list.symlink_to(target)
+        before = w.snapshot()
+        names = ["--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/20-gone"]
+        for argv in ([], ["--out", w.base / "no-dir" / "x.txt"], ["--out", target]):
+            rc, out, err = w.run(w.case, *names, *argv)
+            self.assertEqual(rc, 2, argv)
+            self.assertEqual(out, "", argv)
+            self.assertIn("一覧を書けません（何も見ず、 何も消しません）", err)
+            self.assertEqual(w.db["calls"], [], "gh に問わない")
+            self.assertEqual(w.snapshot(), before, argv)
+            self.assertQuiet(out, err)
+        self.assertTrue((w.case / "tool-a-12").is_dir())
+        self.assertTrue(w.exists("feature/20-gone"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
 
     def test_unavailable_gh_removes_nothing(self) -> None:
         tools = self.w.base / "only-git"
@@ -626,6 +743,41 @@ class ListFileTest(Base):
         self.assertIn("一覧: --out に渡したファイル", out)
         self.assertFalse(os.path.lexists(self.w.case / ".cache"), "--out のときは案件のフォルダに書かない")
         self.assertQuiet(out, err)
+        first = out_file.read_text(encoding="utf-8")
+        self.assertTrue(first.startswith(K.HEADER), first)
+        rc, out, err = self.w.run(self.w.case, "--out", out_file)               # 前の一覧は置き換える
+        self.assertEqual(rc, 0, err)
+        # 利用者の cache（`.cache` の名前の置き場）は、 一覧の既定の置き場と同じ名前なので受ける
+        home_cache = self.w.base / "home" / ".cache"
+        home_cache.mkdir()
+        rc, out, err = self.w.run(self.w.case, "--out", home_cache / "x.txt")
+        self.assertEqual(rc, 0, err)
+
+    def test_out_refuses_skipped_places_and_other_files(self) -> None:
+        """`--out` は見ない置き場の下を断り、 既にあるファイルは、 この道具の一覧のときだけ置き換える。"""
+        w = self.w
+        for d in SKIPPED:
+            (w.case / d).mkdir(exist_ok=True)
+        link = w.base / "lists-link"
+        link.symlink_to(w.case / "config")
+        mine = w.base / "notes.txt"
+        mine.write_text("mine\n", encoding="utf-8")
+        w.list.parent.mkdir()
+        w.list.write_text("mine too\n", encoding="utf-8")
+        before = w.snapshot()
+        bad = [(w.case / d / "x.txt", "見ない置き場の下") for d in SKIPPED]
+        bad += [(w.base / "other" / "sample_data_try" / "x.txt", "見ない置き場の下"),
+                (link / "x.txt", "見ない置き場の下"),
+                (mine, "この道具の一覧でない"),
+                (None, "この道具の一覧でない")]
+        for target, why in bad:
+            argv = ["--out", target] if target is not None else []
+            rc, out, err = w.run(w.case, *argv)
+            self.assertEqual(rc, 2, target)
+            self.assertIn(why, err, target)
+            self.assertEqual(w.snapshot(), before, target)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(w.list.read_text(encoding="utf-8"), "mine too\n")
 
     def test_bad_arguments(self) -> None:
         self.assertEqual(self.w.run(self.w.base / "no-such")[0], 2)

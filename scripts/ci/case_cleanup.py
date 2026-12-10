@@ -40,29 +40,34 @@
     閉じていて（開いた Pull Request が無い）、 push 済み（上の 2）で、 commit していない変更が無く、 Git の外の物
     （追跡していない物と、 `.gitignore` で無視された物。 作業ツリーの中で組んだ渡す版など）も無く、 lock されておらず、
     dir がある物。 Git の外の物は `git status --porcelain --ignored` で数だけを見る（中は開かない）。 `git worktree
-    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 外すのは `git worktree remove`
-    （`--force` を付けないので、 変更が残れば git も断る）。 Branch は残る（下で名指しして消す）。 外の clone の作業
-    ツリーは、 その clone の作業ツリーの記録も外れる
+    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 一覧を作ってから消すまで（gh への
+    問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
+    Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
+    worktree remove`（`--force` を付けないので、 変更が残れば git も断る）。 Branch は残る（下で名指しして消す）。
+    外の clone の作業ツリーは、 その clone の作業ツリーの記録も外れる
   ・手元の Branch（`br:<clone の名前>:<Branch>`）: 案件のフォルダの clone の作業 Branch の形の物で、 上と同じ Pull
     Request と push の条件を満たし、 どの作業ツリーでも使っていない物。 同じ `--remove` の作業ツリーを先に外してから
     読み直し、 消す直前に Branch の先が一覧と同じかを確かめて `git branch -D` で消す（作業ツリーと Branch を一度に
     名指しできる）
   ・ほかは消さない。 GitHub の Branch（`gh:`）・作業 Branch の形でない Branch・Pull Request の無い物・開いた Pull
     Request の物・変更か Git の外の物の残る作業ツリー・push していない commit のある物・読めない物は、 理由（Git の外の
-    物は数も）を一覧に書いて残し、 標準出力には理由の種類ごとの数を出す。 ガードが止める消し方（作業 Branch でない
-    Branch の削除）を、 この道具で回さない
+    物は数も）を一覧に書いて残し、 標準出力には理由の種類ごとの数を出す。 ガードや許可の判定で止まった消し方（作業
+    Branch でない Branch の削除など）を、 この道具で回さない（人に名指しで頼む。 development-docs の開発の標準の 4 章）
 
 出す物と出さない物。 **作業ツリー・Branch・Repository の名前は、 一覧のファイル（本人だけが読める 600）にだけ書く。**
 標準出力には数と一覧のファイルの置き場（案件のフォルダからの道）だけを出す。 一覧の名前は GitHub（Issue・Pull Request・
 コメント・commit の文）・報告・引き継ぎに写さない（写すのは数だけ。 名前に顧客 Repository の名前が入りうる）。 一覧は
 既定で案件のフォルダの `.cache/case-cleanup.txt`（`case_cache.py` の決まった物の並びに入れた）に書き、 前の一覧を
 置き換える（`.cache/` が無ければ本人だけの 700 で作る。 `.cache/` か一覧が symlink・ほかの利用者の物なら書かない）。
+`--out` は、 道（字の上の形と、 置き場のリンクを解いた形）に見ない置き場の名前（`.cache` を除く）がある所を断る。
+既にあるファイルは、 頭の行がこの道具の一覧のときだけ置き換える（既定の置き場も同じ）。 一覧を書く先は、 見る・
+消す前に確かめ、 使えなければ何も見ず・何も消さずに止める（書く時にも確かめ直す）。
 
 gh は読むだけ（`gh pr list --head <Branch> --state all` と `gh api --method GET repos/<owner>/<repo>/branches`）。
 git は、 `--remove` のときの `git worktree remove`・`git branch -D` のほかは読むだけ。
 
 終了コード: 0 一覧を書いた（名指しした物をすべて消した） ／ 1 名指しした物に消さなかった物がある・`.cache/` を
-見られなかった ／ 2 案件のフォルダが無い・引数の誤り・一覧を書けない。
+見られなかった ／ 2 案件のフォルダが無い・引数の誤り・一覧を書けない（書く先が初めから使えなければ、 何も消さない）。
 
 このリポジトリは **Public**。 顧客名・社内の道をここに書かない。
 """
@@ -108,6 +113,8 @@ CC = _load_case_cache()
 
 #: 一覧のファイル（案件のフォルダの `.cache/` の直下。 case_cache.py の KNOWN にも入れる）
 LIST_NAME = "case-cleanup.txt"
+#: 一覧の頭の行の初め。 既にあるファイルは、 これで始まるときだけ置き換える
+HEADER = "# 案件のフォルダの片付けの一覧（MirumeAI/.github の scripts/ci/case_cleanup.py。"
 #: 並べず・開かず・消さない、 案件のフォルダの直下の名前（と、 下の終わりの形の名前）
 SKIP = frozenset({".cache", ".claude", ".secrets", ".state", ".tools", ".venvs", "config", "weights", "wheelhouse"})
 #: 作業ルート（`<名前>_data`・管理者の試しの `<名前>_data_try`）
@@ -439,18 +446,24 @@ def tree_item(rel: str, repo: Repo, t: Tree, gh: GitHub) -> Item:
         it.stop("Branch が無い", "Branch が無い（detached）")
     else:
         _pr_state(it, gh, _ancestor(repo))
+    check_tree(it, t)
+    return it
+
+
+def check_tree(it: Item, t: Tree) -> None:
+    """lock・dir・commit していない変更と Git の外の物を見て、 item に入れる（消さない理由も）。"""
     if t.locked:
         it.stop("lock", "lock されている（git worktree lock）")
     st = CC._lstat(t.path)
     if t.prunable or st is None or not stat.S_ISDIR(st.st_mode):
         it.changes = "dir が無い"
         it.stop("dir が無い", "dir が無い（git worktree prune で外す。 この道具は外さない）")
-        return it
+        return
     r = _git(t.path, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored")
     if not _ok(r):
         it.changes = "読めない"
         it.stop("変更を読めない", "git status を読めない")
-        return it
+        return
     tracked, untracked, ignored = status_counts(r.stdout)
     it.tracked, it.outer = tracked, untracked + ignored
     found = [f"{what} {n}" for what, n in (("commit していない変更", tracked), ("追跡していない物", untracked),
@@ -460,7 +473,6 @@ def tree_item(rel: str, repo: Repo, t: Tree, gh: GitHub) -> Item:
         # git worktree remove は、 無視された物（.gitignore で外した物）を、 --force が無くても消す。 中は開かない
         it.stop("変更が残る" if tracked else "Git の外の物が残る",
                 f"{it.changes} がある（中は開かない。 人が確かめて片付ける）")
-    return it
 
 
 def status_counts(data: bytes) -> "tuple[int, int, int]":
@@ -556,10 +568,28 @@ def remote_branches(repo: Repo, gh: GitHub, s: Scan) -> None:
 
 
 # ------------------------------------------------------------------ 消す
+def _tree_now(repo: Repo, path: str) -> "Tree | None":
+    """作業ツリーの今の記録（clone の置き場で git worktree list を読み直す）。 無い・読めなければ None。"""
+    now = Repo(probe=Path(repo.place()))
+    read_trees(now)
+    if now.error:
+        return None
+    return next((t for t in now.trees if t.path == path), None)
+
+
 def _remove_tree(it: Item) -> "tuple[str, str]":
     """作業ツリーを外す。 (理由の種類, 理由)。 外せたら ("", "")。"""
     if it.code:
         return it.code, it.why
+    # 一覧を作ってから消すまで（gh への問いの間）に、 commit・変更・Git の外の物・lock ができうる。 git worktree remove
+    # は無視された物を --force 無しでも消すので、 直前に見直す（手元の Branch の「先が変わった」の見直しと同じ）
+    t = _tree_now(it.repo, it.path)
+    if t is None or t.branch != it.branch or t.head != it.tip:
+        return "先が変わった", "作業ツリーの Branch か先が一覧を作った時と違う（消す直前の見直し。 消さない）"
+    again = Item(kind="wt", name=it.name, repo=it.repo, branch=t.branch, tip=t.head, path=t.path)
+    check_tree(again, t)
+    if again.code:
+        return again.code, f"{again.why}（消す直前の見直し）"
     r = _git(it.repo.place(), "worktree", "remove", it.path)      # --force を付けない（変更が残れば git も断る）
     if not _ok(r):
         return "git が断った", "git worktree remove が断った（変更・lock・submodule など）"
@@ -660,7 +690,7 @@ def _row(it: Item) -> str:
 
 
 def render(s: Scan, cache_text: str, results: list, when: str) -> str:
-    out = [f"# 案件のフォルダの片付けの一覧（MirumeAI/.github の scripts/ci/case_cleanup.py。 {when}）",
+    out = [f"{HEADER} {when}）",
            "# 1 列目の名前・Branch・Repository の名前を、 GitHub・報告・引き継ぎに写さない（写すのは数だけ）。",
            "# 消すのは、 人がこの一覧から名指しした物だけ: case_cleanup.py <案件のフォルダ> --remove <名前> [--remove <名前> …]",
            "# 消せるのは、 判定が「消せる」の作業ツリー（wt:）と手元の Branch（br:）だけ。 GitHub の Branch（gh:）は"
@@ -687,20 +717,68 @@ def render(s: Scan, cache_text: str, results: list, when: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def write_list(target: Path, text: str, make_parent: bool) -> str:
+def _in_skipped(target: Path) -> bool:
+    """`--out` の道に、 見ない置き場の名前（一覧の既定の置き場の `.cache` を除く）があるか。 字の上の形を先に見て、
+    当たらなければ置き場のリンクを解いた形も見る。"""
+    def hit(path: str) -> bool:
+        return any(part != CC.CACHE and skipped(part) for part in Path(path).parts[1:])
+    return hit(os.fspath(target)) or hit(os.path.join(os.path.realpath(target.parent), target.name))
+
+
+def _is_list(target: Path) -> bool:
+    """既にあるファイルが、 この道具の一覧か（頭の行で見る。 symlink を辿らない）。"""
+    head = HEADER.encode("utf-8")
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as f:
+        try:
+            return stat.S_ISREG(os.fstat(f.fileno()).st_mode) and f.read(len(head)) == head
+        except OSError:
+            return False
+
+
+def check_target(target: Path, make_parent: bool, out: bool) -> str:
+    """一覧を書く先が使えるか（見る・消す前と、 書く時に確かめる）。 使えなければ理由。 make_parent なら、 置き場が
+    無くてよい（書く時に本人だけの 700 で作る）。 out なら `--out` に渡された所（見ない置き場の下を断る）。"""
+    if out and _in_skipped(target):
+        return "一覧の置き場が使えない（見ない置き場の下）"
+    parent = target.parent
+    if make_parent and CC._lstat(parent) is None:
+        # 置き場（案件のフォルダの .cache/）は書く時に作る。 ここでは案件のフォルダに作れるかだけを見る
+        if not (os.path.isdir(parent.parent) and os.access(parent.parent, os.W_OK | os.X_OK)):
+            return "一覧の置き場を作れない（案件のフォルダに書く権限が無い）"
+        return ""
+    why = CC._own_dir(parent)
+    if why:
+        return f"一覧の置き場が使えない（{why}）"
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return "一覧の置き場が使えない（書く権限が無い）"
+    st = CC._lstat(target)
+    if st is not None:
+        why = CC._own_file(st)
+        if why:
+            return f"一覧のファイルが使えない（{why}）"
+        if not _is_list(target):
+            return "一覧のファイルが使えない（この道具の一覧でない。 置き換えない）"
+    return ""
+
+
+def write_list(target: Path, text: str, make_parent: bool, out: bool) -> str:
     """一覧を本人だけが読める形（600）で書き、 前の一覧を置き換える。 書けなければ理由。"""
+    why = check_target(target, make_parent, out)
+    if why:
+        return why
     parent = target.parent
     if make_parent and CC._lstat(parent) is None:
         try:
             os.mkdir(parent, 0o700)
         except OSError as e:
             return f"一覧の置き場を作れない（{CC._why(e)}）"
-    why = CC._own_dir(parent)
-    if why:
-        return f"一覧の置き場が使えない（{why}）"
-    st = CC._lstat(target)
-    if st is not None and CC._own_file(st):
-        return f"一覧のファイルが使えない（{CC._own_file(st)}）"
+        why = CC._own_dir(parent)
+        if why:
+            return f"一覧の置き場が使えない（{why}）"
     tmp = parent / f".{target.name}.{os.getpid()}.tmp"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -745,6 +823,11 @@ def main(argv: "list | None" = None) -> int:
         print("案件のフォルダがありません（dir でない。 渡した道を確かめてください）", file=sys.stderr)
         return 2
     target = Path(os.path.abspath(a.out)) if a.out else case / CC.CACHE / LIST_NAME
+    why = check_target(target, make_parent=not a.out, out=bool(a.out))
+    if why:
+        # 消した後で書けないと気づかないよう、 見る・消す前に止める
+        print(f"一覧を書けません（何も見ず、 何も消しません）: {why}", file=sys.stderr)
+        return 2
     names = list(dict.fromkeys(a.remove))
     gh = GitHub()
     s = scan(case, gh)
@@ -754,7 +837,7 @@ def main(argv: "list | None" = None) -> int:
         s = scan(case, gh)
     cache_text, cache_line, cache_ok = cache_part(case)
     when = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    why = write_list(target, render(s, cache_text, results, when), make_parent=not a.out)
+    why = write_list(target, render(s, cache_text, results, when), make_parent=not a.out, out=bool(a.out))
 
     print(f"===== 案件のフォルダの片付けの一覧（{'--remove' if names else '見るだけ'}。 名前は一覧のファイルにだけ書く）")
     dirty, outer = sum(i.tracked > 0 for i in s.trees), sum(i.outer > 0 for i in s.trees)

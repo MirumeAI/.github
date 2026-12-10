@@ -49,8 +49,10 @@ follow-up の分け方）は、 渡されたとおりに書く。
 ものとして扱う（正本の「人の判断が要る変更」）。 `applies` が false のまま読みのどれかが true のときは止まる
 （`applies` を true にして、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断が
 あれば門の記録を作り、 読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く
-（#324。 作成者の実際の読みを書くのは #421）。 `author` を書かない前の形では、 `applies` を作成者の読みとして
-扱う（前と同じ記録になる）。
+（#324。 作成者の実際の読みを書くのは #421）。 `applies` が true で 3 つとも当たらないと読んだときは、
+「作成者・A・B とも当たらないと読んだが、 人の判断に回した」と書く。 `author` を書かない前の形では、
+`applies` を作成者の読みとして扱い（止まる条件は前と同じ）、 記録に「作成者の読みは渡されず、 人の判断に
+回すかを作成者の読みとして書いた」と添える（推した読みと書いた読みを見分けるため。 #431 の Reviewer の所見）。
 
 当たるときは `"applies": true` にし、 人の言葉のまま（1 行）と日時を
 `"adjudication": {"words": "...", "at": "..."}` に書く。 **言葉そのものが、 この
@@ -1233,6 +1235,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     rd = hr["readings"]
     seen = {"作成者": rd.get("author", hr["applies"]), "A": rd["a"], "B": rd["b"]}   # author が無い前の形は applies
     split = len(set(seen.values())) > 1
+    guessed = "" if "author" in rd else \
+        "（作成者の読みは渡されず、人の判断に回すかを作成者の読みとして書いた。readings.author で渡す）"
     if any(seen.values()) and not hr["applies"]:
         raise Stop("人の判断が要る変更かの読みに「当たる」があります（作成者・A・B のどれかが当たると読んだら、"
                    "applies を true にして、人の判断に回してください）")
@@ -1261,12 +1265,12 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             head_line = f"当たるものとして扱う（作成者・A・B とも当たらないと読んだが、人の判断に回した）。{hr['reason']}"
         else:
             head_line = f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}"
-        out += [head_line, "",
+        out += [head_line + guessed, "",
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"
                 f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` は、merge する head と同じ"
                 "（判断の後に head は変わっていない）。"]
     else:
-        out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}"]
+        out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}" + guessed]
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
             "人の判断が要る変更の読み）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"

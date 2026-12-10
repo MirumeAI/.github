@@ -8,7 +8,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 これまでの検査は一時の script で組んでいて、 共有されないまま消えた。
 
     python3 <.github の clone>/scripts/ci/run_required_verification.py <検査する Repository の clone>
-        [--head <commit>] [--base origin/main] [--python 3.10=<道>] [--jobs N] [--no-wait] [--list] [--keep]
+        [--head <commit>] [--base origin/main] [--python 3.10=<道>] [--jobs N] [--no-wait] [--wait-limit 秒]
+        [--list] [--keep]
 
 すること:
 
@@ -30,11 +31,19 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     ロックを待つ間は札を持たない）。 計算の部品のスレッドは、 job を流し始めるときに、 ほかの検査が
     使う枠を除いた CPU で分ける。 取れなければ、 ロックを持つ検査（Repository・
     head・始めた時刻。 別の顧客 Repository と GitHub の外の clone は名前を出さない）を出して、 終わるまで
-    待つ。 `--no-wait` なら待たずに止める（終了コード 2）。 ロックは `flock` で、 道具が終われば（止め
-    られた・落ちたときも）OS が外す。 枠を超えて重ねると、 どの検査も CPU を取り合って 3〜4 倍遅くなった。
-    同じ Repository の検査を重ねないのは、 試験が処理を印で数える Repository があるから。 `--list` と、
-    流す前に止まるときは取らない。 置き場は環境変数 `MIRUME_RV_LOCK_DIR`、 枠の数は `MIRUME_RV_SLOTS`
-    で変えられる（試験用。 変えると、 ほかの検査と重なる）
+    待つ。 3 つの待ち（同じ Repository・順番・枠）のどれでも、 持ち主が変わったときに加えて、 一定の間隔
+    （既定 300 秒）ごとに、 まだ待っていること（持ち主・その待ちで待った時間）を出す（flush する。 #413。
+    同じ持ち主を長く待つ間も、 待っていることが分かる）。 `--no-wait` なら待たずに止める（終了コード 2）。
+    `--wait-limit <秒>` を渡すと、 3 つの待ちで待った時間の合計がそれを超えたら、 何も流さずに止める（終了
+    コード 2。 `--no-wait` と同じ止まり方で、 記録の行は出さず、 番号札と錠を片付ける。 確かめ直す間の 1 秒
+    ほど過ぎることがある）。 既定は上限なし。 1 以上の整数でなければ引数の誤りとして止める（`--list` でも）。
+    `--no-wait` と一緒なら `--no-wait` が先（待たずに止めるので、 上限は使わない）。 ロックは `flock` で、
+    道具が終われば（止められた・落ちたときも）OS が外す。 枠を超えて重ねると、 どの検査も CPU を取り合って
+    3〜4 倍遅くなった。 同じ Repository の検査を重ねないのは、 試験が処理を印で数える Repository があるから。
+    `--list` と、 流す前に止まるときは取らない。 置き場は環境変数 `MIRUME_RV_LOCK_DIR`、 枠の数は
+    `MIRUME_RV_SLOTS`、 まだ待っていることを出す間隔（秒）は `MIRUME_RV_WAIT_REPORT` で変えられる（試験用。
+    置き場と枠の数を変えると、 ほかの検査と重なる。 枠の数と間隔が 1 以上の数でないときは、 `--list` でも
+    1 行で止める）
   ・`needs` を満たした job は、 `--jobs` まで同時に流す（GitHub も、 待ち合わせの無い job は
     別の機械で同時に流す。 1 つずつ流すと、 変異の表を分けた job の時間が足し算になった。 #149）。
     `--jobs` を渡さないときは、 この機械に合わせて決める（#219）: 使える CPU の数 − 2 と、 空きメモリ
@@ -67,7 +76,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
 流した道具の版（正本と同じか）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
-`--work` の場所が使えない）。
+`--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない）。
 
 **PR のコードを手元で動かす。** 中身を読んでから流す。 仮の HOME と環境変数の
 取り除きは、 手元の設定や認証を**うっかり**使わせないためのもので、 同じ OS の
@@ -147,6 +156,10 @@ TMP_TICKET_AGE = 60
 SLOT_POLL = 5.0
 #: ロックを待つ間に、 取れるかを確かめ直す間（秒）
 LOCK_POLL = 1.0
+#: ロックを待つ間に、 まだ待っていること（持ち主・待った時間）を出す間隔（秒。 #413）と、 それを変える環境変数
+#: （試験用）。 持ち主が変わったときの知らせとは別に出す（同じ持ち主を長く待つ間も、 待っていることが分かる）
+WAIT_REPORT = 300
+WAIT_REPORT_ENV = "MIRUME_RV_WAIT_REPORT"
 
 #: 出力の行を崩しうる字の種類（制御・書式・行の区切り・段落の区切り。 U+0085 は Cc）。
 #: 名前にあると、 出力に記録の行に似た独立した行を作れる・文字の向きを変えて見せかけを作れる（#77）
@@ -1112,6 +1125,59 @@ def _slot_total() -> int:
     return max(1, _cpus() - SPARE_CPUS)
 
 
+def _wait_report() -> int:
+    """ロックを待つ間に、 まだ待っていることを出す間隔（秒。 #413）。 環境変数 WAIT_REPORT_ENV で変えられる（試験用）。"""
+    raw = os.environ.get(WAIT_REPORT_ENV)
+    if raw is not None:
+        if not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
+            raise OSError(f"{WAIT_REPORT_ENV} は 1 以上の数にしてください")
+        return int(raw)
+    return WAIT_REPORT
+
+
+def _wait_start(state: dict, kind: str) -> dict:
+    """1 つの待ち（同じ Repository・順番・枠）の様子を作る（#413）。 kind は何を待つか（知らせの文の頭）。"""
+    now = time.monotonic()
+    return {"kind": kind, "t0": now, "shown": None, "next": now + state.get("wait_report", WAIT_REPORT)}
+
+
+def _waiting(state: dict, w: dict, who: str, wait: bool) -> bool:
+    """ロックを取れなかったときの 1 回（#219・#358・#365・#413）。 待つなら知らせを出して LOCK_POLL 秒置き、 True。
+    止めるなら止める文を出して False（何も流さない）。
+
+    持ち主（who）が変わったら、 何を待っているかを出す。 それとは別に、 `state["wait_report"]` 秒ごとに、 まだ待って
+    いること（持ち主・この待ちで待った時間）を出す（同じ持ち主を長く待つ間も、 待っていることが分かる）。 どちらも
+    flush する（出力をファイルに向けたときも、 待つ間に読める）。 `wait` が偽（`--no-wait`）なら待たずに止める。
+    `state["wait_limit"]`（`--wait-limit`）があれば、 3 つの待ちで待った時間の合計（`state["waited"]` とこの待ち）が
+    それを超えたら止める。 **`--no-wait` が先**（待たないので、 上限は使わない）。"""
+    now = time.monotonic()
+    if not wait:
+        print(f"流せません: {w['kind']}が流れています（{who}）。 --no-wait なので待たずに止めます", file=sys.stderr)
+        return False
+    limit = state.get("wait_limit")
+    total = state.get("waited", 0.0) + now - w["t0"]
+    if limit is not None and total > limit:
+        print(f"流せません: {w['kind']}が流れています（{who}）。 待ちの上限（--wait-limit {limit} 秒）を超えたので止めます"
+              f"（待った時間の合計 {total:.0f} 秒）", file=sys.stderr)
+        return False
+    if who != w["shown"]:
+        print(f"{w['kind']}が流れているので、 終わるまで待ちます（{who}）。 待たずに止めるには --no-wait", flush=True)
+        w["shown"] = who
+    if now >= w["next"]:
+        print(f"{w['kind']}の終わりを、 まだ待っています（{who}・待った時間 {now - w['t0']:.0f} 秒）", flush=True)
+        w["next"] = now + state.get("wait_report", WAIT_REPORT)
+    time.sleep(LOCK_POLL)
+    return True
+
+
+def _wait_end(state: dict, w: dict) -> None:
+    """ロックを取れたら、 この待ちで待った時間を合計に足し、 待っていたなら待ち終えたことを出す（#413）。"""
+    took = time.monotonic() - w["t0"]
+    state["waited"] = state.get("waited", 0.0) + took
+    if w["shown"] is not None:
+        print(f"待ち終えました（{took:.0f} 秒）", flush=True)
+
+
 def _slot_path(i: int) -> Path:
     return _slot_dir() / f"{SLOT_PREFIX}{i}.lock"
 
@@ -1171,10 +1237,10 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
     """同時に流す job の枠を、 1 つ以上・空いている分だけ（need まで）取る（#358）。 取れたら (取った数, 枠の数,
     ほかの検査が使っている数)、 `wait` が偽で 1 つも空いていなければ None。 **順番のロックを持って呼ぶ**（待つ間に
     後から来た検査が枠を取らない）。 足りない分は、 流している間に `_grow_slots` で足す。 ほかの検査が外すのを
-    待つ間は、 何を待っているかを出す。"""
+    待つ間は、 何を待っているかと、 間隔ごとにまだ待っていることを出し、 `--wait-limit` を超えたら None（`_waiting`）。"""
     total = _slot_total()
     need = max(1, min(need, total))
-    shown, t0 = None, time.monotonic()
+    w = _wait_start(state, "同じ利用者の別の検査")
     while True:
         got, others = _grab_free_slots(state, info, need)
         if got:
@@ -1182,17 +1248,9 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
         fd = _open_lock(state, _slot_path(0))
         who = _holder(fd, info["repository"])
         _drop(state, fd)
-        if not wait:
-            print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
-                  file=sys.stderr)
+        if not _waiting(state, w, who, wait):
             return None
-        if who != shown:
-            print(f"同じ利用者の別の検査が流れているので、 終わるまで待ちます（{who}）。"
-                  " 待たずに止めるには --no-wait", flush=True)
-            shown = who
-        time.sleep(LOCK_POLL)
-    if shown is not None:
-        print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
+    _wait_end(state, w)
     return got, total, others
 
 
@@ -1277,24 +1335,16 @@ def _take_queue(state: dict, info: dict, wait: bool) -> bool:
             e["path"] = _slot_dir_path() / mine
     try:
         qfd = _open_lock(state, _queue_path())
-        shown, t0 = None, time.monotonic()
+        w = _wait_start(state, "同じ利用者の別の検査")
         while True:
             first = _is_first(state, mine)
             if first and _try(qfd):
                 break
             who = _holder(qfd, info["repository"]) if first else "先に来た別の検査が順番を待っています"
-            if not wait:
-                print(f"流せません: 同じ利用者の別の検査が流れています（{who}）。 --no-wait なので待たずに止めます",
-                      file=sys.stderr)
+            if not _waiting(state, w, who, wait):    # `--no-wait`・`--wait-limit` で止めても、 札は下で消す（#413）
                 return False
-            if who != shown:
-                print(f"同じ利用者の別の検査が流れているので、 終わるまで待ちます（{who}）。"
-                      " 待たずに止めるには --no-wait", flush=True)
-                shown = who
-            time.sleep(LOCK_POLL)
         _hold(state, qfd, info)
-        if shown is not None:
-            print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
+        _wait_end(state, w)
         return True
     finally:
         try:
@@ -1333,26 +1383,17 @@ def _take_lock(state: dict, info: dict, wait: bool, path: Path, same_repo: bool 
     **flock なので、 道具が終われば（止められた・落ちたときも）OS が外す。** ファイルが残っても、 ロックは残らない。
     開いた fd はすぐ `state["locks"]` に置き、 main の終わりで閉じる（待つ途中で止められても漏らさない）。
     段の process には渡らない（Python の fd は既定で子に渡らず、 Popen も閉じる）。
-    待つ間は、 持ち主が変わるたびに何を待っているかを出す。
+    待つ間は、 持ち主が変わるたびに何を待っているかを出し、 それとは別に、 間隔ごとにまだ待っていることを出す。
+    `--wait-limit` を超えたら False（`_waiting`。 #413）。
     **取ったら中身を書き換えるので、 symlink は辿らず、 この利用者だけの普通のファイル（ほかの名前とつながって
     いない）でなければ使わない**（置いた symlink・hard link の先のファイルを切り詰めない）。"""
     fd = _open_lock(state, path)
-    who_kind = "同じ Repository の別の検査" if same_repo else "同じ利用者の別の検査"
-    shown, t0 = None, time.monotonic()
+    w = _wait_start(state, "同じ Repository の別の検査" if same_repo else "同じ利用者の別の検査")
     while not _try(fd):
-        who = _holder(fd, info["repository"])
-        if not wait:
-            print(f"流せません: {who_kind}が流れています（{who}）。 --no-wait なので待たずに止めます",
-                  file=sys.stderr)
+        if not _waiting(state, w, _holder(fd, info["repository"]), wait):
             return False
-        if who != shown:
-            print(f"{who_kind}が流れているので、 終わるまで待ちます（{who}）。"
-                  " 待たずに止めるには --no-wait", flush=True)
-            shown = who
-        time.sleep(LOCK_POLL)
     _hold(state, fd, info)
-    if shown is not None:
-        print(f"待ち終えました（{time.monotonic() - t0:.0f} 秒）", flush=True)
+    _wait_end(state, w)
     return True
 
 
@@ -1675,6 +1716,9 @@ def _main(argv: list | None, state: dict) -> int:
                          f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ。 実際に流すのは、 同じ利用者の検査で分け合う枠のうち持っている数まで）")
     ap.add_argument("--no-wait", action="store_true",
                     help="同じ Repository の別の検査が流れている・枠が空いていなければ、 待たずに止める（終了コード 2）")
+    ap.add_argument("--wait-limit", type=int, default=None, metavar="秒",
+                    help="ほかの検査を待つ時間の上限（同じ Repository・順番・枠の 3 つの待ちの合計。 1 以上の整数）。 超えたら"
+                         " 何も流さずに止める（終了コード 2）。 既定は上限なし。 --no-wait と一緒なら --no-wait が先（待たずに止める）")
     ap.add_argument("--list", action="store_true", help="流す workflow・job・段を出すだけ")
     ap.add_argument("--keep", action="store_true", help="clone・venv・仮の HOME を消さずに残す")
     a = ap.parse_args(argv)
@@ -1684,11 +1728,16 @@ def _main(argv: list | None, state: dict) -> int:
     if a.jobs is not None and a.jobs < 1:
         print("流せません: --jobs は 1 以上にしてください", file=sys.stderr)
         return 2
+    if a.wait_limit is not None and a.wait_limit < 1:
+        print("流せません: --wait-limit は 1 以上（秒）にしてください", file=sys.stderr)    # --list でも止める（#413）
+        return 2
     try:
         _slot_total()                   # 枠の数の環境変数が使えないときは、 --list でも 1 行で止める（#365）
+        state["wait_report"] = _wait_report()          # 待つ間の知らせの間隔の環境変数も同じ（#413）
     except OSError as e:
         print(f"流せません: {_show(e)}", file=sys.stderr)
         return 2
+    state["wait_limit"] = a.wait_limit  # 3 つの待ちの合計の上限（None は上限なし。 `_waiting`。 #413）
     _bootstrap_yaml()
     try:
         a.target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))

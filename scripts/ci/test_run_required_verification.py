@@ -2853,6 +2853,211 @@ class SlotFollowupTest(E2E):
                 self.assertNotIn("Traceback", p.stderr)
 
 
+class WaitReportTest(E2E):
+    """ロックを待つ間に、 間隔ごとにまだ待っていることを出し、 `--wait-limit` で止まる（#413）。 3 つの待ち（同じ
+    Repository・順番・枠）を、 試験の process が錠を持って起こす（本物の検査は流さない）。 錠は試験ごとの一時の置き場
+    （E2E の setUp）で取り、 間隔は環境変数で 1 秒に縮める。 枠は 1 つ。 LockTest の部品を借りる。"""
+
+    cleanup_steps = LockTest.cleanup_steps
+    start = LockTest.start
+    finish = staticmethod(LockTest.finish)
+    wait_for = LockTest.wait_for
+    ok_repo = LockTest.ok_repo
+
+    ORIGIN = "ExampleOrg/tool-a"
+    #: 待ちの種類 → 知らせの文の頭
+    KINDS = {"repo": "同じ Repository の別の検査", "queue": "同じ利用者の別の検査", "slot": "同じ利用者の別の検査"}
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.cleanup_steps)
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {R.SLOTS_ENV: "1", R.WAIT_REPORT_ENV: "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.held = {}
+        self.addCleanup(self.release_all)
+
+    def lock_path(self, kind: str) -> Path:
+        return {"repo": lambda: R._repo_lock_path(self.ORIGIN), "queue": R._queue_path,
+                "slot": lambda: R._slot_path(0)}[kind]()
+
+    def hold(self, kind: str) -> None:
+        """試験の process で、 kind の錠を持つ（架空の持ち主の記録を書く）。 release で外す。"""
+        import fcntl
+        import json
+        fd = os.open(self.lock_path(kind), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, json.dumps({"repository": "ExampleOrg/tool-z", "head": "c" * 40,
+                                  "started": "2026-12-10 10:00:00", "pid": 4242}).encode(), 0)
+        self.held[kind] = fd
+
+    def release(self, kind: str) -> None:
+        os.close(self.held.pop(kind))
+
+    def release_all(self) -> None:
+        for kind in list(self.held):
+            self.release(kind)
+
+    def lines(self, log: Path, word: str) -> list:
+        return [ln for ln in log.read_text(encoding="utf-8").splitlines() if word in ln]
+
+    def assertCleanedUp(self, still_held: str) -> None:
+        """番号札が残らず、 道具の取った錠が外れて持ち主の記録が消え、 試験が持つ錠の記録は残っている。"""
+        import fcntl
+        d = self.lock_dir / R.SLOT_DIR
+        self.assertEqual([n for n in os.listdir(d) if R.TICKET_PREFIX in n], [], "番号札が残った")
+        held = self.lock_path(still_held)
+        for f in d.iterdir():
+            if f == held:
+                self.assertIn(b"tool-z", f.read_bytes(), "ほかの検査の持ち主の記録を消した")
+                continue
+            self.assertEqual(f.read_bytes(), b"", f"{f.name} に持ち主の記録が残った")
+            fd = os.open(f, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # 取れなければ BlockingIOError で落ちる
+            finally:
+                os.close(fd)
+
+    def test_the_constants_are_the_ones_the_tests_use(self):
+        self.assertEqual(R.WAIT_REPORT_ENV, "MIRUME_RV_WAIT_REPORT")
+        self.assertEqual(R.WAIT_REPORT, 300)
+        self.assertEqual(R._wait_report(), 1)
+        os.environ.pop(R.WAIT_REPORT_ENV)
+        self.assertEqual(R._wait_report(), 300, "既定は 300 秒ごと")
+
+    def test_still_waiting_is_shown_at_each_interval(self):
+        """3 つの待ちのどれでも、 持ち主が変わらなくても、 間隔ごとにまだ待っていること（持ち主・待った時間）を出す。
+        待っている間に、 ファイルに向けた出力から読める（flush する）。 錠が空けば流れる。 間隔は 2 秒にして、 確かめ直す
+        1 秒ごとに出さないことも確かめる。"""
+        import re
+        os.environ[R.WAIT_REPORT_ENV] = "2"      # setUp の 1 を上書き（patch.dict が元に戻す）
+        at = self.root
+        for kind, what in self.KINDS.items():
+            with self.subTest(kind=kind):
+                self.hold(kind)
+                name = f"report-{kind}"
+                proc, log, _ = self.start(name, f'touch "{at}/{name}.ran"', origin=self.ORIGIN)
+                self.wait_for(lambda: len(self.lines(log, "まだ待っています")) >= 2, "間隔ごとの知らせ", proc, log,
+                              timeout=30)
+                still = self.lines(log, "まだ待っています")
+                for ln in still:
+                    self.assertRegex(ln, rf"^{what}の終わりを、 まだ待っています（ExampleOrg/tool-z・head {'c' * 12}・"
+                                         r"2026-12-10 10:00:00 に始めた・process 4242・待った時間 \d+ 秒）$")
+                times = [int(re.search(r"待った時間 (\d+) 秒", ln).group(1)) for ln in still]
+                self.assertGreaterEqual(times[0], 2, "間隔の前に出した")
+                self.assertGreaterEqual(times[1] - times[0], 2, "間隔ごとでなく、 確かめ直すたびに出した")
+                self.assertEqual(len(self.lines(log, "終わるまで待ちます")), 1, "持ち主は変わっていない")
+                self.assertFalse((at / f"{name}.ran").exists())
+                self.release(kind)
+                self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+                text = log.read_text(encoding="utf-8")
+                self.assertRegex(text, r"(?m)^待ち終えました（\d+ 秒）$")
+                self.assertRegex(text, rf"(?m)^{R.RECORD_PASS}（")
+                self.assertTrue((at / f"{name}.ran").exists())
+
+    def test_the_wait_limit_stops_without_running_and_cleans_up(self):
+        """3 つの待ちのどれでも、 `--wait-limit` を超えたら、 何も流さずに終了コード 2 で止まり、 記録の行を出さず、
+        番号札と錠を残さない（ほかの検査の錠と記録には触れない）。"""
+        import re
+        at = self.root
+        for kind, what in self.KINDS.items():
+            with self.subTest(kind=kind):
+                self.hold(kind)
+                name = f"limit-{kind}"
+                proc, log, _ = self.start(name, f'touch "{at}/{name}.ran"', "--wait-limit", "2", origin=self.ORIGIN)
+                self.assertEqual(proc.wait(30), 2, log.read_text(encoding="utf-8"))
+                text = log.read_text(encoding="utf-8")
+                stop = self.lines(log, "待ちの上限")
+                self.assertEqual(len(stop), 1, text)
+                self.assertRegex(stop[0], rf"^流せません: {what}が流れています（ExampleOrg/tool-z・head {'c' * 12}・"
+                                          r".*）。 待ちの上限（--wait-limit 2 秒）を超えたので止めます（待った時間の合計 \d+ 秒）$")
+                self.assertGreaterEqual(int(re.search(r"合計 (\d+) 秒）$", stop[0]).group(1)), 2)
+                self.assertIn("終わるまで待ちます", text)
+                self.assertNotIn(R.RECORD_PASS, text)
+                self.assertNotIn("Traceback", text)
+                self.assertNotIn("分け合う枠", text, "枠を取った")
+                self.assertFalse((at / f"{name}.ran").exists())
+                self.assertFalse((at / f"work-{name}").exists(), "止めるときは作業の場所を作らない")
+                self.assertCleanedUp(kind)
+                self.release(kind)
+
+    def test_the_wait_limit_is_for_the_sum_of_the_waits(self):
+        """上限は 3 つの待ちの合計。 同じ Repository の錠を待った後に枠を待つと、 枠の待ちだけでは上限に届かなくても、
+        合計が超えたら止まる。"""
+        import re
+        self.hold("repo")
+        self.hold("slot")
+        proc, log, _ = self.start("sum", f'touch "{self.root}/sum.ran"', "--wait-limit", "6", origin=self.ORIGIN)
+        self.wait_for(lambda: self.lines(log, "同じ Repository の別の検査が流れているので"), "同じ Repository の待ち",
+                      proc, log, timeout=30)
+        time.sleep(4)
+        self.release("repo")
+        released = time.monotonic()
+        self.assertEqual(proc.wait(30), 2, log.read_text(encoding="utf-8"))
+        after = time.monotonic() - released
+        text = log.read_text(encoding="utf-8")
+        first = int(re.search(r"(?m)^待ち終えました（(\d+) 秒）$", text).group(1))
+        self.assertGreaterEqual(first, 3, text)
+        self.assertRegex(text, r"(?m)^流せません: 同じ利用者の別の検査が流れています（.*）。 待ちの上限（--wait-limit 6 秒）を"
+                               r"超えたので止めます（待った時間の合計 \d+ 秒）$")
+        self.assertLess(after, 5, "枠の待ちだけで上限まで待った（合計で数えていない）\n" + text)
+        self.assertFalse((self.root / "sum.ran").exists())
+        self.assertCleanedUp("slot")
+
+    def test_a_lock_freed_before_the_limit_runs(self):
+        """上限の前に錠が空けば、 いつもどおり流れて PASS の記録の行を出す。"""
+        at = self.root
+        self.hold("slot")
+        proc, log, _ = self.start("freed", f'touch "{at}/freed.ran"', "--wait-limit", "60", origin=self.ORIGIN)
+        self.wait_for(lambda: self.lines(log, "まだ待っています"), "間隔ごとの知らせ", proc, log, timeout=30)
+        self.release("slot")
+        self.assertEqual(proc.wait(120), 0, log.read_text(encoding="utf-8"))
+        text = log.read_text(encoding="utf-8")
+        self.assertNotIn("待ちの上限", text)
+        self.assertRegex(text, rf"(?m)^{R.RECORD_PASS}（")
+        self.assertTrue((at / "freed.ran").exists())
+
+    def test_no_wait_comes_before_the_wait_limit(self):
+        """`--no-wait` と `--wait-limit` を一緒に渡すと、 `--no-wait` が先（上限まで待たずに、 すぐ止まる）。"""
+        self.hold("slot")
+        t = self.ok_repo()
+        began = time.monotonic()
+        p = self.run_it(t, "--no-wait", "--wait-limit", "60")
+        self.assertLess(time.monotonic() - began, 30, "上限まで待った")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertRegex(p.stderr, r"(?m)^流せません: 同じ利用者の別の検査が流れています（.*）。 --no-wait なので待たずに止めます$")
+        self.assertNotIn("待ちの上限", p.stderr)
+        self.assertNotIn("終わるまで待ちます", p.stdout)
+        self.assertNotIn(R.RECORD_PASS, p.stdout)
+        self.assertFalse(self.work.exists())
+        self.assertCleanedUp("slot")
+
+    def test_bad_values_stop_as_argument_errors(self):
+        """`--wait-limit` が 1 以上の整数でない・間隔の環境変数が 1 以上の数でないときは、 待たず・流さずに 1 行で
+        止める（`--list` でも。 traceback を出さない）。"""
+        t = self.ok_repo()
+        for bad in ("0", "-1", "x", "1.5", ""):
+            for extra in ((), ("--list",)):
+                with self.subTest(limit=bad, extra=extra):
+                    p = self.run_it(t, f"--wait-limit={bad}", *extra)
+                    self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                    self.assertIn("--wait-limit", p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    self.assertEqual(p.stdout, "", "止める前に何かを出した")
+                    self.assertFalse(self.work.exists())
+        for bad in ("0", "x", "²", ""):
+            for extra in ((), ("--list",)):
+                with self.subTest(env=bad, extra=extra):
+                    p = self.run_it(t, *extra, env={R.WAIT_REPORT_ENV: bad})
+                    self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                    self.assertIn(f"流せません: {R.WAIT_REPORT_ENV} は 1 以上の数にしてください", p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    self.assertFalse(self.work.exists())
+        self.assertFalse((self.lock_dir / R.SLOT_DIR).exists(), "止めるときは錠の置き場を作らない")
+
+
 class ExprAndGlobTest(unittest.TestCase):
 
     def test_expressions(self):

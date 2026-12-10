@@ -225,6 +225,15 @@ jobs:
       - name: 案件のフォルダの cache を片付ける道具
         run: python scripts/ci/test_case_cache.py
 
+      # **案件のフォルダの作業ツリー・Branch・cache を数えて一覧にし、 人が名指しした物だけを消す道具。**
+      # 作業ツリーと Branch を消す道具なので、 一覧（既定）では何も変えないこと、 消すのは名指しされた、 merge 済みか
+      # 閉じた Pull Request の、 push 済みで、 変更も Git の外の物（無視された物を含む）も無い作業ツリーと、 使って
+      # いない手元の作業 Branch だけであること、 GitHub の Branch・作業 Branch の形でない Branch・作業ルートなどの
+      # 見ない置き場の中に触れないこと、 名前を標準出力に出さないことを、 一時の dir の架空の案件と git の Repository
+      # で確かめる（gh は差し替え。 #402）。
+      - name: 案件のフォルダの作業ツリーと Branch を片付ける道具
+        run: python scripts/ci/test_case_cleanup.py
+
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。

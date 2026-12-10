@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""`case_cleanup.py`（案件のフォルダの作業ツリー・Branch・cache を数えて一覧にし、 人が名指しした物だけを消す道具）の
+テスト。
+
+守ること:
+  ・一覧（既定）では何も変えない（git の index も書かない）。 名前は一覧のファイル（600）にだけ書き、 標準出力には
+    数と一覧の置き場だけを出す（Repository・Branch・作業ツリー・案件のフォルダの道を出さない）
+  ・消すのは `--remove` で名指しした物だけ。 消せるのは、 merge 済みか閉じた Pull Request の、 push 済みの（Branch の
+    先が Pull Request の head かその祖先）作業ツリーと手元の作業 Branch で、 作業ツリーは commit していない変更と
+    Git の外の物（追跡していない物・無視された物）が無い物だけ。 Branch は、 どの作業ツリーでも使っていない物だけ
+  ・Pull Request が無い・開いている・読めない（gh が無い・認証・答えの形）物、 push していない commit のある物、
+    変更か Git の外の物の残る作業ツリー、 GitHub の Branch、 作業 Branch の形でない Branch、 一覧に無い名前は消さず、
+    理由を一覧に書き、 標準出力には理由の種類ごとの数だけを出す
+  ・作業ルート・`config/`・`.venvs/` などの見ない置き場の中は、 道具が開かない（lstat・listdir・git -C もしない）。
+    そこにある作業ツリーと、 案件のフォルダの外の作業ツリーは、 数えるだけで名前を書かない。 clone は消さない
+  ・`.cache/` は case_cache.py を見るだけで流し、 その数を出す（case_cache.py は一覧のファイルを決まった物と読む）
+  ・gh は読むだけ（`pr list … --state all` と `api --method GET …/branches` のほかを呼ばない）
+
+GitHub は gh の代わりの小さな道具でまねる（実際の GitHub に問わない）。 git は一時の dir の Repository。 名前はどれも架空。
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
+# ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
+HERE = Path(__file__).resolve().parent
+_cspec = importlib.util.spec_from_file_location("case_cache", HERE / "case_cache.py")
+C = importlib.util.module_from_spec(_cspec)
+sys.modules["case_cache"] = C                   # dataclass が自分の module を引くため（道具もこれを使う）
+_cspec.loader.exec_module(C)
+_kspec = importlib.util.spec_from_file_location("case_cleanup", HERE / "case_cleanup.py")
+K = importlib.util.module_from_spec(_kspec)
+sys.modules["case_cleanup"] = K
+_kspec.loader.exec_module(K)
+
+SLUG = "ExampleOrg/tool-a"
+RULES = "ExampleOrg/rules"
+#: 作業ルートに置く、 出てはいけない名前
+SECRET = "customer-zeta"
+
+FAKE_GH = r'''
+import json, os, sys
+path = os.environ["FAKE_GH_DB"]
+with open(path, encoding="utf-8") as f:
+    db = json.load(f)
+a = sys.argv[1:]
+db["calls"].append(a)
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(db, f)
+if db.get("broken"):
+    sys.stderr.write(db["broken"] + "\n")
+    sys.exit(4)
+if (len(a) == 12 and a[:3] == ["pr", "list", "-R"] and a[4] == "--head" and a[6:9] == ["--state", "all", "--limit"]
+        and a[10] == "--json"):
+    ans = db["prs"].get(a[3] + "|" + a[5], [])
+    if isinstance(ans, str):
+        sys.stdout.write(ans)
+    else:
+        print(json.dumps(ans))
+    sys.exit(0)
+if len(a) == 7 and a[:3] == ["api", "--method", "GET"] and a[4:6] == ["--paginate", "--jq"]:
+    slug = a[3][len("repos/"):-len("/branches?per_page=100")]
+    rows = db["branches"].get(slug)
+    if rows is None:
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        sys.exit(1)
+    for name, sha in rows:
+        print(name + "\t" + sha)
+    sys.exit(0)
+sys.stderr.write("fake gh: unknown\n")
+sys.exit(2)
+'''
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+def git(*args, cwd=None) -> str:
+    r = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=True,
+                       env=dict(os.environ, **GIT_ENV))
+    if r.returncode != 0:
+        raise AssertionError(f"git {' '.join(map(str, args))}: {r.stderr}")
+    return r.stdout.strip()
+
+
+def sha(n: int) -> str:
+    return hashlib.sha1(str(n).encode()).hexdigest()
+
+
+class World:
+    """案件のフォルダ（clone・作業ツリー・見ない置き場・.cache）・外の作業ツリー・gh の代わりを、 一時の dir に作る。"""
+
+    def __init__(self, base: Path) -> None:
+        self.base = base
+        self.case = base / "case-a"
+        self.case.mkdir()
+        (base / "home").mkdir()
+        self.ucache = base / "ucache"
+        self.ucache.mkdir()
+        self.bin = base / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
+        gh.chmod(0o755)
+        self.db_path = base / "gh.json"
+        self.db = {"calls": [], "prs": {}, "branches": {}}
+        self.list = self.case / ".cache" / K.LIST_NAME
+        self.clone = self.case / "tool-a"
+        self.main = self.repo(self.clone, SLUG)
+        self.tips = {}
+
+    # ---------------------------------------------------------- git
+    def repo(self, where: Path, slug: str) -> str:
+        git("init", "-q", "-b", "main", where)
+        git("remote", "add", "origin", f"https://github.com/{slug}.git", cwd=where)
+        tip = self.commit(where, "a.txt", "1\n")
+        self.db["branches"][slug] = [["main", tip]]
+        return tip
+
+    def commit(self, where: Path, name: str, text: str) -> str:
+        p = where / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        git("add", name, cwd=where)
+        git("commit", "-q", "-m", name, cwd=where)
+        return git("rev-parse", "HEAD", cwd=where)
+
+    def worktree(self, path: Path, branch: str, clone: "Path | None" = None, name: str = "b.txt") -> str:
+        """作業ツリーを作り、 Branch に 1 つ commit する（先を返す）。"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "-q", "-b", branch, path, "main", cwd=clone or self.clone)
+        self.tips[branch] = self.commit(path, name, branch + "\n")
+        return self.tips[branch]
+
+    def branch(self, name: str, clone: "Path | None" = None) -> str:
+        """作業ツリーの無い Branch に 1 つ commit を作る（先を返す）。"""
+        clone = clone or self.clone
+        tree = git("rev-parse", "main^{tree}", cwd=clone)
+        c = git("commit-tree", tree, "-p", "main", "-m", name, cwd=clone)
+        git("update-ref", f"refs/heads/{name}", c, cwd=clone)
+        self.tips[name] = c
+        return c
+
+    def exists(self, branch: str, clone: "Path | None" = None) -> bool:
+        r = subprocess.run(["git", "-C", str(clone or self.clone), "rev-parse", "--verify", "--quiet",
+                            f"refs/heads/{branch}"], capture_output=True, env=dict(os.environ, **GIT_ENV))
+        return r.returncode == 0
+
+    # ---------------------------------------------------------- GitHub
+    def pr(self, branch: str, number: int, state: str = "MERGED", head: "str | None" = None, slug: str = SLUG,
+           cross: bool = False) -> None:
+        self.db["prs"].setdefault(f"{slug}|{branch}", []).append(
+            {"number": number, "state": state, "headRefOid": head or self.tips[branch], "isCrossRepository": cross,
+             "mergedAt": "2026-01-02T03:04:05Z" if state == "MERGED" else None})
+
+    def remote(self, branch: str, tip: str, slug: str = SLUG) -> None:
+        self.db["branches"].setdefault(slug, []).append([branch, tip])
+
+    # ---------------------------------------------------------- 流す
+    def run(self, *argv, path: "str | None" = None) -> "tuple[int, str, str]":
+        self.db_path.write_text(json.dumps(self.db), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        env = {"PATH": path if path is not None else f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+               "FAKE_GH_DB": str(self.db_path), "XDG_CACHE_HOME": str(self.ucache),
+               "HOME": str(self.base / "home"), "LANG": "C.UTF-8", **GIT_ENV}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = K.main([str(x) for x in argv])
+        self.db = json.loads(self.db_path.read_text(encoding="utf-8"))
+        return code, out.getvalue(), err.getvalue()
+
+    def listed(self) -> str:
+        return self.list.read_text(encoding="utf-8")
+
+    def snapshot(self, *skip: Path) -> dict:
+        """一時の dir の中の、 gh の記録と一覧のファイルと skip の下のほかのすべての道と中身（symlink は辿らない）。"""
+        got = {}
+        skip_s = [str(p) for p in skip]
+        for d, dirs, files in os.walk(self.base):
+            for n in dirs + files:
+                p = Path(d) / n
+                s = str(p)
+                if p in (self.db_path, self.list) or any(s == k or s.startswith(k + os.sep) for k in skip_s):
+                    continue
+                rel = str(p.relative_to(self.base))
+                if p.is_symlink():
+                    got[rel] = "->" + os.readlink(p)
+                elif p.is_file():
+                    got[rel] = hashlib.sha1(p.read_bytes()).hexdigest()
+                else:
+                    got[rel] = "dir"
+        return got
+
+
+class Base(unittest.TestCase):
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.w = World(Path(td.name))
+
+    def tearDown(self) -> None:
+        # gh は読むだけ
+        for call in self.w.db["calls"]:
+            if call[:2] == ["pr", "list"]:
+                self.assertEqual(call[6:8], ["--state", "all"], call)
+                self.assertNotIn("--web", call)
+            else:
+                self.assertEqual(call[:3], ["api", "--method", "GET"], call)
+                self.assertRegex(call[3], r"^repos/[^/]+/[^/]+/branches\?per_page=100$")
+
+    def assertQuiet(self, out: str, err: str) -> None:
+        """標準出力と誤りに、 名前と道を出さない。"""
+        for hidden in ("tool-a", "rules", "ExampleOrg", "feature/", "fix/", "experiment/", "legacy", str(self.w.base),
+                       SECRET, "deliver", "drafts", "wt:", "br:", "gh:"):
+            self.assertNotIn(hidden, out + err, hidden)
+
+
+class Case(Base):
+    """いろいろな作業ツリーと Branch のある案件のフォルダ。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        w, case = self.w, self.w.case
+        w.worktree(case / "tool-a-12", "feature/12-done")
+        w.pr("feature/12-done", 12)
+        w.worktree(case / "tool-a-13", "feature/13-open")
+        w.pr("feature/13-open", 13, "OPEN")
+        w.worktree(case / "tool-a-14", "feature/14-nopr")
+        w.worktree(case / "tool-a-15", "feature/15-dirty")
+        w.pr("feature/15-dirty", 15)
+        (case / "tool-a-15" / "a.txt").write_text("changed\n", encoding="utf-8")           # commit していない変更
+        w.worktree(case / "tool-a-16", "feature/16-untracked")
+        w.pr("feature/16-untracked", 16)
+        (case / "tool-a-16" / "new.txt").write_text("n\n", encoding="utf-8")              # 追跡していない物
+        w.worktree(case / "tool-a-17", "feature/17-ignored", name=".gitignore")
+        (case / "tool-a-17" / ".gitignore").write_text("out/\n", encoding="utf-8")
+        git("commit", "-q", "-am", "ignore", cwd=case / "tool-a-17")
+        w.tips["feature/17-ignored"] = git("rev-parse", "HEAD", cwd=case / "tool-a-17")
+        w.pr("feature/17-ignored", 17)
+        (case / "tool-a-17" / "out").mkdir()
+        (case / "tool-a-17" / "out" / "deliver.pdf").write_text("pdf\n", encoding="utf-8")   # 無視された物（渡す版）
+        first = w.worktree(case / "tool-a-18", "feature/18-ahead")
+        w.pr("feature/18-ahead", 18, head=first)
+        w.commit(case / "tool-a-18", "c.txt", "local\n")                                    # push していない commit
+        w.worktree(case / "tool-a-19", "fix/19-closed")
+        w.pr("fix/19-closed", 19, "CLOSED")
+        w.branch("feature/20-gone")
+        w.pr("feature/20-gone", 20)
+        w.branch("experiment/21-none")
+        w.branch("legacy/x")
+        # 見ない置き場の中の作業ツリー（組が読む Core の作業ツリーの形）と、 案件のフォルダの外の作業ツリー
+        (case / ".venvs" / "src").mkdir(parents=True)
+        git("worktree", "add", "-q", "--detach", case / ".venvs" / "src" / "tool-a-abc", "main", cwd=w.clone)
+        w.worktree(w.base / "elsewhere" / "tool-a-99", "feature/99-out")
+        # 作業ルート・設定の置き場（中に git の Repository があっても見ない）
+        for d in ("label_data", "config", "weights"):
+            git("init", "-q", case / d)
+            (case / d / f"{SECRET}.txt").write_text("x\n", encoding="utf-8")
+        # GitHub の Branch
+        w.remote("feature/12-done", w.tips["feature/12-done"])
+        w.remote("feature/13-open", w.tips["feature/13-open"])
+        w.remote("feature/30-stale", sha(2))
+        w.pr("feature/30-stale", 30, head=sha(1))
+        w.remote("feature/31-none", sha(3))
+        # .cache/（case_cache.py が見る）
+        (case / ".cache" / "rv-logs").mkdir(parents=True)
+        (case / ".cache" / "rv-logs" / "bad.log").write_text("x\n", encoding="utf-8")
+        (case / ".cache" / "drafts").mkdir()
+        (case / ".cache" / "drafts" / "pr.md").write_text("d\n", encoding="utf-8")
+
+
+class ListTest(Case):
+
+    def test_listing_changes_nothing(self) -> None:
+        # 追跡しているファイルの時刻だけを変える（中身は同じ）。 index を書く git status なら、 ここで index を書き直す
+        for name in ("a.txt", "b.txt"):
+            st = os.stat(self.w.case / "tool-a-12" / name)
+            os.utime(self.w.case / "tool-a-12" / name, ns=(st.st_atime_ns, st.st_mtime_ns + 5 * 10 ** 9))
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.w.snapshot(), before, "一覧のファイルのほかを変えた（git の index も）")
+        self.assertEqual(stat.S_IMODE(os.lstat(self.w.list).st_mode), 0o600)
+
+    def test_counts_on_stdout_and_no_names(self) -> None:
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("作業ツリー: 8（Pull Request が merge 済み 5・閉じた 1・開いている 1・無い 1・読めない 0）・消せる 2"
+                      "・変更の残る 1・Git の外の物の残る 2。 数えるだけ: 案件のフォルダの外 1・見ない置き場と clone の中 1",
+                      out)
+        self.assertIn("手元の Branch: 11（Pull Request が merge 済み 6・閉じた 1・開いている 1・無い 3・読めない 0）・消せる 1。"
+                      " 作業 Branch の形でない 2", out)
+        self.assertIn("GitHub の Branch: 4（Pull Request が merge 済み 2・閉じた 0・開いている 1・無い 1・読めない 0）"
+                      "・人が消してよい候補 1（この道具は消さない）。 作業 Branch の形でない 1", out)
+        self.assertIn("Repository: 案件のフォルダの clone 1・外の clone 0・読めない物 0", out)
+        self.assertIn(".cache/: 検査の記録 1（消せる 0・残す 1）・知らせる物 1（消すのは case_cache.py --apply）", out)
+        self.assertIn(f"一覧: 案件のフォルダの .cache/{K.LIST_NAME}", out)
+        self.assertQuiet(out, err)
+
+    def test_the_list_names_and_reasons(self) -> None:
+        self.w.run(self.w.case)
+        text = self.w.listed()
+        for row in ("wt:tool-a-12\tPull Request: merge 済み #12\tBranch: feature/12-done\t変更: なし\t消せる",
+                    "wt:tool-a-13\tPull Request: 開いている #13\tBranch: feature/13-open\t変更: なし\t消さない: Pull Request #13 が開いている",
+                    "wt:tool-a-14\tPull Request: 無い\tBranch: feature/14-nopr\t変更: なし\t消さない: Pull Request が無い",
+                    "wt:tool-a-15\tPull Request: merge 済み #15\tBranch: feature/15-dirty\t変更: commit していない変更 1"
+                    "\t消さない: commit していない変更 1 がある",
+                    "wt:tool-a-16\tPull Request: merge 済み #16\tBranch: feature/16-untracked\t変更: 追跡していない物 1"
+                    "\t消さない: 追跡していない物 1 がある",
+                    "wt:tool-a-17\tPull Request: merge 済み #17\tBranch: feature/17-ignored\t変更: 無視された物 1"
+                    "\t消さない: 無視された物 1 がある",
+                    "wt:tool-a-18\tPull Request: merge 済み #18\tBranch: feature/18-ahead\t変更: なし"
+                    "\t消さない: Branch の先が Pull Request #18 の head でも、 その祖先でもない",
+                    "wt:tool-a-19\tPull Request: 閉じた #19\tBranch: fix/19-closed\t変更: なし\t消せる",
+                    "br:tool-a:feature/20-gone\tPull Request: merge 済み #20\t消せる",
+                    "br:tool-a:feature/12-done\tPull Request: merge 済み #12\t消さない: wt:tool-a-12 が使っている",
+                    "br:tool-a:feature/99-out\tPull Request: 無い\t消さない: Pull Request が無い",
+                    "br:tool-a:experiment/21-none\tPull Request: 無い\t消さない: Pull Request が無い",
+                    "gh:ExampleOrg/tool-a:feature/12-done\tPull Request: merge 済み #12\t人が消してよい候補",
+                    "gh:ExampleOrg/tool-a:feature/30-stale\tPull Request: merge 済み #30\t残す見込み: Branch の先が",
+                    "clone: tool-a\tGitHub: ExampleOrg/tool-a",
+                    ".cache/drafts: 決まりの一覧に無い"):
+            self.assertIn(row, text)
+        for hidden in ("elsewhere", "tool-a-99", ".venvs", "tool-a-abc", "label_data", SECRET, "legacy", "deliver",
+                       "new.txt"):
+            self.assertNotIn(hidden, text, hidden)
+
+    def test_skipped_places_are_never_opened(self) -> None:
+        """見ない置き場の中を、 道具は lstat・stat・listdir・scandir・open せず、 git -C も流さない。"""
+        seen = []
+        real = {n: getattr(os, n) for n in ("lstat", "stat", "listdir", "scandir", "open")}
+
+        def spy(name):
+            def f(p, *a, **k):
+                seen.append(os.fsdecode(p) if isinstance(p, (str, bytes, os.PathLike)) else "")
+                return real[name](p, *a, **k)
+            return f
+        real_run = subprocess.run
+
+        def run(cmd, *a, **k):
+            if cmd[:2] == ["git", "-C"]:
+                seen.append(cmd[2])
+            return real_run(cmd, *a, **k)
+        with mock.patch.multiple(os, **{n: spy(n) for n in real}), mock.patch.object(K.subprocess, "run", run):
+            rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        for d in (".venvs", "label_data", "config", "weights"):
+            top = str(self.w.case / d)
+            self.assertEqual([p for p in seen if p.startswith(top + os.sep) or p == top], [], d)
+        self.assertNotIn(str(self.w.base / "elsewhere" / "tool-a-99"), seen)
+
+    def test_case_cache_knows_the_list(self) -> None:
+        self.assertIn(K.LIST_NAME, C.KNOWN)
+        self.w.run(self.w.case)
+        rc, out, err = self.w.run(self.w.case)                  # 2 回目は、 前の一覧を置き換える
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(K.LIST_NAME, self.w.listed().split("## .cache/")[1])
+        self.assertIn("知らせる物 1", out)
+
+    def test_symlinked_case_folder(self) -> None:
+        link = self.w.base / "link"
+        link.symlink_to(self.w.case)
+        rc, out, err = self.w.run(link)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("作業ツリー: 8（", out)
+        self.assertIn("見ない置き場と clone の中 1", out)
+        self.assertIn("wt:tool-a-12\t", self.w.listed())
+
+
+class RemoveTest(Case):
+
+    def test_named_worktree_and_branch_are_removed(self) -> None:
+        case = self.w.case
+        keep = self.w.snapshot(case / "tool-a-12", case / "tool-a" / ".git")
+        rc, out, err = self.w.run(case, "--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/12-done")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(case / "tool-a-12"))
+        self.assertFalse(self.w.exists("feature/12-done"))
+        self.assertEqual(self.w.snapshot(case / "tool-a-12", case / "tool-a" / ".git"), keep, "ほかの物を変えた")
+        for b in ("feature/13-open", "fix/19-closed", "feature/20-gone", "main", "legacy/x"):
+            self.assertTrue(self.w.exists(b), b)
+        self.assertIn("消した物: 作業ツリー 1・手元の Branch 1 ／ 消さなかった物 0", out)
+        self.assertIn("作業ツリー: 7（", out)
+        text = self.w.listed()
+        self.assertIn("wt:tool-a-12\t消した", text)
+        self.assertIn("br:tool-a:feature/12-done\t消した", text)
+        self.assertIn("gh:ExampleOrg/tool-a:feature/12-done\t", text, "GitHub の Branch は消さない")
+        self.assertQuiet(out, err)
+
+    def test_closed_pull_request_and_branch_without_worktree(self) -> None:
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-19", "--remove", "br:tool-a:feature/20-gone")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(self.w.case / "tool-a-19"))
+        self.assertTrue(self.w.exists("fix/19-closed"), "名指ししない Branch を消した")
+        self.assertFalse(self.w.exists("feature/20-gone"))
+
+    def test_refused_names_change_nothing(self) -> None:
+        names = ["wt:tool-a-13", "wt:tool-a-14", "wt:tool-a-15", "wt:tool-a-16", "wt:tool-a-17", "wt:tool-a-18",
+                 "br:tool-a:experiment/21-none", "br:tool-a:main", "br:tool-a:legacy/x", "br:tool-a:feature/12-done",
+                 "gh:ExampleOrg/tool-a:feature/12-done", "wt:.venvs/src/tool-a-abc", "wt:tool-a", "wt:no-such",
+                 str(self.w.case / "tool-a-12")]
+        before = self.w.snapshot()
+        argv = [self.w.case]
+        for n in names:
+            argv += ["--remove", n]
+        rc, out, err = self.w.run(*argv)
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.w.snapshot(), before)
+        self.assertIn("消した物: 作業ツリー 0・手元の Branch 0 ／ 消さなかった物 15（", out)
+        for kind in ("PR が開いている 1", "PR が無い 2", "変更が残る 1", "Git の外の物が残る 2", "push していない commit 1",
+                     "一覧に無い 6", "使っている 1", "GitHub の Branch 1"):
+            self.assertIn(kind, out)
+        self.assertQuiet(out, err)
+        text = self.w.listed()
+        self.assertIn("wt:tool-a-17\t消さない: 無視された物 1 がある（中は開かない。 人が確かめて片付ける）", text)
+        self.assertIn("gh:ExampleOrg/tool-a:feature/12-done\t消さない: GitHub の Branch はこの道具では消さない", text)
+        self.assertIn("br:tool-a:feature/12-done\t消さない: wt:tool-a-12 が使っている", text)
+        self.assertIn("wt:no-such\t消さない: 一覧に無い名前", text)
+
+    def test_ignored_files_block_until_a_person_clears_them(self) -> None:
+        """git worktree remove は無視された物を --force 無しでも消すので、 道具が先に止める。"""
+        wt = self.w.case / "tool-a-17"
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-17")
+        self.assertEqual(rc, 1)
+        self.assertIn("Git の外の物が残る 1", out)
+        self.assertTrue((wt / "out" / "deliver.pdf").is_file(), "無視された物を消した")
+        shutil.rmtree(wt / "out")                                       # 人が確かめて片付けた
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-17")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(wt))
+
+    def test_pushed_head_and_ancestor(self) -> None:
+        w = self.w
+        w.db["prs"][f"{SLUG}|feature/18-ahead"][0]["headRefOid"] = git("rev-parse", "HEAD", cwd=w.case / "tool-a-18")
+        c2 = w.branch("feature/50-behind")
+        git("update-ref", "refs/heads/feature/50-behind", "main", cwd=w.clone)   # 手元は Pull Request の head の祖先
+        w.pr("feature/50-behind", 50, head=c2)
+        rc, out, err = w.run(w.case, "--remove", "wt:tool-a-18", "--remove", "br:tool-a:feature/50-behind")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(w.case / "tool-a-18"))
+        self.assertFalse(w.exists("feature/50-behind"))
+
+    def test_branch_changed_after_listing_is_kept(self) -> None:
+        w = self.w
+        real = K.scan
+        calls = []
+
+        def scan(case, gh):
+            s = real(case, gh)
+            calls.append(1)
+            if len(calls) == 2:                     # 作業ツリーを外した後、 Branch を消す前に先が動いた
+                git("update-ref", "refs/heads/feature/20-gone", w.main, cwd=w.clone)
+            return s
+        with mock.patch.object(K, "scan", scan):
+            rc, out, err = w.run(w.case, "--remove", "br:tool-a:feature/20-gone")
+        self.assertEqual(rc, 1)
+        self.assertTrue(w.exists("feature/20-gone"))
+        self.assertIn("先が変わった 1", out)
+
+    def test_unavailable_gh_removes_nothing(self) -> None:
+        tools = self.w.base / "only-git"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        before = self.w.snapshot()
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12", path=str(tools))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.w.snapshot(), before)
+        self.assertIn("作業ツリー: 8（Pull Request が merge 済み 0・閉じた 0・開いている 0・無い 0・読めない 8）・消せる 0", out)
+        self.assertIn("PR を読めない 1", out)
+        self.assertIn("gh が使えない（gh が無い）", self.w.listed())
+        self.w.db["broken"] = "gh: To get started with GitHub CLI, please run:  gh auth login"
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12")
+        self.assertEqual(rc, 1)
+        self.assertTrue((self.w.case / "tool-a-12").is_dir())
+        self.assertIn("gh が使えない（認証）", self.w.listed())
+        self.assertEqual(len(self.w.db["calls"]), 1, "認証で断られた後は問わない")
+
+
+class ShapesTest(Base):
+
+    def test_odd_answers_are_unreadable_and_forks_are_ignored(self) -> None:
+        w = self.w
+        w.worktree(w.case / "tool-a-1", "feature/1-fork")
+        w.pr("feature/1-fork", 1, cross=True)                             # fork からの同じ名前の Pull Request
+        w.worktree(w.case / "tool-a-2", "feature/2-bad")
+        w.db["prs"][f"{SLUG}|feature/2-bad"] = "not json"
+        w.worktree(w.case / "tool-a-3", "feature/3-head")
+        w.pr("feature/3-head", 3, head="HEAD")
+        w.worktree(w.case / "tool-a-4", "feature/4-both")
+        w.pr("feature/4-both", 4, "CLOSED")
+        w.pr("feature/4-both", 5, "OPEN")                                 # 名前を使い直した、 開いた Pull Request
+        rc, out, err = w.run(w.case, "--remove", "wt:tool-a-1", "--remove", "wt:tool-a-2", "--remove", "wt:tool-a-3",
+                             "--remove", "wt:tool-a-4")
+        self.assertEqual(rc, 1)
+        for n in range(1, 5):
+            self.assertTrue((w.case / f"tool-a-{n}").is_dir())
+        text = w.listed()
+        self.assertIn("wt:tool-a-1\tPull Request: 無い", text)
+        self.assertIn("wt:tool-a-2\tPull Request: 読めない", text)
+        self.assertIn("wt:tool-a-3\tPull Request: 読めない", text)
+        self.assertIn("wt:tool-a-4\tPull Request: 開いている #5", text)
+
+    def test_detached_locked_missing_and_not_github(self) -> None:
+        w = self.w
+        git("worktree", "add", "-q", "--detach", w.case / "tool-a-d", "main", cwd=w.clone)
+        w.worktree(w.case / "tool-a-l", "feature/7-locked")
+        w.pr("feature/7-locked", 7)
+        git("worktree", "lock", w.case / "tool-a-l", cwd=w.clone)
+        w.worktree(w.case / "tool-a-m", "feature/8-missing")
+        w.pr("feature/8-missing", 8)
+        shutil.rmtree(w.case / "tool-a-m")
+        other = w.case / "plain"
+        git("init", "-q", "-b", "main", other)
+        w.commit(other, "a.txt", "1\n")
+        git("remote", "add", "origin", "https://example.invalid/x/y.git", cwd=other)
+        git("branch", "feature/9-x", cwd=other)
+        rc, out, err = w.run(w.case, "--remove", "wt:tool-a-d", "--remove", "wt:tool-a-l", "--remove", "wt:tool-a-m",
+                             "--remove", "br:plain:feature/9-x")
+        self.assertEqual(rc, 1)
+        self.assertTrue((w.case / "tool-a-d").is_dir())
+        self.assertTrue((w.case / "tool-a-l").is_dir())
+        self.assertTrue(w.exists("feature/9-x", other))
+        for kind in ("Branch が無い 1", "lock 1", "dir が無い 1", "PR を読めない 1"):
+            self.assertIn(kind, out)
+        self.assertIn("clone: plain\tGitHub の Repository でない", w.listed())
+        self.assertIn("Repository: 案件のフォルダの clone 2・外の clone 0", out)
+
+    def test_worktree_of_an_outside_clone(self) -> None:
+        """案件のフォルダの中の作業ツリーで、 持ち主の clone が外にある物（共通ルールの clone など）。"""
+        w = self.w
+        rules = w.base / "shared" / "rules"
+        rules.parent.mkdir()
+        w.repo(rules, RULES)
+        w.worktree(w.case / "rules-40", "feature/40-docs", clone=rules)
+        w.pr("feature/40-docs", 40, slug=RULES)
+        w.worktree(w.base / "shared" / "rules-41", "feature/41-other", clone=rules)
+        rc, out, err = w.run(w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Repository: 案件のフォルダの clone 1・外の clone 1", out)
+        self.assertIn("数えるだけ: 案件のフォルダの外 0", out, "外の clone の外の作業ツリーは数えない")
+        text = w.listed()
+        self.assertIn("wt:rules-40\tPull Request: merge 済み #40\tBranch: feature/40-docs\t変更: なし"
+                      "\t持ち主の clone は案件のフォルダの外\t消せる", text)
+        for hidden in ("rules-41", "41-other", "shared"):
+            self.assertNotIn(hidden, text)
+        self.assertNotIn(f"gh:{RULES}", text, "外の clone の GitHub の Branch は、 その clone の置き場で見る")
+        rc, out, err = w.run(w.case, "--remove", "wt:rules-40", "--remove", "br:rules:feature/40-docs")
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.lexists(w.case / "rules-40"))
+        self.assertTrue(w.exists("feature/40-docs", rules), "外の clone の Branch は消さない")
+        self.assertTrue((w.base / "shared" / "rules-41").is_dir())
+        self.assertIn("一覧に無い 1", out)
+
+    def test_status_counts(self) -> None:
+        data = b" M a.txt\0R  new.txt\0old.txt\0?? x/\0!! out/\0!! y.log\0"
+        self.assertEqual(K.status_counts(data), (2, 1, 2))
+        self.assertEqual(K.status_counts(b""), (0, 0, 0))
+
+    def test_work_branch_matches_the_guard(self) -> None:
+        guard = (HERE.parents[1] / ".claude" / "hooks" / "guard-main.sh").read_text(encoding="utf-8")
+        self.assertIn('is_work() { case "$1" in feature/?*|fix/?*|experiment/?*) return 0 ;; *) return 1 ;; esac; }',
+                      guard, "ガードの作業 Branch の形が変わった。 WORK_BRANCH も合わせる")
+        for name, work in (("feature/1-a", True), ("fix/x", True), ("experiment/2", True), ("feature/", False),
+                           ("main", False), ("legacy/feature/1", False), ("features/1", False), ("release/1", False)):
+            self.assertEqual(bool(K.WORK_BRANCH.fullmatch(name)), work, name)
+
+
+class ListFileTest(Base):
+
+    def test_cache_is_made_private_when_missing(self) -> None:
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(stat.S_IMODE(os.lstat(self.w.case / ".cache").st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.lstat(self.w.list).st_mode), 0o600)
+        self.assertIn(".cache/ がありません", self.w.listed())
+
+    def test_symlinks_and_bad_places_are_refused(self) -> None:
+        cache = self.w.case / ".cache"
+        cache.mkdir()
+        target = self.w.base / "target.txt"
+        target.write_text("keep\n", encoding="utf-8")
+        self.w.list.symlink_to(target)
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+        self.assertIn("一覧のファイルが使えない（symlink）", err)
+        self.assertNotIn("一覧: ", out)
+        self.w.list.unlink()
+        cache.rmdir()
+        elsewhere = self.w.base / "elsewhere-cache"
+        elsewhere.mkdir()
+        cache.symlink_to(elsewhere)
+        rc, out, err = self.w.run(self.w.case)
+        self.assertEqual(rc, 2)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertIn("一覧の置き場が使えない（symlink）", err)
+
+    def test_out(self) -> None:
+        out_file = self.w.base / "lists" / "x.txt"
+        rc, out, err = self.w.run(self.w.case, "--out", out_file)
+        self.assertEqual(rc, 2, "置き場が無ければ作らない")
+        out_file.parent.mkdir()
+        rc, out, err = self.w.run(self.w.case, "--out", out_file)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(stat.S_IMODE(os.lstat(out_file).st_mode), 0o600)
+        self.assertIn("一覧: --out に渡したファイル", out)
+        self.assertFalse(os.path.lexists(self.w.case / ".cache"), "--out のときは案件のフォルダに書かない")
+        self.assertQuiet(out, err)
+
+    def test_bad_arguments(self) -> None:
+        self.assertEqual(self.w.run(self.w.base / "no-such")[0], 2)
+        f = self.w.base / "file"
+        f.write_text("x", encoding="utf-8")
+        self.assertEqual(self.w.run(f)[0], 2)
+        self.assertEqual(self.w.run(self.w.case, "--remove", "")[0], 2)
+        self.assertEqual(self.w.run()[0], 2)
+        self.assertEqual(self.w.run(self.w.case, "--no-such")[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

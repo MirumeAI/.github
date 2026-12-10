@@ -51,7 +51,7 @@ SUPPORT.md               … 困ったときの案内（根に置く。実際の
    - `02_github_workflow/organization_templates.md`
    - `00_management/current_github_operation.md`
    - `03_customer_development/customer_isolation_check.md`（顧客の間の混入の検査と、雛形の `customer-profile.yaml` を変えたとき）
-3. `development-docs` の `00_management/implementation_changelog.md` の「記録ルール」に当たる変更なら、1 行で記録する（番号は Issue の番号）
+3. `development-docs` の変更記録（`00_management/implementation_changelog.md`）と運用の現状（`00_management/current_github_operation.md`）は、Pull Request ごとに直さず、development-docs の週 1 回のまとめで直す。記録ルールに当たる変更や、development-docs の記述と食い違う変更は、development-docs に Issue を作って補足に「週のまとめに入れる」と書く（正本は development-docs の開発の手順の「決まりの変更のまとめ」）
 4. 両リポジトリの Pull Request を相互にリンクする
 
 ## 文字コード

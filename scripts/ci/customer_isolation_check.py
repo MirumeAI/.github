@@ -272,10 +272,11 @@ MACHINE_PATHS = (("plc", "address"), ("plc", "address", "host"), ("plc", "addres
 #: `kind: dev` の機体の設定（と見本）だけが書ける鍵（「開発の機体だけが書ける鍵」。 `sdk` は値が `file` のとき）。
 DEV_CAMERA_KEYS = ("folder", "loop")
 #: 同じく、 `profile` の根の鍵（デモの宣言。 撮像側の開発サーバの入口のデモの列〔`offered`。 MirumeAI/GDM-inspection-engine#884〕と、
-#: 写真を中央だけ配る見方〔`view`。 MirumeAI/GDM-inspection-engine#895〕）。 下に書けるのは `DEV_PATHS` だけ。 レシピ
+#: 写真を中央だけ配る見方〔`view`。 MirumeAI/GDM-inspection-engine#895〕・デモの開き方で判定する面〔`faces`。
+#: MirumeAI/GDM-inspection-engine#959。 #416〕）。 下に書けるのは `DEV_PATHS` だけ。 レシピ
 #: （`recipes/case.yaml`）には書かない（全部の機体に効くので）。 値は照らさない（値の決まりは撮像側と各案件の組み立て器）。
 DEV_ROOT_KEYS = ("demo",)
-DEV_PATHS = (("demo", "offered"), ("demo", "view"))
+DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))
 #: 機体の設定の `profile` で、 対応表でなければ止める上の段。
 MACHINE_SHAPES = (("camera",), ("plc",), ("plc", "address"), ("nas",), ("paths",), ("demo",))
 #: 製品のレシピ（`recipes/products/<製品>.yaml`）に書かない鍵。 作業ルートの撮像の条件のファイルの根の鍵で、

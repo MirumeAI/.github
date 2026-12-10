@@ -410,6 +410,13 @@ class Link:
         self.target = target
 
 
+class Sub:
+    """場面の中の入れ子の Repository（1 つの commit。 外の Repository の `add -A` で submodule〔gitlink〕になる）。"""
+
+    def __init__(self, files: dict) -> None:
+        self.files = files
+
+
 class Scenario:
     """1 つの場面。 `commits` は commit ごとのファイルの全体（最後が検査の相手）。"""
 
@@ -1436,6 +1443,24 @@ def scenarios() -> "list[Scenario]":
         texts=("原稿と素材のファイル 1",), absent=("読まない形のファイル",))
     add("Dp. 自分の宣言の値だけの .svg は通る", a_with(**{
         work + "素材__図__構成.SVG": f'<svg><text>{A_IP}</text></svg>\n'}), 0, texts=("原稿と素材のファイル 1",))
+    # ---- #399: 書き違いの置き場・並びに無い文字でない形・submodule
+    add("Dq. 根の Docs/ の書き違いの置き場は止める（config/・dev/ の書き違いと同じ）", a_with(**{
+        "Docs__マニュアル_仕様書__原稿__01.md": f"{B_IPS[0]}\n"}), 2, error="config-missing",
+        texts=("根に docs/ の書き違い",))
+    add("Dr. 新しい形でも、 根の DOCS/ の書き違いの置き場は止める", n_with(**{
+        "DOCS/原稿/01.md": f"{B_TRIGGERS[0]}\n"}), 2, error="config-missing", texts=("根に docs/ の書き違い",))
+    add("Ds. docs/ の下の submodule は、 中を読まずに断る", a_with(**{
+        work + "素材__外": Sub({"x.md": f"{B_IPS[1]}\n"})}), 1, {"D-submodule"})
+    add("Dt. 並びに無い文字でない形（中身に NUL。 字形・動画）は読まず、 数を参考に出す", a_with(**{
+        work + "素材__字形.ttf": f"\0\x01\0\0{B_IPS[0]}\n", work + "素材__操作.mp4": f"\0\0\0 ftyp{B_TRIGGERS[0]}\n",
+        work + "原稿__01.md": f"{A_IP}\n"}), 0,
+        texts=("原稿と素材のファイル 1", "Git に入った読まない形のファイル 2", "参考 [D-unread]"))
+    add("Du. 大きさの上限を超える文字でないファイルも、 止めずに参考に数える", a_with(**{
+        work + "素材__操作.mov": "\0" * (I.MAX_FILE_BYTES + 1)}), 0,
+        texts=("Git に入った読まない形のファイル 1",))
+    add("Dv. 初めの 8000 バイトに NUL の無い文字のファイルは、 今までどおり照らす", a_with(**{
+        work + "原稿__02.md": f"{B_IPS[2]}\n" + "x" * I.DOCS_SNIFF_BYTES + "\0\n"}), 1, {"D-endpoint"},
+        absent=("読まない形のファイル",))
     return s
 
 
@@ -1459,6 +1484,13 @@ def _write(root: Path, snap: dict) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(body, Link):
             os.symlink(body.target, p)
+        elif isinstance(body, Sub):
+            p.mkdir(parents=True)
+            _write(p, body.files)
+            _git(p, "init", "-q")
+            _git(p, "add", "-A")
+            _git(p, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-q", "-m", "inner")
         else:
             p.write_text(body, encoding="utf-8")
 
@@ -1658,6 +1690,34 @@ class SyntheticScenariosTest(unittest.TestCase):
         self.assertEqual(set(re.findall(r"^NG \[([A-Za-z0-9-]+)\]", out, re.M)), {"D-endpoint"})
         self.assertIn("原稿と素材のファイル 1", out)
         self.assertIn("読まない形のファイル 1", out)
+        # Git でない根では .gitignore で外れる物も数えるので、 「Git に入った」と言わない（#399）
+        self.assertNotIn("Git に入った", out)
+        self.assertIn("Git でない根なので", out)
+        self.assertFalse([v for v in NOT_SHOWN if v in out])
+
+    def test_docs_case_strays_outside_git(self) -> None:
+        """Git でない根でも、 docs/ の書き違いの置き場で止める（#399）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            _write(root, {**a_files(), "Docs/原稿/01.md": f"{B_IPS[0]}\n"})
+            self.assertEqual(I.list_files_and_strays(root)[1], ["Docs"])
+            code, out = run_in(I, root)
+        self.assertEqual(code, 2, out)
+        self.assertIn("ERROR [config-missing]", out)
+        self.assertFalse([v for v in NOT_SHOWN if v in out])
+
+    def test_an_untracked_nested_repository_in_docs_is_refused(self) -> None:
+        """add していない入れ子の Repository（`ls-files --others` が `<道>/` で出す）も、 中を読まずに断る（#399）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            _build(root, [a_files()])
+            inner = root / "docs" / "外"
+            inner.mkdir(parents=True)
+            _git(inner, "init", "-q")
+            (inner / "x.md").write_text(f"{B_IPS[0]}\n", encoding="utf-8")
+            code, out = run_in(I, root)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(set(re.findall(r"^NG \[([A-Za-z0-9-]+)\]", out, re.M)), {"D-submodule"})
         self.assertFalse([v for v in NOT_SHOWN if v in out])
 
     def test_docs_skip_follows_the_canonical_gitignore(self) -> None:
@@ -2135,13 +2195,13 @@ MUTATIONS = [
     ("D: 原稿と素材の中の値を参考に落とす",
      '"D-endpoint", "D-name", self.findings', '"note-endpoint", "note-name", self.notes'),
     ("D: ファイルを集めるときに docs/ を見ない",
-     '"versions.yaml", DOCS) + NEW_DIRS', '"versions.yaml") + NEW_DIRS'),
+     '"versions.yaml", ":(icase)" + DOCS) + NEW_DIRS', '"versions.yaml") + NEW_DIRS'),
     ("D: docs/ の下のリンクを読む",
      '                self.add("D-link", rel)\n                continue\n', "                pass\n"),
     ("D: docs そのもののリンクを見ない",
      "if rel != DOCS and not rel.startswith(DOCS_DIR):", "if not rel.startswith(DOCS_DIR):"),
     ("D: 画像・PDF・Office の資料・zip も読む",
-     "            if _docs_skipped(name):\n", "            if False:\n"),
+     "if _docs_skipped(name) or _docs_binary(root, rel):", "if _docs_binary(root, rel):"),
     ("D: 大文字の拡張子の物を読む",
      "name.lower().endswith(DOCS_SKIP_SUFFIXES)", "name.endswith(DOCS_SKIP_SUFFIXES)"),
     ("D: Office の一時のファイルを読む",
@@ -2162,6 +2222,24 @@ MUTATIONS = [
      '".emf", ".pdf",', '".emf", ".svg", ".pdf",'),
     ("D: 4 つの数の版の直し方を出さない（A の MINOR 2）",
      'if any(f.code in ("S5-endpoint", "D-endpoint") for f in found):', "if False:"),
+    # ---- #399: 書き違いの置き場・並びに無い文字でない形・submodule
+    ("D: 根の docs/ の書き違いを書き違いとみなさない",
+     '_CASE_TOPS = ("config", "dev", DOCS)', '_CASE_TOPS = ("config", "dev")'),
+    ("D: Git の一覧で docs/ の大文字小文字を問わない印を外す",
+     '"versions.yaml", ":(icase)" + DOCS) + NEW_DIRS', '"versions.yaml", DOCS) + NEW_DIRS'),
+    ("D: 根の docs/ の書き違いを、 前の形でだけ止める",
+     "        if docs_strays:\n",
+     "        if docs_strays and not (CASE in self.files or os.path.lexists(root / CASE)):\n"),
+    ("D: 根の docs/ の書き違いを止めない",
+     '        docs_strays = [n for n in case_strays if n.lower() == DOCS]\n', "        docs_strays = []\n"),
+    ("D: docs/ の下の submodule を黙って飛ばす",
+     '                self.add("D-submodule", rel.rstrip("/"))\n', ""),
+    ("D: 中身に NUL のある文字でない形も文字として読む",
+     "if _docs_skipped(name) or _docs_binary(root, rel):", "if _docs_skipped(name):"),
+    ("D: NUL を見る範囲をファイル全体にする（初めに NUL の無い文字を読まない）",
+     'return b"\\0" in fh.read(DOCS_SNIFF_BYTES)', 'return b"\\0" in fh.read()'),
+    ("D: 文字のファイルも文字でないとみなす",
+     'return b"\\0" in fh.read(DOCS_SNIFF_BYTES)', "return True"),
 ]
 
 

@@ -9,7 +9,10 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 
     python3 <.github の clone>/scripts/ci/run_required_verification.py <検査する Repository の clone>
         [--head <commit>] [--base origin/main] [--python 3.10=<道>] [--jobs N] [--no-wait] [--wait-limit 秒]
-        [--list] [--keep]
+        [--nice N] [--work <道>] [--list] [--keep]
+
+引数を渡さなければ、 低い優先度（nice 10）で、 利用者の cache の下の短い作業の場所（`mirumeai/w/<番号>`）で流す
+（#415）。 案件のセッションは、 優先度と作業の場所のための包み（shell の script）を持たずに、 この道具を直に流せる。
 
 すること:
 
@@ -56,6 +59,14 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     流す（GitHub は同じ組の job を同時に流さない。 組は照らさない）。 同時に流すときは、 計算の部品の
     スレッドの数を「CPU の数 ÷ 同時に流す数」に絞る（どの job も CPU の数だけスレッドを立てて取り合い、
     job の時間が上限に近づいた。 workflow に同じ変数を書いてあれば、 そちらを使う）
+  ・**既定で、 低い優先度で流す**（#415）。 道具は始めに自分の nice の値を `--nice`（既定 10。 0 から 19）まで
+    上げ、 job のスレッドと段の process はそれを受け継ぐ。 「この値にする」の形で、 今の値がそれ以上なら変えない
+    （優先度は上げない。 `nice -n 10` の包みから流しても 10 のまま）。 `--nice 0` なら下げない。 0 から 19 の整数で
+    なければ引数の誤りとして止める（`--list` でも）。 流すときは、 値を 1 行で出す（記録の行には出さない。 道具用の
+    venv で流し直したときも、 流し直す前に下げた値を出す）。 人の指示で、 同じ機械の実装の処理を先に回すため。
+    ほかの処理が多いときは検査の時間が延び、 時間の上限のある段が止まりやすくなるおそれがある。 2026-12-11 に、
+    ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、 変異の確かめの 12 片が 204〜291 秒で、 上限
+    900 秒の約 1/3 だった。 CPU を使い切るほど混んだときは測っていない（MirumeAI/GDM-inspection-engine#1011 で追う）
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
     作業の場所を消して止まる（段は別の session で動くので、 道具だけが止まると残っていた。 #149）
   ・再利用 workflow（`MirumeAI/.github/...@main`）と正本の道具は、 この道具を
@@ -63,10 +74,24 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `actions/checkout` は、 head か正本の新しい clone に置き換える
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
     で流す。** 元の clone と HOME は変えない（pip と Playwright の cache だけ共有）。
-    これらを置く作業の場所（`--work`。 既定は一時の dir）は、 本人だけが読める形にする（#231）: 無ければ
+    これらを置く作業の場所（`--work`）は、 本人だけが読める形にする（#231）: 無ければ
     700 で作る（足りない上のフォルダも 700 で作る。 #264）。 既にある場所は、 この利用者の空の dir で、
     グループと others の権限が無いときだけ使い、 そうでなければ権限を変えずに止める（終了コード 2。 読めずに
     空と確かめられないときも）。 ロックを待つ間に同じ道へ現れた物も、 作るときに照らし直す。
+    `--work` を渡さないときは、 利用者の cache（`XDG_CACHE_HOME` か `~/.cache`）の下の `mirumeai/w/<番号>` に
+    作る（#415。 片付けの道具 `case_cache.py` が扱う決まった置き場）。 番号は、 空いているいちばん小さい数を
+    mkdir で取る（同時に流した検査・案件の包みと取り合わない）。 mkdir と 700 にするのは、 道の名前でなく、 symlink を
+    辿らずに開いた置き場の fd から行い、 作った後に本人の・リンクでない・700 の dir であることを確かめる。
+    置き場（`mirumeai/`・`mirumeai/w/`）は、 あれば symlink でない本人の dir で、 others が書けて sticky でない物でなけ
+    れば使わない（無ければ 700 で作る。 権限は変えない）。 グループが書ける置き場と、 others が書けても sticky の置き場は
+    使い、 1 行で知らせる。 使えない置き場と、 作業の場所の道（リンクをたどった形も）が 44 バイトを超えるときは、 ロックを
+    待つ前に何も作らず何も流さずに止める（終了コード 2）。 44 は Unix ソケットの道の上限 107 バイトから、 その下で試験が足す
+    いちばん長い道の 63 バイトを引いた数（撮像側の試験が、 長い道でソケットを作れずに落ちた。 #226・#415）。
+    `--work` で渡した道の長さは照らさない（今までどおり）。 終わったら、 既定でも `--work` でも、 job の clone・
+    venv・仮の HOME を消し（`--keep` なら残す）、 段ごとの記録（`logs/`。 終わりの行の `段ごとの記録:` が名指しする）
+    を残す。 既定の置き場の作業の場所は、 片付けの道具が、 検査の出力の記録が名指しし、 中の `logs/summary.json` の
+    Repository と head がその記録と合う物を片付ける。 強く止められた（SIGKILL など）検査の job の物は残る（片付けの
+    道具は、 名指しされない作業の場所として知らせるだけ）。
     環境変数は、 決めた名前だけを渡す（token・ssh の agent・git の設定などは渡さない）。
     段が終わったら、 後ろで動き続ける子の process も止める
   ・**知らない書き方は、 流す前に止める。** 知らない action・式・値・matrix・
@@ -76,7 +101,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
 流した道具の版（正本と同じか）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
-`--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない）。
+`--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない・既定の作業の場所が使えない〔道が
+長すぎるなど〕・`--nice` が 0 から 19 でない）。
 
 **PR のコードを手元で動かす。** 中身を読んでから流す。 仮の HOME と環境変数の
 取り除きは、 手元の設定や認証を**うっかり**使わせないためのもので、 同じ OS の
@@ -96,7 +122,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -160,6 +185,39 @@ LOCK_POLL = 1.0
 #: （試験用）。 持ち主が変わったときの知らせとは別に出す（同じ持ち主を長く待つ間も、 待っていることが分かる）
 WAIT_REPORT = 300
 WAIT_REPORT_ENV = "MIRUME_RV_WAIT_REPORT"
+#: 既定で下げる優先度（nice の値。 #415）。 開発の機械は共有で、 人の指示で実装の処理を先に回すため、 検査は低い
+#: 優先度で流す（案件の包みが `nice` で流していた分を、 道具が受け持つ）。 道具は自分の nice の値をこの値まで上げ
+#: （今の値がこれ以上なら変えない。 **優先度は上げない**）、 段の process とスレッドはそれを受け継ぐ。 値は「この値に
+#: する」の形で、 足し算ではない（`nice -n 10` の包みから流しても、 道具が道具を流す試験の中でも 10 のまま）。
+#: 下げると、 同じ機械のほかの処理が多いときに検査の時間が延び、 時間の上限のある段（変異の確かめなど）が時間で
+#: 止まりやすくなるおそれがある。 2026-12-11 に、 ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、
+#: 変異の確かめの 12 片が 204〜291 秒で、 上限 900 秒の約 1/3 だった。 **CPU を使い切るほど混んだときは測っていない**
+#: （MirumeAI/GDM-inspection-engine#1011 で追う。 測ったら直す）。 `--nice` で変える（0 なら下げない）
+DEFAULT_NICE = 10
+#: `--nice` に渡せる最大（Linux の nice の値の上限）
+NICE_MAX = 19
+#: 道具用の venv で流し直したことの印（`_bootstrap_yaml`）と、 流し直す前の process が下げる前の nice の値を、 流し
+#: 直した process に渡す環境変数（#415 の Reviewer A の MINOR 1）。 流し直した process は、 もう下がった後なので、
+#: 自分の値だけでは「変えません」と出してしまう。 値は表示だけに使い（下げる処理は「この値にする」形なので二重に
+#: ならない）、 読んだら消す（段の process には、 決めた名前の環境変数しか渡らない）
+BOOTSTRAP_ENV = "MIRUME_RV_BOOTSTRAPPED"
+NICE_BEFORE_ENV = "MIRUME_RV_NICE_BEFORE"
+#: `--work` を渡さないときの作業の場所の置き場（利用者の cache の下の `mirumeai/<これ>/<番号>`。 #415）。 片付けの道具
+#: （case_cache.py の WORK_PARENTS）が扱う決まった置き場と同じ形（名前は 1〜9 桁の数）。 システムの一時の置き場に
+#: 作っていたときは、 誰も片付けずに溜まった（#415 の追記。 約 600 個・約 130 GB）
+WORK_PARENT = "w"
+WORK_NUMBER_DIGITS = 9
+#: Unix ソケット（AF_UNIX）の道の上限（バイト。 sun_path の 108 バイトから終わりの NUL を引いた数。 Python は、
+#: これより長い道を「AF_UNIX path too long」で断る）
+SOCKET_PATH_MAX = 107
+#: 作業の場所の下に、 道具と試験が足す道のうち、 知っている中でいちばん長いソケットの道（#226 で見つけた試験。
+#: 写しの同期の道具の RV_SOCKET_TAIL と同じ）。 道具は job の一時の場所（TMPDIR）を <作業の場所>/job-NN/temp に作り、
+#: 試験はその下の tempfile の dir（tmp と 8 字）の下にソケットを作る
+SOCKET_TAIL = "/job-01/temp/tmpxxxxxxxx/site_fakepkg_stop2/fakepkg_stop2/sub/s"
+#: 既定の作業の場所の道の長さの上限（バイト。 107 − 63 = 44）。 これより長いと、 撮像側の試験がソケットの道の上限を
+#: 超えて落ちる（案件の包みが短い道を `--work` に渡していた理由。 #415）。 既定の作業の場所の道が超えるときは、 何も
+#: 流さずに止める（`--work` で渡した道は照らさない。 今までどおり）
+WORK_PATH_MAX = SOCKET_PATH_MAX - len(SOCKET_TAIL.encode("utf-8"))
 
 #: 出力の行を崩しうる字の種類（制御・書式・行の区切り・段落の区切り。 U+0085 は Cc）。
 #: 名前にあると、 出力に記録の行に似た独立した行を作れる・文字の向きを変えて見せかけを作れる（#77）
@@ -208,15 +266,16 @@ class Unsupported(Exception):
 
 
 # ------------------------------------------------------------------ PyYAML
-def _bootstrap_yaml() -> None:
+def _bootstrap_yaml(nice_before: int | None = None) -> None:
     """PyYAML が無ければ、 道具用の venv を作って入れ、 その中で流し直す。
 
     **無いまま流すと、 workflow を読めない。** 手で入れる手順を増やさないよう、
     cache の下に道具専用の venv を作る（検査する job の venv とは別）。
+    nice_before（この process が下げる前の nice の値）は、 流し直した process が優先度の行に出すために渡す（#415）。
     """
     if yaml is not None:
         return
-    if os.environ.get("MIRUME_RV_BOOTSTRAPPED"):
+    if os.environ.get(BOOTSTRAP_ENV):
         sys.exit("PyYAML を入れた venv でも読み込めませんでした。 道具用の venv を消して流し直してください")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     venv = cache / "mirumeai" / "required-verification-venv"
@@ -230,8 +289,22 @@ def _bootstrap_yaml() -> None:
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"道具用の venv を作れませんでした（{e}）。 Python の venv と pip が要ります", file=sys.stderr)
         sys.exit(2)
-    env = dict(os.environ, MIRUME_RV_BOOTSTRAPPED="1")
+    env = dict(os.environ, **{BOOTSTRAP_ENV: "1"})
+    if nice_before is not None:
+        env[NICE_BEFORE_ENV] = str(nice_before)
     os.execve(str(py), [str(py), str(Path(__file__).resolve()), *sys.argv[1:]], env)
+
+
+def _nice_before_bootstrap(now: int) -> int | None:
+    """道具用の venv で流し直した process なら、 流し直す前の process が下げる前の nice の値（#415 の Reviewer A の
+    MINOR 1）。 そうでなければ None。 環境変数は読んだら消す（入れ子の検査や次の main() に持ち越さない）。
+    流し直した印が無い・整数でない・nice の値の範囲（−20〜19）の外・今の値より大きい（道具は優先度を上げない）
+    ときは使わない（表示だけに使う値なので、 疑わしければ自分の値を出す）。"""
+    raw = os.environ.pop(NICE_BEFORE_ENV, None)
+    if raw is None or not os.environ.get(BOOTSTRAP_ENV) or not re.fullmatch(r"-?[0-9]{1,2}", raw):
+        return None
+    value = int(raw)
+    return value if -20 <= value <= min(now, NICE_MAX) else None
 
 
 # ------------------------------------------------------------------ 式
@@ -1449,6 +1522,190 @@ def _claim_work(work: Path) -> str | None:
     return None
 
 
+def _lower_priority(target: int) -> tuple:
+    """道具の nice の値を target まで上げ（優先度を下げ）、 (前の値, 後の値) を返す（#415）。
+
+    今の値が target 以上なら変えない（優先度は上げない）。 段の process と job のスレッドは、 この後に作るので受け継ぐ
+    （Linux の nice の値はスレッドごとで、 新しいスレッドと子の process は作ったスレッドの値を受け継ぐ。 スレッドを
+    作る前に、 main のスレッドで呼ぶ）。 下げられなければ OSError（ふつうは起きない。 値を上げるのに権限は要らない）。"""
+    before = os.nice(0)
+    if target > before:
+        return before, os.nice(target - before)
+    return before, before
+
+
+def _default_work_root() -> Path:
+    """`--work` を渡さないときの作業の場所の置き場（#415）。 利用者の cache（片付けの道具と同じく、 `XDG_CACHE_HOME`
+    か `~/.cache` を絶対の道にした物）の下の `mirumeai/w`。 錠の置き場の環境変数（試験用）では変わらない。"""
+    cache = os.path.abspath(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return Path(cache) / "mirumeai" / WORK_PARENT
+
+
+def _work_name_room(root: Path) -> int:
+    """置き場 root の下に作る作業の場所の名前に使えるバイト数（#415）。 1 より小さければ置けない。 道は、 そのままの
+    形とリンクをたどった形の長い方で測る（一時の場所の道を、 リンクをたどった形にして使う試験がある）。"""
+    longest = max(len(os.fsencode(str(root))), len(os.fsencode(os.path.realpath(root))))
+    return WORK_PATH_MAX - longest - 1          # 1 は名前の前の `/`
+
+
+def _place_problem(st: os.stat_result, name: str) -> str | None:
+    """既定の作業の場所の置き場の dir（`mirumeai/`・`mirumeai/w/`）の stat が使えない理由。 使えるなら None（#415）。
+
+    symlink（lstat のとき）・dir でない・この利用者の物でないときと、 **others が書けて sticky でない**とき（ほかの人が
+    中の名前を替えて、 作業の場所を差し替えられる。 #415 の Reviewer B の MINOR-1）は使わない。 権限は変えない。
+    グループが書けるときと、 others が書けても sticky のときは使う（`_place_notice` で知らせる）。"""
+    if stat.S_ISLNK(st.st_mode):
+        return f"の {name}/ がリンクです（リンクの先には作りません）"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"の {name}/ が dir ではありません"
+    if st.st_uid != os.getuid():
+        return f"の {name}/ の持ち主が、 この利用者ではありません"
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
+        return (f"の {name}/ に others が書けます（sticky でないので、 ほかの人が中の名前を替えられます。 権限は変えません。"
+                " 755 か 700 にしてから流し直すか、 --work に空の本人だけの dir か無い道を渡してください）")
+    return None
+
+
+def _place_notice(st: os.stat_result, name: str) -> str | None:
+    """使う置き場の dir に、 本人のほかに書ける人がいるなら、 その知らせ（#415 の Reviewer B の MINOR-1）。"""
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & stat.S_IWOTH:
+        return f"{name}/ に others が書けます（sticky なので使います）"
+    if mode & stat.S_IWGRP:
+        return f"{name}/ にグループが書けます（使います）"
+    return None
+
+
+def _default_work_check(root: Path) -> tuple:
+    """既定の作業の場所の置き場（root）を照らす（#415）。 (使えない理由, 知らせの文) を返す。 使えるなら理由は None、
+    知らせることが無ければ知らせの文は None。
+
+    置き場（`mirumeai/` と `mirumeai/w/`）は、 あれば `_place_problem` の条件で照らす（symlink・dir でない・本人の物で
+    ない・others が書けて sticky でない物は使わない。 片付けの道具も、 symlink や本人の物でない置き場の作業の場所を
+    片付けない）。 無い物は、 作るときに 700 で作る。 グループが書ける置き場は使い、 1 行で知らせる（umask 002 で
+    作った置き場がある。 置き場の条件は development-docs の「検査と Merge」）。 置き場の下の作業の場所の道が上限
+    （WORK_PATH_MAX）を超えるときも止める。"""
+    notes = []
+    for d in (root.parent, root):
+        try:
+            st = os.lstat(d)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            return f"の {d.name}/ を確かめられません（{_os_why(e)}）", None
+        why = _place_problem(st, d.name)
+        if why:
+            return why, None
+        note = _place_notice(st, d.name)
+        if note:
+            notes.append(note)
+    room = _work_name_room(root)
+    if room < 1:
+        n = WORK_PATH_MAX - room + 1            # いちばん短い名前（1 字）の作業の場所の道
+        return (f"の下の作業の場所の道が {n} バイトになり、 上限（{WORK_PATH_MAX} バイト）を超えます（その下の job の"
+                f"一時の場所で試験が作る Unix ソケットの道が、 上限 {SOCKET_PATH_MAX} バイトを超えて落ちるため）。"
+                f" {WORK_PATH_MAX} バイトまでの道の、 空の本人だけの dir か無い道を --work に渡してください"), None
+    if not notes:
+        return None, None
+    return None, (f"注意: 既定の作業の場所の置き場の {'。 '.join(notes)}。 作業の場所は本人だけの 700 で作ります"
+                  "（ほかの人と使うグループなら、 置き場を 755 か 700 にしてください）")
+
+
+#: 置き場と作業の場所を開くときの flags（symlink は辿らない。 子の process に渡さない）
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _seal_new_work(wfd: int, name: str, path: Path) -> str | None:
+    """置き場の fd の下に作った作業の場所 name を 700 にし、 本人の・リンクでない・700 の dir であることを確かめる
+    （#415 の Reviewer B の MINOR-1）。 使えるなら None。
+
+    道の名前でなく、 置き場の fd から symlink を辿らずに開いた fd で 700 にする（作った後に名前を差し替えられても、
+    差し替えた先の権限を変えない）。 その後に、 置き場の fd からの lstat と、 道の名前からの lstat の両方が、 700 に
+    した dir と同じ物（dev と inode）で、 本人の・リンクでない・700 の dir であることを確かめる（後の段は道の名前で
+    使うので、 道の名前が作った物を指すことまで確かめる）。 違えば、 作った物も差し替えた物も消さずに止める。"""
+    bad = f"に作った作業の場所 {name} が、 本人だけの dir ではありません（作った後に置き換わった見込み。 消さずに止めます"
+    try:
+        dfd = os.open(name, _DIR_FLAGS, dir_fd=wfd)
+    except OSError as e:
+        return f"{bad}。 {_show(e.strerror or e)}）"
+    try:
+        os.fchmod(dfd, 0o700)                   # umask と置き場の setgid によらない
+        made = os.fstat(dfd)
+    finally:
+        os.close(dfd)
+    try:
+        seen = (os.lstat(name, dir_fd=wfd), os.lstat(path))
+    except OSError as e:
+        return f"{bad}。 {_show(e.strerror or e)}）"
+    for st in seen:
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700
+                or (st.st_dev, st.st_ino) != (made.st_dev, made.st_ino)):
+            return f"{bad}）"
+    return None
+
+
+def _claim_default_work(root: Path) -> tuple:
+    """既定の作業の場所を、 置き場 root の下に、 空いているいちばん小さい番号の名前で作る（#415）。 (作った道, None)
+    か (None, 使えない理由) を返す。
+
+    番号は mkdir で取る（既にある名前は、 `exist_ok` を使わずに作れなかったことで気づき、 次の番号にする）ので、
+    同時に流した検査や、 同じ置き場を使う案件の包みと取り合わない。 新しく作るので、 空で、 リンクでない。 足りない
+    置き場は 700 で作る（既にある置き場の権限は変えない）。 置き場は、 作る前に道の名前で照らし
+    （`_default_work_check`）、 作った後に `mirumeai/`・`w/` を symlink を辿らずに順に開いて、 開いた物を照らし直す。
+    **作業の場所の mkdir と 700 にするのは、 道の名前でなく、 開いた `w/` の fd から行い**、 作った後に本人の・リンク
+    でない・700 の dir であることを確かめる（`_seal_new_work`。 #415 の Reviewer B の MINOR-1）。 番号は、 道の長さの
+    上限に収まる桁と 9 桁の小さい方まで。"""
+    problem, _ = _default_work_check(root)
+    if problem:
+        return None, problem
+    try:
+        _make_private_dirs(root)
+    except OSError as e:
+        return None, f"を作れません（{_os_why(e)}）"
+    fds = []
+    try:
+        try:
+            fds.append(os.open(root.parent, _DIR_FLAGS))
+            fds.append(os.open(root.name, _DIR_FLAGS, dir_fd=fds[0]))
+        except OSError as e:                    # 作る間に symlink に置き換わった（ELOOP）など
+            return None, f"を開けません（{_show(e.strerror or e)}。 symlink は辿りません）"
+        for name, fd in zip((root.parent.name, root.name), fds):
+            why = _place_problem(os.fstat(fd), name)
+            if why:
+                return None, why
+        problem, _ = _default_work_check(root)  # 道の名前が開いた物と別の物に置き換わっていないか・道の長さ
+        if problem:
+            return None, problem
+        wfd = fds[1]
+        try:
+            taken = set(os.listdir(wfd))
+        except OSError as e:
+            return None, f"を読めません（{_show(e.strerror or e)}）"
+        digits = min(_work_name_room(root), WORK_NUMBER_DIGITS)
+        n = 0
+        while n + 1 < 10 ** digits:
+            n += 1
+            name = str(n)
+            if name in taken:
+                continue
+            try:
+                os.mkdir(name, 0o700, dir_fd=wfd)
+            except FileExistsError:             # 同時に流した検査・案件の包みが先に取った
+                continue
+            except OSError as e:
+                return None, f"に作業の場所を作れません（{_show(e.strerror or e)}）"
+            why = _seal_new_work(wfd, name, root / name)
+            if why:
+                return None, why
+            return root / name, None
+        return None, (f"に、 道の長さの上限（{WORK_PATH_MAX} バイト）に収まる空いた番号がありません（使い終えた作業の場所を"
+                      "片付けるか、 --work に空の本人だけの dir か無い道を渡してください）")
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _make_private_dirs(d: Path, parents: bool = True) -> None:
     """d と足りない上のフォルダを、 上から順に作り、 作った物だけを 700 にする（#264）。
 
@@ -1709,8 +1966,14 @@ def _main(argv: list | None, state: dict) -> int:
     ap.add_argument("--canonical-ref", default="origin/main", help="正本の道具と再利用 workflow を取る ref")
     ap.add_argument("--python", action="append", default=[], metavar="版=道",
                     help="workflow の Python の版の interpreter（既定は PATH の python<版>）")
-    ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は一時の dir。 無ければ本人だけが読める形〔700〕で作り"
+    ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は利用者の cache の下の mirumeai/w/<番号>。"
+                    " 番号は空いているいちばん小さい数を作って取り、 道が "
+                    f"{WORK_PATH_MAX} バイト〔その下で試験が作る Unix ソケットの道が上限 {SOCKET_PATH_MAX} バイトに収まる長さ〕を"
+                    "超えるときは何も流さずに止める。 渡した道は、 無ければ本人だけが読める形〔700〕で作り"
                     "〔足りない上のフォルダも〕、 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使う）")
+    ap.add_argument("--nice", type=int, default=DEFAULT_NICE, metavar="N",
+                    help=f"道具と段の process の nice の値を N にして、 優先度を下げて流す（既定 {DEFAULT_NICE}。 0 から {NICE_MAX}。"
+                         " 今の値が N 以上なら変えない〔優先度は上げない〕。 0 なら下げない）")
     ap.add_argument("--jobs", type=int, default=None, metavar="N",
                     help=f"needs を満たした job を同時に流す数の上限（既定は使える CPU の数 − {SPARE_CPUS} と 空きメモリ ÷ "
                          f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ。 実際に流すのは、 同じ利用者の検査で分け合う枠のうち持っている数まで）")
@@ -1731,6 +1994,9 @@ def _main(argv: list | None, state: dict) -> int:
     if a.wait_limit is not None and a.wait_limit < 1:
         print("流せません: --wait-limit は 1 以上（秒）にしてください", file=sys.stderr)    # --list でも止める（#413）
         return 2
+    if not 0 <= a.nice <= NICE_MAX:     # 優先度は上げない（負の値は受けない）。 --list でも止める（#415）
+        print(f"流せません: --nice は 0 から {NICE_MAX} の整数にしてください（優先度は上げません）", file=sys.stderr)
+        return 2
     try:
         _slot_total()                   # 枠の数の環境変数が使えないときは、 --list でも 1 行で止める（#365）
         state["wait_report"] = _wait_report()          # 待つ間の知らせの間隔の環境変数も同じ（#413）
@@ -1738,7 +2004,19 @@ def _main(argv: list | None, state: dict) -> int:
         print(f"流せません: {_show(e)}", file=sys.stderr)
         return 2
     state["wait_limit"] = a.wait_limit  # 3 つの待ちの合計の上限（None は上限なし。 `_waiting`。 #413）
-    _bootstrap_yaml()
+    # 優先度は、 スレッドと段の process を作る前に下げる（受け継がせる。 #415）。 道具用の venv で流し直すときも、
+    # 「この値にする」の形なので重ねて下がらない
+    try:
+        a.nice_before, a.nice_now = _lower_priority(a.nice)
+    except OSError as e:
+        print(f"流せません: 優先度を下げられません（{_show(e.strerror or e)}。 下げずに流すときは --nice 0）",
+              file=sys.stderr)
+        return 2
+    # 道具用の venv で流し直した process は、 流し直す前に下げた値を受け取って出す（#415 の Reviewer A の MINOR 1）
+    inherited = _nice_before_bootstrap(a.nice_now)
+    if inherited is not None:
+        a.nice_before = inherited
+    _bootstrap_yaml(a.nice_before)
     try:
         a.target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
         a.head_sha = _git(a.target, "rev-parse", "--verify", f"{a.head}^{{commit}}")
@@ -1826,12 +2104,27 @@ def _main(argv: list | None, state: dict) -> int:
                   + (f"・needs {', '.join(_show(n) for n in j['needs'])}" if j["needs"] else ""))
         return 0
 
+    if a.nice_now != a.nice_before:
+        print(f"優先度を下げて流します: nice {a.nice_before} → {a.nice_now}（--nice {a.nice}。 段の process も同じ。"
+              " 下げないときは --nice 0）")
+    else:
+        print(f"優先度: nice {a.nice_now}（変えません。 --nice {a.nice}）")
     # 既にある作業の場所は、 ロックを待つ前に照らして早く止める（ロックの後でも、 作るときに照らし直す。 _claim_work）
     if a.work and os.path.lexists(a.work):
         problem = _work_problem(Path(a.work))
         if problem:
             print(f"流せません: --work の {_show(a.work)} {problem}", file=sys.stderr)   # 行を崩す字は escape（#243）
             return 2
+    # 既定の作業の場所（利用者の cache の下の mirumeai/w/<番号>）の置き場と道の長さも、 ロックを待つ前に照らす。
+    # 作るのはロックの後（_claim_default_work。 そこでも照らし直す。 #415）
+    work_root = None if a.work else _default_work_root()
+    if work_root is not None:
+        problem, notice = _default_work_check(work_root)
+        if problem:
+            print(f"流せません: 既定の作業の場所の置き場 {_show(work_root)} {problem}", file=sys.stderr)
+            return 2
+        if notice:
+            print(notice)               # グループ・others（sticky）が書ける置き場は、 使って 1 行で知らせる
     # 同じ利用者の検査を重ねない（#219）。 待つ間の Ctrl-C・SIGTERM でも、 traceback を出さずに止まる
     stopped = {}
 
@@ -1877,11 +2170,16 @@ def _main(argv: list | None, state: dict) -> int:
     finally:
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)
-    work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix="mirume-rv-"))
     if a.work:
+        work = Path(a.work)
         problem = _claim_work(work)
         if problem:
             print(f"流せません: --work の {_show(a.work)} {problem}", file=sys.stderr)   # 行を崩す字は escape（#243）
+            return 2
+    else:
+        work, problem = _claim_default_work(work_root)
+        if problem:
+            print(f"流せません: 既定の作業の場所の置き場 {_show(work_root)} {problem}", file=sys.stderr)
             return 2
     logs = work / "logs"
     real_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")

@@ -68,7 +68,10 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、 変異の確かめの 12 片が 204〜291 秒で、 上限
     900 秒の約 1/3 だった。 CPU を使い切るほど混んだときは測っていない（MirumeAI/GDM-inspection-engine#1011 で追う）
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
-    作業の場所を消して止まる（段は別の session で動くので、 道具だけが止まると残っていた。 #149）
+    job の clone・venv・仮の HOME（`job-*`）を消して止まる（`--keep` なら残す。 段は別の session で動くので、
+    道具だけが止まると残っていた。 #149）。 作業の場所と段ごとの記録（`logs/`。 `summary.json` は無い）は残り、
+    記録の行も `段ごとの記録:` の行も出ない。 SIGKILL などで強く止められたときは `job-*` も残る。 残った物の
+    扱いは development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」（#429）
   ・再利用 workflow（`MirumeAI/.github/...@main`）と正本の道具は、 この道具を
     置いた clone の `--canonical-ref`（既定 origin/main）から取る。
     `actions/checkout` は、 head か正本の新しい clone に置き換える

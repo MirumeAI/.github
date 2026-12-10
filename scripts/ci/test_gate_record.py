@@ -1312,6 +1312,8 @@ class CoreNamesTest(unittest.TestCase):
         self.assertTrue({"GDM-inspection", "GDM-inspection-engine", *G.FORMER} <= G.KNOWN)
         # マシンビジョンの 2 つの Core も名前を出してよい（写しの同期の道具と同じ。 #383）
         self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= G.KNOWN)
+        # 開発サーバの入口の Repository も名前を出してよい（写しの同期の道具と同じ。 #422）
+        self.assertIn("dev-portal", G.KNOWN)
 
 
 class CustomerRepositoryTest(unittest.TestCase):

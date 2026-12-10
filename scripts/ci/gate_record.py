@@ -160,9 +160,10 @@ RECORD = re.compile(
 #: 名指しとして断る（前の名前の言葉を、 今の名前の Repository の判断として引かない）
 FORMER = ("PDM", "Image-Acquisition-PDM")
 #: 名前を出してよい Repository（顧客の名前ではない）。 **ここに無いものは顧客 Repository として扱う**。
-#: マシンビジョンの 2 つの Core は 2026-12-09 に足した（利用者の選択 4-a。 #383。 写しの同期の道具 `sync_copies.py` と同じ）
+#: マシンビジョンの 2 つの Core は 2026-12-09 に足した（利用者の選択 4-a。 #383。 写しの同期の道具 `sync_copies.py` と同じ）。
+#: 開発サーバの入口の Repository（dev-portal）は 2026-12-11 に足した（#422。 写しの同期の道具と同じ）
 KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GDM-inspection-engine",
-         "GDM-machine-vision", "GDM-machine-vision-engine", *FORMER}
+         "GDM-machine-vision", "GDM-machine-vision-engine", "dev-portal", *FORMER}
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)

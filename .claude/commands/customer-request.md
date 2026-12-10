@@ -78,6 +78,7 @@ argument-hint: [顧客要求の内容]
 - Core Source 全体のコピー
 - 案件のセッションが、Core の不具合の直しと差し込みの口のほかを、Core に直に入れること
 - Core 内の顧客名による `if` 分岐
+- Core に顧客を特定する名前（会社の名前とそのほかの呼び名、顧客 Repository の名前）を書くこと（Core は一般的な名前で実装する。部品の語のような一般の語は使ってよい。development-docs の `03_customer_development/customer_specific_development.md` の基本原則の 12）
 - Core Repository に顧客別の長期 Branch を新しく作ること（今ある長期 Branch は LEGACY として移行まで残す。入れてよいのは動いている機体の不具合と安全の直しだけで、Pull Request で入れて `main` にも戻す〔Core から外した案件の部品の所は、`main` の代わりに顧客 Repository の製品のパッケージへ〕。新しい機能は `main` に入れる。名前の変更・削除・作り直しはしない〔人が使い終えたと決めた物は、人が先端を注釈つきのタグで残してから消す。Agent は消さず、タグも打たない〕。merge はいつも人の判断の後。同じ文書の「今ある長期Branch（LEGACY）」）
 - 顧客 Repository のコードから Core の内部を直に import すること
 - 製品アプリが認証とライセンスの門番を外す・迂回すること

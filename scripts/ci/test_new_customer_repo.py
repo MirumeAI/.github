@@ -457,7 +457,9 @@ class TheFirstContentTest(unittest.TestCase):
 
     def test_the_commands_are_not_copied(self) -> None:
         """**共通の command と Issue Form の道具は写さない**（#405）。 各自の個人の設定に、 正本へのリンクで置く
-        （`.claude/scripts/install-org-commands.py`）。 写すと、 写しの同期の Pull Request が command の直しのたびに出る。"""
+        （`.claude/scripts/install-org-commands.py`）。 写すと、 写しの同期の Pull Request が command の直しのたびに出る。
+        Issue Form の道具は、 今ある Repository の写しを消すまで照合の対象に残すので、 写さない理由の並びにある。"""
+        self.assertIn(".claude/scripts/issue-form.sh", N.NOT_FOR_CUSTOMER)
         self.assertEqual([rel for rel in PLAN.tree if rel.startswith((".claude/commands/", ".claude/scripts/"))], [])
         self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
                          [".claude/hooks/guard-main.sh", N.SETTINGS])

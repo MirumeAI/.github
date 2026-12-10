@@ -140,8 +140,8 @@ def git(*args, cwd=None) -> str:
     return r.stdout.strip()
 
 
-#: 正本の物のうち、 道具が中身を使うもの（Issue の本文を確かめる）。 本物の中身に版の印を足す。 写しではない
-#: （個人の設定にリンクで置く。 #405）ので、 正本の見本にだけ置く
+#: 正本の物のうち、 道具が中身を使うもの（Issue の本文を確かめる）。 本物の中身に版の印を足す。 写しでなくなっても
+#: 正本の見本には置く（#405）
 REAL = (".claude/scripts/issue-form.sh",)
 
 
@@ -1148,10 +1148,12 @@ class SyncTest(unittest.TestCase):
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・回帰テストの件数の行）。",
                       bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
-                      "据え付けの道具・開発の venv の道具・納品書類の作業場所・回帰テストの件数の行）。",
+                      "Issue Form の道具・据え付けの道具・開発の venv の道具・納品書類の作業場所・回帰テストの件数の行）。",
                       bodies["development-docs"])
-        # 共通の command と Issue Form の道具は写しでない（個人の設定にリンクで置く。 #405）
-        self.assertFalse([rel for rel in S.SHARED if rel.startswith((".claude/commands/", ".claude/scripts/"))])
+        a = S.Analysis("x", files=[(".claude/scripts/issue-form.sh", "old")])
+        self.assertEqual(S.scope(a), "この Repository の写し（Issue Form の道具）。")
+        # 共通の command は写しでない（個人の設定にリンクで置く。 #405）
+        self.assertFalse([rel for rel in S.SHARED if rel.startswith(".claude/commands/")])
         a = S.Analysis("x", files=[("deploy/bundle/install_set.py", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（据え付けの道具）。")
         a = S.Analysis("x", files=[("dev/make_venvs.py", "old")])

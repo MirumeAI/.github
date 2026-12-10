@@ -209,6 +209,66 @@ class InstallOrgCommandsTest(unittest.TestCase):
                 self.assertEqual(self.run_tool("--uninstall").returncode, 0)
                 self.assertTrue(dst.exists() or dst.is_symlink(), "自分の物を外した")
 
+    def test_links_it_did_not_place_are_kept(self) -> None:
+        """名前の違うリンク（正本を指していても）と、 置いた形でない先の無いリンクは、 置いた物と見なさない
+        （#409 の Reviewer A の MINOR-2・B の B-5）。"""
+        cmds = self.claude / "commands"
+        cmds.mkdir(parents=True)
+        alias = cmds / "alias.md"
+        os.symlink(self.cmd.resolve() / "pr.md", alias)          # 自分で別名を付けた、 正本へのリンク
+        untracked = cmds / "untracked.md"
+        os.symlink(self.cmd.resolve() / "untracked.md", untracked)  # 同じ名前だが、 正本が追跡していない物へのリンク
+        for args in ((), ("--uninstall",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_tool(*args).returncode, 0)
+                self.assertTrue(alias.is_symlink(), "名前の違うリンクを外した")
+                self.assertTrue(untracked.is_symlink(), "正本が追跡していない物へのリンクを外した")
+        alias.unlink()
+        untracked.unlink()
+        # 置いた物でない、 先の無いリンク（同じ名前）。 置いた形は `.claude/<置き場>/<同じ名前>` を絶対の道で指す物だけ
+        bad = {"commands/issue.md": (self.dir / "x" / ".claude" / "other" / "issue.md",       # 置き場が違う
+                                     self.dir / "x" / ".claude" / "commands" / "renamed.md",  # 名前が違う
+                                     Path(".claude") / "commands" / "issue.md"),               # 相対の道
+               "scripts/issue-form.sh": (self.dir / "x" / ".claude" / "commands" / "issue-form.sh",)}
+        for rel, targets in bad.items():
+            for target in targets:
+                with self.subTest(rel=rel, target=str(target)):
+                    dst = self.claude / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(target, dst)
+                    r = self.run_tool()
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("この道具の置いた物ではない", r.stderr)
+                    self.assertEqual(self.run_tool("--uninstall").returncode, 0)
+                    self.assertTrue(dst.is_symlink(), "置いた物でないリンクを外した")
+                    self.assertEqual(os.readlink(dst), str(target))
+                    dst.unlink()
+        # 置いた形の先の無いリンク（`.claude/scripts/` の下の同じ名前）は置き換える
+        dst = self.claude / "scripts" / "issue-form.sh"
+        os.symlink(self.dir / "moved-away" / ".claude" / "scripts" / "issue-form.sh", dst)
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assert_links()
+
+    def test_it_does_not_remove_other_temporary_files(self) -> None:
+        """一時のファイルは重ならない名前で作り、 既にある物は消さない。 置いた後に一時のファイルを残さない
+        （#409 の Reviewer B の B-5）。"""
+        cmds = self.claude / "commands"
+        cmds.mkdir(parents=True)
+        mine = {cmds / "issue.md.tmp": "自分の物 1\n", cmds / ".issue.md.tmp": "自分の物 2\n"}
+        for path, text in mine.items():
+            path.write_text(text, encoding="utf-8")
+        for args in ((), ("--copy",), ()):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_tool(*args).returncode, 0)
+                for path, text in mine.items():
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                left = sorted(p.name for d in (cmds, self.claude / "scripts") for p in d.iterdir()
+                              if p.name.endswith(".tmp") and p not in mine)
+                self.assertEqual(left, [])
+        for path in mine:
+            path.unlink()
+        self.assert_links()
+
     # ---- 写し
     def test_copy_places_marked_copies_and_switches_both_ways(self) -> None:
         self.assertEqual(self.run_tool().returncode, 0)
@@ -268,6 +328,17 @@ class InstallOrgCommandsTest(unittest.TestCase):
         self.assertIn("clone に無い物の写しが残っています", r.stdout)
 
     # ---- 外す・見せるだけ
+    def test_uninstall_keeps_a_copy_whose_command_left_the_clone(self) -> None:
+        """--uninstall は、 clone に無い名前の写しを外さず、 知らせるだけ（#409 の Reviewer A の MINOR-3）。"""
+        self.assertEqual(self.run_tool("--copy").returncode, 0)
+        git(self.gh, "rm", "-q", ".claude/commands/pr.md")
+        self.commit("remove pr")
+        r = self.run_tool("--uninstall")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(self.placed()), ["commands/pr.md"])
+        self.assertIn("clone に無い物の写しが残っています", r.stdout)
+        self.assertIn(T.MARK_KEY, (self.claude / "commands" / "pr.md").read_text(encoding="utf-8"))
+
     def test_uninstall_removes_only_what_it_placed_even_off_main(self) -> None:
         self.assertEqual(self.run_tool().returncode, 0)
         git(self.gh, "switch", "-q", "-c", "feature/3-z")

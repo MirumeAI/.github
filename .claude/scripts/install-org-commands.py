@@ -26,9 +26,12 @@ clone を pull すれば新しくなる（Reviewer の定義を個人の `agents
 操作なので、 Agent に本物の個人の設定へ流させない）。
 
 **ほかの物は変えない。** 同じ名前で、 この道具が置いた物でない command・道具（自分で書いたファイル・別の所を指す
-リンク）があれば、 何も置かずに止まる。 置いた物は、 この clone の正本へのリンク・先の無いリンク（clone を動かす前の
-物）・印のある写しで見分ける。 何度流しても同じ。 clone から消えた command のリンクは、 流し直すと外す（写しは消さずに
-知らせる）。 `--uninstall` は、 この道具が置いた物だけを外す（写しは、 この clone にある名前の物だけ）。
+リンク）があれば、 何も置かずに止まる。 置いた物は、 この clone の正本の追跡しているファイルを同じ名前で指すリンク・
+`.claude/commands/`（道具は `.claude/scripts/`）の下の同じ名前を絶対の道で指す先の無いリンク（clone を動かす前・正本から
+消えた物）・印のある写しで見分ける（名前の違うリンクは、 正本を指していても置いた物と見なさない）。 何度流しても同じ。
+clone から消えた command のリンクは、 流し直すと外す（写しは消さずに知らせる）。 `--uninstall` は、 この道具が置いた物
+だけを外す（写しは、 この clone にある名前の物だけ。 ほかは知らせる）。 一時のファイルは、 ほかの物と重ならない名前で
+作り、 既にある物は消さない。
 
     python3 .claude/scripts/install-org-commands.py              # 置く（リンク）
     python3 .claude/scripts/install-org-commands.py --copy       # 写しで置く（リンクが読まれないとき）
@@ -44,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -123,14 +127,20 @@ def tracked(src_dir: Path, names: "tuple | None") -> "list[Path]":
     return sorted(p for p in found if p.parent == src_dir)   # pathspec の * は / もまたぐ
 
 
-def our_link(dst: Path, src_dir: Path) -> bool:
-    """この道具が置いたリンクか（この clone の正本へのリンクか、 先の無い〔clone を動かす前の〕同じ名前のリンク）。"""
+def our_link(dst: Path, src_dir: Path, names: "set[str]") -> bool:
+    """この道具が置いたリンクか。 どちらも、 リンクの名前と指す先の名前が同じときだけ:
+      ・この clone の正本の、 git が追跡しているファイル（`names`）を指す
+      ・先の無いリンクで、 `.claude/<置き場の名前>/` の下の同じ名前を絶対の道で指す（clone を動かす前・正本から
+        消えた物）
+    名前の違うリンク（自分で別名を付けた物）は、 正本を指していても置いた物と見なさない。"""
     if not dst.is_symlink():
         return False
     t = Path(os.readlink(dst))
-    if t.parent == src_dir:
+    if t.name != dst.name:
+        return False
+    if t.parent == src_dir and t.name in names:
         return True
-    return (not dst.exists() and t.name == dst.name
+    return (not dst.exists() and t.is_absolute()
             and t.parent.name == src_dir.name and t.parent.parent.name == ".claude")
 
 
@@ -164,6 +174,7 @@ def make_plan(claude_dir: Path, install: bool, copy: bool) -> "tuple[list, list]
         srcs = tracked(src_dir, names)
         if names and install and len(srcs) != len(names):
             raise Stop(f"この clone に、 置く道具がありません（{', '.join(names)}）: {src_dir}")
+        known = {src.name for src in srcs}
         keep = set()
         for src in srcs if install else []:
             if src.is_symlink() or not src.is_file():
@@ -175,23 +186,46 @@ def make_plan(claude_dir: Path, install: bool, copy: bool) -> "tuple[list, list]
                     continue
             elif dst.is_symlink() and os.readlink(dst) == str(src):
                 continue
-            if (dst.exists() or dst.is_symlink()) and not (our_link(dst, src_dir) or our_copy(dst)):
+            if (dst.exists() or dst.is_symlink()) and not (our_link(dst, src_dir, known) or our_copy(dst)):
                 raise Stop(f"同じ名前の物が、 この道具の置いた物ではないので、 何もしません: {dst}"
                            "（自分の物なら名前を変えるか、 外してから流し直してください）")
             plan.append(("copy" if copy else "link", dst, src))
-        known = {src.name for src in srcs}
         for dst in candidates(dst_dir, names):
             if dst.name in keep:
                 continue
-            if our_link(dst, src_dir) or (not install and dst.name in known and our_copy(dst)):
+            if our_link(dst, src_dir, known) or (not install and dst.name in known and our_copy(dst)):
                 plan.append(("remove", dst, None))
             elif our_copy(dst):
                 stale.append(dst)
     return plan, stale
 
 
+def _make_temp(dst: Path, make) -> Path:
+    """dst と同じフォルダに、 ほかの物と重ならない一時の名前（`.<名前>.<乱数>.tmp`。 `*.md` に当たらない）で作る。
+    **既にある物は消さない**（持ち主を確かめられないため。 重なれば別の名前で作り直す）。"""
+    for _ in range(10):
+        tmp = dst.with_name(f".{dst.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            make(tmp)
+        except FileExistsError:
+            continue
+        return tmp
+    raise FileExistsError(f"一時の名前を作れません: {dst.parent}")
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    """無いときだけ作って書く（既にあれば FileExistsError）。 書けなければ、 作った物を消す。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except BaseException:
+        path.unlink()
+        raise
+
+
 def apply(plan: list) -> "list[str]":
-    """計画のとおりに置く・外す。 置くときは別名に作ってから置き換える。 したことを返す。"""
+    """計画のとおりに置く・外す。 置くときは一時の名前で作ってから置き換える。 したことを返す。"""
     done = []
     for op, dst, src in plan:
         if op == "remove":
@@ -199,17 +233,19 @@ def apply(plan: list) -> "list[str]":
             done.append(f"外した: {dst}")
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(dst.name + ".tmp")
-        if tmp.exists() or tmp.is_symlink():
-            tmp.unlink()
         if op == "link":
-            os.symlink(src, tmp)
+            tmp = _make_temp(dst, lambda t: os.symlink(src, t))
             how = "リンク"
         else:
-            tmp.write_bytes(copy_bytes(src))
-            shutil.copymode(src, tmp)
+            tmp = _make_temp(dst, lambda t: _write_new(t, copy_bytes(src)))
             how = "写し"
-        os.replace(tmp, dst)
+        try:
+            if op == "copy":
+                shutil.copymode(src, tmp)
+            os.replace(tmp, dst)
+        except BaseException:
+            tmp.unlink()
+            raise
         done.append(f"{how}: {dst} → {src}")
     return done
 

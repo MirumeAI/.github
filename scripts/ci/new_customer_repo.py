@@ -105,8 +105,8 @@ DOCS_GITIGNORE = "docs/マニュアル_仕様書/.gitignore"
 #: 正本から写すもの。 **雛形に複製を置かない。** 置くと正本と雛形の 2 つに
 #: なり、 片方だけが直る。 すべて照合の対象（`copy_sync_check.SHARED`）
 #: なので、 写した後のずれは新しい Repository の正本の検査（Required Verification）が見つける。
-#: 共通の command と Issue Form の道具は写さない（各自の個人の設定に、 正本へのリンクで置く。
-#: `.claude/scripts/install-org-commands.py`。 #405）。
+#: 共通の command は写さない（照合の対象でもない。 各自の個人の設定に、 正本へのリンクで置く。
+#: `.claude/scripts/install-org-commands.py`。 #405）。 Issue Form の道具も同じく写さない（`NOT_FOR_CUSTOMER`）。
 FROM_CANONICAL = (
     ".claude/hooks/guard-main.sh",
     "scripts/ci/basic_checks.py",
@@ -120,6 +120,9 @@ FROM_CANONICAL = (
 #: 対象を足したら、 写すか（`FROM_CANONICAL`）ここかを決める（テストが
 #: 確かめる）。
 NOT_FOR_CUSTOMER = {
+    ".claude/scripts/issue-form.sh":
+        "Issue Form の道具。 各自の個人の設定に、 正本へのリンクで置く（#405）。 照合するのは、 今ある"
+        "Repository の写しを消すまで",
     "scripts/ci/customer_data_check.py":
         "顧客案件の config/ には PLC の接続先が正当に入る"
         "（再利用 workflow にも入れていない）",

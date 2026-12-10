@@ -114,19 +114,37 @@ class ItFindsDriftTest(unittest.TestCase):
             self.assertIn("scripts/ci/customer_data_check.py", out)
 
     def test_the_commands_are_not_copied(self) -> None:
-        """**共通の command と Issue Form の道具は照合の対象でないこと**（#405）。
+        """**共通の command は照合の対象でないこと**（#405）。
 
         各 Repository に写さず、 各自の個人の設定に、 この Repository の clone の正本へのリンクで置く
         （`.claude/scripts/install-org-commands.py`）。 照合の対象に残すと、 写しを消した後も、 写しの同期の
         Pull Request が command の直しのたびに出る（1 か月の同期の Pull Request のうち、 command だけの物が
         108 本だった。 development-docs#966）。
         """
-        for rel in (".claude/scripts/issue-form.sh", ".claude/commands/issue.md",
-                    ".claude/commands/pr.md", ".claude/commands/branch.md",
+        for rel in (".claude/commands/issue.md", ".claude/commands/pr.md", ".claude/commands/branch.md",
                     ".claude/commands/docs-sync.md", ".claude/commands/customer-request.md"):
             with self.subTest(file=rel):
                 self.assertTrue((ROOT / rel).is_file(), f"{rel} の正本が無い")
                 self.assertNotIn(rel, C.SHARED)
+
+    def test_the_form_tool_copies_are_still_compared(self) -> None:
+        """**Issue Form の道具の写しは、 消すまで照合すること**（#409 の Reviewer B の B-1）。
+
+        個人の設定にもリンクで置くが、 各 Repository の `.claude/settings.json` は、 その Repository の写しを
+        確認なしに流す許可を持つ。 照合から外すと、 写しが黙ってずれても気づけない。
+        """
+        rel = ".claude/scripts/issue-form.sh"
+        self.assertIn(rel, C.SHARED)
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            can, tgt = base / "can", base / "tgt"
+            _canonical_tree(can)
+            _canonical_tree(tgt)
+            f = tgt / rel
+            f.write_bytes(f.read_bytes() + b"\n# drift\n")
+            code, out = self._run(tgt, can)
+            self.assertEqual(code, 1, out[-400:])
+            self.assertIn(rel, out)
 
     def test_the_mutation_engine_is_covered(self) -> None:
         """**変異の確かめの仕組みとその試験も対象であること**（#206）。
@@ -212,15 +230,15 @@ class ItFindsDriftTest(unittest.TestCase):
             self.assertEqual(code, 1, out[-400:])
             self.assertIn(rel, out)
 
-    def test_only_the_guard_is_compared_under_claude(self) -> None:
-        """**`.claude/` の下で照合するのは、 ガードだけであること**（#405）。
+    def test_only_the_guard_and_the_form_tool_are_compared_under_claude(self) -> None:
+        """**`.claude/` の下で照合するのは、 ガードと Issue Form の道具の写しだけであること**（#405・#409）。
 
-        共通の command と Issue Form の道具（と、 それを個人の設定に置く道具）は、 個人の設定のリンクで
-        配るので写さない。 `.claude/settings.json` は Repository ごとに違えるので写さない（下の試験）。
-        新しい command を足しても、 ここに足さない。
+        共通の command（と、 個人の設定に置く道具）は、 個人の設定のリンクで配るので写さない。 Issue Form の道具は、
+        今ある写しを消すまで照合する（上の試験）。 `.claude/settings.json` は Repository ごとに違えるので写さない
+        （下の試験）。 新しい command を足しても、 ここに足さない。
         """
         under = sorted(rel for rel in C.SHARED if rel.startswith(".claude/"))
-        self.assertEqual(under, [".claude/hooks/guard-main.sh"])
+        self.assertEqual(under, [".claude/hooks/guard-main.sh", ".claude/scripts/issue-form.sh"])
         for f in sorted((ROOT / ".claude" / "hooks").iterdir()):
             if f.is_file():
                 with self.subTest(file=f.name):

@@ -32,11 +32,10 @@ from pathlib import Path
 #: 意図的であることを実測で確認している（顧客 Repository は `.lic` を
 #: deny に追加、 docs Repository は持たない script の許可を除外）。
 #:
-#: **共通の command（`.claude/commands/`）と Issue Form の道具（`.claude/scripts/issue-form.sh`）も
-#: 入れない。** 各 Repository に写さず、 各自の個人の設定に、 この Repository の clone の正本への
-#: リンクで置く（`.claude/scripts/install-org-commands.py`。 development-docs#966 の利用者の決定
-#: 1-(c)・3。 #405）。 写しの同期の Pull Request の多くが command だけの物だった。 今ある写しは、
-#: 各 Repository の Pull Request で消す（消すまでは照合しない）。
+#: **共通の command（`.claude/commands/`）も入れない。** 各 Repository に写さず、 各自の個人の設定に、
+#: この Repository の clone の正本へのリンクで置く（`.claude/scripts/install-org-commands.py`。
+#: development-docs#966 の利用者の決定 1-(c)・3。 #405）。 写しの同期の Pull Request の多くが command
+#: だけの物だった。 今ある写しは、 各 Repository の Pull Request で消す（消すまでは照合しない）。
 SHARED = (
     "scripts/ci/basic_checks.py",
     "scripts/ci/import_check.py",
@@ -62,6 +61,11 @@ SHARED = (
     # あって中身が違うので、 `mutation_check.py` はここに入れない）。
     "scripts/ci/mutation_engine.py",
     "scripts/ci/test_mutation_engine.py",
+    # Issue を作る手順の道具。 種別の対応（#38）では、 正本を直した後に 5 件へ 1 件ずつ同期した。 command と
+    # 同じく個人の設定にリンクで置き（#405）、 新しい案件には写さない（`new_customer_repo.NOT_FOR_CUSTOMER`）が、
+    # 各 Repository の Claude Code の設定が、 写しを確認なしに流す許可を持つので、 今ある写しは、 消すまで照合する
+    # （#409 の Reviewer B の B-1）。
+    ".claude/scripts/issue-form.sh",
     # 据え付けの道具とその試験（#237。 決定 P1: 案件と同じ道に正本を置く）。 最初の案件が
     # 自分の写しを持ち、 2 件目からは手で写して直すと、 守り（hash の照らし・git と pip の
     # 環境の絞り）の直しが片方にだけ入る。 案件に依る所は案件の根の `pyproject.toml` から読む。

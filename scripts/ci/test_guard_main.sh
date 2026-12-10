@@ -424,11 +424,18 @@ t ALLOW 'git push -o "a;b" origin feature/1-x'
 t ALLOW 'git commit -m "a; b" 2>&1 | tail -1'
 t DENY  'git commit -m "a; b" 2>&1 | tail -1'                 "$WORK/on_main"
 # 長い文（128KB に近い）でも、 判定は文の長さに比例する時間で終わる（つなぐ所が 2 乗で増えない）
+# 時間は、 判定にかかった CPU 時間（子の process の user + sys）で測る。 壁の時計では、 機械が混むと（ほかの検査と
+# 同時に流れるなど）延びて、 2 乗で増えていなくても上限を超える（#420。 混んだ機械で 2 秒余りの判定が 24 秒になった）。
+# `times` は fork せずに流す（command 置換や管の中では、 子の時間が数えられない）
 tt() {
-  local exp="$1" cmd="$2" limit="$3" s0=$SECONDS got
+  local exp="$1" cmd="$2" limit="$3" used got
+  times > "$WORK/cpu0"
   got="$(run_hook "$cmd" "$WORK/on_feature")"
-  if [ "$got" = "$exp" ] && [ $((SECONDS - s0)) -le "$limit" ]; then PASS=$((PASS+1));
-  else FAIL=$((FAIL+1)); printf '  NG  長い文（%s 字）: 期待=%s 実際=%s・%s 秒（上限 %s 秒）\n' "${#cmd}" "$exp" "$got" "$((SECONDS - s0))" "$limit"; fi
+  times > "$WORK/cpu1"
+  used="$(awk 'FNR == 2 { split($1, u, /[ms]/); split($2, s, /[ms]/); v[FILENAME] = u[1]*60 + u[2] + s[1]*60 + s[2] }
+               END { printf "%.1f", v[ARGV[2]] - v[ARGV[1]] }' "$WORK/cpu0" "$WORK/cpu1")"
+  if [ "$got" = "$exp" ] && awk -v u="$used" -v l="$limit" 'BEGIN { exit !(u <= l) }'; then PASS=$((PASS+1));
+  else FAIL=$((FAIL+1)); printf '  NG  長い文（%s 字）: 期待=%s 実際=%s・CPU %s 秒（上限 %s 秒）\n' "${#cmd}" "$exp" "$got" "$used" "$limit"; fi
 }
 tt DENY  "git commit -m '$(printf ';x%.0s' $(seq 1 63000))' && git push origin main" 10
 tt ALLOW "git commit -m '$(printf 'a;%.0s' $(seq 1 12000))'" 10

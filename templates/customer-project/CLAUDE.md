@@ -20,11 +20,11 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - `pyproject.toml` に Core の名前を書かない。Core の内部を import しない（各 Core の `docs/public_api.md` の公開の面と差し込みの群だけを使う）。認証とライセンスの門番を外さず、迂回しない。入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要る
 - 製品のパッケージで判定の結果を扱うときは、良品は `Status.OK` のときだけにする（判定できない・エラー・食い違う値・壊れた形を良品にしない）。撮像側（GDM-inspection-engine）の検査の Web アプリに製品の API と画面を足すときは、どちらも Core が使っていない接頭辞の下に置き、API は `/api/` の下に置く。副作用のある入口は POST にして `/api/` の下に置く（GET・HEAD でない経路を `/api/` の外に置かない。認証は無く、別サイトからの要求を断る守りが効くのは `/api/` の下だけ）。正本は撮像側の `docs/public_api.md`（「起動の入口」と、`mirumeai_gdm_inspection_engine.control.inspection.result` の行）
 - 顧客データ・個人情報・機密契約資料・Credential・大容量 Dataset・Model Weight・出所か版の分からない Core の Binary・ライセンスファイル（`*.lic`）を置かない（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`）
-- `.claude/` の `hooks/`・`scripts/`・`commands/`、`scripts/ci/`、`docs/マニュアル_仕様書/.gitignore` は正本（`MirumeAI/.github`）の写しで、`.claude/settings.json` は正本から作る物。ここでは直さない（この案件だけで Git から外す物は、根の `.gitignore` に足す）。`.claude/skills/` の下の案件の分（納品書類のスキルの案件の分など）は、この Repository の物
+- `.claude/hooks/`、`scripts/ci/`、`docs/マニュアル_仕様書/.gitignore` は正本（`MirumeAI/.github`）の写しで、`.claude/settings.json` は正本から作る物。ここでは直さない（この案件だけで Git から外す物は、根の `.gitignore` に足す）。共通の command（`/issue` など）と Issue Form の道具はここに置かず、個人の設定（`~/.claude/`）に置いた正本を使う（`MirumeAI/.github` の `.claude/scripts/install-org-commands.py` が置く）。`.claude/skills/` の下の案件の分（納品書類のスキルの案件の分など）は、この Repository の物
 
 ## 変更を加えるとき
 
-顧客要求は実装前に二段階で分類する（対象Component・実装分類）。この案件だけで成り立つならこの Repository、一般製品機能として成立するなら Core へ実装する。判断できなければ Architecture Review にする（正本: `03_customer_development/customer_specific_development.md`）。
+顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
 - 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）

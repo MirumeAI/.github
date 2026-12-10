@@ -157,7 +157,8 @@ raw = sys.argv[1]
 # ここでは bash と同じ読み方で語と区切りを読み、 bash が引数として渡さない物だけを外してから、
 # 前と同じ区切りへ渡す（外した後の判定は、 向け先と本文を書かなかった命令への前の判定と同じ）。
 # 外すのは次の 2 つだけ:
-#   - 向け先（`2>&1`・`>/dev/null`・`> log`・`&>log`・`<in`・`<<<x` など）。 先が単純な語のとき
+#   - 向け先（`2>&1`・`>/dev/null`・`> log`・`&>log`・`<in`・`<<<x` など）。 先が単純な語のとき。
+#     heredoc の印（`<<'EOF'`）も外す（本文は残し、 次の条件に当たらなければ前と同じく調べる）
 #   - heredoc の本文。 python3 が本文をコードとして読み（`python3 -`・`python3` だけ）、 後ろの管の先が
 #     出力を流すだけの命令で、 本文が展開されない（区切りの印が引用か、 本文に $ と ` が無い）とき。
 #     本文が shell として流れる形（`bash <<EOF`・`sh -s <<EOF`・`| bash` へつなぐ形・`python3 -c` などで
@@ -166,8 +167,9 @@ raw = sys.argv[1]
 # 外すのは、 元の命令の全体を bash と同じに読めて、 下の区切りが中身を読める単純な命令の並びのときだけ
 # （simple）。 読み方が食い違うおそれのある形（Bail: 逆引用符・二重引用符の中の $(…)・行の継ぎ・$[…]・
 # 閉じない引用・読めない区切りの印など）と、 括弧・`$(…)`・`{ }`・if などの複合の命令・展開（$x・${x}・
-# {a,b}）・eval・xargs が 1 つでもあれば、 何も外さない（前と同じ読み方）。 前の読み方が読めない命令が
-# ほかにあると、 向け先の語や本文の行がたまたま止めていた形が、 外すと通ってしまうため。
+# {a,b}）・eval・xargs・命令の名前を替える alias・hash・enable が 1 つでもあれば、 何も外さない（前と
+# 同じ読み方）。 前の読み方が読めない命令がほかにあると、 向け先の語や本文の行がたまたま止めていた形が、
+# 外すと通ってしまうため。
 # 括弧の後ろ（印と本文の間も）の heredoc の印は Bail する（`$(…)` の中では、 bash は印で始まり `)` を
 # 含む行も本文の終わりと読む）
 HD_FLAGS = re.compile(r'-[BEIOPSsuq]+')            # python3 の値を取らない旗（-c・-m・-W・-X は外さない側）
@@ -182,6 +184,8 @@ ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 OPS = re.compile(r'(?P<r>[0-9]*(?:<<<|<<-|<<|<>|<&|<\(|<|>>|>&|>\||>\(|>)|&>>|&>)'
                  r'|(?P<p>\|&|\|(?!\|))|(?P<s>\|\||&&|&|;;&|;;|;&|;)|(?P<g>[()])')
 META = frozenset(' \t\n;&|()<>')
+SHELL_CALL = re.compile(r'system|popen|subprocess|check_output|check_call|getoutput|spawn|exec', re.I)
+QUOTED_GIT = re.compile(r'''(['"])((?:git|gh)[ \t][^\n]*?)(?:\1|$)''', re.M)
 
 
 class Bail(Exception):
@@ -415,10 +419,11 @@ def _skippable_bodies(toks, s):
 
 
 def _opaque(t, s):
-    """下の区切りが中身を読めない語（展開（$・{a,b}）・引数を外から受ける eval・xargs）と、 引用しない
-    heredoc の本文の展開"""
+    """下の区切りが中身を読めない語（展開（$・{a,b}）・引数を外から受ける eval・xargs・python3 などの
+    名前が指す物を替える alias・hash・enable）と、 引用しない heredoc の本文の展開"""
     if t[0] == 'w':
-        return t[4] or re.sub(r'''['"\\$]''', '', s[t[1]:t[2]]).rsplit('/', 1)[-1] in ('eval', 'xargs')
+        return t[4] or (re.sub(r'''['"\\$]''', '', s[t[1]:t[2]]).rsplit('/', 1)[-1]
+                        in ('eval', 'xargs', 'alias', 'hash', 'enable'))
     if t[0] == 'body':
         hd = t[3]
         return not hd['quoted'] and ('$' in hd['body'] or '`' in hd['body'])
@@ -426,7 +431,7 @@ def _opaque(t, s):
 
 
 def simple(s):
-    """文の全体を bash と同じに読めて、 単純な命令の並び（複合の命令・展開・eval・xargs が無い）か"""
+    """文の全体を bash と同じに読めて、 単純な命令の並び（複合の命令・展開・_opaque の語が無い）か"""
     try:
         toks, bailed, cx = lex(s)
         return not (bailed or cx or any(_opaque(t, s) for t in toks))
@@ -435,10 +440,14 @@ def simple(s):
 
 
 def _kept(body):
-    """読み飛ばす Python の本文のうち、 前と同じく命令として調べる所: shell の区切り（行の頭・; && || | &）の
-    後で `git `・`gh ` で始まる所（Python の文字列に書いた shell の命令を os.system などで流す形を止める）"""
-    return ''.join(c.strip() + '\n' for c in re.split(r'\|\||&&|[;|&]|\n', body)
-                   if re.match(r'\s*(?:git|gh)[ \t]', c))
+    """読み飛ばす Python の本文のうち、 命令として調べる所（Python の文字列に書いた shell の命令を os.system など
+    で流す形を止める）: shell の区切り（行の頭・; && || | &）の後で `git `・`gh ` で始まる所（前と同じ）と、
+    本文が shell の命令を流す関数（system・subprocess など）を書くときは、 引用の頭から `git `・`gh ` で
+    始まる文字列（同じ引用の閉じか行の終わりまで）"""
+    out = [c.strip() for c in re.split(r'\|\||&&|[;|&]|\n', body) if re.match(r'\s*(?:git|gh)[ \t]', c)]
+    if SHELL_CALL.search(body):
+        out += [m.group(2).strip() for m in QUOTED_GIT.finditer(body)]
+    return ''.join(c + '\n' for c in out)
 
 
 def clean(s):
@@ -458,7 +467,12 @@ def clean(s):
                 ln += 1
         cuts = []
         for k, t in enumerate(toks):
-            if t[0] != 'redir' or k + 1 >= len(toks) or lines[k] in bad:
+            if lines[k] in bad:
+                continue
+            if t[0] == 'heredoc':                  # heredoc の印も引数ではない（本文は下で見る）
+                cuts.append((t[1], t[2], ' '))
+                continue
+            if t[0] != 'redir' or k + 1 >= len(toks):
                 continue
             nx = toks[k + 1]
             if nx[0] != 'w' or not nx[3] or not SAFE.fullmatch(s[nx[1]:nx[2]]):

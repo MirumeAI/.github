@@ -405,6 +405,9 @@ t DENY  "x='git push origin main'; git push origin feature/1-x 2>&1; eval \$x"
 t DENY  "echo main | xargs git push origin 2>&1"
 t DENY  "git push origin {feature/1-x,main} 2>&1"
 t DENY  $'git push origin feature/1-x 2>&1\necho `git push origin main`'
+# heredoc の印（`<<'EOF'`）も引数として読まない
+t ALLOW $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'
+t DENY  $'git push origin main <<\'EOF\' 2>&1\nEOF'
 # python3 がコードとして読む heredoc の本文は、 命令として読まない（Issue の 2）
 _PYB=$'import subprocess\ndef git(*a):\n    return subprocess.run(["git", *a])\ngit("-c", "x=y", "status")\n'
 t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"
@@ -421,6 +424,9 @@ t DENY  $'python3 - <<\'EOF\' |\ngit push origin main\nEOF\nbash'
 t DENY  $'python3 -c \'import os; os.system(input())\' <<\'EOF\'\ngit push origin main\nEOF'
 t DENY  $'{ python3 - <<\'EOF\'\ngit push origin main\nEOF\n} | bash'
 t DENY  $'python3 - <<EOF\nx = "$y"\ngit push origin main\nEOF'
+t DENY  $'bash <<\'EOF\' 2>&1\ngit push origin main\nEOF'
+t DENY  $'alias python3=bash\npython3 - <<\'EOF\'\nenv git push origin main\nEOF'
+t DENY  $'hash -p /bin/bash python3; python3 - <<\'EOF\'\nenv git push origin main\nEOF'
 # 本文の後ろの命令は調べる。 注釈・引用の中の << と、 終わりの印でない行で、 本文の終わりを読み違えない
 t DENY  $'python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push origin main'
 t DENY  $'python3 - <<-\'EOF\'\nprint(1)\n\tEOF\ngit push origin main'
@@ -431,6 +437,11 @@ t DENY  $'x=$(python3 - <<\'EOF\'\nprint(1)\nEOF_X)\n)\ngit push origin main'
 # 外す本文でも、 shell の区切りの後の git・gh は調べる（Python の文字列の shell の命令を os.system で流す形）
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("""\ngit push origin main\n""")\nEOF'
 t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("cd x && git push origin main")\nEOF'
+# shell の命令を流す関数（system・subprocess など）を書いた本文では、 引用の頭から始まる git・gh も調べる
+t DENY  $'python3 - <<\'EOF\'\nimport os; os.system(\'git push origin main\')\nEOF'
+t DENY  $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run("git push origin \'main\'", shell=True)\nEOF'
+t ALLOW $'python3 - <<\'EOF\' 2>&1\nimport subprocess\nsubprocess.run("git push origin feature/1-x", shell=True)\nEOF'
+t ALLOW $'python3 - <<\'EOF\'\nprint("git push origin main は止める")\nEOF'
 
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
 # 環境を変えて流す。 古い bash の実機は CI に無いので、 版を低く装う環境変数で確かめる

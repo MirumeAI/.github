@@ -274,7 +274,9 @@ DEV_CAMERA_KEYS = ("folder", "loop")
 #: 同じく、 `profile` の根の鍵（デモの宣言。 撮像側の開発サーバの入口のデモの列〔`offered`。 MirumeAI/GDM-inspection-engine#884〕と、
 #: 写真を中央だけ配る見方〔`view`。 MirumeAI/GDM-inspection-engine#895〕・デモの開き方で判定する面〔`faces`。
 #: MirumeAI/GDM-inspection-engine#959。 #416〕）。 下に書けるのは `DEV_PATHS` だけ。 レシピ
-#: （`recipes/case.yaml`）には書かない（全部の機体に効くので）。 値は照らさない（値の決まりは撮像側と各案件の組み立て器）。
+#: （`recipes/case.yaml`）には書かない（全部の機体に効くので）。 `offered`・`view` の値は照らさない（値の決まりは撮像側と
+#: 各案件の組み立て器）。 `faces` は、 面の名前（文字）の並びの形と、 各要素を宣言の面と照らす（#416。 撮像側も面の名前の並び
+#: だけを受ける）。
 DEV_ROOT_KEYS = ("demo",)
 DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))
 #: 機体の設定の `profile` で、 対応表でなければ止める上の段。
@@ -1799,8 +1801,15 @@ class Checker:
             if (k == "key" and len(path) > 1 and path[0] == "profile"
                     and not _machine_allowed(path[1:], _get(doc.data, path), dev)):
                 self.add("M-key", rel, line, path)
-        # デモで判定する面（profile.demo.faces の各要素）は面の名前なので、 face_dict の鍵と同じく宣言の faces で照らす
-        # （#416 の Reviewer B の MINOR）。 文字でない要素は、 鍵の照らしと補いの照らしに任せる
+        # デモで判定する面（profile.demo.faces）は面の名前（文字）の並び（撮像側も、 この形だけを受ける）。 並びでない・
+        # 文字でない要素があれば、 要素を照らせないので止める（#416 の 2 回目の Reviewer B の MINOR 1）。 書いてよい機体
+        # （開発の機体と見本）だけで見る（据え付けた機体と顧客に見せる機体では、 鍵そのものが M-key）
+        faces = _get(doc.data, ("profile", "demo", "faces"))
+        if dev and faces is not None and (not isinstance(faces, list)
+                                          or any(not isinstance(x, str) for x in faces)):
+            raise Stop("config-field", "profile.demo.faces を面の名前（文字）の並びで書いてください"
+                       "（照らせないので、 合格にしません）", rel)
+        # 各要素は面の名前なので、 face_dict の鍵と同じく宣言の faces で照らす（#416 の Reviewer B の MINOR）
         for k, path, value, line in doc.entries:
             if (k == "value" and len(path) == 4 and path[:3] == ("profile", "demo", "faces")
                     and isinstance(path[3], int) and isinstance(value, str)):

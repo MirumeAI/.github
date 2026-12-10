@@ -1319,6 +1319,12 @@ def scenarios() -> "list[Scenario]":
     e["profile"]["demo"] = {"offered": True, "faces": [A_TRIGGER, "face_example_" + "undeclared"]}
     add("N24q. デモで判定する面（faces）は、 宣言に無い面の名前を書けば所見（face_dict の鍵と同じ照らし）",
         n_files(example=e), 1, {"S3-face"})
+    for name, bad in (("文字 1 つ", A_TRIGGER), ("入れ子の並び", [[A_TRIGGER]]), ("数の要素", [A_TRIGGER, 1]),
+                      ("対応表", {"name": A_TRIGGER})):
+        e = a_example()
+        e["profile"]["demo"] = {"offered": True, "faces": bad}
+        add(f"N24r. デモで判定する面（faces）を面の名前の並びで書かなければ、 照らせないので止める（{name}）",
+            n_files(example=e), 2, error="config-field")
     m = a_machine()
     m["profile"]["demo"] = {"faces": [A_TRIGGER]}
     add("N24o. 据え付けた機体の設定には、 デモで判定する面（faces）を書かない", n_files(machine=m), 1, {"M-key"},
@@ -2188,6 +2194,9 @@ MUTATIONS = [
     ("M-key: デモで判定する面（demo.faces）を開発の機体でも通さない",
      'DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))',
      'DEV_PATHS = (("demo", "offered"), ("demo", "view"))'),
+    ("config-field: デモで判定する面（demo.faces）の形を照らさない",
+     '        if dev and faces is not None and (not isinstance(faces, list)',
+     '        if False and faces is not None and (not isinstance(faces, list)'),
     ("S3-face: デモで判定する面（demo.faces）を宣言の面と照らさない",
      '                self.member("faces", value, "S3-face", rel, line, path)\n        view = _View(doc, ("profile",))',
      '                pass\n        view = _View(doc, ("profile",))'),

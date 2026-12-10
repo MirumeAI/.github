@@ -1290,7 +1290,7 @@ class CustomerRepositoryTest(unittest.TestCase):
 
 
 #: 写しの同期の照らしの試験で使う写しの道（どれも正本の `SHARED` にある。 `DEV` は試験の正本に置かない）
-CMD = ".claude/commands/issue.md"
+CMD = ".claude/scripts/issue-form.sh"
 GUARD = ".claude/hooks/guard-main.sh"
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
 TOOL = "deploy/bundle/install_set.py"
@@ -1539,7 +1539,7 @@ class SyncGateTest(unittest.TestCase):
         # (a) 写しと決まった行のほかの差・写しを足す・消す・mode や種類を変える差・差が無い
         cases = (({"src/app.py": "x = 2\n"}, "(a) 写しと決まった行のほかの差が 1 個あります（`src/app.py`）"),
                  ({".ci-copy-allow": f"{TOOL}  # 理由\n"}, "(a) 写しと決まった行のほかの差が 1 個あります（`.ci-copy-allow`）"),
-                 ({".claude/commands/pr.md": "p\n"}, "(a) `.claude/commands/pr.md` の差が、普通のファイルの中身の置き換えでは"),
+                 ({"scripts/ci/customer_data_check.py": "p\n"}, "(a) `scripts/ci/customer_data_check.py` の差が、普通のファイルの中身の置き換えでは"),
                  ({TOOL: None}, f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは"),
                  ({CMD: "v1\n"}, "(a) 基準の main との差がありません"))
         for i, (files, word) in enumerate(cases):

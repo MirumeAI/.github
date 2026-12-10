@@ -11,9 +11,9 @@
 # 判定の考え方:
 #   - 先頭の飾り (env / command / bash -c / 絶対パス / VAR=val / 括弧) を剥がす
 #   - 区切る前に、 bash が命令の引数として渡さない物を外す: 出力・入力の向け先（`2>&1`・
-#     `>/dev/null` など）と、 python3 がコードとして読む heredoc の本文（#400）。 bash と読み方が
-#     食い違うおそれのある形や、 下の区切りが中身を読めない命令があるときは、 何も外さない
-#     （前と同じ読み方。 下の simple・clean）
+#     `>/dev/null` など）と、 python3 がコードとして読む heredoc の本文（#400）と、 cat などが data として
+#     読む heredoc の本文（#420）。 bash と読み方が食い違うおそれのある形や、 下の区切りが中身を読めない
+#     命令があるときは、 何も外さない（前と同じ読み方。 下の simple・clean）
 #   - `;` `&&` `||` `|` `&` と改行で区切って、 1つずつ見る（向け先の `>&`・`<&`・`&>` の & では区切らず、
 #     命令の名前の前の向け先も飾りとして剥がす。 何も外さない形でも、 向け先で命令を見落とさない）。
 #     引用の中の区切りで割れた git・gh は、 引用が閉じる所までをつないだ物も見る（足すだけ）。
@@ -160,7 +160,7 @@ raw = sys.argv[1]
 # 行を命令の引数・命令として読んでいた（作業 Branch への push や Python のコードを止めていた）。
 # ここでは bash と同じ読み方で語と区切りを読み、 bash が引数として渡さない物だけを外してから、
 # 前と同じ区切りへ渡す（外した後の判定は、 向け先と本文を書かなかった命令への前の判定と同じ）。
-# 外すのは次の 2 つだけ:
+# 外すのは次の 3 つだけ:
 #   - 向け先（`2>&1`・`>/dev/null`・`> log`・`&>log`・`<in`・`<<<x` など）。 先が単純な語のとき。
 #     heredoc の印（`<<'EOF'`）も外す（本文は残し、 次の条件に当たらなければ前と同じく調べる）
 #   - heredoc の本文。 python3 が本文をコードとして読み（`python3 -`・`python3` だけ）、 後ろの管の先が
@@ -169,6 +169,10 @@ raw = sys.argv[1]
 #     本文を data として読む形）は外さず、 前と同じく本文の行を命令として調べる。 外す本文でも、
 #     前の読み方が判定に使う区切り（飾りを剥がした頭が git・gh・cd の物）は、 元の順で残して調べる
 #     （下の _kept。 Python の関数の呼び出しの形 `git(…)` だけを除く）
+#   - heredoc の本文。 cat など（PIPE_OK）が本文を data として読み、 後ろの管の先も PIPE_OK で、 本文が
+#     展開されず、 終わりの印で閉じ、 文の全体が DATA_OK（_data_ok。 命令の頭がすべて、 ファイルも命令として
+#     流さない命令で、 後で流れうる道を書かない）のとき。 本文の行はすべて外す（#420。 本文は文書などの data で、
+#     書いた後に流す形は文の中に無い）。 ほかのときは、 前と同じく本文の行を命令として調べる
 # 外すのは、 元の命令の全体を bash と同じに読めて、 下の区切りが中身を読める単純な命令の並びのときだけ
 # （simple）。 読み方が食い違うおそれのある形（Bail: 逆引用符・二重引用符の中の $(…)・行の継ぎ・$[…]・
 # 閉じない引用・読めない区切りの印など）と、 括弧・`$(…)`・`{ }`・if などの複合の命令・展開（$x・${x}・
@@ -181,6 +185,14 @@ raw = sys.argv[1]
 HD_FLAGS = re.compile(r'-[BEIOPSsuq]+')            # python3 の値を取らない旗（-c・-m・-W・-X は外さない側）
 HD_PYTHON = re.compile(r'python3?(?:\.[0-9]+)?')
 PIPE_OK = ('cat', 'head', 'tail', 'grep', 'wc', 'tee')   # 受けた物を命令として流さない管の先
+QUIET = PIPE_OK + ('echo', 'printf', 'true')       # 引数も受けた物も命令として流さない命令（#420）
+DATA_LOOK = QUIET + ('cd', 'mkdir', 'ls')          # 上に加えて、 ファイルを命令として流さない命令（#420）
+BRANCH_ONLY = ('commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am')   # 下の判定が今の Branch だけを見る子命令
+# 書いた物が後で命令として流れうる道（Git の hook・Claude Code の設定・shell の起動のファイル）。 語にあれば data の
+# 本文を外さない（#420）
+RUNS_LATER = re.compile(r'(?:^|/)(?:\.git|\.githooks|hooks|\.claude)(?:/|$)'
+                        r'|(?:^|/)\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|zlogin)$')
+DATA_OK = False                                    # data の本文を外してよい文か（下で元の文から決める。 _data_ok）
 SAFE = re.compile(r'[A-Za-z0-9_./~-]+')           # 外してよい向け先の先（引用・展開・区切りが無い語）
 DELIM = re.compile(r'''([A-Za-z0-9_.-]+)|'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)"|\\([A-Za-z0-9_.-]+)''')
 PARAM = re.compile(r'''\$\{[^\s"'`$(){}\\;&|<>]*\}''')
@@ -287,14 +299,14 @@ def _body(s, i, hd, toks):
         e = len(s) if j < 0 else j
         line = s[i:e]
         if (line.lstrip('\t') if hd['strip'] else line) == hd['delim']:
-            hd['body'] = '\n'.join(lines)
+            hd['body'], hd['closed'] = '\n'.join(lines), True
             toks.append(('body', start, len(s) if j < 0 else j + 1, hd))
             return len(s) if j < 0 else j + 1
         if not hd['quoted'] and line.endswith('\\'):
             raise Bail                             # 引用しない印では、 行末の \ で行がつながる
         lines.append(line)
         i = e + 1
-    hd['body'] = '\n'.join(lines)                  # 終わりの印が無い: 文の終わりまでが本文
+    hd['body'], hd['closed'] = '\n'.join(lines), False   # 終わりの印が無い: 文の終わりまでが本文
     toks.append(('body', start, len(s), hd))
     return len(s)
 
@@ -410,8 +422,52 @@ def _reads_code(words):
     return True
 
 
+def _heads(toks, s):
+    """命令の頭の語（前の代入と向け先の先を除く。 heredoc の本文の中は見ない）の区切りの並び"""
+    return [t for k, t in enumerate(toks) if t[0] == 'w' and t[5] and not ASSIGN.match(s[t[1]:t[2]])
+            and not (k and toks[k - 1][0] == 'redir')]
+
+
+def _data_ok(s):
+    """本文を data として読む命令（cat など）の heredoc の本文を外してよい文か（#420）。 文のすべての命令の頭が、
+    引数・受けた物・ファイルを命令として流さない命令（DATA_LOOK。 素の名前だけ）で、 後で流れうる道（RUNS_LATER）を
+    語に書かないとき。 書いた本文を同じ文の中で流しうる形（bash・sh・./x・make・git・gh などが同じ文にある）は、
+    前と同じく本文の行を命令として調べる。 包み（bash -c など）の中身も、 元の文の頭で見る"""
+    try:
+        toks, bailed, cx = lex(s)
+        if bailed or cx:
+            return False
+        if any(not t[3] or s[t[1]:t[2]] not in DATA_LOOK for t in _heads(toks, s)):
+            return False
+        return not any(t[0] == 'w' and RUNS_LATER.search(re.sub(r'''['"\\]''', '', s[t[1]:t[2]])) for t in toks)
+    except Exception:
+        return False                               # 思わぬ失敗では外さない（前と同じ読み方）
+
+
+def _sure(ts, s):
+    """引用の中の ; | & と改行で割れる語がある命令（ts はその区切り）を、 下の区切りが割って読んでも判定が変わらないか
+    （#420）。 頭（前の代入を除く）が QUIET の命令（下の判定は見ない）と、 割れた語より前に素の語だけで書いた
+    `git [-C <道>]… <BRANCH_ONLY>`（下の判定は -C の道の今の Branch だけを見る）。 ほかの命令は、 割って読むと
+    判定が変わりうるので、 前と同じく行の向け先を外さない"""
+    ws = [t for t in ts if t[0] not in ('sep', 'pipe', 'body')]
+    i = 0
+    while i < len(ws) and ws[i][0] == 'w' and ws[i][3] and ASSIGN.match(s[ws[i][1]:ws[i][2]]):
+        i += 1
+    w = [s[t[1]:t[2]] if t[0] == 'w' and t[3] else None for t in ws[i:]]
+    if w[:1] and w[0] in QUIET:
+        return True
+    if w[:1] != ['git']:
+        return False
+    j = 1
+    while j + 1 < len(w) and w[j] == '-C' and w[j + 1] is not None:
+        j += 2
+    return j < len(w) and w[j] in BRANCH_ONLY
+
+
 def _skippable_bodies(toks, s):
-    """読み飛ばしてよい heredoc の本文（toks は止めずに終わりまで読んだ並び）"""
+    """読み飛ばしてよい heredoc の本文の (本文の区切り, python3 のコードか) の並び（toks は止めずに終わりまで読んだ
+    並び）。 python3 がコードとして読む本文と、 DATA_OK のときに PIPE_OK の命令が data として読み、 終わりの印で
+    閉じた本文（#420）"""
     pipes, cur, cont = [], [[]], False
     for t in toks:
         if t[0] == 'body':
@@ -429,15 +485,17 @@ def _skippable_bodies(toks, s):
     for p in pipes:
         ws = [_words(st, s) for st in p]
         for k, st in enumerate(p):
-            if not _reads_code(ws[k]):
+            code = _reads_code(ws[k])
+            if not code and not (DATA_OK and ws[k] and ws[k][0] in PIPE_OK):
                 continue
             if any(not w or w[0] is None or w[0].rsplit('/', 1)[-1] not in PIPE_OK for w in ws[k + 1:]):
                 continue
             for t in st:
                 hd = t[3] if t[0] == 'heredoc' else None
-                if hd and hd['body'] is not None and (hd['quoted'] or not any(x in hd['body'] for x in '$`')):
-                    ok.append(hd)
-    return [t for t in toks if t[0] == 'body' and any(t[3] is h for h in ok)]
+                if hd and hd['body'] is not None and (hd['quoted'] or not any(x in hd['body'] for x in '$`')) \
+                        and (code or hd['closed']):
+                    ok.append((hd, code))
+    return [(t, c) for t in toks if t[0] == 'body' for h, c in ok if t[3] is h]
 
 
 def _opaque(t, s):
@@ -461,7 +519,7 @@ def simple(s, depth=0):
         toks, bailed, cx = lex(s)
         if bailed or cx or any(_opaque(t, s) for t in toks):
             return False
-        skip = _skippable_bodies(toks, s)
+        skip = [u for u, _ in _skippable_bodies(toks, s)]
         return all(depth < 4 and simple(t[3]['body'], depth + 1) for t in toks
                    if t[0] == 'body' and not any(t is u for u in skip))
     except Exception:
@@ -504,18 +562,26 @@ def clean(s):
         if not simple(s):                          # 包みの中身（bash -c の文字列）も、 ここで見る
             return keep
         toks = lex(s)[0]
-        # 下の区切りは、 引用の中の ; | & と改行でも割る。 その形の語がある行も、 同じ理由で向け先を
-        # 外さない。 行は、 引用の外の改行で数える
-        lines, bad, ln = [], set(), 0
+        # 下の区切りは、 引用の中の ; | & と改行でも割る。 その形の語がある命令も、 同じ理由で向け先を
+        # 外さない。 その行に、 割って読むと判定が変わりうる命令（_sure でない命令）があるときは、 前と同じく
+        # その行のすべての向け先を外さない。 割って読んでも判定が変わらない命令（_sure）だけの行では、 ほかの
+        # 命令の向け先は外す（#420。 下の区切りは引用の外の区切りで必ず割るので、 割れた切れ端はその命令の中に
+        # 収まる）。 命令は引用の外の区切り（; && || & | |& と改行）で、 行は引用の外の改行で数える
+        lines, cmds, ln, cn, by_cmd = [], [], 0, 0, {}
         for t in toks:
             lines.append(ln)
-            if t[0] == 'w' and any(ch in s[t[1]:t[2]] for ch in ';&|\n'):
-                bad.add(ln)                        # 引用・逃がしの中にだけ書ける
-            if t[0] == 'sep' and t[3] == '\n':
-                ln += 1
+            cmds.append(cn)
+            by_cmd.setdefault(cn, []).append(t)
+            if t[0] in ('sep', 'pipe'):
+                cn += 1
+                ln += t[3] == '\n'
+        bad = {c for c, ts in by_cmd.items()       # 引用・逃がしの中にだけ書ける
+               if any(t[0] == 'w' and any(ch in s[t[1]:t[2]] for ch in ';&|\n') for t in ts)}
+        unsure = {c for c in bad if not _sure(by_cmd[c], s)}
+        held = {lines[k] for k in range(len(toks)) if cmds[k] in unsure}
         cuts = []
         for k, t in enumerate(toks):
-            if lines[k] in bad:
+            if cmds[k] in bad or lines[k] in held:
                 continue
             if t[0] == 'heredoc':                  # heredoc の印も引数ではない（本文は下で見る）
                 cuts.append((t[1], t[2], ' '))
@@ -526,7 +592,7 @@ def clean(s):
             if nx[0] != 'w' or not nx[3] or not SAFE.fullmatch(s[nx[1]:nx[2]]):
                 continue                           # 先が引用・逃がしを含む語は外さない（前と同じ）
             cuts.append((t[1], nx[2], ' '))
-        cuts += [(t[1], t[2], _kept(t[3]['body'])) for t in _skippable_bodies(toks, s)]
+        cuts += [(t[1], t[2], _kept(t[3]['body']) if code else []) for t, code in _skippable_bodies(toks, s)]
         out, pmap, pos, n = [], [], 0, 0
         for a, b, rep in sorted(cuts, key=lambda x: x[:2]):
             if a < pos:
@@ -764,6 +830,7 @@ def _add(toks):
 chunks, extra, seen = [], [], set()
 mt = w0 = base = '.'                               # 前の読み方の場所・下の区切りの場所・確かな cd の先
 unc = set()                                        # 確かな cd の後ろの、 確かでない cd の先
+DATA_OK = _data_ok(raw)                            # 包みの中身も、 元の文の頭で決める（#420）
 RAW_SIMPLE = simple(raw)
 budget = JOIN_MAX
 for t in unwrap(raw):
@@ -1164,8 +1231,20 @@ while IFS= read -r line; do
               esac ;;
           esac
         done
+        # mutation の語は、 GraphQL の呼び出し（引数に graphql の語がある）か、 引数を読みきれない形（展開・置き換え・
+        # 引用・逃がし・% の符号・glob と、 元の文の {owner}・{repo}・{branch} でない { }）のときだけ見る。 REST の
+        # 読み出しの道の中の同じ綴りの語では止めない（#420）
         case "$joined" in
-          *mutation*) deny "gh api graphql の mutation" "" ;;
+          *mutation*)
+            lj="$(printf '%s' "$joined" | tr '[:upper:]' '[:lower:]')"
+            lr="$(printf '%s' "$CMD" | tr '[:upper:]' '[:lower:]')"
+            lr="${lr//\{owner\}/}"; lr="${lr//\{repo\}/}"; lr="${lr//\{branch\}/}"
+            case "$lj" in
+              *graphql*|*[\$\`\'\"\\%*?[]*) deny "gh api graphql の mutation" "" ;;
+            esac
+            case "$lr" in
+              *[{}]*) deny "gh api graphql の mutation（元の文に { } がある）" "" ;;
+            esac ;;
         esac ;;
       repo)
         case "${rest[0]:-}" in

@@ -637,6 +637,91 @@ t DENY  $'python3 - <<\'EOF\'\nimport os\nos.system("git commit -am x")\ncd = 1\
 # 文字列の中の cd は、 その文字列の中だけで効く（後ろの命令の対象の Repository を変えない）
 t DENY  "cd $WORK/on_main && python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_feature"$' && git status")\nEOF\ngit commit -m x'
 
+echo "== 改行を含む引用の後ろの向け先・cat などが data として読む heredoc の本文・gh api の mutation の語（#420） =="
+# 改行を含む commit の文（印の行つき）の後ろの命令の向け先は、 引数として読まない（Issue の 1）
+_MSG=$'ガードの直し（#1）\n\n- 1 行目\n\nCo-Authored-By: Example <noreply@example.invalid>\nClaude-Session: https://example.invalid/s'
+t ALLOW "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"
+t ALLOW "git -C $WORK/on_feature commit -qam \"$_MSG\" && git -C $WORK/on_feature push -u origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"
+t ALLOW "git commit -qam \"$_MSG\"; git push origin feature/1-x >/dev/null 2>&1"
+t ALLOW "git commit -qam '$_MSG' && git push -u origin HEAD 2>&1 | tail -2"
+t ALLOW "echo \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+# 同じ形でも、 作業 Branch でない Branch への push・force・削除と、 保護 Branch の上の commit は止める
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin main 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin HEAD:main 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q --force origin feature/1-x 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin +feature/1-x 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q --delete origin main 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin :main 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin legacy_line >/dev/null 2>&1"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"
+t DENY  "git -C $WORK/on_main commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"
+t DENY  "git commit -qam \"$_MSG\" && git push -u origin HEAD 2>&1 | tail -2"           "$WORK/on_main"
+# 割って読むと判定が変わりうる命令（_sure でない命令）が同じ行にあるときは、 前と同じくその行の向け先を
+# 外さない（向け先の語がたまたま止めていた形を通さない）
+t DENY  "gh pr comment 1 --body \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+t DENY  "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+t DENY  "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+t DENY  "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+# 行が別なら、 前と同じく外す
+t ALLOW "gh pr comment 1 --body \"a"$'\n'"b\""$'\n'"git push origin feature/1-x 2>&1"
+# cat などが data として読む本文（文書の中の命令の例）は、 命令として読まない（Issue の 2）
+_DOC=$'## 手順\n\n```bash\ngit switch -c <作業 Branch>\ngit push -u origin <作業 Branch> 2>&1 | tail -2\n```\n\n- `git push origin main` は止まる\n'
+t ALLOW "cat > notes.md <<'EOF'"$'\n'"${_DOC}EOF"
+t ALLOW "cat > notes.md <<\"EOF\""$'\n'"${_DOC}EOF"
+t ALLOW "cat > notes.md <<\\EOF"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'EOF' > notes.md"$'\n'"${_DOC}EOF"
+t ALLOW "cat >> notes.md <<-'EOF'"$'\n'"${_DOC}"$'\t'"EOF"
+t ALLOW "cd $WORK/on_feature && mkdir -p d && cat > d/notes.md <<'EOF'"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'EOF' | tee notes.md | head -3"$'\n'"${_DOC}EOF"
+t ALLOW "cat <<'A' > a.md && cat <<'B' > b.md"$'\n'"${_DOC}A"$'\n'"${_DOC}B"
+# 本文の終わりは bash と同じに読む（終わりの印でない行の後ろの本文も data として読む）
+t ALLOW "cat > f.md <<'EOF'"$'\n'" EOF"$'\n'"EOF "$'\n'"'EOF'"$'\n'"git push -u origin <作業 Branch>"$'\n'"EOF"
+t ALLOW "cat > f.md <<-'EOF'"$'\n\t'"git push -u origin <作業 Branch>"$'\n\t'"EOF"
+# 終わりの印が無い本文は外さない（前と同じく本文の行を調べる）
+t DENY  "cat > f.md <<'EOF'"$'\n'"git push -u origin <作業 Branch>"
+t DENY  "cat > f.md <<'EOF'"$'\n'"git push -u origin <作業 Branch>"$'\n'"EOF "
+t DENY  "cat > f.md <<-'EOF'"$'\n'"git push -u origin <作業 Branch>"$'\n'"  EOF"
+# 引用しない印で本文に置き換え（逆引用符・$）があるときは、 bash が本文の中を流すので、 前と同じく本文を調べる
+t DENY  "cat > notes.md <<EOF"$'\n'"${_DOC}EOF"
+# 本文の外の命令は今までどおり読む。 閉じる語の紛らわしい形でも、 本文の外の push を本文と読み違えない
+t DENY  "cat > f.md <<'EOF'"$'\n'"${_DOC}EOF"$'\n'"git push origin main 2>&1 | tail -2"
+t DENY  "cat > f.md <<'EOF' && git push origin main"$'\n'"${_DOC}EOF"
+t DENY  "cat > f.md <<'EOF'; git push --force origin feature/1-x"$'\n'"${_DOC}EOF"
+t DENY  "cat > f.md <<-'EOF'"$'\n'"x"$'\n\t'"EOF"$'\n'"git push origin main"
+t DENY  "cat > f.md <<'EOF'"$'\n'" EOF"$'\n'"EOF"$'\n'"git push origin main"$'\n'"EOF"
+t DENY  "cat > f.md <<\"EOF\""$'\n'"x"$'\n'"EOF"$'\n'"git push origin main"
+t DENY  "cat > f.md <<\\EOF"$'\n'"x"$'\n'"EOF"$'\n'"git push -d origin main"
+t DENY  "cat > f.md <<E\"O\"F"$'\n'"x"$'\n'"EOF"$'\n'"git push origin main"
+t DENY  "cat > f.md <<'A' <<'B'"$'\n'"x"$'\n'"A"$'\n'"y"$'\n'"B"$'\n'"git push origin main"
+# 同じ文に git などの命令があるときは、 前と同じく本文の行も命令として調べる
+t DENY  "cat > f.md <<'EOF'"$'\n'"${_DOC}EOF"$'\n'"git push -u origin feature/1-x 2>&1 | tail -2"
+t DENY  "cat > f.md <<'EOF'"$'\n'"git push origin main"$'\n'"EOF"$'\n'"git add f.md"
+# 書いた本文を同じ文の中で流しうる形と、 後で流れうる道へ書く形も、 前と同じく本文の行を命令として調べる
+_SH=$'git push origin main\n'
+t DENY  "cat <<'EOF' |"$'\n'"${_SH}EOF"$'\n'"bash"
+t DENY  "cat > s.sh <<'EOF'"$'\n'"${_SH}EOF"$'\n'"bash s.sh"
+t DENY  "cat > s.sh <<'EOF'"$'\n'"${_SH}EOF"$'\n'"chmod +x s.sh && ./s.sh"
+t DENY  "cat > s.sh <<'EOF'"$'\n'"${_SH}EOF"$'\n'"bash -c 'bash s.sh'"
+t DENY  "cat > Makefile <<'EOF'"$'\n'"all:"$'\n\t'"${_SH}EOF"$'\n'"make"
+t DENY  "cat > s.py <<'EOF' && python3 s.py"$'\n'"${_SH}EOF"
+t DENY  "cat > .git/hooks/pre-commit <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat <<'EOF' | tee .githooks/pre-push"$'\n'"${_SH}EOF"
+t DENY  "cat > .claude/settings.local.json <<'EOF'"$'\n'"${_SH}EOF"
+t DENY  "cat >> ~/.bashrc <<'EOF'"$'\n'"${_SH}EOF"
+# gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
+# REST の読み出しの道の中の同じ綴りの語では止めない）
+t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"
+t ALLOW "gh api repos/{owner}/{repo}/contents/docs/mutation.md --jq .content 2>&1 | head -3"
+t DENY  "gh api graphql --jq .data.mutation"
+t DENY  "gh api GraphQL --jq .mutation"
+t DENY  "gh api https://api.github.com/graphql --jq .mutation"
+t DENY  "gh api graphql -f query='mutation { x }'"
+t DENY  "gh api 'graphql?query=mutation{x}'"
+t DENY  'gh api "$EP" --jq .mutation'
+t DENY  "gh api repos/o/r/contents/mutation%2Emd"
+t DENY  "gh api gr{a,}phql --jq .mutation"
+t DENY  "gh api repos/o/r/contents/mutation.md -X DELETE"
+
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
 # 環境を変えて流す。 古い bash の実機は CI に無いので、 版を低く装う環境変数で確かめる
 # （bash 4.3 の実機では、 直す前の hook で、 引数の無い `git push` の 3 件が落ちた。 2026-10-22）。

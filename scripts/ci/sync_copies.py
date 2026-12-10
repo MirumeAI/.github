@@ -154,9 +154,11 @@ RETRY_SLEEP = 8
 #: ままなら `check_origin` が止める）
 #: マシンビジョンの 2 つの Core（顧客の名前ではない）は 2026-12-09 に足した（利用者の選択 4-a。 #383）。 その前に
 #: 伏せる名前として付けた別名（`aliases.json` の `o<数>`）があれば、 clone の道なのでそれを使い続ける
+#: 開発サーバの入口の Repository（dev-portal。 顧客の名前ではない）は 2026-12-11 に足した（#422。 development-docs#1003）
 KNOWN = {"development-docs": "dd", ".github-private": "private",
          "GDM-inspection": "pdm", "GDM-inspection-engine": "ia",
-         "GDM-machine-vision": "mv", "GDM-machine-vision-engine": "mve"}
+         "GDM-machine-vision": "mv", "GDM-machine-vision-engine": "mve",
+         "dev-portal": "dp"}
 
 #: `CLAUDE.md` の件数の行。 `test_guard_main.sh` と同じく、 最初の「<数> ケース」を見る。
 CASES = re.compile(r"([0-9]+)( *ケース)")

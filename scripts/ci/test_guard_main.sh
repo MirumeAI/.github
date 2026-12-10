@@ -490,6 +490,18 @@ t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"
 t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'
 t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("git commit -am x")\ncd '"$WORK/on_main"$'\nEOF'
 t ALLOW "python3 - <<'EOF'"$'\ngit commit -am x\ncd '"$WORK/on_main"$'\nEOF'
+# 注釈・heredoc の本文の中の字は、 命令の頭にならない（その中の cd・引用は、 確かな cd の読み方を変えない）
+t DENY  "# it's"$'\n'"cd $WORK/on_main; cd $WORK/on_feature | true"$'\n'"git push -u origin HEAD 2>&1"
+t DENY  "# it's"$'\n'"cd $WORK/on_main; cd $WORK/on_feature | true"$'\n'"git commit -m x"
+t DENY  "cd $WORK/on_main"$'\n'"cat <<'E'"$'\n'"cd $WORK/on_feature"$'\nE\n'"git push -u origin HEAD 2>&1 | tail -1"
+t DENY  "cd $WORK/on_main"$'\n'"bash <<'E'"$'\n'"cd $WORK/on_feature"$'\nE\n'"git push -u origin HEAD 2>&1"
+t ALLOW "# it's"$'\n'"cd $WORK/on_feature && git commit -m x"   "$WORK/on_main"
+t ALLOW "cd $WORK/on_feature && cat <<'E'"$'\n'"it's"$'\nE\n'"git commit -m x"   "$WORK/on_main"
+# 読めない形（逆引用符など）より後ろの区切りは読まない（その前の cd も、 後ろの区切りが分からなければ確かでない）
+t DENY  "cd $WORK/on_feature \`true\` | true; git commit -m x"   "$WORK/on_main"
+# 前の読み方の場所は、 包み（bash -c など）の間でも運ぶ。 cd の先の、 離れて書いた向け先も剥がす
+t DENY  "git commit -m x; bash -c 'true 2>&cd $WORK/on_main'"
+t DENY  "cd 2> /dev/null $WORK/on_main && git commit -m \"\$m\""
 # 足す組（cd の先と git）の数の上限（CD_MAX）。 超えたら、 判断できない形として止める
 _LOGS="$(for i in $(seq 1 64); do printf 'git log -1 a%s; ' "$i"; done)"
 t ALLOW "cd $WORK/on_feature | true; ${_LOGS}true"

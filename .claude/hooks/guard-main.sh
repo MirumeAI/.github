@@ -299,7 +299,20 @@ def _body(s, i, hd, toks):
     return len(s)
 
 
+_LEXED = {}
+
+
 def lex(s):
+    """_lex の結果（同じ文を何度も読まないよう覚えておく。 返した並びは書き換えない）"""
+    r = _LEXED.get(s)
+    if r is None:
+        if len(_LEXED) > 32:
+            _LEXED.clear()
+        r = _LEXED[s] = _lex(s)
+    return r
+
+
+def _lex(s):
     """語と区切りの並び・途中で止めたか・複合の命令があるか"""
     # head: 命令の頭か（bash が予約語と読む所）。 代入の語と向け先の後も頭のままと見る（広めに取る）
     toks, pend, cx, i, head = [], [], False, 0, True
@@ -485,11 +498,11 @@ def _kept(body):
 
 def clean(s):
     """bash が引数として渡さない向け先と、 読み飛ばしてよい heredoc の本文を外した文と、 外した後の位置から
-    元の位置を引く表（(後の位置, 元の位置, 字ごとに同じか) の並び。 本文の行は、 本文の中の元の位置）"""
-    same = (s, [(0, 0, True)])
+    元の位置を引く表（(後の位置, 元の位置) の並び。 本文の行は、 本文の中の元の位置）"""
+    keep = (s, [(0, 0)])
     try:
         if not simple(s):                          # 包みの中身（bash -c の文字列）も、 ここで見る
-            return same
+            return keep
         toks = lex(s)[0]
         # 下の区切りは、 引用の中の ; | & と改行でも割る。 その形の語がある行も、 同じ理由で向け先を
         # 外さない。 行は、 引用の外の改行で数える
@@ -518,18 +531,18 @@ def clean(s):
         for a, b, rep in sorted(cuts, key=lambda x: x[:2]):
             if a < pos:
                 continue
-            pmap.append((n, pos, True))
+            pmap.append((n, pos))
             out.append(s[pos:a])
             n += a - pos
             for off, r in ([(0, rep)] if isinstance(rep, str) else rep):
-                pmap.append((n, a + off, False))
+                pmap.append((n, a + off))
                 out.append(r)
                 n += len(r)
             pos = b
-        pmap.append((n, pos, True))
+        pmap.append((n, pos))
         return ''.join(out) + s[pos:], pmap
     except Exception:
-        return same                                # 思わぬ失敗では外さない（前と同じ読み方）
+        return keep                                # 思わぬ失敗では外さない（前と同じ読み方）
 
 # bash -c '...' / sh -c "..." / eval '...' の中身を取り出す (入れ子も追う)
 def unwrap(text, depth=0):
@@ -557,25 +570,29 @@ REDIR_TOK = re.compile(r'(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|
 MAIN_SEP = re.compile(r'\s*(?:\|\||&&|[;|&]|\n)\s*')      # 前の読み方の区切り（& はどこでも割る）
 
 
-def _gaps(u, segs):
-    """区切りの間の字の並び（k: 区切り k の後ろ）。 区切りの字が引用の中か逃がした物なら ''。 u は segments
-    に渡した文の括弧を空白にした物。 引用の状態は前から 1 度だけたどる"""
-    out, st, pos = [], 0, 0
-    for k in range(len(segs) - 1):
-        e = segs[k][0] + len(segs[k][1])
-        st, pos = _quote_state(u, pos, e, st), e
-        g = u[e:segs[k + 1][0]]
-        out.append(g.strip() if _quote_state(u, e, e + len(g) - len(g.lstrip()), st) == 0 else '')
-    return out
+def _shape(t):
+    """t を bash と同じに読んだ（lex）、 命令の頭の語の位置の集まり・区切りの印の (位置, 印) の並び・途中で
+    読めなくなったか（読めない形が来たら、 その前の語までを読む）"""
+    toks, bailed, _ = lex(t)
+    return ({x[1] for x in toks if x[0] == 'w' and x[5]},
+            [(x[1], x[3]) for x in toks if x[0] in ('sep', 'pipe')], bailed)
 
 
-def _alone(g, k):
-    """区切り k が今の shell で流れるか（g は _gaps）。 管の中の命令と、 & で後ろに回した命令は、 bash の
-    既定では別の shell で流れる（lastpipe では管の最後の段が今の shell で流れる）"""
-    after = g[k] if k < len(g) else ''
-    before = g[k - 1] if k > 0 else ''
-    return not ((after[:1] == '|' and after[:2] != '||') or after == '&'
-                or (before[-1:] == '|' and before[-2:] != '||'))
+def _alone(shape, o):
+    """元の文の位置 o で始まる命令が、 今の shell で確かに流れるか（shape は _shape）。 命令の頭の語で始まり
+    （注釈・heredoc の本文・引用の中の字は頭にならない）、 前の区切りが管でなく、 後ろの区切りが管・& でない
+    とき。 管の中の命令と、 & で後ろに回した命令は、 bash の既定では別の shell で流れる（lastpipe では管の
+    最後の段が今の shell で流れる）。 読めた所より後ろ（頭の語が無い）と、 後ろの区切りを読めていないときは、
+    確かでない"""
+    heads, seps, bailed = shape
+    if o not in heads:
+        return False
+    i = bisect.bisect_left(seps, (o,))
+    if i == len(seps) and bailed:
+        return False
+    before = seps[i - 1][1] if i else ''
+    after = seps[i][1] if i < len(seps) else ''
+    return before not in ('|', '|&') and after not in ('|', '|&', '&')
 
 
 def _main_cds(t):
@@ -692,9 +709,10 @@ def _lead(c, cd_ok=False):
 # 場所に加えて、 次の場所でも調べる（止める側に足すだけ。 区切りの後ろに cd と git の組を足す）:
 #   - 前の読み方（& でも割り、 向け先も外さない）が、 その位置で追っていた cd の先（向け先を外した後と
 #     前で、 cd の読み方が変わっても、 前が止めた形を通さない）
-#   - 確かな cd（今の shell で流れる cd）の先と、 その後ろの確かでない cd の先のどれでも。 確かでない
-#     cd: 引用の外で逃がしていない管・& の中の cd（bash の既定では別の shell で流れ、 lastpipe では管の
-#     最後の段が今の shell で流れる）・Python の本文の行（shell ではない）・命令の名前の前の向け先の後ろの
+#   - 確かな cd（今の shell で流れる cd。 元の文を bash と同じに読み、 命令の頭の語で始まる cd）の先と、
+#     その後ろの確かでない cd の先のどれでも。 確かでない cd: 管・& の中の cd（bash の既定では別の shell
+#     で流れ、 lastpipe では管の最後の段が今の shell で流れる）・heredoc の本文の行（Python の本文も、
+#     `cat`・`bash` などに渡す本文も）・注釈と引用の中・読めない形の所より後ろ・命令の名前の前の向け先の後ろの
 #     cd（前と同じく追わないが、 bash は追う）。 cd の先のほかの読み方（引数の前の向け先を剥がした先と、
 #     引用の中の区切りで割れた道を、 引用が閉じる所までつないだ先）も、 確かでない cd の先として足す
 # 足す組が CD_MAX を超えたら、 止める（調べる数を抑え、 判断できない形として拒否する）
@@ -752,23 +770,23 @@ for t in unwrap(raw):
     # 向け先と読み飛ばしてよい heredoc の本文を外す（#400）。 包みの中身の取り出しは前と同じ文で行い、
     # 取り出した後の 1 つずつに効かせる（外した後の文で探すと、 探し当てる所がずれる）。 元の文の全体が
     # 単純な命令の並びのときだけ（包みが切り取った後ろの `eval $x` なども見る）
-    mcds, mi = _main_cds(t), 0
-    t, pmap = clean(t) if RAW_SIMPLE else (t, [(0, 0, True)])
+    mcds, mi, t0, shape = _main_cds(t), 0, t, None
+    t, pmap = clean(t) if RAW_SIMPLE else (t, [(0, 0)])
     starts = [x[0] for x in pmap]
-    segs, u, gaps = segments(t), re.sub(r'[(){}]', ' ', t), None
+    segs, u = segments(t), re.sub(r'[(){}]', ' ', t)
     for k, (a, c) in enumerate(segs):
         toks = lead(c)
         x = a + len(c) - len(c.lstrip())           # 区切りの頭の、 外す前の文の中の位置
-        n0, o0, same = pmap[bisect.bisect_right(starts, x) - 1]
-        o = o0 + x - n0 if same else o0
+        n0, o0 = pmap[bisect.bisect_right(starts, x) - 1]
+        o = o0 + x - n0
         while mi < len(mcds) and mcds[mi][0] <= o:
             mt = mcds[mi][1]
             mi += 1
         cd = toks if toks[:1] == ['cd'] else _lead(c, True) if not toks and 'cd' in c else []
         if cd[:1] == ['cd'] and len(cd) > 1 and cd[1]:
-            if gaps is None:
-                gaps = _gaps(u, segs)
-            if toks and same and _alone(gaps, k):
+            if shape is None:
+                shape = _shape(t0)
+            if toks and _alone(shape, o):
                 base, unc = cd[1], set()
             else:
                 unc.add(cd[1])

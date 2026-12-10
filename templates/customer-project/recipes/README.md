@@ -10,6 +10,6 @@
 
 - `case.yaml` と `products/` のファイル（`case.yaml` を置くと、混入の検査と記録の検査が新しい形として照らします。`case.yaml` が無いのに `products/` にファイルがあると、混入の検査が止まります）
 - 秘密・資格情報・顧客データ、ほかの案件の値
-- Core のコードと、複数案件で使う共通の判定ロジック（Core へ還元する）
+- Core のコードと、複数案件で使う共通の判定ロジック（製品のパッケージ `src/` に作り、2 件目の案件でも要りそうなら development-docs に改善依頼を書く。Core へ移すのはプラットフォームのセッション）
 
 目標の形の正本: `MirumeAI/development-docs` の `03_customer_development/recipes_and_machines.md`

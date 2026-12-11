@@ -8,7 +8,7 @@ GitHub 運用、`MirumeAI/.github`、`MirumeAI/development-docs` を変更した
 
 ## 1. 守りの記述との整合
 
-守りの決まり（ガード・設定・守りの検査・秘密・Public に書かないこと・データと顧客の間の混入の決まり・Merge の門・人の判断・人の確認）を変えたときだけ、`00_management/current_github_operation.md` の守りの記述が今回の変更の後の実態と一致しているか確認し、食い違えばこの Pull Request で直す。
+守りの決まり（ガード・設定・守りの検査・秘密・Public に書かないこと・データと顧客の間の混入の決まり・Merge の門・人の判断・人の確認・消す手順と動かす手順）を変えたときだけ、`00_management/current_github_operation.md` の守りの記述が今回の変更の後の実態と一致しているか確認し、食い違えばこの Pull Request で直す（development-docs の外〔`MirumeAI/.github` など〕で変えたときは、development-docs の Issue と Pull Request を別に作り、週を待たずに直す）。ほかの文書がその時に運用の現状を直すと決めている物（混入の照合を有効にした Repository の記録・Repository を作った後の一覧など）も同じ。
 特に次を取り違えないこと。
 
 - **実装済み**: リポジトリ内のファイルで確認できる

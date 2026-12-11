@@ -1,7 +1,7 @@
 ---
 description: Issue ごとの作業ツリーと、Issue の種別に合う Branch を、clone の checkout を動かさずに作る
 argument-hint: <Issue番号> [短い説明]
-allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(gh issue view:*), Bash(git status:*), Bash(git branch:*)
+allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(gh issue view:*), Bash(git status:*), Bash(git branch --show-current)
 ---
 
 現在の状態:
@@ -25,7 +25,7 @@ allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(gh issue vi
 python3 ~/.claude/scripts/work-setup.py worktree <Issue番号> <feature|fix|experiment> <短い説明>
 ```
 
-6. 出た作業ツリーの道と Branch と片付けの時機を、利用者に示す。以後の作業はその作業ツリーで行う（命令は作業ツリーの絶対の道で流す）。
+6. 出た作業ツリーの道と Branch と片付けの時機を、利用者に示す。以後の作業はその作業ツリーで行う（命令は作業ツリーの絶対の道で流す）。作業ツリーの絶対の道（案件のフォルダと Repository の名前が入る）は手元の道なので、報告・引き継ぎ・Issue と Pull Request・commit の文に写さない。
 
 例: `feature/42-camera-reconnect` / `fix/51-login-error` / `experiment/73-patchcore-backbone`
 
@@ -47,4 +47,4 @@ python3 ~/.claude/scripts/work-setup.py worktree <Issue番号> <feature|fix|expe
 
 - 1 Branch = 1 Issue。無関係な変更を混ぜない。混ざりそうなら Issue の分割を提案する。
 - 顧客別の長期 Branch は作らない。Core Repository に顧客別 Branch を作らない。
-- 作った作業ツリーを、組の venv に入れ直さない（組が読む物を替える操作は、development-docs の `04_environment/inspection_system_operation.md`〔案件とポートの対応表の後〕の決まりのとおり、先に人に聞く）。道具は `.venvs/` の下の作業ツリーでは作らずに止まる。
+- 作った作業ツリーを、組の venv に入れ直さない（組が読む物を替える操作は、development-docs の `04_environment/inspection_system_operation.md`〔案件とポートの対応表の後〕の決まりのとおり、先に人に聞く）。道具は、今いる checkout か元の clone が `.venvs/` の下なら、作らずに止まる。

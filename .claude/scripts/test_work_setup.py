@@ -155,10 +155,14 @@ class WorktreeTest(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("origin に", r.stderr)
         self.assertFalse((self.case / "repo-9").exists())
-        # 番号の頭が同じ別の Issue（90）は当たらない
+
+    def test_another_issue_whose_number_starts_the_same_is_not_this_issue(self) -> None:
+        """Issue 9 の Branch を探すとき、 Issue 90 の Branch（手元・origin）に当たらない（番号の後の `-` まで見る）。"""
+        git(self.clone, "branch", "fix/90-old", "main")
         git(self.seed, "push", "-q", "origin", "main:refs/heads/feature/90-x")
-        self.assertEqual(self.run_tool("worktree", "9", "feature", "x").returncode, 1)
-        self.assertEqual(self.run_tool("worktree", "91", "feature", "x").returncode, 0)
+        r = self.run_tool("worktree", "9", "experiment", "y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.case / "repo-9", "branch", "--show-current"), "experiment/9-y")
 
     def test_it_stops_on_wrong_forms(self) -> None:
         for args in (("0", "feature", "a"), ("12a", "feature", "a"), ("12", "feature", "Camera"),
@@ -181,6 +185,25 @@ class WorktreeTest(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn(".venvs", r.stderr)
         self.assertEqual(sorted(p.name for p in under.iterdir()), ["core"])
+
+    def test_it_does_not_work_in_a_venvs_worktree_of_a_clone_outside(self) -> None:
+        """運用の形: 組の venv が読む `.venvs/src/<Core>-<12 桁>/` は、 案件のフォルダの Core の clone の作業ツリー。
+        その中から流しても、 clone の隣に作らずに止まる（子の命令のどれも）。"""
+        core = self.case / "core"
+        git(self.dir, "clone", "-q", str(self.origin), str(core))
+        (self.case / "case_data").mkdir()
+        venv_wt = self.case / ".venvs" / "src" / "core-0123456789ab"
+        venv_wt.parent.mkdir(parents=True)
+        git(core, "worktree", "add", "-q", "-b", "experiment/15-a", str(venv_wt), "main")
+        before = sorted(p.name for p in self.case.iterdir())
+        for args in (("worktree", "15", "fix", "a"), ("experiment-dir", "15"), ("record", "15", "題")):
+            with self.subTest(args=args[0]):
+                r = self.run_tool(*args, cwd=venv_wt / "src")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(".venvs", r.stderr)
+                self.assertEqual(sorted(p.name for p in self.case.iterdir()), before)
+                self.assertFalse((self.case / "case_data" / "experiments").exists())
+                self.assertEqual([p.name for p in (venv_wt / "evaluation").iterdir()], ["README.md"])
 
     def test_outside_git_it_stops(self) -> None:
         r = self.run_tool("worktree", "14", "fix", "a", cwd=self.case)
@@ -225,6 +248,53 @@ class ExperimentDirTest(Base):
         r = self.run_tool("experiment-dir", "23", "--work-root", str(self.case / "b_data"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.case / "b_data" / "experiments" / "23").is_dir())
+
+    def test_it_takes_only_a_work_root_by_name_and_outside_git(self) -> None:
+        """名指しの作業ルートも、 案件のフォルダの直下の `<名前>_data`・`<名前>_data_try` で、 Git の作業ツリーの外の
+        物だけを受ける（B の MAJOR-1・A の 1）。"""
+        self.assertEqual(self.run_tool("worktree", "25", "experiment", "a").returncode, 0)
+        wt = self.case / "repo-25"
+        for name in (".cache", ".secrets", "config", ".venvs", "other", "data"):
+            (self.case / name).mkdir()
+        git_root = self.case / "g_data"          # 名前は合うが、 Git の作業ツリー
+        git_root.mkdir()
+        git(git_root, "init", "-q", "-b", "main")
+        cases = {"作業ツリー": (str(wt), self.case), "作業ツリー（.）": (".", wt), "clone": (str(self.clone), self.case),
+                 ".cache": (str(self.case / ".cache"), self.case), ".secrets": (str(self.case / ".secrets"), self.case),
+                 "config": (str(self.case / "config"), self.case), ".venvs": (str(self.case / ".venvs"), self.case),
+                 "名前の違うフォルダ": (str(self.case / "other"), self.case),
+                 "data": (str(self.case / "data"), self.case), "Git の作業ツリー": (str(git_root), self.case)}
+        for label, (given, cwd) in cases.items():
+            with self.subTest(label=label):
+                r = self.run_tool("experiment-dir", "25", "--work-root", given, cwd=wt if cwd == self.case else cwd)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                target = (cwd / given) if not Path(given).is_absolute() else Path(given)
+                self.assertFalse((target / "experiments").exists(), f"{label} に置き場を作った")
+        self.assertIn("`<名前>_data/`", self.run_tool("experiment-dir", "25", "--work-root", str(wt), cwd=wt).stderr)
+        self.assertIn("Git の作業ツリー", self.run_tool("experiment-dir", "25", "--work-root", str(git_root), cwd=wt).stderr)
+        # 管理者の試しの作業ルートは、 名指しすれば受ける
+        tried = self.case / "case_data_try"
+        tried.mkdir()
+        r = self.run_tool("experiment-dir", "25", "--work-root", str(tried), cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((tried / "experiments" / "25").is_dir())
+
+    def test_the_folders_it_makes_are_only_for_the_owner(self) -> None:
+        wr = self.case / "case_data"
+        wr.mkdir()
+        old = os.umask(0o002)
+        try:
+            self.assertEqual(self.run_tool("experiment-dir", "26").returncode, 0)
+        finally:
+            os.umask(old)
+        for p in (wr / "experiments", wr / "experiments" / "26"):
+            with self.subTest(p=p.name):
+                self.assertEqual(p.stat().st_mode & 0o777, 0o700)
+        # 既にある置き場の権限は変えない
+        (wr / "experiments").chmod(0o750)
+        self.assertEqual(self.run_tool("experiment-dir", "27").returncode, 0)
+        self.assertEqual((wr / "experiments").stat().st_mode & 0o777, 0o750)
+        self.assertEqual((wr / "experiments" / "27").stat().st_mode & 0o777, 0o700)
 
     def test_it_does_not_follow_links_or_leave_the_case_folder(self) -> None:
         elsewhere = self.dir / "elsewhere_data"
@@ -287,6 +357,11 @@ class RecordTest(Base):
         r = self.run_tool("record", "31", "題", cwd=wt)
         self.assertEqual(r.returncode, 1)
         self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
+        # 番号の頭が同じ別の Issue（`experiment/32-a` の作業ツリーで Issue 3）も止まる
+        r = self.run_tool("record", "3", "題", cwd=wt)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("experiment/3-", r.stderr)
+        self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
 
     def test_it_does_not_overwrite(self) -> None:
         wt = self.worktree()
@@ -304,6 +379,9 @@ class RecordTest(Base):
                 self.assertIn(self.run_tool("record", "31", title, cwd=wt).returncode, (1, 2))
         self.assertEqual(self.run_tool("record", "31", "題", "--date", "2026-13-01", cwd=wt).returncode, 1)
         self.assertEqual(self.run_tool("record", "31", "題", "--date", "12/11", cwd=wt).returncode, 1)
+        for day in ("20261211", "2026-W50-5", "2026-12-11T00:00", "2026-12-1"):   # 3.11 からの fromisoformat が受ける形も
+            with self.subTest(day=day):
+                self.assertEqual(self.run_tool("record", "31", "題", "--date", day, cwd=wt).returncode, 1)
         self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
 
     def test_it_needs_the_evaluation_folder(self) -> None:

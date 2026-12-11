@@ -1,7 +1,7 @@
 ---
 description: 案件の実験を、Experiment の Issue・作業ツリー・出力の置き場・評価の記録・記録の Pull Request・片付けまで、開発の標準の 2 章の型で進める
 argument-hint: <Experiment の Issue 番号> か <試したいことの説明>
-allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(bash ~/.claude/scripts/issue-form.sh:*), Bash(gh issue view:*), Bash(git status:*), Bash(git branch:*)
+allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(bash ~/.claude/scripts/issue-form.sh:*), Bash(gh issue view:*), Bash(git status:*), Bash(git branch --show-current)
 ---
 
 現在の状態:
@@ -44,7 +44,7 @@ python3 ~/.claude/scripts/work-setup.py worktree <Issue番号> experiment <短�
 python3 ~/.claude/scripts/work-setup.py experiment-dir <Issue番号>
 ```
 
-- 無ければ作り、あれば中に触らない。作業ルートを 1 つに決められないと止まるので、どれを使うかを人に聞き、`--work-root <作業ルート>` で名指しする（作業ルートを自分で作らない）。
+- 無ければ本人だけが読み書きできる形で作り、あれば中に触らない。作業ルートを 1 つに決められないと止まるので、どれを使うかを人に聞き、`--work-root <作業ルート>` で名指しする（作業ルートを自分で作らない）。名指しで受けるのも、案件のフォルダの直下の `<名前>_data/` と管理者の試しの `<名前>_data_try/` だけで、Git の作業ツリーの中では止まる。
 - 出力を、作業ツリー・`.cache/`・ホームの直下・一時のフォルダ・ほかの案件の置き場に置かない。
 - 作業ルートのデータ（この置き場の中の出力も）は「Agent はデータを消さず、動かしません。動かす・消すのは、案件の責任者が名指しして承認した操作だけです」（development-docs の `CLAUDE.md` の「受け持ち」）。
 - 置き場の道は手元の道（作業ルートの名前に案件が出る）なので、記録・Issue・Pull Request に書かない。
@@ -57,10 +57,10 @@ python3 ~/.claude/scripts/work-setup.py experiment-dir <Issue番号>
 
 ## 5. 評価の記録の骨組み
 
-作業ツリーの中で、記録の骨組みを作る（`evaluation/<今日の日付>_<題>.md`。6 つの見出し: 目的・データの版・条件・結果・結論・次）。
+作業ツリーの中で、Issue の結果記録先と同じ名前の記録の骨組みを作る（`evaluation/<YYYY-MM-DD>_<題>.md`。6 つの見出し: 目的・データの版・条件・結果・結論・次）。日付は結果記録先の日付を `--date` で渡す（渡さないと流した日になり、結果記録先とずれうる）。
 
 ```bash
-python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題>
+python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題> --date <YYYY-MM-DD>
 ```
 
 - 題は短い日本語か英語で、空白・`/` を含めず、顧客の名前・案件の記号を書かない。
@@ -83,7 +83,7 @@ python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題>
 python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 ```
 
-- この照らしが見つけるのは、型（名前・見出しの並び・中身・データの版・結論の値）と、書かない物の一部（IP・手元の絶対の道・作業ルートの道・manifest の行）だけ。製造番号・顧客の名前・ほかの案件の値は見つけられない。混入の検査も `evaluation/` を照らさないので、記録の Pull Request は Reviewer B が見る。
+- この照らしが見つけるのは、型（名前・見出しの並び・中身・データの版・結論の値）と、書かない物の一部（IPv4・決まった頭の手元の絶対の道・作業ルートの道・manifest の行）だけ。製造番号・顧客の名前・ほかの案件の値・機体の名前・IPv6・ネットワークの置き場の道（`\\host\share`・`//host/share`・`smb://`・`file:///`）・決まった頭でない絶対の道は見つけられない。混入の検査も `evaluation/` を照らさないので、記録の Pull Request は Reviewer B が見る。
 
 ## 8. 終わり
 

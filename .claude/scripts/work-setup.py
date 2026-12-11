@@ -13,19 +13,27 @@
       `<頭>/<Issue 番号>-<短い説明>` を、 origin の main から作る。 **clone の checkout（Branch と作業中のファイル）は
       動かさない**（組が editable で読む checkout を切り替えないため）。
   experiment-dir <Issue 番号> [--work-root <作業ルート>]
-      案件のフォルダの作業ルート（clone の隣の `<名前>_data/`）に、 実験の出力の置き場 `experiments/<Issue 番号>/` を
-      作る。 既にあれば、 中には触らない。
+      案件のフォルダの作業ルート（clone の隣の `<名前>_data/`。 名指しするときは `<名前>_data_try/` も）に、 実験の
+      出力の置き場 `experiments/<Issue 番号>/` を、 本人だけが読み書きできる形（700）で作る。 既にあれば、 中には
+      触らない。 名前がその形でない所（clone・作業ツリー・`.cache/`・`.secrets/`・`config/`・`.venvs/` など）と、
+      Git の作業ツリーの中では作らない。
   record <Issue 番号> <題> [--date YYYY-MM-DD]
       Experiment の作業ツリー（Branch が `experiment/<Issue 番号>-`）の `evaluation/<日付>_<題>.md` に、 評価の記録の
       6 つの見出しの骨組みを作る。 既にあれば作らない。
   check <記録のファイル>...
-      評価の記録が型（名前・6 つの見出しの並び・中身・データの版・結論の値）に合い、 書かない物（IP・手元の絶対の
-      道）が無いかを照らす。 当たった所は行の番号と種類だけを出し、 中身は出さない。
+      評価の記録が型（名前・6 つの見出しの並び・中身・データの版・結論の値）に合い、 書かない物の一部（IPv4・決まった
+      頭の手元の絶対の道・作業ルートの道・manifest の行）が無いかを照らす。 当たった所は行の番号と種類だけを出し、
+      中身は出さない。 製造番号・顧客の名前・ほかの案件の値などは見つけられない（記録の Pull Request は Reviewer B
+      が見る）。
+
+`worktree`・`experiment-dir`・`record` は、 今いる checkout か元の clone が `.venvs/` の下（組の venv が読む物）なら、
+何もせずに止まる。
 
 **消さない・動かさない。** どの子の命令も、 既にある物を消す・動かす・上書きすることはしない。 あれば止まるか、
 そのまま使う。 作業ルートのデータには触らない（`experiments/` の下に Issue 番号のフォルダを作るだけ）。
 
-終了コード: 0 は OK、 1 は止めた（照らしの NG を含む）、 2 は引数の誤り。
+終了コード: 0 は OK、 1 は止めた（番号・説明・題・日付の形の誤りと、 照らしの NG を含む）、 2 は引数の並びの誤り
+（子の命令や Branch の頭が無い・知らない引数・`-` で始まる値など、 引数の読み取りが受けない物）。
 
 このリポジトリは **Public**。 ここに顧客名・社内 URL・IP アドレスを書かない。
 """
@@ -54,6 +62,8 @@ DESC_MAX = 50
 TITLE_MAX = 60
 TITLE_BAD = re.compile(r"[\x00-\x1f\x7f/\\<>:\"|?*\s]")
 RECORD_NAME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_(.+)\.md")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+WORK_ROOT_RE = re.compile(r"[^.][^/\\]*_data(?:_try)?")
 FENCE_RE = re.compile(r"^\s{0,3}(```|~~~)")
 
 #: 評価の記録の見出し（開発の標準の 2 章。 この順で、 これだけ）と、 骨組みに置く書くことの案内
@@ -109,6 +119,14 @@ def find_clone(cwd: Path) -> Path:
     return common_dir.parent
 
 
+def check_not_venvs(cwd: Path, clone: Path) -> None:
+    """今いる checkout と元の clone が、 組の venv が読む物（`.venvs/` の下）でないか。"""
+    rc, top = _git(cwd, "rev-parse", "--show-toplevel")
+    here = Path(top) if rc == 0 and top else cwd
+    if ".venvs" in here.resolve().parts or ".venvs" in clone.resolve().parts:
+        raise Stop("組の venv が読む checkout（`.venvs/` の下）では作りません。 人に聞く")
+
+
 def check_issue(issue: str) -> str:
     if not ISSUE_RE.fullmatch(issue):
         raise Stop(f"Issue 番号の形ではありません: {issue!r}")
@@ -126,8 +144,7 @@ def make_worktree(cwd: Path, issue: str, kind: str, desc: str) -> "tuple[Path, s
         raise Stop(f"短い説明は英小文字・数字とハイフン（{DESC_MAX} 字まで。 例: camera-reconnect）にします: {desc!r}")
     branch = f"{kind}/{issue}-{desc}"
     clone = find_clone(cwd)
-    if ".venvs" in clone.parts:
-        raise Stop("組の venv が読む作業ツリー（`.venvs/` の下）では作りません。 人に聞く")
+    check_not_venvs(cwd, clone)
     target = clone.parent / f"{clone.name}-{issue}"
     if target.exists() or target.is_symlink():
         raise Stop(f"作業ツリーの置き場に、 既に物があります: {target}（同じ Issue の作業ツリーなら、 それを使う。"
@@ -166,7 +183,9 @@ def _plain_dir(p: Path) -> bool:
 
 def make_experiment_dir(cwd: Path, issue: str, work_root: "str | None") -> "tuple[Path, bool]":
     check_issue(issue)
-    case = find_clone(cwd).parent
+    clone = find_clone(cwd)
+    check_not_venvs(cwd, clone)
+    case = clone.parent
     if work_root:
         given = Path(work_root)
         if not given.is_absolute():
@@ -174,8 +193,9 @@ def make_experiment_dir(cwd: Path, issue: str, work_root: "str | None") -> "tupl
         if given.is_symlink() or not given.is_dir():
             raise Stop(f"作業ルートがフォルダではありません（リンクは受けない）: {given}")
         wr = given.resolve()
-        if wr.parent != case.resolve():
-            raise Stop(f"作業ルートは、 案件のフォルダの直下のフォルダにします: {given}")
+        if wr.parent != case.resolve() or not WORK_ROOT_RE.fullmatch(wr.name):
+            raise Stop(f"作業ルートとして受けるのは、 案件のフォルダの直下の `<名前>_data/`（管理者の試しは "
+                       f"`<名前>_data_try/`）だけです: {given}")
     else:
         found = sorted(p for p in case.iterdir() if p.name.endswith("_data") and _plain_dir(p))
         if len(found) != 1:
@@ -187,8 +207,12 @@ def make_experiment_dir(cwd: Path, issue: str, work_root: "str | None") -> "tupl
     for p in (exp, exp / issue):
         if p.is_symlink() or (p.exists() and not p.is_dir()):
             raise Stop(f"実験の出力の置き場が、 フォルダではありません（リンクは受けない）。 消さずに人に聞く: {p}")
+        rc, inside = _git(p if p.exists() else p.parent, "rev-parse", "--is-inside-work-tree")
+        if rc == 0 and inside == "true":
+            raise Stop(f"Git の作業ツリーの中には、 実験の出力の置き場を作りません（出力が commit に入りうる）: {p}")
         if not p.exists():
-            p.mkdir()
+            p.mkdir(mode=0o700)
+            os.chmod(p, 0o700)
             made = True
     return exp / issue, made
 
@@ -209,12 +233,15 @@ def make_record(cwd: Path, issue: str, title: str, day: "str | None") -> Path:
     if day is None:
         day = date.today().isoformat()
     try:
+        if not DATE_RE.fullmatch(day):
+            raise ValueError(day)
         date.fromisoformat(day)
     except ValueError:
         raise Stop(f"日付の形（YYYY-MM-DD）ではありません: {day!r}") from None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     if rc != 0 or not top:
         raise Stop(f"git の checkout の中ではありません: {cwd}")
+    check_not_venvs(cwd, find_clone(cwd))
     rc, branch = _git(cwd, "branch", "--show-current")
     if not branch.startswith(f"experiment/{issue}-"):
         raise Stop(f"Experiment の作業ツリー（Branch が experiment/{issue}-）で流します。 今の Branch: "
@@ -303,7 +330,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         if a.cmd == "worktree":
             target, branch = make_worktree(cwd, a.issue, a.kind, a.desc)
-            print(f"作業ツリー: {target}")
+            print(f"作業ツリー: {target}（手元の道なので、 報告・引き継ぎ・Issue と Pull Request に写さない）")
             print(f"Branch: {branch}（origin の main から。 push は `git push -u origin {branch}`）")
             print("clone の checkout は動かしていません。 片付け: merge した時・取りやめた時に、 作ったセッションが"
                   "作業ツリーと手元の Branch を消す（開発の標準の 4 章）")

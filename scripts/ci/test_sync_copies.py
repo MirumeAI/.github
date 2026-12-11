@@ -1289,6 +1289,11 @@ class SyncTest(unittest.TestCase):
                 self.assertNotIn(rel, out)
                 self.assertNoSecret(out)
                 self.assertEqual((wt / rel).read_bytes(), b"changed by a person\n", "印の付いたファイルの変更を消した")
+                logs = "".join(f.read_text(encoding="utf-8") for f in self.w.state.rglob("commands.log"))
+                # 確かめの命令（ls-files）の出力（追跡している道）は、 命令の記録に書かない（#439 の Reviewer A の A-2 の形）
+                outs = [part.split("\n", 1)[1].split("\n$ ", 1)[0] for part in logs.split("ls-files -v -z  → ")[1:]]
+                self.assertTrue(outs)
+                self.assertTrue(all(o.strip() == "" for o in outs), outs)
                 # 人が確かめて、 印を外して戻した後は、 片付けられる形に戻る
                 git("-C", wt, "update-index", mark.replace("--", "--no-"), rel)
                 git("-C", wt, "checkout", "--", rel)
@@ -1332,25 +1337,79 @@ class SyncTest(unittest.TestCase):
         self.assertIn("Git で外した物", out)
         self.assertEqual(kept.read_text(encoding="utf-8"), "mine\n")
 
-    def test_bring_main_does_not_overwrite_ignored_files(self) -> None:
-        # main が、 作業ツリーで Git で外した道を追跡し始めていても、 取り込みで上書きしない（#440）
+    def _plain_repo(self) -> "tuple[Path, Path, Path]":
         base = Path(tempfile.mkdtemp(dir=self.w.base))
         repo, wt = base / "r", base / "w"
         git("init", "-q", "-b", "main", repo)
-        git("-C", repo, "commit", "-q", "--allow-empty", "-m", "i")
+        (repo / "a.txt").write_text("a\n", encoding="utf-8")
+        git("-C", repo, "add", "a.txt")
+        git("-C", repo, "commit", "-q", "-m", "i")
         git("-C", repo, "worktree", "add", "-q", "-b", "work", wt)
+        return base, repo, wt
+
+    def test_bring_main_checks_before_a_true_merge(self) -> None:
+        # main が、 作業ツリーで Git で外した道を追跡し始めたとき、 早送りでない取り込みは --no-overwrite-ignore でも
+        # 上書きするので、 取り込む前の確かめで止まる（#440。 #441 の Reviewer の A-1・B-1）
+        base, repo, wt = self._plain_repo()
+        (wt / "b.txt").write_text("work\n", encoding="utf-8")                # 作業 Branch に自分の commit（早送りにしない）
+        git("-C", wt, "add", "b.txt")
+        git("-C", wt, "commit", "-q", "-m", "work")
         (repo / "gen.txt").write_text("main\n", encoding="utf-8")
         git("-C", repo, "add", "gen.txt")
         git("-C", repo, "commit", "-q", "-m", "track gen.txt")
-        git("-C", repo, "update-ref", "refs/remotes/origin/main", "main")
+        git("-C", repo, "branch", "-f", "--no-track", "stand-in", "main")
         with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
             f.write("gen.txt\n")
         (wt / "gen.txt").write_text("mine\n", encoding="utf-8")
         run = S.Runner(base / "commands.log", lambda s: None)
+        real = run.__call__
+
+        def as_origin(args, **k):                                           # origin/main の代わりに stand-in を読む
+            return real([("stand-in" if a == "origin/main" else a) for a in args], **k)
         with self.assertRaises(S.Stop) as cm:
-            S.bring_main(run, wt)
-        self.assertIn("Git で外した物を上書きする所", str(cm.exception))
+            S.bring_main(as_origin, wt)
+        self.assertIn("Git で外した物", str(cm.exception))
         self.assertEqual((wt / "gen.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertNotIn("gen.txt", (base / "commands.log").read_text(encoding="utf-8"))
+
+    def test_check_worktree_stops_on_shapes_that_status_does_not_show(self) -> None:
+        # status に出ずに git worktree remove が消すか辿れなくする形（#440）。 どれも名前を出さず、 記録にも書かない
+        def stops(wt: Path, log: Path) -> str:
+            with self.assertRaises(S.Stop) as cm:
+                S.check_worktree(S.Runner(log, lambda s: None), wt, "片付けません")
+            text = str(cm.exception)
+            self.assertIn("扱いは人が決める〔Agent は消さない・戻さない〕", text)
+            return text
+        base, repo, wt = self._plain_repo()
+        log = base / "commands.log"
+        S.check_worktree(S.Runner(log, lambda s: None), wt, "片付けません")    # ふつうの作業ツリーは通る
+        # 根より下の .git という名の物（ファイルと、 Repository でない dir）
+        for make in (lambda p: p.write_text("x\n", encoding="utf-8"), lambda p: (p.mkdir(), (p / "keep").write_text("x\n"))):
+            nest = wt / "nest-dir-name"
+            nest.mkdir()
+            make(nest / ".git")
+            self.assertIn("`.git` という名の物", stops(wt, log))
+            self.assertTrue((nest / ".git").exists())
+            shutil.rmtree(nest)
+        # fsmonitor
+        git("-C", wt, "config", "core.fsmonitor", "/bin/true")
+        self.assertIn("fsmonitor", stops(wt, log))
+        git("-C", wt, "config", "--unset", "core.fsmonitor")
+        # 初期化していない submodule
+        sha = git("-C", repo, "rev-parse", "HEAD")
+        git("-C", wt, "update-index", "--add", "--cacheinfo", f"160000,{sha},sm-dir-name")
+        git("-C", wt, "commit", "-q", "-m", "gitlink")
+        (wt / "sm-dir-name").mkdir(exist_ok=True)
+        (wt / "sm-dir-name" / "x.txt").write_text("mine\n", encoding="utf-8")
+        self.assertIn("submodule", stops(wt, log))
+        git("-C", wt, "reset", "-q", "--hard", "HEAD~1")
+        shutil.rmtree(wt / "sm-dir-name")
+        # detached HEAD
+        git("-C", wt, "checkout", "-q", "--detach")
+        self.assertIn("detached HEAD", stops(wt, log))
+        text = log.read_text(encoding="utf-8")
+        for name in ("nest-dir-name", "sm-dir-name", "a.txt"):
+            self.assertNotIn(name, text)
 
     def test_cleanup_checks_the_origin_and_the_branch_shape(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)

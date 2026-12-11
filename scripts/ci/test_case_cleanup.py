@@ -508,6 +508,41 @@ class RemoveTest(Case):
             locked.chmod(0o700)
         self.assertTrue((locked / "f").is_file())
 
+    def test_shapes_that_status_does_not_show_block(self) -> None:
+        """submodule・fsmonitor・根より下の .git という名の物は、 status に出ないまま git worktree remove が消しうるので、
+        消さない（#440）。 名前は出さない。"""
+        wt = self.w.case / "tool-a-12"
+
+        def check() -> "K.Item":
+            it = K.Item(kind="wt", name="wt:tool-a-12", repo=K.Repo(probe=wt), branch="feature/12-done", path=str(wt))
+            K.check_tree(it, K.Tree(path=str(wt), head="", branch="feature/12-done"))
+            return it
+        self.assertEqual(check().code, "")
+        nest = wt / "nest-dir-name"
+        nest.mkdir()
+        (nest / ".git").write_text("x\n", encoding="utf-8")
+        it = check()
+        self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
+        self.assertNotIn("nest-dir-name", it.why)
+        shutil.rmtree(nest)
+        git("config", "core.fsmonitor", "/bin/true", cwd=wt)
+        try:
+            it = check()
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "fsmonitor 1"))
+        finally:
+            git("config", "--unset", "core.fsmonitor", cwd=wt)
+        git("config", "core.fsmonitor", "false", cwd=wt)
+        try:
+            self.assertEqual(check().code, "", "fsmonitor を切った形は止めない")
+        finally:
+            git("config", "--unset", "core.fsmonitor", cwd=wt)
+        sha = git("rev-parse", "HEAD", cwd=wt)
+        git("update-index", "--add", "--cacheinfo", f"160000,{sha},sm-dir-name", cwd=wt)
+        try:
+            self.assertIn("submodule 1", check().changes)
+        finally:
+            git("rm", "-q", "--cached", "sm-dir-name", cwd=wt)
+
     def test_pushed_head_and_ancestor(self) -> None:
         w = self.w
         w.db["prs"][f"{SLUG}|feature/18-ahead"][0]["headRefOid"] = git("rev-parse", "HEAD", cwd=w.case / "tool-a-18")

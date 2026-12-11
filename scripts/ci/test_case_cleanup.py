@@ -470,6 +470,44 @@ class RemoveTest(Case):
         self.assertEqual(rc, 0, err)
         self.assertFalse(os.path.lexists(wt))
 
+    def test_changes_hidden_from_status_block_until_a_person_clears_them(self) -> None:
+        """変更を status に出さなくする印の付いたファイルの変更は、 git worktree remove が消すので、 道具が先に止める（#440）。"""
+        wt = self.w.case / "tool-a-12"
+        for mark in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(mark=mark):
+                git("update-index", mark, "a.txt", cwd=wt)
+                (wt / "a.txt").write_text("changed by a person\n", encoding="utf-8")
+                self.assertEqual(git("status", "--porcelain", "--ignored", "--untracked-files=normal", cwd=wt), "")
+                rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12")
+                self.assertEqual(rc, 1)
+                self.assertIn("変更が残る 1", out)
+                self.assertIn("wt:tool-a-12\t消さない: status に出ない印の付いたファイル 1 がある（中は開かない。 人が確かめて片付ける）",
+                              self.w.listed())
+                self.assertEqual((wt / "a.txt").read_text(encoding="utf-8"), "changed by a person\n")
+                git("update-index", mark.replace("--", "--no-"), "a.txt", cwd=wt)      # 人が確かめて戻した
+                git("checkout", "--", "a.txt", cwd=wt)
+        rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(wt))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root は読めない dir も読める")
+    def test_git_warnings_block_and_the_name_is_not_shown(self) -> None:
+        """読めない dir の中は status に出ないので、 git が警告を出したら消さない。 警告の文（名前が入る）は出さない（#440）。"""
+        wt = self.w.case / "tool-a-12"
+        locked = wt / "locked-dir-name"
+        locked.mkdir()
+        (locked / "f").write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12")
+            self.assertEqual(rc, 1)
+            self.assertIn("変更を読めない 1", out)
+            self.assertNotIn("locked-dir-name", out + err + self.w.listed())
+            self.assertTrue(wt.is_dir())
+        finally:
+            locked.chmod(0o700)
+        self.assertTrue((locked / "f").is_file())
+
     def test_pushed_head_and_ancestor(self) -> None:
         w = self.w
         w.db["prs"][f"{SLUG}|feature/18-ahead"][0]["headRefOid"] = git("rev-parse", "HEAD", cwd=w.case / "tool-a-18")
@@ -559,7 +597,7 @@ class RemoveTest(Case):
             rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/12-done")
         self.assertEqual(rc, 0, err)
         reads = {("rev-parse",), ("config", "--get"), ("worktree", "list"), ("for-each-ref",), ("merge-base",),
-                 ("status",)}
+                 ("status",), ("ls-files",)}
         writes = []
         for cmd in calls:
             self.assertEqual(cmd[1], "-C", cmd)

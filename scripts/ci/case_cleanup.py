@@ -40,7 +40,9 @@
     閉じていて（開いた Pull Request が無い）、 push 済み（上の 2）で、 commit していない変更が無く、 Git の外の物
     （追跡していない物と、 `.gitignore` で無視された物。 作業ツリーの中で組んだ渡す版など）も無く、 lock されておらず、
     dir がある物。 Git の外の物は `git status --porcelain --ignored` で数だけを見る（中は開かない）。 `git worktree
-    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 一覧を作ってから消すまで（gh への
+    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 変更を status に出さなくする印
+    （assume-unchanged・skip-worktree。 `git ls-files -v`）の付いたファイルがあるときと、 `git status` が警告（読めない
+    dir など。 その中は status に出ない）を出したときも、 同じ理由で消さない（警告の文は名前が入るので出さない。 #440）。 一覧を作ってから消すまで（gh への
     問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
     Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
     worktree remove`（`--force` を付けないので、 変更が残れば git も断る）。 Branch は残る（下で名指しして消す）。
@@ -464,15 +466,33 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "読めない"
         it.stop("変更を読めない", "git status を読めない")
         return
+    if r.stderr.strip():
+        # 読めない dir などの中は status に出ないまま、 git worktree remove が外しかける。 警告の文（名前が入る）は出さない（#440）
+        it.changes = "読めない所がある"
+        it.stop("変更を読めない", "git status が警告を出した（読めない dir など。 中は開かない。 人が確かめて片付ける）")
+        return
+    m = _git(t.path, "ls-files", "-v", "-z")
+    if not _ok(m):
+        it.changes = "読めない"
+        it.stop("変更を読めない", "git ls-files を読めない")
+        return
     tracked, untracked, ignored = status_counts(r.stdout)
-    it.tracked, it.outer = tracked, untracked + ignored
+    hidden = hidden_marks(m.stdout)
+    it.tracked, it.outer = tracked + hidden, untracked + ignored
     found = [f"{what} {n}" for what, n in (("commit していない変更", tracked), ("追跡していない物", untracked),
-                                           ("無視された物", ignored)) if n]
+                                           ("無視された物", ignored), ("status に出ない印の付いたファイル", hidden)) if n]
     it.changes = "・".join(found) or "なし"
     if found:
-        # git worktree remove は、 無視された物（.gitignore で外した物）を、 --force が無くても消す。 中は開かない
-        it.stop("変更が残る" if tracked else "Git の外の物が残る",
+        # git worktree remove は、 無視された物（.gitignore で外した物）と、 変更を status に出さなくする印
+        # （assume-unchanged・skip-worktree）の付いたファイルの変更を、 --force が無くても消す。 中は開かない（#440）
+        it.stop("変更が残る" if (tracked or hidden) else "Git の外の物が残る",
                 f"{it.changes} がある（中は開かない。 人が確かめて片付ける）")
+
+
+def hidden_marks(data: bytes) -> int:
+    """`git ls-files -v -z` のうち、 変更を status に出さなくする印（assume-unchanged は小文字・skip-worktree は S）の
+    付いたファイルの数。"""
+    return sum(1 for f in data.split(b"\0") if f[1:2] == b" " and (f[:1] == b"S" or f[:1].islower()))
 
 
 def status_counts(data: bytes) -> "tuple[int, int, int]":

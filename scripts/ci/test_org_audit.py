@@ -491,23 +491,26 @@ class ItComparesTheDocumentWithTheImplementationTest(unittest.TestCase):
     """**文章に書いた数字は、 実装が増えても変わらない。**
 
     実測で 5 Repository が「63 ケース」と書いていたが、 実行すると 65。
-    人では気づけない種類の drift。
+    人では気づけない種類の drift。 件数は文書に書かない（#406）ので、 書いていれば数が合っていても知らせる。
     """
 
-    def test_a_stale_count_is_found(self) -> None:
+    def test_a_written_count_is_found(self) -> None:
         local = {"guard_cases": 65, "documented_cases": {"a": 63, "b": 65}}
         findings, _ = A.classify(_org(), {}, local)
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0]["repo"], "a")
-        self.assertEqual(findings[0]["code"], "claude_md_stale")
-        self.assertIn("63", findings[0]["message"])
-        self.assertIn("65", findings[0]["message"])
+        self.assertEqual(sorted(f["repo"] for f in findings), ["a", "b"])
+        by = {f["repo"]: f for f in findings}
+        self.assertEqual({f["code"] for f in findings}, {"claude_md_count"})
+        self.assertIn("63", by["a"]["message"])
+        self.assertIn("実行すると 65", by["a"]["message"])
+        self.assertNotIn("実行すると", by["b"]["message"])
+        self.assertIn("件数は書かない", by["b"]["message"])
 
-    def test_nothing_is_claimed_when_the_count_is_unknown(self) -> None:
-        """実件数が分からないときは、 文章を疑わないこと。"""
+    def test_a_written_count_is_found_when_the_count_is_unknown(self) -> None:
+        """実件数が分からなくても、 書いた件数は知らせる（数の正しさは言わない）。"""
         local = {"guard_cases": None, "documented_cases": {"a": 63}}
         findings, _ = A.classify(_org(), {}, local)
-        self.assertEqual(findings, [])
+        self.assertEqual([f["repo"] for f in findings], ["a"])
+        self.assertNotIn("実行すると", findings[0]["message"])
 
     def test_a_repo_without_a_number_is_not_flagged(self) -> None:
         local = {"guard_cases": 65, "documented_cases": {"a": None}}

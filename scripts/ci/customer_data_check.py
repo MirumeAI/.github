@@ -9,6 +9,12 @@
 
     python scripts/ci/customer_data_check.py
     python scripts/ci/customer_data_check.py --warn-only     # 見つけても終了コード 0
+    CI_ROOT=<Core の clone> python <.github の clone>/scripts/ci/customer_data_check.py   # 正本から流す（#406）
+
+見る Repository は環境変数 `CI_ROOT`（無ければ、 この file を置いた Repository）。 その Repository の対象外の一覧
+（理由・実在・検査とその試験を除かない）と workflow（secret と特権のイベントを使わない・この検査を流す）も照らす。 Core は写しを置かず、 再利用 workflow の
+入力 `run-customer-data-check` で正本を流す（MirumeAI/.github#406）。 顧客 Repository では流さない（`config/` に PLC の
+接続先が正当に入る）。
 
 見つけるもの:
 
@@ -42,7 +48,8 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-ROOT = Path(__file__).resolve().parents[2]
+#: 見る Repository の根。 `CI_ROOT` があればそれ（正本から流すとき。 #406）、 無ければこの file を置いた Repository
+ROOT = Path(os.environ.get("CI_ROOT") or Path(__file__).resolve().parents[2]).resolve()
 
 #: `check()` から見えるようにしておく（main で読み込む）。
 _ALLOW_CACHE: "dict[str, str]" = {}
@@ -67,6 +74,16 @@ _SERIAL = re.compile(r"\b[A-Z]{2,4}\d{8,}\b")
 #: （実際に validator 4 種でそうなっていた）。
 ALLOW_FILE = ".ci-leak-allow"
 
+#: 対象外にしない物（検査とその試験。 除外すると、 そこに書いた実在の値を検査が見逃す。 試験の値は架空にし、
+#: 見つけるべき値は実行時に組み立てる）
+NEVER_ALLOWED = ("scripts/ci/customer_data_check.py", "scripts/ci/test_customer_data.py")
+#: 見る Repository の workflow の置き場
+WORKFLOW_DIR = Path(".github") / "workflows"
+#: 特権のイベント（信頼の境界を決めて試験ごと足すまでは使わない）
+PRIVILEGED_EVENTS = ("pull_request_target", "workflow_run")
+#: 再利用 workflow の、 この検査を流す入力（Core は写しを置かず、 呼び出しで true にする。 #406）
+REUSABLE_INPUT = "run-customer-data-check"
+
 
 def _allow(root: Path) -> "dict[str, str]":
     """対象外のファイルと、 その理由。 **理由を書かせる。**"""
@@ -81,6 +98,79 @@ def _allow(root: Path) -> "dict[str, str]":
         path = path.strip()
         if path:
             out[path] = why.strip() or "（理由が書かれていません）"
+    return out
+
+
+def allow_problems(root: Path) -> "list[str]":
+    """対象外の一覧（`.ci-leak-allow`）の誤り。 理由の無い行（次に見た人が外せない。 `_allow` は理由が無くても対象外に
+    する）・実在しないファイル（後でその道に作った物の混入が黙って通る。 別の Repository の一覧を写していたことがある）・
+    検査とその試験。 前は、 Core に置いた試験の写しが Core の木で照らしていた（写しを置かなくなると照らす所が無くなる。
+    #406）。 道は値を伏せて出す。"""
+    f = root / ALLOW_FILE
+    if not f.is_file():
+        return []
+    out = []
+    for ln in f.read_text(encoding="utf-8").splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        path, _, why = ln.partition("#")
+        path = path.strip()
+        if not path:
+            continue
+        if not why.strip():
+            out.append(f"対象外の一覧の {_shown(path)} に理由がありません（`#` の後に書く）")
+        if path in NEVER_ALLOWED:
+            out.append(f"検査とその試験（{path}）を対象外にしています")
+        elif not (root / path).is_file():
+            out.append(f"対象外の一覧の {_shown(path)} が、 実在するファイルではありません")
+    return out
+
+
+def secret_uses(text: str) -> "list[str]":
+    """workflow の中で secret に触る所。 コメントの行は見ない。
+
+    `${{ }}` の式の中の `secrets`（`secrets.X`・`secrets['X']`・`toJSON(secrets)`
+    など）、 式の外の `secrets.`・`secrets[`、 `secrets:` の受け渡し
+    （`secrets: inherit` など）を拾う。
+    """
+    body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    found = [e for e in re.findall(r"\$\{\{(.*?)\}\}", body, re.S)
+             if re.search(r"\bsecrets\b", e, re.I)]
+    found += re.findall(r"\bsecrets\s*[.\[]", body, re.I)
+    found += re.findall(r"^\s*secrets\s*:", body, re.M)
+    return found
+
+
+#: この検査を流す段の行（`run: python ... customer_data_check.py`。 コメントの行は見ない）
+_RUNS_CHECK = re.compile(r"^\s*(?:-\s*)?(?:run:\s*)?python3?\s.*\bcustomer_data_check\.py\b", re.M)
+#: 再利用 workflow の呼び出しと、 この検査を流す入力
+_CALLS_REUSABLE = re.compile(r"^\s*(?:-\s*)?uses:\s*MirumeAI/\.github/\.github/workflows/basic-checks-reusable\.yml@", re.M)
+_INPUT_ON = re.compile(rf"^\s*{REUSABLE_INPUT}:\s*true\s*(?:#.*)?$", re.M)
+
+
+def workflow_problems(root: Path) -> "list[str]":
+    """見る Repository の workflow の誤り。 secret を使う・特権のイベントを使う（Pull Request の code が動く workflow では、
+    書き込み権限で workflow や試験を変えれば secret を読み出せる）・workflow があるのに、 どれもこの検査を流さない（この
+    検査を流す段か、 再利用 workflow の呼び出しの `run-customer-data-check: true`）。 前は、 Core に置いた試験の写しが
+    Core の木で照らしていた（#406）。 入力を false にした呼び出しでは、 この検査そのものが流れないので、 ここは
+    流れている呼び出しの形を照らす。"""
+    d = root / WORKFLOW_DIR
+    workflows = sorted(p for p in d.glob("*.y*ml") if p.is_file()) if d.is_dir() else []
+    out = []
+    runs = False
+    for wf in workflows:
+        text = wf.read_text(encoding="utf-8", errors="replace")
+        if secret_uses(text):
+            out.append(f"workflow {_shown(wf.name)} が secret を使っています")
+        for event in PRIVILEGED_EVENTS:
+            if event in text:
+                out.append(f"workflow {_shown(wf.name)} が特権のイベント {event} を書いています")
+        body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+        if _RUNS_CHECK.search(body) or (_CALLS_REUSABLE.search(body) and _INPUT_ON.search(body)):
+            runs = True
+    if workflows and not runs:
+        out.append(f"workflow が、 この検査を流していません（再利用 workflow の呼び出しの {REUSABLE_INPUT}: true か、"
+                   " この検査を流す段）")
     return out
 
 
@@ -219,9 +309,15 @@ def main() -> int:
           "（追跡しているもの + まだ add していない新しいもの）"
           + (f" / 対象外 {len(_ALLOW_CACHE)}" if _ALLOW_CACHE else ""))
     print("顧客の名前: 照合しません（Core は一般的な名前で実装する決まり）")
+    # 守りの照らし（対象外の一覧・workflow）。 値の検査と別に数え、 どちらかがあれば NG（#406）
+    problems = allow_problems(ROOT) + workflow_problems(ROOT)
+    for p in problems:
+        print(f"  守りの照らし: {p}")
+    if problems:
+        print(f"NG: 対象外の一覧と workflow の照らしに {len(problems)} 件の誤りがあります")
     if not bad:
         print("OK: 現場の値は見つかりませんでした")
-        return 0
+        return 0 if a.warn_only or not problems else 1
     # **値は出さない。** 種類・ファイル・行だけ（ファイルの道の中の値も伏せる）。
     for rel, hits in sorted(bad.items()):
         for line, kind in hits:

@@ -39,11 +39,13 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
   繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
   （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
-  閉じて止める）。門を通らずに送る口（Worker・SharedWorker・WebSocketStream・RTCPeerConnection・WebTransport・
-  fetchLater）は、初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で
-  止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも止める）。画面の段の決め方と、ログインの送り口を閉じる
-  守りは、ブラウザが自分で送る GET（先読み〔speculation rules〕と、ダウンロードのリンク）には効かない（組の口へは届く。
-  組の口のほかへは網の段で止まる）。
+  閉じて止める）。ブラウザの側から出て門（route）を通らない送りは、知っている口を断る形で追う: Worker・SharedWorker・
+  WebSocketStream・RTCPeerConnection・WebTransport・fetchLater・navigator.sendBeacon と、keepalive の fetch・Request は、
+  初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で止め、WebRTC の UDP と
+  fetchLater はブラウザの起動の引数でも止める）。同じ種類の残り（ブラウザの側から出て、門を通らずに組の口へ届く送り）は、
+  組の口への送りも proxy で照らす二重の門（MirumeAI/.github#461）で塞ぐ。それまでは、画面の段の決め方とログインの
+  送り口を閉じる守りが効かない送りが残りうる（たとえば、先読み〔speculation rules〕とダウンロードのリンクの GET は、
+  今は決め方に当たらない。組の口へは届く。組の口のほかへは網の段で止まる）。
   止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
   合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
   門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
@@ -383,6 +385,7 @@ class Gate:
         self.login_open = False
         self.held = held if held is not None else []
         self.verdict = verdict or origin_verdict
+        self.told: "set[str]" = set()          # 記録した断りの印（重なりを除く。印は記録に残さない）
 
     def why(self, method: str, url: str) -> "str | None":
         # 組の口の照らしは、この関数の中に持つ（module の関数の名前で引かない。画面の段が差し替えても外れない）
@@ -437,7 +440,9 @@ class Gate:
     def blocked(self, message) -> None:
         """初めの script で使えなくした口を、画面が使おうとした（ctx.on("console") に渡す）。記録して通らない扱いにする。
 
-        知らせは、初めの script が画面の script より先に控えた console から来る。記録には、決めた口の名前だけを残す。
+        知らせ（「頭 + 断りの印 + ":" + 口の名前」）は、初めの script が画面の script より先に控えた console から来る。
+        同じ断りの知らせが 2 度来ることがある（離れる途中の文書の分を、同じ origin のほかの文書が出す）ので、断りの印で
+        重なりを除く。記録には、決めた口の名前だけを残す（印は残さない）。
         """
         try:
             text = message.text
@@ -445,8 +450,12 @@ class Gate:
                 return
         except Exception:   # noqa: BLE001 - 読めない知らせは、使えなくした口の知らせでない
             return
-        name = text[len(BLOCKED_MARK):]
-        self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_APIS else "?"})
+        ident, _, name = text[len(BLOCKED_MARK):].rpartition(":")
+        if ident:
+            if ident in self.told:                # 同じ断りの 2 度目の知らせ（離れる途中の文書の分を、ほかの文書が出した）
+                return
+            self.told.add(ident)
+        self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_NAMES else "?"})
 
 
 #: 網の段で止まった要求の失敗の文（文脈の proxy に繋がらない）
@@ -457,22 +466,93 @@ NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
 #  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport・fetchLater（ブラウザの側から送る。起動の引数でも止める）
 BLOCKED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
                 "WebTransport", "fetchLater")
+#: 画面の文脈で使えなくする navigator の口（Navigator.prototype の持ち物）。sendBeacon（門〔route〕を通らずに送る
+#  ことがある）
+BLOCKED_NAVIGATOR = ("sendBeacon",)
+#: keepalive の送り（fetch・Request の keepalive: true。門を通らずに送ることがある）を断ったときの知らせの名前（画面が
+#  どの時に使っても断る）
+KEEPALIVE = "keepalive"
+#: 知らせの名前として記録に残す物（ほかは "?"）
+BLOCKED_NAMES = BLOCKED_APIS + BLOCKED_NAVIGATOR + (KEEPALIVE,)
 #: 使えなくした口を画面が使おうとしたときの知らせ（console）の頭
 BLOCKED_MARK = "mirumeai-screen-walk-blocked:"
-#: 画面の文脈の初めの script。BLOCKED_APIS を、呼ぶと知らせて断る形に置き換え、置き換え直せなくする
+#: 画面の文脈の初めの script。BLOCKED_APIS（窓の持ち物）と BLOCKED_NAVIGATOR（Navigator.prototype の持ち物）を、呼ぶと
+#  知らせて断る形に置き換える。fetch と Request は呼び出しの入口だけを包む: fetch は送る前に元の Request で要求を作って
+#  keepalive を照らし、立っていれば知らせて断る（ほかの送りは、作った要求を元の fetch に渡す）。Request は作った後に
+#  keepalive を照らし、立っていれば知らせて断る（Request.prototype.constructor も包んだ物にする）。どれも置き換え直せない
+#  形にし、使う元の口・照らしの getter・知らせの console と localStorage の口は、画面の script より先に控える
 NO_OTHER_CHANNELS = """(() => {
-  const names = %s, mark = %s;
+  const names = %s, navNames = %s, mark = %s, keepaliveName = %s;
   const tell = console.warn.bind(console);
-  for (const name of names) {
-    const blocked = function () {
-      try { tell(mark + name); } catch (e) {}
-      throw new TypeError(name + " is disabled while the screen walk runs");
-    };
+  const call = Function.prototype.call.bind(Function.prototype.call);
+  // 知らせは「頭 + 断りの印 + ":" + 口の名前」。離れる途中の文書（移った・開いた側に閉じられた）の console は道具に
+  // 届かないので、断るたびに同じ origin の localStorage にも残し、同じ origin のほかの文書（移った先・開いた側）が、
+  // 出来たときと storage の知らせで console に出して消す。道具は断りの印で重なりを除く
+  const store = (() => { try { return globalThis.localStorage; } catch (e) { return null; } })();
+  const SP = Storage.prototype, random = Math.random, floor = Math.floor, startsWith = String.prototype.startsWith;
+  const getItem = SP.getItem, setItem = SP.setItem, removeItem = SP.removeItem, keyAt = SP.key;
+  const lengthOf = Object.getOwnPropertyDescriptor(SP, "length").get;
+  let seq = 0;
+  const sweep = () => {
+    if (!store) return;
     try {
-      Object.defineProperty(globalThis, name, {value: blocked, writable: false, configurable: false, enumerable: false});
+      const keys = [];
+      for (let i = call(lengthOf, store) - 1; i >= 0; i--) {
+        const key = call(keyAt, store, i);
+        if (key !== null && call(startsWith, key, mark)) keys.push(key);
+      }
+      for (const key of keys) {
+        const name = call(getItem, store, key);
+        call(removeItem, store, key);
+        if (name !== null) tell(key + ":" + name);
+      }
     } catch (e) {}
+  };
+  sweep();
+  addEventListener("storage", sweep, true);
+  const refuse = (name) => {
+    const key = mark + (++seq) + "-" + floor(call(random, Math) * 1e12);
+    try { tell(key + ":" + name); } catch (e) {}
+    if (store) { try { call(setItem, store, key, name); } catch (e) {} }
+    return new TypeError(name + " is disabled while the screen walk runs");
+  };
+  const lock = (owner, name, value, enumerable) => {
+    try {
+      Object.defineProperty(owner, name, {value: value, writable: false, configurable: false, enumerable: enumerable});
+    } catch (e) {}
+  };
+  for (const name of names) {
+    lock(globalThis, name, function () { throw refuse(name); }, false);
   }
-})();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(BLOCKED_MARK))
+  for (const name of navNames) {
+    lock(Navigator.prototype, name, function () { throw refuse(name); }, true);
+  }
+  const nativeFetch = globalThis.fetch, NativeRequest = globalThis.Request, PromiseReject = Promise.reject.bind(Promise);
+  const keepaliveOf = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "keepalive").get;
+  const construct = Reflect.construct;
+  const Request = new Proxy(NativeRequest, {
+    construct(target, args, newTarget) {
+      const request = construct(target, args, newTarget);
+      if (call(keepaliveOf, request)) throw refuse(keepaliveName);
+      return request;
+    },
+  });
+  lock(globalThis, "Request", Request, false);
+  lock(NativeRequest.prototype, "constructor", Request, false);
+  lock(globalThis, "fetch", function fetch(input) {
+    let request;
+    try {
+      request = new NativeRequest(input, arguments[1]);
+    } catch (e) {
+      return PromiseReject(e);
+    }
+    if (call(keepaliveOf, request)) {
+      return PromiseReject(refuse(keepaliveName));
+    }
+    return call(nativeFetch, globalThis, request);
+  }, true);
+})();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(list(BLOCKED_NAVIGATOR)), json.dumps(BLOCKED_MARK),
+             json.dumps(KEEPALIVE))
 #: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）。
 #  fetchLater を使えなくする（初めの script と重ねて守る）。`--disable-features` は使わない（Playwright が既定で渡す
 #  `--disable-features` の並びを置き換え、既定で止めている機能が戻るため）。`--enable-features` も同じ理由で使わない

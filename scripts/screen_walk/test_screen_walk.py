@@ -463,6 +463,10 @@ def case_tool(sw):
             ctx.fake_ws(run.group.login.replace("http://", "ws://") + "/ws/live?token=q-Secret-1")
         if mode == "blocked":
             ctx.fake_console(sw.BLOCKED_MARK + "WebSocketStream")
+        if mode == "leaving":                     # 離れる途中の文書の断りを、移った先の文書が出し直す
+            ctx.fake_console(sw.BLOCKED_MARK + "1-77:sendBeacon")
+            ctx.fake_console(sw.BLOCKED_MARK + "2-78:keepalive")
+            ctx.fake_console(sw.BLOCKED_MARK + "1-77:sendBeacon")
         if mode == "outside":
             ctx.fake_failed("GET", "http://u-Secret-1:p-Secret-1@127.0.0.1:1/leak?k=q-Secret-1",
                             "net::ERR_PROXY_CONNECTION_FAILED")
@@ -939,14 +943,45 @@ class PartsTest(unittest.TestCase):
                 self.assertIn(name, sw.BLOCKED_APIS)
                 self.assertIn(json.dumps(name), sw.NO_OTHER_CHANNELS)
             self.assertIn(json.dumps(sw.BLOCKED_MARK), sw.NO_OTHER_CHANNELS)
+            self.assertEqual(sw.BLOCKED_NAVIGATOR, ("sendBeacon",))
+            self.assertIn(json.dumps(list(sw.BLOCKED_NAVIGATOR)), sw.NO_OTHER_CHANNELS)
+            self.assertIn(json.dumps(sw.KEEPALIVE), sw.NO_OTHER_CHANNELS)
+            self.assertEqual(sw.BLOCKED_NAMES, sw.BLOCKED_APIS + ("sendBeacon", "keepalive"))
             script = sw.NO_OTHER_CHANNELS
             # 置き換えた口は、画面が置き換え直せない
-            self.assertIn("{value: blocked, writable: false, configurable: false, enumerable: false}", script)
-            # 知らせの console は、画面の script より先に（初めの script が流れたときに）控え、断る口の中ではそれを使う
+            self.assertIn("{value: value, writable: false, configurable: false, enumerable: enumerable}", script)
+            self.assertIn("lock(globalThis, name, function () { throw refuse(name); }, false);", script)
+            # sendBeacon は Navigator.prototype の持ち物（窓の持ち物の並びとは別に置き換える）
+            self.assertIn("lock(Navigator.prototype, name, function () { throw refuse(name); }, true);", script)
+            # fetch・Request は入口だけを包み、keepalive の要求は知らせて断る。元の口と照らしの getter は、包む前に控える
+            first = script.index('lock(globalThis, "Request"')
+            for kept in ("const nativeFetch = globalThis.fetch, NativeRequest = globalThis.Request",
+                         'const keepaliveOf = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "keepalive").get;',
+                         "const call = Function.prototype.call.bind(Function.prototype.call);",
+                         "const construct = Reflect.construct;"):
+                self.assertLess(script.index(kept), first, kept)
+            self.assertIn('lock(globalThis, "Request", Request, false);', script)
+            self.assertIn('lock(NativeRequest.prototype, "constructor", Request, false);', script)
+            self.assertIn("const request = construct(target, args, newTarget);\n"
+                          "      if (call(keepaliveOf, request)) throw refuse(keepaliveName);", script)
+            self.assertIn('lock(globalThis, "fetch", function fetch(input) {', script)
+            self.assertIn("request = new NativeRequest(input, arguments[1]);", script)
+            self.assertIn("if (call(keepaliveOf, request)) {\n      return PromiseReject(refuse(keepaliveName));", script)
+            self.assertIn("return call(nativeFetch, globalThis, request);", script)    # ほかの送りは、作った要求を元の fetch へ
+            # 知らせの console と localStorage の口は、画面の script より先に（初めの script が流れたときに）控え、断る口と
+            # 知らせ直しの中ではそれを使う
             self.assertIn("const tell = console.warn.bind(console);", script)
             self.assertLess(script.index("const tell = console.warn.bind(console);"), script.index("for (const name of names)"))
-            self.assertIn("try { tell(mark + name); } catch (e) {}", script)
+            self.assertLess(script.index("const getItem = SP.getItem, setItem = SP.setItem, removeItem = SP.removeItem"),
+                            script.index("for (const name of names)"))
             self.assertNotIn("console.warn(", script)
+            self.assertNotIn("localStorage.", script)
+            # 断るたびに、印つきで知らせ、同じ origin の localStorage にも残す（離れる途中の文書の知らせは道具に届かない）
+            self.assertIn('try { tell(key + ":" + name); } catch (e) {}\n'
+                          "    if (store) { try { call(setItem, store, key, name); } catch (e) {} }", script)
+            # 残った知らせは、文書が出来たときと storage の知らせで出して消す
+            self.assertIn("  sweep();\n  addEventListener(\"storage\", sweep, true);", script)
+            self.assertIn("call(removeItem, store, key);\n        if (name !== null) tell(key + \":\" + name);", script)
             self.assertEqual(len(ctx.failed_handlers), 1)
             self.assertEqual(len(ctx.console_handlers), 1)
             ctx.fake_console(sw.BLOCKED_MARK + "RTCPeerConnection")
@@ -974,6 +1009,24 @@ class PartsTest(unittest.TestCase):
         g.blocked(msg(sw.BLOCKED_MARK + "q-Secret-1"))          # 決めた名前のほかは残さない
         self.assertEqual(held, [{"why": "blocked-api", "method": "API", "where": "WebSocketStream"},
                                 {"why": "blocked-api", "method": "API", "where": "?"}])
+        # 断りの印つきの知らせ。同じ印の 2 度目（離れる途中の文書の分を、ほかの文書が出した）は残さない。印は記録しない
+        held.clear()
+        g.blocked(msg(sw.BLOCKED_MARK + "3-418:sendBeacon"))
+        g.blocked(msg(sw.BLOCKED_MARK + "3-418:sendBeacon"))
+        g.blocked(msg(sw.BLOCKED_MARK + "4-418:keepalive"))
+        g.blocked(msg(sw.BLOCKED_MARK + "3-419:keepalive"))
+        g.blocked(msg(sw.BLOCKED_MARK + "q-Secret-2:k-Secret-3"))
+        g.blocked(msg(sw.BLOCKED_MARK + "q-Secret-2:k-Secret-3"))
+        self.assertEqual(held, [{"why": "blocked-api", "method": "API", "where": "sendBeacon"},
+                                {"why": "blocked-api", "method": "API", "where": "keepalive"},
+                                {"why": "blocked-api", "method": "API", "where": "keepalive"},
+                                {"why": "blocked-api", "method": "API", "where": "?"}])
+        self.assertNotIn("Secret", json.dumps(held))
+        self.assertNotIn("418", json.dumps(held))
+        g2 = sw.Gate(("http://127.0.0.1:8100",), [])                # 印は、門ごと（流れごと）に覚える
+        g2.blocked(msg(sw.BLOCKED_MARK + "3-418:sendBeacon"))
+        self.assertEqual(len(g2.held), 1)
+        held.clear()
 
         class Odd:
             @property
@@ -981,7 +1034,7 @@ class PartsTest(unittest.TestCase):
                 raise RuntimeError("closed")
 
         g.blocked(Odd())
-        self.assertEqual(len(held), 2)
+        self.assertEqual(held, [])
 
     def test_chromium_launch_stops_webrtc_udp_and_fetch_later(self):
         seen = {}
@@ -1419,6 +1472,14 @@ class MainTest(unittest.TestCase):
         code, out, err, _ = run_main(c, self.gk)
         self.assertEqual(code, 1, out + err)
         self.assertEqual(c.walk_json()["held"], [{"why": "blocked-api", "method": "API", "where": "WebSocketStream"}])
+        self.assertEqual(c.walk_json()["logout"], "confirmed")
+
+    def test_leaving_sends_refused_are_recorded_once_and_fail(self):
+        c = self.case({"look": "leaving"})
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(c.walk_json()["held"], [{"why": "blocked-api", "method": "API", "where": "sendBeacon"},
+                                                 {"why": "blocked-api", "method": "API", "where": "keepalive"}])
         self.assertEqual(c.walk_json()["logout"], "confirmed")
 
     def test_network_stop_fails_and_keeps_no_secret(self):

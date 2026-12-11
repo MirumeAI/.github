@@ -19,7 +19,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 | GitHub が既定として見せる | Issue と Pull Request の雛形（画面では白紙の Issue を選べない）、脆弱性の報告と困ったときの案内 | 各 Repository は複製せずに使う（同じ種類のファイルを持たないとき） |
 | 個人の設定に置く | 共通の command（`/issue`・`/pr`・`/branch`・`/customer-request`・`/docs-sync`）と Issue Form の道具（`issue-form.sh`） | 各 Repository に写さない。各自が、この Repository の clone（main）で `.claude/scripts/install-org-commands.py` を流し、個人の設定（`~/.claude/commands/`・`~/.claude/scripts/`）に正本へのリンクを置く。clone を pull すれば新しくなる（リンクが読まれないときは `--copy` で写しにする） |
 | 各 Repository へ写す | Claude Code のガード、Issue Form の道具の今ある写し（新しい Repository には写さず、各 Repository の写しを消すまで照らす）、検査の道具の一部、顧客案件の据え付けの道具と開発の機体の venv の道具、顧客案件の納品書類の作業場所の `.gitignore`（一覧は `scripts/ci/copy_sync_check.py` の `SHARED`） | 各 Repository では直さない。ここで直し、同期の Pull Request で配る。写しが正本と同じかは、検査が照らす |
-| 呼んで・流して使う | 共通の検査（再利用 workflow と検査の道具） | 各 Repository の workflow が呼ぶ。merge の前の検査は、この Repository の clone から手元で流す |
+| 呼んで・流して使う | 共通の検査（再利用 workflow と検査の道具）、開発の機体で案件の組の画面を確かめる道具（`scripts/screen_walk/`） | 各 Repository の workflow が呼ぶ。merge の前の検査は、この Repository の clone から手元で流す。画面の確かめの道具は、顧客 Repository が画面の段のファイルだけを持ち、この Repository の clone から流す（写さない） |
 | 新しい Repository の元にする | 顧客案件の Repository の雛形 | 顧客案件の Repository を作るときに写す |
 
 ## 構成
@@ -30,6 +30,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 | `.claude/` | Claude Code のガード（作業 Branch でない Branch への commit などを止める）・共通の command と Issue Form の道具の正本と、それを個人の設定に置く道具（`scripts/install-org-commands.py`）・この Repository の設定（新しい顧客 Repository の設定の元にもなる） |
 | `scripts/ci/` | 共通の検査の道具とその試験。一覧と使い方は [scripts/ci/README.md](scripts/ci/README.md) |
 | `deploy/bundle/` | 顧客案件の据え付けの道具とその試験（案件の Repository の同じ道へ写す正本。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は各道具の頭の説明 |
+| `scripts/screen_walk/` | 開発の機体で、案件の組の画面に Agent の合言葉でログインして決めた段を押して確かめる共通の道具とその試験（#445。案件へ写さない。顧客 Repository は画面の段のファイルだけを持ち、この Repository の clone から流す）。使い方は道具の頭の説明 |
 | `dev/` | 顧客案件の開発の機体の venv の道具とその試験（案件の Repository の同じ道へ写す正本。機体へは配らない。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は道具の頭の説明 |
 | `docs/マニュアル_仕様書/` | 顧客案件の納品書類の作業場所で Git に入れない物（顧客の画像・PDF・zip・完成版・持ち出し・Office の資料）を外す `.gitignore`（案件の Repository の同じ道へ写す正本。新しい案件には作るときに写し、今ある案件へは案件ごとの Pull Request で足す。作業場所の README は雛形にある） |
 | `templates/customer-project/` | 顧客案件の Repository の雛形。始め方は中の `README.md` |

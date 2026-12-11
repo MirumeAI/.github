@@ -141,6 +141,12 @@ jobs:
       - name: 開発の機体の venv の道具
         run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
 
+      # **画面の確かめの共通の道具（`scripts/screen_walk/`。 案件へ写さない）。** 顧客 Repository の画面の段の
+      # ファイルを読み、 合言葉のファイルの照らし・ログインとログアウトの確かめ・ブラウザの要求の門・環境の
+      # 入れ替えを受け持つ（#445）。 偽のブラウザと手元の偽の門番で照らし、 合言葉の値が出力と記録に出ないことも照らす
+      - name: 画面の確かめの共通の道具
+        run: python -I -B -m unittest discover -s scripts/screen_walk -p 'test_*.py' -v
+
   isolation:
     name: 混入の検査
     runs-on: ubuntu-latest

@@ -38,6 +38,16 @@ on:
         type: boolean
         required: false
         default: false
+      run-customer-data-check:
+        description: "現場の値（IP・カメラのシリアル）が追跡しているファイルに混ざっていないかを見るか。 Core だけで true にする（顧客 Repository の config/ には PLC の接続先が正当に入る）。 #406"
+        type: boolean
+        required: false
+        default: false
+      run-dev-venv-test:
+        description: "開発の機体の venv の道具（dev/make_venvs.py）の試験を、 この Repository の根の宣言と versions.yaml で流すか。 venv の道具を使う顧客 Repository だけで true にする。 #406"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -141,6 +151,23 @@ jobs:
           else
             python validators/scripts/ci/customer_isolation_check.py
           fi
+
+      # **現場の値が混ざっていないか**（Core だけ。 Core は検査の写しを置かず、 ここで正本を流す。 #406）。
+      # 値は出さず、 種類・ファイル・行だけを出す。 呼び出し側の中身はデータとして読むだけで実行しない。
+      - name: 現場の値が混ざっていないか
+        if: ${{ inputs.run-customer-data-check }}
+        env:
+          CI_ROOT: ${{ github.workspace }}/target
+        run: python validators/scripts/ci/customer_data_check.py
+
+      # **開発の機体の venv の道具の試験**（venv の道具を使う顧客 Repository だけ。 道具と試験は写さず、 ここで正本を
+      # 流す。 #406）。 偽の配布物と Git の Repository で照らし、 pip は流さない。 呼び出し側の根の宣言
+      # （pyproject.toml）と versions.yaml を読めることも照らす（`CI_ROOT`）。
+      - name: 開発の機体の venv の道具の試験
+        if: ${{ inputs.run-dev-venv-test }}
+        env:
+          CI_ROOT: ${{ github.workspace }}/target
+        run: python -I -B -m unittest discover -s validators/dev -p 'test_*.py' -v
 
       - name: guard-main.sh の回帰テスト
         if: ${{ inputs.run-guard-test }}

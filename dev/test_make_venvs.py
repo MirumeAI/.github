@@ -3,11 +3,12 @@
 偽の案件（Core の clone・配布物・この Repository の版の選択と宣言）で、版の選び方・入れる前の照らし・入れる命令の形・印と
 守り・入れた後の確かめを照らす。venv は作らず、pip は流さない（命令を記録する偽物で照らす）。git は仮の clone に本物を流す。
 案件に依らない共通の試験（正本は MirumeAI/.github の同じ道。MirumeAI/.github#237）。製品のパッケージの宣言は 2 つの形（部品と
-extra を宣言する案件・何も宣言しない案件）で照らす。この Repository の物を照らす試験は、案件の Repository でだけ流す（正本では、
+extra を宣言する案件・何も宣言しない案件）で照らす。案件の Repository（`CI_ROOT`）の物を照らす試験は、案件の Repository を渡したときだけ流す（正本では、
 雛形から作った最初の中身を、新しい案件を作る道具の試験が照らす）。据え付けの道具と同じ読み方かを照らす試験は、据え付けの道具を
 持つ Repository でだけ流す。
 
     python3 -I -B -m unittest discover -s dev -p 'test_*.py' -v
+    CI_ROOT=<案件の Repository> python3 -I -B -m unittest discover -s <.github の clone>/dev -p 'test_*.py' -v   # 案件を照らす（#406）
 """
 from __future__ import annotations
 
@@ -36,12 +37,15 @@ for _name in [n for n in os.environ if n.startswith("GIT_")]:
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-#: この Repository が案件の Repository か（根に versions.yaml と pyproject.toml がある。正本〔MirumeAI/.github〕には無い）
-IN_CASE = (REPO / "versions.yaml").is_file() and (REPO / "pyproject.toml").is_file()
+#: 照らす案件の Repository。案件は試験を写さず、正本の試験を `CI_ROOT=<案件の Repository>` で流す（再利用 workflow の
+#: 入力 `run-dev-venv-test`。MirumeAI/.github#406）。無ければ、この試験を置いた木（正本か、消すまでの写し）
+CASE_REPO = Path(os.environ.get("CI_ROOT") or REPO).resolve()
+#: 照らす木が案件の Repository か（根に versions.yaml と pyproject.toml がある。正本〔MirumeAI/.github〕には無い）
+IN_CASE = (CASE_REPO / "versions.yaml").is_file() and (CASE_REPO / "pyproject.toml").is_file()
 NOT_IN_CASE = "案件の Repository でない（正本では、新しい案件を作る道具の試験が雛形から作った中身を照らす）"
 #: 試験が読む versions.yaml（案件の Repository ではその物。 正本では雛形の物を読み、 案件の中でだけ流れる試験にしない。
 #: #282 で戻り値の形を替えたのに、 案件の中でだけ流れた試験の読み方が前の形のまま残った。 #285）
-VERSIONS_YAML = REPO / "versions.yaml" if IN_CASE else REPO / "templates" / "customer-project" / "versions.yaml"
+VERSIONS_YAML = CASE_REPO / "versions.yaml" if IN_CASE else REPO / "templates" / "customer-project" / "versions.yaml"
 #: 据え付けの道具（読み方を同じにする相手。案件の Repository は持たないことがある）
 INSTALL_VENVS = REPO / "deploy" / "bundle" / "install_venvs.py"
 NO_INSTALL = "据え付けの道具（deploy/bundle/install_venvs.py）を持たない Repository"
@@ -345,7 +349,7 @@ class Declaration(Tmp):
             with self.subTest(shape=shape):
                 self.assertEqual(MV.read_toml(text), toml_shape(tomllib.loads(text)))
         if IN_CASE:
-            text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+            text = (CASE_REPO / "pyproject.toml").read_text(encoding="utf-8")
             self.assertEqual(MV.read_toml(text), toml_shape(tomllib.loads(text)))
 
     @unittest.skipUnless(INSTALL_VENVS.is_file(), NO_INSTALL)
@@ -372,9 +376,9 @@ class Declaration(Tmp):
     def test_the_repository_declaration_is_read(self):
         """この Repository の根の pyproject.toml を、宣言の読み方で読め、Python の名前のパッケージに版と `doctor` を呼ぶ
         `python -m` の入口がある。"""
-        d = MV.read_declaration(REPO)
-        self.assertRegex(MV.product_version(REPO, d["package"]), r"\S")
-        self.assertTrue((REPO / "src" / d["package"] / "__main__.py").is_file(), d["package"])
+        d = MV.read_declaration(CASE_REPO)
+        self.assertRegex(MV.product_version(CASE_REPO, d["package"]), r"\S")
+        self.assertTrue((CASE_REPO / "src" / d["package"] / "__main__.py").is_file(), d["package"])
 
 
 # ---------------------------------------------------------------- 版の選び方
@@ -1112,7 +1116,7 @@ class Places(Tmp):
 
     def test_the_tool_is_not_shipped(self):
         """機体へ配る deploy/ は、開発の venv を作る道具を名指ししない。"""
-        top = REPO / "deploy"
+        top = CASE_REPO / "deploy"
         hits = [f for f in top.rglob("*") if f.is_file()
                 and "make_venvs" in f.read_text(encoding="utf-8", errors="replace")] if top.is_dir() else []
         self.assertEqual(hits, [])
@@ -1793,6 +1797,33 @@ class MainTests:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             MV.main(["--python", py, "--only", "gui"], repo=self.repo)
         self.assertFalse((self.tmp / ".venvs").exists())
+
+    def test_the_repository_is_given_with_repo(self):
+        """正本の clone から流す（#406）: `--repo` に案件の Repository を渡せば、道具を置いた木でなくそちらを読み、同じに
+        確かめる。案件の Repository でない木（正本の根）を、--repo なしで案件の Repository として読まない。"""
+        self.case()
+        py = self.fake_python()
+        rc, want, err = self.main("--python", py, "--check")
+        self.assertEqual(rc, 0, want + err)
+        canon = self.tmp / "canon-clone"
+        canon.mkdir()
+        run = self.runner()[0]
+        for args, repo in ((["--repo", str(self.repo)], canon), (["--repo", str(self.repo)], self.repo)):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = MV.main(["--python", py, "--check", *args], repo=repo, make_runner=run)
+            self.assertEqual((rc, out.getvalue()), (0, want), err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = MV.main(["--python", py, "--check"], repo=canon, make_runner=run)
+        self.assertEqual(rc, 1)
+        self.assertIn("--repo に案件の Repository", err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err := io.StringIO()):
+            rc = MV.main(["--python", py, "--check", "--repo", str(self.tmp / "無い")], repo=canon, make_runner=run)
+        self.assertEqual(rc, 1)
+        self.assertIn("フォルダではありません", err.getvalue())
+        self.assertFalse((self.tmp / ".venvs").exists())
+        self.assertFalse((canon.parent / ".venvs").exists())
 
     def test_rebuild_replaces_other_and_partial_venvs(self):
         """--rebuild: 別の版で作った venv と途中で止まった venv（この道具の印のある物）を消して作り直す。"""

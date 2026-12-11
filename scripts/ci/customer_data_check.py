@@ -9,6 +9,11 @@
 
     python scripts/ci/customer_data_check.py
     python scripts/ci/customer_data_check.py --warn-only     # 見つけても終了コード 0
+    CI_ROOT=<Core の clone> python <.github の clone>/scripts/ci/customer_data_check.py   # 正本から流す（#406）
+
+見る Repository は環境変数 `CI_ROOT`（無ければ、 この file を置いた Repository）。 Core は写しを置かず、 再利用 workflow の
+入力 `run-customer-data-check` で正本を流す（MirumeAI/.github#406）。 顧客 Repository では流さない（`config/` に PLC の
+接続先が正当に入る）。
 
 見つけるもの:
 
@@ -42,7 +47,8 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-ROOT = Path(__file__).resolve().parents[2]
+#: 見る Repository の根。 `CI_ROOT` があればそれ（正本から流すとき。 #406）、 無ければこの file を置いた Repository
+ROOT = Path(os.environ.get("CI_ROOT") or Path(__file__).resolve().parents[2]).resolve()
 
 #: `check()` から見えるようにしておく（main で読み込む）。
 _ALLOW_CACHE: "dict[str, str]" = {}

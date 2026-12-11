@@ -995,10 +995,21 @@ class WorkflowTest(unittest.TestCase):
 
 
 class EngineRowsTest(unittest.TestCase):
-    """仕組み自身を壊す行（`ENGINE_MUTATIONS`）。 正本には変異の job が無いので、 行が古びていないことをここで見る
-    （各 Core の変異の job が、 行で試験が落ちることを確かめる）。"""
+    """仕組み自身を壊す行（`ENGINE_MUTATIONS`）。 行が古びていないことをここで見る（行で試験が落ちることは、 正本の
+    CI の段 `python scripts/ci/mutation_engine.py self` が確かめる。 #406。 写しを消すまでは各 Core の変異の job も）。"""
 
     ROOT = HERE.parents[1]
+
+    def test_the_rows_run_on_this_repository(self) -> None:
+        """正本の写しに当てる表（`self`）は、 この Repository の根から、 仕組み自身を壊す行だけを流す。 正本の CI が流す。"""
+        table = E.self_table()
+        self.assertEqual(table.root.resolve(), self.ROOT.resolve())
+        self.assertEqual(table.rows, E.ENGINE_MUTATIONS)
+        wf = self.ROOT / ".github" / "workflows" / "basic-checks.yml"
+        if not (self.ROOT / ".github" / "workflows" / "basic-checks-reusable.yml").is_file():
+            self.skipTest("正本でない（写しを置いた Core）")
+        runs = [ln.strip() for ln in wf.read_text(encoding="utf-8").splitlines() if not ln.strip().startswith("#")]
+        self.assertIn("run: python scripts/ci/mutation_engine.py self", runs, "正本の CI が仕組み自身を壊す行を流す")
 
     def test_the_rows_point_at_this_engine_and_these_tests(self) -> None:
         self.assertEqual((self.ROOT / E.ENGINE_FILE).resolve(), ENGINE)

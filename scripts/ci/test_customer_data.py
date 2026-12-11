@@ -234,8 +234,10 @@ class _TempRepo:
     def run_check(self, *args: str) -> "tuple[int, str]":
         """script を流す。"""
         script = self.repo / "scripts" / "ci" / "customer_data_check.py"
+        # 流す人の環境の CI_ROOT を渡さない（渡すと、 ここの仮の Repository でなく、 そちらを見る）
+        env = {k: v for k, v in os.environ.items() if k != "CI_ROOT"}
         r = subprocess.run([sys.executable, str(script), *args],
-                           cwd=self.repo, capture_output=True, text=True)
+                           cwd=self.repo, capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
     def assertNothingShown(self, out: str) -> None:
@@ -320,6 +322,32 @@ class TheCommandLineTest(_TempRepo, unittest.TestCase):
                              "現場の IP らしきもの  file=cam_＜シリアル＞_＜IP＞.md  line=1"):
                     self.assertIn(want, out)
                 self.assertNothingShown(out)
+
+    def test_ci_root_names_the_repository_to_read(self) -> None:
+        """**正本から流すとき（#406）は、 `CI_ROOT` の Repository を見る。** 検査を置いた所ではない。
+
+        再利用 workflow は正本を `validators/` に、 呼び出し側を `target/` に置いて流す。 置いた所を見ると、
+        呼び出し側に現場の値があっても、 正本だけを見て合格と言う。
+        """
+        canon = self.base / "canon"
+        (canon / "scripts" / "ci").mkdir(parents=True)
+        shutil.copy2(HERE / "customer_data_check.py", canon / "scripts" / "ci")
+        (canon / "notes.md").write_text("正本のメモ\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=canon, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=canon, check=True)
+        (self.repo / "site.md").write_text(f"接続先 {SITE_IP_192}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        script = canon / "scripts" / "ci" / "customer_data_check.py"
+        env = dict(os.environ, CI_ROOT=str(self.repo))
+        r = subprocess.run([sys.executable, str(script)], cwd=canon, capture_output=True, text=True, env=env)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 1, out)
+        self.assertIn("file=site.md", out)
+        self.assertNothingShown(out)
+        # 正本の側（CI_ROOT なし）は、 置いた所を見る
+        env.pop("CI_ROOT")
+        r = subprocess.run([sys.executable, str(script)], cwd=self.repo, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_normal_ci_step_runs(self) -> None:
         """**通常の CI の段そのものを流す。** 引数も secret も足さずに流れる。
@@ -473,10 +501,12 @@ class ItRunsOnThisRepositoryTest(unittest.TestCase):
         self.assertTrue(C.check(probe), "中身を見ていません")
 
     def test_the_workflow_calls_it(self) -> None:
-        """**この Repository の workflow が呼ぶこと。 再利用 workflow には入れないこと。**
+        """**この Repository の workflow が呼ぶこと。 再利用 workflow では、 入れた Repository だけで流すこと。**
 
         再利用 workflow は顧客 Repository でも走る。 顧客 Repository の `config/` には
         PLC の IP が正当に入るので、 そこで走らせると毎回 NG になり、 誰も見なくなる。
+        Core は写しを置かず、 再利用 workflow の入力 `run-customer-data-check`（既定は false）で
+        正本を流す（#406）。 段は入力が true のときだけ動き、 `CI_ROOT` を呼び出し側へ向ける。
 
         再利用 workflow は正本にだけある。 写しを置いた Core には無いので、 そこでは
         この Repository の workflow が呼ぶことだけを見る（飛ばさない）。
@@ -487,9 +517,23 @@ class ItRunsOnThisRepositoryTest(unittest.TestCase):
         if not REUSABLE.is_file():
             return
         reusable = REUSABLE.read_text(encoding="utf-8")
-        self.assertNotIn("customer_data_check.py", reusable,
-                         "再利用 workflow に入れると顧客 Repository で"
-                         "毎回 NG になります")
+        lines = reusable.splitlines()
+        uses = [i for i, ln in enumerate(lines) if "customer_data_check.py" in ln and not ln.strip().startswith("#")]
+        self.assertEqual(len(uses), 1, "再利用 workflow の中で検査を流す段は 1 つだけ")
+        start = max(i for i in range(uses[0] + 1) if lines[i].strip().startswith("- name:"))
+        step = [ln.strip() for ln in lines[start:uses[0] + 1] if ln.strip() and not ln.strip().startswith("#")]
+        self.assertEqual(step, [f"- name: {STEP}",
+                                "if: ${{ inputs.run-customer-data-check }}",
+                                "env:",
+                                "CI_ROOT: ${{ github.workspace }}/target",
+                                "run: python validators/scripts/ci/customer_data_check.py"],
+                         "入力が true のときだけ、 呼び出し側を見て流す（顧客 Repository では既定で流さない）")
+        m = re.search(r"^      run-customer-data-check:\n(?:        .*\n)*?        default: (\S+)\n", reusable, re.M)
+        self.assertIsNotNone(m, "入力 run-customer-data-check の宣言")
+        self.assertEqual(m.group(1), "false", "既定は false（顧客 Repository で毎回 NG にしない）")
+        guard = [i for i, ln in enumerate(lines) if ln.strip() == "- name: guard-main.sh の回帰テスト"]
+        self.assertEqual(len(guard), 1)
+        self.assertLess(uses[0], guard[0], "呼び出し側の hook を流す段より前に置く（その後の段は書き換えられた環境で動きうる）")
 
     def test_no_workflow_gets_secrets_or_privileged_events(self) -> None:
         """**PR の code が動く workflow に、 secret を渡さない。**

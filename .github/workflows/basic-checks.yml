@@ -80,11 +80,17 @@ jobs:
         run: python scripts/ci/test_basic_checks_log_safety.py
 
       # **変異の確かめの仕組みそのもの**（#206）。 各 Core の `mutation_check.py` が使う
-      # 共通の写し。 正本には変異の表と変異の job が無いので、 仕組みを小さな偽の
+      # 共通の仕組み。 正本には Core の変異の表が無いので、 仕組みを小さな偽の
       # Repository で確かめ、 仕組み自身を壊す行（`ENGINE_MUTATIONS`）が古びていない
-      # ことを見る（行で試験が落ちることは、 各 Core の変異の job が確かめる）。
+      # ことを見る。
       - name: 変異の確かめの仕組み
         run: python scripts/ci/test_mutation_engine.py
+
+      # **仕組み自身を壊す行で、 仕組みの試験が落ちること**（#406）。 Core は仕組みを写さず
+      # 正本から読むので、 Core の変異の job では当てる先が無い。 この Repository の写しに当てて
+      # ここで確かめる（写しを消すまでは、 各 Core の変異の job も自分の写しに当てる）。
+      - name: 変異の仕組み自身を壊す行
+        run: python scripts/ci/mutation_engine.py self
 
   copies:
     name: 写しと案件の Repository の道具

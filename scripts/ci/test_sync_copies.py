@@ -3,8 +3,8 @@
 
 守ること:
   ・`plan` は何も作らない（Issue・Branch・push・Pull Request が無い）
-  ・`apply` は、 写しを正本とバイトで同じにし、 `CLAUDE.md` と運用の現状の件数の
-    行を直し、 作業 Branch にだけ push し、 Draft の Pull Request を作る。 main は
+  ・`apply` は、 写しを正本とバイトで同じにし（`CLAUDE.md` と運用の現状の件数の
+    行は直さない。 #406）、 作業 Branch にだけ push し、 Draft の Pull Request を作る。 main は
     変えない。 差が無い Repository には何も作らない
   ・`.ci-copy-allow` に書かれた写しは触らない。 正本の履歴に無い中身の写しは、
     `--overwrite-unknown` が無ければ置き換えずに止まる
@@ -300,7 +300,7 @@ class World:
         with mock.patch.dict(os.environ, env, clear=True), limit, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = S.main([*argv, "--state-dir", str(self.state), "--work-dir", str(self.work),
-                           "--canonical", str(self.canon), "--guard-cases", "257"],
+                           "--canonical", str(self.canon)],
                           remote_base=str(self.remotes), rv=self.rv, sleep=lambda s: None)
         self.load()
         if "Issue Form に合いません" in out.getvalue() and not self.form_ng_expected:
@@ -343,7 +343,7 @@ class SyncTest(unittest.TestCase):
         self.w = World(Path(td.name))
         old = {rel: v(rel, 1) for rel in S.SHARED}
         new = {rel: v(rel, 2) for rel in S.SHARED}
-        # development-docs: 前の正本の写しと、 件数の行が 2 か所（運用の現状は BOM つき）
+        # development-docs: 前の正本の写しと、 前に直していた件数の行が 2 か所（運用の現状は BOM つき。 #406 で直さない）
         self.w.add_repo("development-docs", {
             **old, "CLAUDE.md": claude_md(178), "README.md": b"docs\n",
             "00_management/current_github_operation.md": b"\xef\xbb\xbf# \xe9\x81\x8b\xe7\x94\xa8\n\n"
@@ -375,7 +375,8 @@ class SyncTest(unittest.TestCase):
         self.assertIn("顧客 Repository 1", out)
         self.assertIn("顧客 Repository 2", out)
         self.assertNotIn("archived", out)
-        self.assertRegex(out, r"dd .*同期が要る.*CLAUDE\.md の件数 178 → 257")
+        self.assertRegex(out, r"dd .*同期が要る")
+        self.assertNotIn("件数", out)                                         # 件数の行は直さない（#406）
         self.assertRegex(out, r"c1 .*同期は要らない")
         self.assertRegex(out, r"c2 .*対象外 1")
         db = self.w.db
@@ -456,26 +457,25 @@ class SyncTest(unittest.TestCase):
             self.assertIn(f"Closes #{issue}", pr["body"])
             self.assertIn(f"{S.RECORD}（{S.ORG}/{name} head {heads['refs/heads/' + br][:12]}", pr["body"])
             self.assertTrue(pr["body"].rstrip().endswith("🤖 generated"))
-            self.assertIn("差が写しと決まった行〔回帰テストの件数の行。数だけ〕だけ", pr["body"])
+            self.assertIn("差が写しの中身の置き換えだけ", pr["body"])
+            self.assertNotIn("件数", pr["body"])
             # 本文の見出しは雛形どおり
             self.assertEqual(tuple(ln[3:] for ln in pr["body"].splitlines() if ln.startswith("## ")), S.PR_HEADINGS)
             msg = git("--git-dir", self.w.remotes / f"{name}.git", "log", "-1", "--format=%B", br)
             self.assertIn("Co-Authored-By: x <x@example.invalid>", msg)
-        # 写しは正本とバイトで同じ。 件数の行は 257
+        # 写しは正本とバイトで同じ。 件数の行は直さない（#406。 ガードの回帰テストが文書の件数と照らさなくなった）
         dd = "development-docs"
         br = self.w.db["prs"][f"{S.ORG}/{dd}"][0]["head"]
         for rel in S.SHARED:
             self.assertEqual(self.w.remote_show(dd, br, rel), v(rel, 2), rel)
-        self.assertIn(b"257 \xe3\x82\xb1\xe3\x83\xbc\xe3\x82\xb9", self.w.remote_show(dd, br, "CLAUDE.md"))
+        self.assertEqual(self.w.remote_show(dd, br, "CLAUDE.md"), claude_md(178))
         ops = self.w.remote_show(dd, br, "00_management/current_github_operation.md")
-        self.assertTrue(ops.startswith(b"\xef\xbb\xbf"))
-        self.assertIn(OPS_ROW.format(257).encode(), ops)
-        self.assertEqual(self.w.remote_changed(dd, br),
-                         set(S.SHARED) | {"CLAUDE.md", "00_management/current_github_operation.md"})
+        self.assertIn(OPS_ROW.format(178).encode(), ops)
+        self.assertEqual(self.w.remote_changed(dd, br), set(S.SHARED))
         # GDM-inspection は持っている写しだけ
         br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
         self.assertEqual(self.w.remote_changed("GDM-inspection", br),
-                         {S.GUARD_TEST, ".claude/hooks/guard-main.sh", "CLAUDE.md"})
+                         {S.GUARD_TEST, ".claude/hooks/guard-main.sh"})
         # 意図して違えた写しは触らない
         repo2 = SECRET[1]
         br = self.w.db["prs"][f"{S.ORG}/{repo2}"][0]["head"]
@@ -614,15 +614,16 @@ class SyncTest(unittest.TestCase):
     def test_reviewer_points_name_the_source_apart_from_the_content(self) -> None:
         # `--source` が写しの中身に触れていないとき、 「中身を入れた」と書かない（#323。 #321 の Reviewer A の MINOR 2）
         canon = SimpleNamespace(commit="c" * 40)
-        body = lambda a: S.pr_body(5, a, canon, 97, 257, "RV", [], "").split("## Reviewerに確認してほしい点")[1]
-        # 数だけの変更（件数の行だけ）
-        counts = S.Analysis("m", files=[(S.GUARD_TEST, "same")], counts=[("CLAUDE.md", 250, 257)])
+        body = lambda a: S.pr_body(5, a, canon, 97, "RV", [], "").split("## Reviewerに確認してほしい点")[1]
+        # 写しの中身に触れない（中身の出どころを並べない）
+        counts = S.Analysis("m", files=[(S.GUARD_TEST, "same")])
         self.assertEqual(counts.changes(), [])
+        self.assertFalse(counts.needed())                                        # 件数の行だけの同期は無い（#406）
         text = body(counts)
         # 門は `gate_record.py gate --sync` で照らし、 外れたら今の門で確かめる（MirumeAI/.github#410。 #412 の Reviewer B の
         # MINOR-3）
         self.assertTrue(text.startswith(
-            "\n\n- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しと決まった行〔回帰テストの件数の行。数だけ〕"
+            "\n\n- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しの中身の置き換え"
             "だけ・中身が正本の main とバイトまで同じ・写しの道が `.ci-copy-allow` に無い・前の写しの中身が正本の main のその道の"
             "版で、その後の正本の commit がどれも正本の Pull Request の merge commit）。照らしが通れば、Reviewer A・B と人の"
             "判断を省く（development-docs#966 の利用者の決定 5）。照らしが外れたら、今の門で、次を確かめる\n"
@@ -632,12 +633,11 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("それぞれ", text)
         self.assertNotIn("出どころを求められない", text)
         self.assertNotIn("番号の無い", text)
-        # 数だけの変更の本文の残り（#323）
-        whole = S.pr_body(5, counts, canon, 97, 257, "RV", [], "")
-        self.assertIn("- `CLAUDE.md` の回帰テストの件数の行を 257 にした", whole)
+        # 本文の残り（#323）
+        whole = S.pr_body(5, counts, canon, 97, "RV", [], "")
+        self.assertNotIn("件数", whole)
         self.assertNotIn("この Repository が持つ写し", whole)
         self.assertNotIn("写しの中身を変えた正本の Pull Request", whole)
-        self.assertIn("## 影響範囲\n\nこの Repository の写し（回帰テストの件数の行）。", whole)
         # `--source` がどの写しも変えていない（中身は別の正本の Pull Request が入れた）
         other = S.Analysis("m", files=[(S.GUARD_TEST, "old")], origins={S.GUARD_TEST: [(98, "a" * 40)]})
         text = body(other)
@@ -1153,10 +1153,10 @@ class SyncTest(unittest.TestCase):
     def test_scope_names_the_kinds_of_copies_changed(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97")[0], 0)
         bodies = {n: self.w.db["prs"][f"{S.ORG}/{n}"][0]["body"] for n in ("development-docs", "GDM-inspection")}
-        self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・回帰テストの件数の行）。",
+        self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード）。",
                       bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
-                      "Issue Form の道具・据え付けの道具・開発の venv の道具・納品書類の作業場所・回帰テストの件数の行）。",
+                      "Issue Form の道具・据え付けの道具・開発の venv の道具・納品書類の作業場所）。",
                       bodies["development-docs"])
         a = S.Analysis("x", files=[(".claude/scripts/issue-form.sh", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（Issue Form の道具）。")
@@ -2156,35 +2156,6 @@ class SocketPathTest(unittest.TestCase):
             finally:
                 os.umask(old)
             self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
-
-
-class GuardCasesTest(unittest.TestCase):
-    """件数は、 正本の main のガードの回帰テストを流して数える（不合格があれば止まる）。"""
-
-    def _count(self, script: str) -> int:
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            src = base / "src"
-            src.mkdir()
-            git("init", "-q", "-b", "main", src)
-            (src / ".claude/hooks").mkdir(parents=True)
-            (src / ".claude/hooks/guard-main.sh").write_text("exit 0\n", encoding="utf-8")
-            (src / "scripts/ci").mkdir(parents=True)
-            (src / S.GUARD_TEST).write_text(script, encoding="utf-8")
-            git("-C", src, "add", "-A")
-            git("-C", src, "commit", "-q", "-m", "x")
-            git("clone", "-q", "--bare", src, base / "r.git")
-            git("clone", "-q", base / "r.git", base / "canon")
-            run = S.Runner(base / "log", lambda s: None)
-            return S.guard_cases(S.Canonical(base / "canon", run), run, None)
-
-    def test_counts_passes_of_canonical_main(self) -> None:
-        script = 'test -f "$CI_ROOT/.claude/hooks/guard-main.sh" || exit 2\necho "合格 7 / 不合格 0"\n'
-        self.assertEqual(self._count(script), 7)
-
-    def test_stops_when_a_case_fails(self) -> None:
-        with self.assertRaises(S.Fatal):
-            self._count('echo "合格 6 / 不合格 1"\nexit 1\n')
 
 
 class WorkBranchTest(unittest.TestCase):

@@ -10,7 +10,7 @@ Pull Request を、 まとめて作る。
 
 なぜ 1 本にするのか。 正本のガード・検査の道具・共通の command を変えるたびに、
 写しを持つ 6 つの Repository へ、 Issue・Branch・写しの置き換え・`CLAUDE.md` の
-件数の行・Required Verification・Draft の Pull Request を、 その都度書いた script で
+件数の行〔#406 でやめた〕・Required Verification・Draft の Pull Request を、 その都度書いた script で
 作っていた（#93・#95・#97 の同期）。 顧客 Repository の名前を出さない扱い・途中で
 止まったときの続き・本文の形を毎回作り直していて、 漏れが起きやすかった。
 
@@ -26,11 +26,12 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
 `apply` が Repository ごとに行うこと（済んだものは飛ばす。 止まったら、 原因を
 直して同じ命令で続きから）:
 
-  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）と
-     `CLAUDE.md` の件数の行を、 正本の main と比べる。 差が無ければ何もしない
+  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）を、 正本の main と
+     比べる。 差が無ければ何もしない（`CLAUDE.md` の回帰テストの件数の行は、 #406 で直さなくした。
+     ガードの回帰テストが文書の件数と照らさなくなり、 件数は文書に書かない）
   2. Feature の Issue を作る（本文は正本の Issue Form の道具で確かめる）
   3. 作業ツリーに `feature/<Issue 番号>-sync-copies` を作り、 写しを正本の中身に
-     置き換え、 件数の行を直して commit する（main が進んでいれば取り込む）
+     置き換えて commit する（main が進んでいれば取り込む）
   4. Required Verification（`run_required_verification.py`）を流す
   5. 作業 Branch を push し、 Draft の Pull Request を作る（head が変わったら、
      本文の記録の行を直す）
@@ -110,7 +111,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import io
 import json
 import os
 import re
@@ -118,8 +118,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -146,6 +144,7 @@ CANONICAL = ".github"
 REMOTE_BASE = f"https://github.com/{ORG}"
 SHARED = copy_sync_check.SHARED
 ALLOW_FILE = copy_sync_check.ALLOW_FILE
+#: ガードの回帰テストの写し（写しの種類の「ガードの回帰テスト」。 門の道具が、 ガードの写しの種類として照らす）
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
 DEFAULT_STATE = Path.home() / ".cache" / "mirumeai" / "sync-copies"
 #: 検査の作業の置き場の既定。 状態の置き場と別の、 短い道（その下で試験が作る Unix ソケットの道を短くする。 #226）
@@ -165,17 +164,6 @@ KNOWN = {"development-docs": "dd", ".github-private": "private",
          "GDM-inspection": "pdm", "GDM-inspection-engine": "ia",
          "GDM-machine-vision": "mv", "GDM-machine-vision-engine": "mve",
          "dev-portal": "dp"}
-
-#: `CLAUDE.md` の件数の行。 `test_guard_main.sh` と同じく、 最初の「<数> ケース」を見る。
-CASES = re.compile(r"([0-9]+)( *ケース)")
-
-#: 件数を書いたほかの行（Repository ごと）。 `CLAUDE.md` と同じ数にする。
-EXTRA_COUNT_LINES = {
-    "development-docs": (
-        ("00_management/current_github_operation.md",
-         re.compile(r"(\| `guard-main\.sh` の回帰テスト \| )([0-9]+)( ケース)")),
-    ),
-}
 
 #: Pull Request の雛形の見出し。 **雛形が変わったら止まる**（本文の形を雛形に合わせ直す）。
 PR_HEADINGS = ("関連Issue", "変更目的", "変更内容", "確認結果", "影響範囲",
@@ -325,26 +313,6 @@ class Canonical:
         return None
 
 
-def guard_cases(canon: Canonical, run: Runner, given: "int | None") -> int:
-    """正本の main のガードの回帰テストを流して、 件数を数える。"""
-    if given:
-        return given
-    with tempfile.TemporaryDirectory() as td:
-        tree = Path(td)
-        data = run(["git", "-C", canon.root, "archive", canon.commit], binary=True).out
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-            if hasattr(tarfile, "data_filter"):
-                tf.extractall(tree, filter="data")
-            else:                                          # 古い Python（正本の git archive なので中身は決まっている）
-                tf.extractall(tree)                        # noqa: S202
-        # CI_ROOT は、 ガードを探す場所と、 件数を照らす CLAUDE.md の場所（正本の根の CLAUDE.md は件数を書かない）
-        r = run(["bash", tree / GUARD_TEST], check=False, env=dict(os.environ, CI_ROOT=str(tree)))
-        m = re.search(r"合格 ([0-9]+) / 不合格 ([0-9]+)", r.out)
-        if r.rc != 0 or not m or m.group(2) != "0":
-            raise Fatal(f"正本のガードの回帰テストが通りません（記録: {run.log}）")
-        return int(m.group(1))
-
-
 def check_templates(canon: Canonical) -> None:
     raw = canon.blob(".github/PULL_REQUEST_TEMPLATE.md")
     heads = tuple(re.findall(r"^## (.+?)\s*$", (raw or b"").decode("utf-8", "replace"), re.M))
@@ -446,28 +414,20 @@ def allowed(raw: "bytes | None") -> set:
     return out
 
 
-def _text(raw: bytes) -> "tuple[str, bool]":
-    return raw.decode("utf-8-sig"), raw.startswith(b"\xef\xbb\xbf")
-
-
 @dataclass
 class Analysis:
     main: str
     files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow
-    counts: list = field(default_factory=list)      # (道, 今の数, 合わせる数)
     origins: dict = field(default_factory=dict)     # 道 → 写しの中身を変えた正本の commit（Canonical.origins）
 
     def changes(self) -> list:
         return [rel for rel, st in self.files if st in ("old", "unknown")]
 
-    def count_changes(self) -> list:
-        return [c for c in self.counts if c[1] != c[2]]
-
     def needed(self) -> bool:
-        return bool(self.changes() or self.count_changes())
+        return bool(self.changes())
 
 
-def analyze(t: Target, canon: Canonical, cases: int, run: Runner) -> Analysis:
+def analyze(t: Target, canon: Canonical, run: Runner) -> Analysis:
     main = run(["git", "-C", t.clone, "rev-parse", "origin/main"]).out.strip()
     a = Analysis(main)
     allow = allowed(blob(run, t.clone, main, ALLOW_FILE))
@@ -492,16 +452,6 @@ def analyze(t: Target, canon: Canonical, cases: int, run: Runner) -> Analysis:
         known = canon.known(oid)
         a.files.append((rel, "old" if known else "unknown"))
         a.origins[rel] = canon.origins(rel, oid) if known else None
-    held = dict(a.files)
-    if held.get(GUARD_TEST) in ("same", "old", "unknown"):
-        lines = [("CLAUDE.md", CASES, 1)] + [(rel, pat, 2) for rel, pat in EXTRA_COUNT_LINES.get(t.name, ())]
-        for rel, pat, grp in lines:
-            raw = blob(run, t.clone, main, rel)
-            m = pat.search(_text(raw)[0]) if raw is not None else None
-            if m:
-                a.counts.append((rel, int(m.group(grp)), cases))
-            elif rel != "CLAUDE.md":
-                raise Stop(f"{rel} の件数の行が見つかりません")
     return a
 
 
@@ -514,8 +464,6 @@ def describe(a: Analysis) -> str:
         parts.append(f"正本の履歴に無い中身 {len(n['unknown'])}（{'・'.join(n['unknown'])}）")
     if n["allow"]:
         parts.append(f"対象外 {len(n['allow'])}")
-    for rel, now, want in a.counts:
-        parts.append(f"{rel} の件数 {now}" + (f" → {want}" if now != want else ""))
     head = "同期が要る" if a.needed() else "同期は要らない"
     return f"{head} — " + "・".join(parts) if a.files else "写しを持っていない"
 
@@ -565,11 +513,10 @@ def origin_bare_commits(a: Analysis) -> list:
                               if not number))
 
 
-def issue_body(a: Analysis, canon: Canonical, source: int, cases: int) -> str:
+def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
     change += origin_lines(a)
-    change += [f"- `{rel}` の回帰テストの件数の行を {cases} にする" for rel, _, _ in a.count_changes()]
     return "\n".join([
         "### 目的", "", f"共通のファイルの写しを、正本（{ref}）に合わせる。", "",
         "### 背景・課題", "",
@@ -582,14 +529,12 @@ def issue_body(a: Analysis, canon: Canonical, source: int, cases: int) -> str:
 
 
 def scope(a: Analysis) -> str:
-    """変えた写しの種類と件数の行から、 影響範囲の文を作る。"""
+    """変えた写しの種類から、 影響範囲の文を作る。"""
     kinds = []
     for rel in a.changes():
         kind = next((k for k, prefix in KINDS if rel.startswith(prefix)), "共通のファイル")
         if kind not in kinds:
             kinds.append(kind)
-    if a.count_changes():
-        kinds.append("回帰テストの件数の行")
     return f"この Repository の写し（{'・'.join(kinds)}）。"
 
 
@@ -597,7 +542,7 @@ def pr_title(subject: str, source: int) -> str:
     return f"{subject}（{ORG}/{CANONICAL}#{source}）"
 
 
-def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
+def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
             rv_line: str, overwritten: list, footer: str, first: str = "") -> str:
     ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
@@ -641,7 +586,6 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
     change = ([f"- この Repository が持つ写し（{_list(a.changes())}）を正本の中身に置き換えた（バイトで同じ）"]
               if a.changes() else [])
     change += origin_lines(a)
-    change += [f"- `{rel}` の回帰テストの件数の行を {cases} にした" for rel, _, _ in a.count_changes()]
     if overwritten:
         change.append(f"- **正本の履歴に無い中身を置き換えた**: {_list(overwritten)}（`--overwrite-unknown`）")
     body = [
@@ -665,11 +609,11 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int, cases: int,
         f"- 関連Issue・PR・Release: {related}",
         "- Architecture Review: なし", "",
         "## Reviewerに確認してほしい点", "",
-        "- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しと決まった行〔回帰テストの件数の行。数だけ〕"
+        "- 門は、`scripts/ci/gate_record.py gate --sync` で照らす（差が写しの中身の置き換え"
         f"だけ・中身が正本の main とバイトまで同じ・写しの道が `{ALLOW_FILE}` に無い・前の写しの中身が正本の main のその道の"
         "版で、その後の正本の commit がどれも正本の Pull Request の merge commit）。照らしが通れば、Reviewer A・B と人の"
         "判断を省く（development-docs#966 の利用者の決定 5）。照らしが外れたら、今の門で、次を確かめる",
-        "- 正本の中身をそのまま写す同期の Pull Request か（差が写しと決まった行〔回帰テストの件数の行。数だけ〕だけ・"
+        "- 正本の中身をそのまま写す同期の Pull Request か（差が写しの中身の置き換えだけ・"
         f"中身が正本の main と同じ・写しの道が `{ALLOW_FILE}` に無い・{gates}）", "",
     ]
     if footer:
@@ -695,7 +639,6 @@ class Ctx:
     run: Runner
     gh: object
     canon: Canonical
-    cases: int
     source: int
     subject: str
     trailers: list
@@ -723,7 +666,7 @@ def _write_body(ctx: Ctx, name: str, text: str) -> Path:
 def ensure_issue(ctx: Ctx, t: Target, a: Analysis) -> int:
     repo = f"{ORG}/{t.name}"
     title = issue_title(ctx.subject, ctx.source)
-    body = _write_body(ctx, f"{t.alias}-issue.md", issue_body(a, ctx.canon, ctx.source, ctx.cases))
+    body = _write_body(ctx, f"{t.alias}-issue.md", issue_body(a, ctx.canon, ctx.source))
     r = ctx.run(["bash", ctx.canon.root / ".claude" / "scripts" / "issue-form.sh", "check", "feature", body],
                 check=False)
     if r.rc != 0 or not r.out.startswith("OK"):
@@ -961,26 +904,16 @@ def bring_main(run: Runner, wt: Path) -> None:
 
 
 def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
-    """写しを正本の中身にし、 件数の行を直す。 変えた道を返す。"""
+    """写しを正本の中身にする。 変えた道を返す。"""
     touched = []
-    for rel in a.changes() + [rel for rel, _, _ in a.counts]:
+    for rel in a.changes():
         if (wt / rel).is_symlink():
-            raise Stop(f"写しか件数の行のファイルが symlink です（{rel}）")
+            raise Stop(f"写しのファイルが symlink です（{rel}）")
     for rel in a.changes():
         want = ctx.canon.blob(rel)
         p = wt / rel
         if p.read_bytes() != want:
             p.write_bytes(want)
-            touched.append(rel)
-    pats = {"CLAUDE.md": (CASES, 1), **{rel: (pat, 2) for rel, pat in EXTRA_COUNT_LINES.get(t.name, ())}}
-    for rel, _, want in a.counts:
-        pat, grp = pats[rel]
-        p = wt / rel
-        text, bom = _text(p.read_bytes())
-        m = pat.search(text)
-        if m and int(m.group(grp)) != want:
-            text = text[:m.start(grp)] + str(want) + text[m.end(grp):]
-            p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
             touched.append(rel)
     return touched
 
@@ -1179,13 +1112,13 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     diff = [f for f in run(["git", "-C", wt, "diff", "-z", "--name-only", "origin/main...HEAD"]).out.split("\0") if f]
     if not diff:
         return (f"差が無い（Issue #{st['issue']} と、 作っていれば Pull Request を、 確かめてから閉じてください）")
-    expected = set(SHARED) | {rel for rel, _, _ in a.counts}
+    expected = set(SHARED)
     extra = sorted(set(diff) - expected)
     if extra:
         # 道に案件の言葉が入りうるので、 画面には数だけを出す
         with run.log.open("a", encoding="utf-8") as f:
-            f.write(run.mask(f"# {t.alias} の写しと件数の行のほかの差: {', '.join(extra)}\n"))
-        raise Stop(f"写しと件数の行のほかの差が {len(extra)} ファイルあります（道は記録: {run.log}。{LOG_NOTE}）。"
+            f.write(run.mask(f"# {t.alias} の写しのほかの差: {', '.join(extra)}\n"))
+        raise Stop(f"写しのほかの差が {len(extra)} ファイルあります（道は記録: {run.log}。{LOG_NOTE}）。"
                    f" 写しでない直しが要る同期は、 この道具の外で、 作業ツリー {wt} から手で続けてください")
     if st.get("rv_head") != head or not has_gate_log(ctx, t, st, head):
         st["rv_line"], st["rv_summary"] = run_rv(ctx, t, wt, head)
@@ -1200,7 +1133,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
         run(["git", "-C", wt, "push", "-q", "-u", "origin", br], retries=3, what="push")
     overwritten = [rel for rel in unknown if rel in diff]
     body = _write_body(ctx, f"{t.alias}-pr.md",
-                       pr_body(st["issue"], a, ctx.canon, ctx.source, ctx.cases, st["rv_line"], overwritten,
+                       pr_body(st["issue"], a, ctx.canon, ctx.source, st["rv_line"], overwritten,
                                ctx.footer, ctx.state.get("canonical_first", "")))
     repo = f"{ORG}/{t.name}"
     if "pr" not in st:
@@ -1331,7 +1264,6 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
                        " 39 バイトまで・リンクでない dir。 同じ --source には、 片付けるまで同じ道を渡す）")
         p.add_argument("--only", default="", help="別名をカンマで（例: dd,pdm）。 plan が別名を出す")
         p.add_argument("--canonical", type=Path, default=ROOT, help="正本（MirumeAI/.github）の clone")
-        p.add_argument("--guard-cases", type=int, help="ガードの回帰テストの件数（省くと正本で流して数える）")
         p.add_argument("--source", type=int, required=(name in ("apply", "cleanup")),
                        help="同期のもとになった正本の Pull Request の番号（merge 済み）")
     ap_apply = sub.choices["apply"]
@@ -1386,7 +1318,6 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         check_templates(canon)
         if args.source:
             check_source(gh, canon, args.source)
-        cases = guard_cases(canon, run, args.guard_cases)
         targets = discover(gh, state_dir, mask)
     except (Stop, Fatal) as e:
         say(f"止まりました: {e}", err=True)
@@ -1397,7 +1328,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         say(f"知らない別名: {', '.join(sorted(unknown_only))}", err=True)
         return 2
     targets = [t for t in targets if not only or t.alias in only]
-    say(f"正本: {ORG}/{CANONICAL} の main {canon.commit[:12]}（ガードの回帰テスト {cases} ケース）")
+    say(f"正本: {ORG}/{CANONICAL} の main {canon.commit[:12]}")
 
     if args.cmd == "apply":
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1435,7 +1366,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         if footers:
             state["pr_footer"] = "\n\n".join(footers)
         run_dir.mkdir(parents=True, exist_ok=True)
-    ctx = Ctx(run, gh, canon, cases, args.source or 0, getattr(args, "subject", DEFAULT_SUBJECT),
+    ctx = Ctx(run, gh, canon, args.source or 0, getattr(args, "subject", DEFAULT_SUBJECT),
               state.get("trailers", []), state.get("pr_footer", ""),
               getattr(args, "overwrite_unknown", False), run_dir, state,
               rv or default_rv(canon.root), sleep, remote_base, work_root)
@@ -1458,7 +1389,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
                     say(f"{t.alias:<8} {t.label}: {cleanup_one(ctx, t)}")
                 continue
             ensure_clone(t, run, remote_base)
-            a = analyze(t, canon, cases, run)
+            a = analyze(t, canon, run)
             msg = describe(a) if args.cmd == "plan" else apply_one(ctx, t, a)
             say(f"{t.alias:<8} {t.label}（main {a.main[:12]}）: {msg}")
         except Stop as e:

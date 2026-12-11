@@ -177,7 +177,7 @@ jobs:
         run: python scripts/ci/test_customer_isolation.py
 
   tools:
-    name: 版と Release・手元の検査・門の記録・cache の道具
+    name: 版と Release・手元の検査・門の記録・cache・画面の確かめの道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -240,6 +240,14 @@ jobs:
       # で確かめる（gh は差し替え。 #402）。
       - name: 案件のフォルダの作業ツリーと Branch を片付ける道具
         run: python scripts/ci/test_case_cleanup.py
+
+      # **画面の確かめの共通の道具（`scripts/screen_walk/`。 案件へ写さず、 顧客 Repository が画面の段のファイルだけを
+      # 持って clone から流す手元の道具）。** 合言葉のファイルの照らし・ログインとログアウトの確かめ・ブラウザの要求の門・
+      # 組の照らし直し・環境の入れ替えを受け持つ（#445）。 偽のブラウザと手元の偽の門番で照らし、 合言葉の値が出力と
+      # 記録に出ないことも照らす（守りを 1 つずつ外した写しで試験が落ちるかは、 道具を変える PR で確かめ、 確かめた
+      # 範囲を PR の本文に書く）
+      - name: 画面の確かめの共通の道具
+        run: python -I -B -m unittest discover -s scripts/screen_walk -p 'test_*.py' -v
 
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の

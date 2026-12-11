@@ -2,3 +2,7 @@
 # 名前へ置き換える（scripts/ci/new_customer_repo.py の PACKAGE_PLACEHOLDER）。 作った Repository では src/ の
 # 下にあるので、 この許しは要らない
 case_package
+
+# 画面の確かめの共通の道具（scripts/screen_walk/screen_walk.py）が、 案件のフォルダの Playwright の venv で流れるときに
+# 読む（この Repository の依存でない。 試験は偽のブラウザで流し、 playwright を読まない。 #445）
+playwright

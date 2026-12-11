@@ -1,0 +1,1273 @@
+#!/usr/bin/env python3
+"""開発の機体で、案件の組の画面に Agent の合言葉でログインし、決めた段を押して確かめる共通の道具（#445）。
+
+顧客 Repository は **画面の段**（案件ごとの画面の並びと、組の起動の記録の読み方）だけを持ち、この道具を
+この Repository の clone から流す（写さない。MirumeAI/development-docs#1032 の決定 4）。案件のフォルダの
+Playwright の venv で流す:
+
+    <案件のフォルダ>/.tools/playwright-<版>/venv/bin/python -I -B <この Repository の clone>/scripts/screen_walk/screen_walk.py \\
+        --case-steps <顧客 Repository>/dev/<画面の段>.py \\
+        --work-root <作業ルート> --secret <案件のフォルダ>/.secrets/<名前> [--steps all|<段,段>] [画面の段の引数]
+
+画面の段のファイルは、関数 `case_tool(sw)` を持つ（`sw` はこの道具の module。画面の段のファイルは、この道具を
+import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseTool` の説明にある。
+
+**画面の段のファイルはコードとして、この道具と同じ処理の中で、流す人の権限のまま流れる**（合言葉のファイルを読める
+権限で、読み込んだときに中身がまるごと流れる）。下の守りは、うっかりを止める壁で、画面の段のコードを閉じ込める箱では
+ない。画面の段は、ブラウザの文脈・ログイン・段・直の要求を、`run.new_context`・`run.login`・`run.step`・`run.close`・
+`run.direct` だけで扱う（`run.browser` から直に文脈を作らない・`ctx.request` で門を通さずに送らない・合言葉の
+ファイルを自分で読まない・`sw` の関数を差し替えない・流れと門の値〔`run.sess`・`run.gate`・`run.group` など〕を
+付け替えない・`sw.Session` を自分で作って `sw.login` を呼ばない）。画面の段のファイルを変える Pull Request は、
+秘密と認証の守りに触れる変更として見る。
+
+この道具が受け持つこと（画面の段では書かない）:
+
+- 合言葉: 受け取るのはファイルの道だけ（`--secret`。値は命令行・環境変数で受けない）。本人の持ち物で、群と others の
+  権限が無いこと（ファイル 0600・置き場 0700。親の setgid は許す）を確かめてから読む。値は出さず、命令行・子の処理の
+  環境・ログ・記録に載せない。ログインの段は画面の写しを撮らず、写しは認証の画面でないときと、合言葉の入力欄が
+  どれも伏せ字のときだけ撮る。trace と HAR は取らない
+- ログイン: 1 つの流れで 1 度だけ（2 度目は送らずに止める）。1 度失敗したら試し直さずに止め、失敗の印
+  （`<案件のフォルダ>/.cache/screen-walk/LOGIN_FAILED`）を残す。印があるうちは流さず、送る前にも印を照らす（人が
+  確かめて消す）。送った後は、合図で止められたときも含めて、どの止まり方でも印を残し、通らなかったときはログインの
+  画面の合言葉の欄を空にする。ログアウトを確かめて終われなかったときも印を残す。ログインの送り口への送りは、道具が
+  送る間のほかは門が止める。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
+- ログアウト: 終わりと、途中で落ちたとき・止められたとき（SIGTERM・SIGHUP・SIGINT）に、控えたセッションで、
+  ブラウザに頼らず（urllib・proxy なし・この組の口だけ）ログアウトし、取り消されたかを確かめる。確かめられないと、
+  人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
+  確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
+- ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
+  渡せる。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
+  （断って印を残し、通らない扱いにする）
+- Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
+- 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
+  `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
+- 組: 画面の段が決めた組を、道具自身が照らし直す（口がこの機械の http の口〔`http://127.0.0.1:<番号>`〕で、
+  起動の記録が作業ルートの今の記録で、開発の機体のデモの組で、口の番号が記録の待ち受けの番号に入り、記録の
+  どの役の処理も PID の印と合って組の印を持つ）。外れたら始める前に止める。照らした組は写し取って固め（変えられない
+  形）、門・直の要求・ログイン・記録はその写しを使う
+- 作業ルート・合言葉のファイル・起動の記録の設定の置き場所は、案件のフォルダ（画面の段のファイルがある Git の
+  作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る。ブラウザの一時の置き場とログインの
+  失敗の印は、案件のフォルダの `.cache/screen-walk/` に置く
+
+合言葉の扱いの正本は development-docs の `03_customer_development/customer_repository_structure.md` の
+「Agent のログインの合言葉（`.secrets/`）」。
+
+終了コード: 0 = 通った・1 = 段のどれかが通らなかった・2 = 始める前に止めた・3 = ログアウトを確かめられない
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit
+
+#: 記録の形の版（walk.json の schema_version）
+RECORD_SCHEMA = 1
+#: この道具の名前（記録の tool）
+TOOL_NAME = "scripts/screen_walk/screen_walk.py"
+#: Playwright を動かす処理に残す環境の名前（ほかは消す。DEBUGP・DEBUG・PWDEBUG・NODE_OPTIONS・
+#  PLAYWRIGHT_NODEJS_PATH などが、送る中身を出したり、別の物を動かしたりするため）
+ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL")
+SECRET_MAX_BYTES = 4096
+RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9]+")
+LOCAL_HOSTS = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "0.0.0.0": "127.0.0.1"}
+SESSION_COOKIE = "mirumeai_session"
+#: 門番の状態（/auth/state）の管理者の役割の値
+ROLE_ADMIN = "ADMIN"
+#: 門番が画面の見出しに差し込む、ログインした利用者の名前の欄（写しでは伏せる）
+USER_BADGE = '[data-hdr="user"]'
+#: 合言葉の入力欄（写しを撮る前に、どれも伏せ字かを確かめる）
+SECRET_FIELDS = "#p, input[type=password], input[autocomplete$=password]"
+#: 起動の皮が組の処理に渡す印
+RUN_MARK = "MIRUME_APP_RUN_ID"
+#: ログインが通らなかった印（キャッシュの置き場の screen-walk/ の下。人が確かめて消す）
+LOGIN_FAILED = "LOGIN_FAILED"
+LOGIN_PATH = "/auth/login"
+VIEWPORT = {"width": 1440, "height": 1000}
+
+
+class Stop(Exception):
+    """始める前に止める（終了コード 2）。文に合言葉の値を入れない。"""
+
+
+class StepFailed(Exception):
+    """段が通らなかった（終了コード 1）。
+
+    2 つ目の引数は記録に残す細目。`notice` は、段が通らなかったときに人に知らせる文（同じ文は 1 度だけ標準エラーに出す）。
+    """
+
+    def __init__(self, *args: Any, notice: "str | None" = None) -> None:
+        super().__init__(*args)
+        self.notice = notice
+
+
+class LogoutUnconfirmed(Exception):
+    """ログアウトを確かめられない（終了コード 3）。"""
+
+
+class Interrupted(BaseException):
+    """SIGTERM・SIGHUP で止められた（finally のログアウトを通すため、例外にする）。"""
+
+
+# ------------------------------------------------------------------ 合言葉
+
+class Secret:
+    """合言葉（利用者の名前と合言葉）。表示しても値を出さない。"""
+
+    __slots__ = ("_user", "_password")
+
+    def __init__(self, user: str, password: str) -> None:
+        self._user = user
+        self._password = password
+
+    def __repr__(self) -> str:
+        return "Secret(<伏せた>)"
+
+    __str__ = __repr__
+
+    def __reduce__(self):
+        raise TypeError("合言葉は写せません")
+
+    def fill(self, page) -> None:
+        page.fill("#u", self._user)
+        page.fill("#p", self._password)
+
+
+def _private(st: os.stat_result) -> bool:
+    """本人の持ち物で、群と others の権限が無い（setgid などの特別な印は見ない）。"""
+    return st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & 0o077 == 0
+
+
+def read_secret(path: Path) -> Secret:
+    """合言葉のファイルを、持ち主と権限を確かめてから読む。文に値を入れない。"""
+    if not path.is_absolute():
+        raise Stop(f"合言葉のファイルは絶対の道で渡してください: {path}")
+    try:
+        pst = os.lstat(path.parent)
+    except OSError:
+        raise Stop(f"合言葉の置き場を見られません: {path.parent}") from None
+    if not stat.S_ISDIR(pst.st_mode):
+        raise Stop(f"合言葉の置き場がフォルダでない（リンクを含む）: {path.parent}")
+    if not _private(pst):
+        raise Stop(f"合言葉の置き場が本人だけのものでない（持ち主か群・others の権限）: {path.parent}"
+                   "。人が直してください（dir 0700）")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise Stop(f"合言葉のファイルを開けません（無い・リンク・読めない）: {path}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Stop(f"合言葉のファイルが普通のファイルでない: {path}")
+        if not _private(st):
+            raise Stop(f"合言葉のファイルが本人だけのものでない（持ち主か群・others の権限）: {path}"
+                       "。読まずに止めます。人が直してください（0600）")
+        if st.st_size > SECRET_MAX_BYTES:
+            raise Stop(f"合言葉のファイルが大きすぎます: {path}")
+        data = b""
+        while len(data) <= SECRET_MAX_BYTES:
+            chunk = os.read(fd, SECRET_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    if len(data) > SECRET_MAX_BYTES:
+        raise Stop(f"合言葉のファイルが大きすぎます: {path}")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop(f"合言葉のファイルが UTF-8 でない: {path}") from None
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
+    if len(lines) != 2 or not all(lines):
+        raise Stop(f"合言葉のファイルは 2 行（利用者の名前・合言葉）にしてください: {path}")
+    return Secret(lines[0], lines[1])
+
+
+# ------------------------------------------------------------------ 組
+
+@dataclass(frozen=True)
+class Group:
+    """画面を開く組。origins は役の名前 → 口（`http://127.0.0.1:<番号>`）。login はログインする口（どれかの役の口）。
+
+    config_root は、流す前と後に照らす設定の置き場所（起動の記録にあれば）。info は画面の段が記録に残す値（commit など）。
+    画面の段の find_group は dict で渡す。道具が照らした後の組は、origins と info を変えられない形に写し取った物。
+    """
+    run_id: str
+    record: Path
+    origins: "Mapping[str, str]"
+    login: str
+    config_root: "Path | None" = None
+    info: "Mapping[str, Any]" = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """起動の記録を読んで、共通の照らしを通した物（画面の段が自分の照らしを足す）。"""
+    run_id: str
+    path: Path
+    rec: "dict[str, Any]"
+    origins: "dict[str, str]"
+    pids: "dict[str, int]"
+
+
+def run_marked(pid: int, run_id: str) -> bool:
+    """その PID の処理が、この組の印（MIRUME_APP_RUN_ID=<run_id>）を持つか。環境の中身は出さない。"""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = f.read()
+    except OSError:
+        return False
+    return f"{RUN_MARK}={run_id}".encode() in env.split(b"\0")
+
+
+def proc_parent(pid: int) -> "int | None":
+    """処理の親の PID（/proc/<pid>/stat。名前に空白や括弧があっても、最後の ')' の後から読む）。"""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return int(text[text.rfind(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def read_run_record(work_root: Path, *, roles: "dict[str, str]", alive=run_marked,
+                    start_hint: str = "先に起動の命令で組を起こしてください") -> RunRecord:
+    """作業ルートの起動の記録（`app_run/state/run_id` と `app_run/runs/<run_id>.json`）を読み、共通の照らしを流す。
+
+    roles は役の名前 → 記録の `listen` の口の番号の鍵（例 `{"ui": "ui_port", "gdm": "gdm_port"}`）。照らすこと:
+    記録の名前の形・「起動した」で終わっていない・開発の機体のデモ（`dev` が真・`mode` が demo）・記録の作業ルートが
+    渡した作業ルートと同じ・役ごとの PID が PID の印（`app_run/state/<役>.pid`）と合い、組の印を持つ・待ち受けが
+    この機械の口・口の番号が役ごとに違う。
+    """
+    run = work_root / "app_run"
+    try:
+        run_id = (run / "state" / "run_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        raise Stop(f"組が動いていません（{run}/state/run_id が無い）。{start_hint}") from None
+    if not RUN_ID.fullmatch(run_id):
+        raise Stop(f"起動の記録の名前が読めません: {run}/state/run_id")
+    path = run / "runs" / f"{run_id}.json"
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Stop(f"起動の記録を読めません: {path}") from None
+    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
+        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {path}")
+    if rec.get("dev") is not True or rec.get("mode") != "demo":
+        raise Stop(f"開発の機体のデモの組でない（この道具は開発の機体のデモの組だけを相手にする）: {path}")
+    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
+    if paths.get("work_root") != str(work_root):
+        raise Stop(f"起動の記録の作業ルートが違う: {path}")
+    pids_rec = rec.get("pids") if isinstance(rec.get("pids"), dict) else {}
+    pids: "dict[str, int]" = {}
+    for name in roles:
+        pid = pids_rec.get(name)
+        try:
+            have = int((run / "state" / f"{name}.pid").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            raise Stop(f"組の {name} の PID の印が読めません（{run}/state/{name}.pid）") from None
+        if not _int(pid) or pid != have or not alive(pid, run_id):
+            raise Stop(f"組の {name} が動いていません（起動の記録の PID と合わない・止まっている・組の印が無い）")
+        pids[name] = pid
+    listen = rec.get("listen") if isinstance(rec.get("listen"), dict) else {}
+    host = LOCAL_HOSTS.get(str(listen.get("host") or ""))
+    if host is None:
+        raise Stop("組の待ち受けがこの機械の口でない（127.0.0.1・localhost・0.0.0.0 だけを開く）")
+    origins: "dict[str, str]" = {}
+    for name, key in roles.items():
+        p = listen.get(key)
+        if not _int(p) or not 0 < p < 65536:
+            raise Stop(f"起動の記録の {key} が読めません")
+        origins[name] = f"http://{host}:{p}"
+    if len(set(origins.values())) != len(origins):
+        raise Stop("起動の記録の組の口が重なっています")
+    return RunRecord(run_id, path, rec, origins, pids)
+
+
+# ------------------------------------------------------------------ 環境・口・確かめ
+
+def clean_environ(environ: "dict[str, str]", browsers: Path, tmp: Path) -> "dict[str, str]":
+    """Playwright を動かす処理の環境（決めた名前だけ）。"""
+    env = {k: environ[k] for k in ENV_KEEP if k in environ}
+    env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    env["TMPDIR"] = str(tmp)
+    return env
+
+
+def browser_env(env: "dict[str, str]", pw_dir: Path) -> "dict[str, str]":
+    """ブラウザの処理の環境（案件のフォルダの共有ライブラリと字体だけを足す）。"""
+    out = {k: env[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if k in env}
+    out["LD_LIBRARY_PATH"] = str(pw_dir / "libs" / "lib")
+    out["FONTCONFIG_FILE"] = str(pw_dir / "fonts.conf")
+    return out
+
+
+def _origin(url: str) -> str:
+    u = urlsplit(url)
+    return f"{u.scheme}://{u.netloc}"
+
+
+def origin_verdict(method: str, url: str, origins: "tuple[str, ...]", login_open: bool) -> "str | None":
+    """既定の決め方: この組の口（と data:・blob:・about:）だけを通す。通すなら None、止めるなら理由の種類。"""
+    u = urlsplit(url)
+    if u.scheme in ("data", "blob", "about"):
+        return None
+    if _origin(url) not in origins:
+        return "other-origin"
+    return None
+
+
+class Gate:
+    """ブラウザの要求を決めた形だけに通す（ctx.route に渡す）。止めた要求は道だけを残す（問い合わせの値は残さない）。
+
+    verdict は (method, url, origins, login_open) から、通すなら None・止めるなら理由の種類を返す関数。
+    どの決め方でも、組の口でない要求と、ログインを送る間のほかのログインの送り口への送りは止める（画面の段の決め方が
+    通しても）。
+    """
+
+    #: ログインの送り口。道具がログインを送る間（login_open）のほかは、どの決め方でも止める
+    LOGIN = LOGIN_PATH
+
+    def __init__(self, origins: "tuple[str, ...]", held: "list | None" = None, verdict=None) -> None:
+        self.origins = tuple(origins)
+        self.login_open = False
+        self.held = held if held is not None else []
+        self.verdict = verdict or origin_verdict
+
+    def why(self, method: str, url: str) -> "str | None":
+        # 組の口の照らしは、この関数の中に持つ（module の関数の名前で引かない。画面の段が差し替えても外れない）
+        from urllib.parse import urlsplit as split
+        u = split(url)
+        if u.scheme not in ("data", "blob", "about") and f"{u.scheme}://{u.netloc}" not in self.origins:
+            return "other-origin"
+        if not self.login_open and method not in ("GET", "HEAD") and u.path.rstrip("/") == self.LOGIN:
+            return "login-closed"
+        try:
+            got = self.verdict(method, url, self.origins, self.login_open)
+        except Exception:   # noqa: BLE001 - 決め方の誤りは止める側に倒す
+            return "verdict-error"
+        return got
+
+    def __call__(self, route) -> None:
+        req = route.request
+        why = self.why(req.method, req.url)
+        if why is None:
+            route.continue_()
+            return
+        u = urlsplit(req.url)
+        where = u.path if _origin(req.url) in self.origins else f"{u.scheme}://{u.netloc}"
+        self.held.append({"why": why, "method": req.method, "where": where})
+        route.abort()
+
+
+class Dialogs:
+    """画面の確かめ（confirm・alert・prompt）。どれも受けず、断って印を残す。"""
+
+    def __init__(self) -> None:
+        self.refused: list = []
+
+    def __call__(self, dialog) -> None:
+        self.refused.append(f"{dialog.type}: {dialog.message}")
+        dialog.dismiss()
+
+
+def parse_steps(text: str, steps: "tuple[str, ...]", not_in_all: "tuple[str, ...]" = ()) -> "list[str]":
+    """`--steps` を読む。`all` は not_in_all を除いた段。名指しは決めた段の並びに並べ直す。"""
+    if text == "all":
+        return [s for s in steps if s not in not_in_all]
+    want = [s.strip() for s in text.split(",") if s.strip()]
+    bad = [s for s in want if s not in steps]
+    if bad or not want:
+        raise Stop(f"--steps は all か {','.join(steps)} の組み合わせ（読めない: {','.join(bad) or '空'}）")
+    return [s for s in steps if s in want]
+
+
+def private_dir(path: Path) -> Path:
+    """本人だけのフォルダ（700）。無い親も 700 で作る（`mkdir(parents=True)` は親を umask のまま作るので、流す間の
+    umask によらない）。前から在る親の権限は変えない。"""
+    missing = []
+    p = path
+    while not os.path.lexists(p) and p != p.parent:
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            continue
+        os.chmod(d, 0o700)
+    if path.is_symlink() or not path.is_dir():
+        raise Stop(f"本人だけのフォルダにできません（フォルダでない・リンク）: {path}")
+    os.chmod(path, 0o700)
+    return path
+
+
+# ------------------------------------------------------------------ 置き場の前後の照らし
+
+def tree_state(root: Path, skip: "tuple[str, ...]" = ()) -> "dict[str, tuple]":
+    """フォルダの中の形（相対の道 → 種類・大きさ・mtime・権限）。リンクはたどらない。根の skip は見ない。"""
+    out: "dict[str, tuple]" = {}
+
+    def odd(e: OSError) -> None:
+        raise e
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=odd):
+        d = Path(dirpath)
+        if d == root:
+            dirnames[:] = [n for n in dirnames if n not in skip]
+            filenames = [n for n in filenames if n not in skip]
+        for name in dirnames + filenames:
+            p = d / name
+            st = os.lstat(p)
+            kind = stat.S_IFMT(st.st_mode)
+            out[p.relative_to(root).as_posix()] = (
+                kind, st.st_size if stat.S_ISREG(st.st_mode) else 0, st.st_mtime_ns, stat.S_IMODE(st.st_mode))
+    return out
+
+
+def tree_changes(before: "dict[str, tuple]", after: "dict[str, tuple]") -> dict:
+    added = sorted(after.keys() - before.keys())
+    removed = sorted(before.keys() - after.keys())
+    changed = sorted(k for k in before.keys() & after.keys() if before[k] != after[k])
+    return {"added": len(added), "removed": len(removed), "changed": len(changed),
+            "paths": (added + removed + changed)[:20]}
+
+
+def snapshot(places: "dict[str, tuple[Path, tuple[str, ...]]]") -> "dict[str, dict[str, tuple]]":
+    return {name: tree_state(root, skip) for name, (root, skip) in places.items()}
+
+
+# ------------------------------------------------------------------ 記録
+
+@dataclass
+class Walk:
+    out: Path
+    steps: list = field(default_factory=list)
+    shot_no: int = 0
+
+    def shot(self, page, name: str) -> str:
+        """画面の写し。認証の画面と、合言葉の入力欄が伏せ字でない画面は撮らない。利用者の名前は伏せる。"""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name or ""):
+            raise StepFailed("写しの名前は英数字・_・- だけにしてください")
+        if urlsplit(page.url).path.startswith("/auth/"):
+            raise StepFailed("認証の画面は写しを撮りません")
+        if page.locator(SECRET_FIELDS).evaluate_all("es => es.filter(e => e.type !== 'password').length"):
+            raise StepFailed("合言葉の入力欄が伏せ字でないので、写しを撮りません")
+        self.shot_no += 1
+        fn = f"{self.shot_no:02d}-{name}.png"
+        page.screenshot(path=str(self.out / fn), full_page=True, mask=[page.locator(USER_BADGE)])
+        return fn
+
+
+def text(page, sel: str) -> str:
+    return (page.locator(sel).inner_text() or "").strip()
+
+
+def visible(page, sel: str) -> bool:
+    return page.locator(sel).is_visible()
+
+
+def wait(page, js: str, timeout_s: float) -> None:
+    page.wait_for_function(js, timeout=timeout_s * 1000, polling=500)
+
+
+# ------------------------------------------------------------------ 組への直の要求（ブラウザに頼らない）
+
+def direct(method: str, url: str, headers: "dict[str, str]", *, origins, timeout: float = 15) -> bytes:
+    """この組の口へ、proxy を通さずに送る（ログアウトと後片付け。ブラウザが落ちていても動く）。
+
+    送る先は、この機械の http の口で、origins（この組の口）のどれかに限る。
+    """
+    u = urlsplit(url)
+    if u.scheme != "http" or u.hostname not in LOCAL_HOSTS or _origin(url) not in tuple(origins):
+        raise ValueError("この機械のこの組の口でない")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, data=b"" if method == "POST" else None, headers=headers, method=method)
+    with opener.open(req, timeout=timeout) as resp:   # noqa: S310 - この組の口だけ
+        return resp.read()
+
+
+class Session:
+    """門番のログインの状態。道具が持ち、どの道の後片付けからも読む。token は表示しない。"""
+
+    __slots__ = ("origin", "fail_mark", "attempted", "token", "token_known", "logout", "ctx")
+
+    def __init__(self, origin: str, fail_mark: "Path | None" = None) -> None:
+        self.origin = origin
+        self.fail_mark = fail_mark
+        self.attempted = False         # ログインの「送る」を押したか
+        self.token: "str | None" = None
+        self.token_known = False       # 押した後に cookie を読めたか（読めないと、セッションの有無が分からない）
+        self.logout: "str | None" = None
+        self.ctx = None                # ログインを送った文脈（セッションの有無はこの文脈からだけ読む）
+
+    def __repr__(self) -> str:
+        return f"Session(attempted={self.attempted}, logout={self.logout!r})"
+
+    __str__ = __repr__
+
+    def capture(self, ctx) -> None:
+        """ブラウザの cookie からセッションの token を控える（値は出さない）。"""
+        cookies = ctx.cookies(self.origin)
+        self.token = next((c.get("value") for c in cookies if c.get("name") == SESSION_COOKIE), None) or None
+        self.token_known = True
+
+    def mark_failed(self, why: str = "ログインが通らなかった") -> None:
+        if self.fail_mark is None:
+            return
+        try:
+            self.fail_mark.write_text(
+                f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {why}。"
+                " 人が確かめてから、このファイルを消す\n", encoding="utf-8")
+        except OSError:
+            pass
+
+
+def logout_direct(origin: str, token: str) -> None:
+    """控えたセッションでログアウトし、そのセッションが取り消されたかを確かめる。"""
+    hdr = {"Accept": "application/json", "Cookie": f"{SESSION_COOKIE}={token}"}
+    try:
+        direct("POST", origin + "/auth/logout", hdr, origins=(origin,))
+    except (OSError, ValueError):
+        raise LogoutUnconfirmed("ログアウトの要求が通りませんでした") from None
+    try:
+        st = json.loads(direct("GET", origin + "/auth/state", hdr, origins=(origin,)).decode("utf-8"))
+    except (OSError, ValueError):
+        raise LogoutUnconfirmed("ログアウトの後の状態を読めませんでした") from None
+    if not isinstance(st, dict) or st.get("user"):
+        raise LogoutUnconfirmed("ログアウトの後も、前のセッションでログインした状態のまま")
+
+
+def end_session(sess: Session, ctx=None) -> None:
+    """ログアウトして確かめる。どの道からも呼んでよく、済んでいれば何もしない。
+
+    押した後の cookie をまだ読めていないときは、ログインを送った文脈（sess.ctx）からだけ読む（ほかの文脈からは
+    読まない）。読めなければ「確かめられない」として扱う。cookie は、ログインを送った文脈と渡した文脈（ctx）から消す。
+    ログアウトそのものは urllib で送る。
+    """
+    if sess.logout is not None:
+        return
+    if not sess.attempted:
+        sess.logout = "not_logged_in"
+        return
+    if not sess.token_known and sess.ctx is not None:
+        try:
+            sess.capture(sess.ctx)
+        except Exception:   # noqa: BLE001 - ブラウザが落ちている
+            pass
+    for c in (sess.ctx, ctx):
+        if c is not None:
+            try:
+                c.clear_cookies()
+            except Exception:   # noqa: BLE001
+                pass
+    if not sess.token_known:
+        sess.logout = "unconfirmed: セッションの有無を読めない"
+        return
+    if not sess.token:
+        sess.logout = "no_session"       # ログインが通らなかった（cookie が無い）
+        return
+    try:
+        logout_direct(sess.origin, sess.token)
+        sess.logout = "confirmed"
+    except LogoutUnconfirmed as e:
+        sess.logout = f"unconfirmed: {e}"
+    except Exception as e:   # noqa: BLE001
+        sess.logout = f"unconfirmed: {type(e).__name__}"
+    finally:
+        if sess.logout is not None:
+            sess.token = None
+
+
+# ------------------------------------------------------------------ ログイン
+
+def auth_state(ctx, origin: str) -> dict:
+    r = ctx.request.get(origin + "/auth/state", headers={"Accept": "application/json"})
+    if not r.ok:
+        raise StepFailed(f"門番の状態を読めません（{r.status}）")
+    st = r.json()
+    if not isinstance(st, dict):
+        raise StepFailed("門番の状態の形が読めません")
+    return st
+
+
+def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate | None" = None) -> dict:
+    """ログイン画面の入力欄に入れて送る。写しを撮らず、失敗の文に値を入れない。
+
+    押した後に通らなかったときは、理由によらず失敗の印を残す（人が確かめるまで流し直さない）。
+    `/auth/login` の POST は、送る間だけ門を開ける。1 つのセッションで送るのは 1 度だけ。失敗の印があれば送らない。
+    """
+    if sess.attempted or sess.logout is not None:
+        raise StepFailed("この流れのログインは、もう送ったか終えました。2 度目は送らずに止めます")
+    if sess.fail_mark is not None and os.path.lexists(sess.fail_mark):
+        raise StepFailed("前にログインが通らなかった印があります。送らずに止めます。人が確かめてください")
+    st = auth_state(ctx, origin)
+    lic = st.get("license") or {}
+    if not isinstance(lic, dict) or not lic.get("usable") or st.get("needs_setup") or st.get("user"):
+        raise StepFailed("ログインの前の状態が違います（ライセンスが使えない・初めの設定が要る・"
+                         "もうログインしている）。押さずに止めます。人が確かめてください")
+    secret = read_secret(secret_path)
+    filled = False
+    try:
+        page.goto(origin + LOGIN_PATH)
+        page.wait_for_selector("#go", state="visible", timeout=30000)
+        if urlsplit(page.url).path != LOGIN_PATH:
+            raise StepFailed("ログインの画面にいません。入れずに止めます")
+        if page.locator("#p").get_attribute("type") != "password":
+            raise StepFailed("合言葉の入力欄が伏せ字でない。入れずに止めます")
+        secret.fill(page)
+        filled = True
+        del secret
+        if page.locator("#p").get_attribute("type") != "password":
+            raise StepFailed("合言葉の入力欄が伏せ字でなくなった。送らずに止めます")
+        sess.ctx = ctx
+        sess.attempted = True
+        if gate is not None:
+            gate.login_open = True
+        try:
+            page.click("#go")
+            wait(page, "() => location.pathname !== '/auth/login'"
+                       " || !document.getElementById('err').hidden", 30)
+        finally:
+            if gate is not None:
+                gate.login_open = False
+        sess.capture(ctx)
+    except StepFailed:
+        _after_failed_login(page, sess, filled)
+        raise
+    except Exception as e:   # Playwright の文（呼び出しの記録。入れた値を含みうる）を出さない
+        _after_failed_login(page, sess, filled)
+        raise StepFailed(f"ログインの段で止まりました（{type(e).__name__}）。試し直しません") from None
+    except BaseException:   # 合図（Interrupted）など。送った後なら、どの止まり方でも印を残す
+        _after_failed_login(page, sess, filled)
+        raise
+    try:
+        path = urlsplit(page.url).path
+        if path == LOGIN_PATH:
+            raise StepFailed("ログインできませんでした。試し直さずに止めます。人に知らせてください")
+        if path == "/auth/password":
+            raise StepFailed("パスワードの変更を求められました。変えずに止めます。人に知らせてください")
+        user = auth_state(ctx, origin).get("user") or {}
+        if not isinstance(user, dict) or not user:
+            raise StepFailed("ログインした状態になりませんでした。試し直さずに止めます")
+        if user.get("must_change_password"):
+            raise StepFailed("パスワードの変更を求められました。変えずに止めます。人に知らせてください")
+        if user.get("role") != ROLE_ADMIN:
+            raise StepFailed("ログインした利用者が管理者でない。押さずに止めます")
+    except BaseException:
+        _after_failed_login(page, sess, True)
+        raise
+    return {"role": ROLE_ADMIN}
+
+
+def _after_failed_login(page, sess: Session, filled: bool) -> None:
+    """ログインが通らなかった後: 送った後なら失敗の印を残し、ログインの画面に残った合言葉の欄を空にする。"""
+    if sess.attempted:
+        sess.mark_failed()
+    if filled:
+        try:
+            if urlsplit(page.url).path == LOGIN_PATH:
+                page.fill("#p", "", timeout=5000)
+        except Exception:   # noqa: BLE001 - 空にできなくても、止まる道を変えない
+            pass
+
+
+# ------------------------------------------------------------------ 段
+
+def run_step(walk: Walk, name: str, fn) -> bool:
+    """段を 1 つ流し、記録に残す（割り込まれても、始めた段は記録に残る）。"""
+    t0 = time.monotonic()
+    entry: dict = {"step": name, "ok": False}
+    walk.steps.append(entry)
+    print(f"[walk] {name}: 始めます", flush=True)
+    try:
+        got = fn()
+        if got is not None:
+            if not isinstance(got, dict):
+                raise StepFailed("段の返す値が辞書でない")
+            entry.update({k: v for k, v in got.items() if k not in ("step", "ok", "error", "elapsed")})
+        entry["ok"] = True
+    except StepFailed as e:
+        entry["error"] = str(e.args[0]) if e.args else "通らない"
+        if len(e.args) > 1:
+            entry["detail"] = e.args[1]
+        if e.notice:
+            entry["notice"] = e.notice
+    except Exception as e:   # noqa: BLE001 - 段の失敗として残し、後片付けへ進む
+        entry["error"] = f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+    finally:
+        entry["elapsed"] = round(time.monotonic() - t0, 1)
+    print(f"[walk] {name}: {'通った' if entry['ok'] else '通らない: ' + entry['error']}", flush=True)
+    return entry["ok"]
+
+
+def close(ctx) -> None:
+    try:
+        ctx.clear_cookies()
+        ctx.close()
+    except Exception:   # noqa: BLE001 - ブラウザが落ちている
+        pass
+
+
+@dataclass
+class Run:
+    """画面の段の walk に渡す、流している 1 回の状態。"""
+    args: argparse.Namespace
+    group: Group
+    secret_path: Path
+    steps: "list[str]"
+    walk: Walk
+    pw_dir: Path
+    sess: Session
+    gate: Gate
+    record: dict
+    failing_held: "tuple[str, ...]"
+    login_allowed: bool = True
+    login_called: bool = False
+    browser: Any = None
+    state: dict = field(default_factory=dict)
+    dialogs: list = field(default_factory=list)
+
+    def new_context(self):
+        """ブラウザの文脈（要求は門を通し、画面の確かめは受けない。ダウンロードと service worker は止める）。"""
+        d = Dialogs()
+        self.dialogs.append(d)
+        ctx = self.browser.new_context(viewport=VIEWPORT, locale="ja-JP", accept_downloads=False,
+                                       service_workers="block")
+        ctx.set_default_timeout(60000)
+        ctx.route("**/*", lambda route: self.gate(route))
+        ctx.on("dialog", d)
+        return ctx
+
+    def troubled(self) -> bool:
+        """画面の確かめを断った・通らない扱いの要求を止めた。"""
+        return any(d.refused for d in self.dialogs) or bool(self.failing())
+
+    def failing(self) -> list:
+        return [h for h in self.gate.held
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed")]
+
+    def step(self, name: str, fn) -> bool:
+        ok = run_step(self.walk, name, fn)
+        return ok and not self.troubled()
+
+    def login(self, ctx, page) -> dict:
+        """ログインする。1 つの流れで 1 度だけ（2 度目は送らずに止める）。画面の段の needs_login が偽で始めた流れでは、
+        送らずに止める。"""
+        if not self.login_allowed:
+            raise StepFailed("この流れはログインしない形で始めました（画面の段の needs_login が偽）。送らずに止めます")
+        if self.login_called:
+            raise StepFailed("この流れのログインは 1 度だけです。2 度目は送らずに止めます")
+        self.login_called = True
+        return login(ctx, page, self.group.login, self.secret_path, self.sess, self.gate)
+
+    def close(self, ctx, *, logout: bool = False) -> None:
+        """文脈を閉じる。logout ならその前にログアウトして確かめる（ブラウザに頼らない）。ログインを送った文脈なら、
+        閉じる前にセッションの有無を読む（閉じた後は読めない）。"""
+        if ctx is self.sess.ctx and not self.sess.token_known:
+            try:
+                self.sess.capture(ctx)
+            except Exception:   # noqa: BLE001 - 読めなければ「確かめられない」のまま
+                pass
+        if logout:
+            end_session(self.sess, ctx)
+        close(ctx)
+
+    def direct(self, method: str, url: str, headers: "dict[str, str] | None" = None) -> bytes:
+        return direct(method, url, headers or {"Accept": "application/json"}, origins=self.group.origins.values())
+
+
+@dataclass(frozen=True)
+class CaseTool:
+    """画面の段のファイルの `case_tool(sw)` が返す、案件ごとの決まり。
+
+    - description: `--help` の説明
+    - steps: 段の名前の並び（`--steps` で名指しできる。`login` は道具の名前なので使えない）
+    - find_group(work_root) -> Group: 起動の記録から組を決める（`read_run_record` で共通の照らしを流し、案件の照らしを足す）。
+      道具が照らし直し、写し取って固めた組を、ほかの hook と `run.group` に渡す
+    - walk(run: Run): 画面を押す（`run.new_context`・`run.login`・`run.step`・`run.close` を使う。`run.login` は
+      1 つの流れで 1 度だけ。ログインの前に `run.close(ctx, logout=True)` を呼ぶと、その流れのセッションを終えた
+      扱いになり、その後の `run.login` は送らずに止まる。ログアウトつきで閉じるのは、ログインの後にする）
+    - not_in_all: `all` に入れない段（名指しのときだけ流す）
+    - add_arguments(parser): 案件の引数を足す（`--case-steps`・`--work-root`・`--secret`・`--steps`・`--playwright-dir` は道具の物）
+    - check_args(args): 案件の引数を照らす（外れたら Stop）
+    - needs_login(steps) -> bool: その段の並びでログインするか（既定はいつもする）。偽で始めた流れでは `run.login` が
+      送らずに止まる。合言葉のファイルの照らしと、失敗の印を残す道は、どちらでも効く
+    - preflight(args, work_root, group, steps): 始める前の案件の照らし（外れたら Stop）
+    - verdict: ブラウザの要求の決め方（`origin_verdict` と同じ形。組の口でない要求は、どの決め方でも止める）
+    - failing_held: 止めた要求のうち、通らない扱いにする理由の種類
+    - watched(work_root, group) -> {名前: (根, 根の下で見ない名前)}: 流す前と後に形を照らす置き場（既定は照らさない）
+    - record_fields(args) -> dict: 記録に足す値（合言葉の値は入れない）
+    - finish(run) -> list[str]: 終わりと、落ちたとき・止められたときの後片付け（ブラウザに頼らない。`run.direct` を使う）。
+      返した文は人に知らせ、1 つでもあれば通らない扱いにする
+    """
+    description: str
+    steps: "tuple[str, ...]"
+    find_group: Callable[[Path], Group]
+    walk: Callable[[Run], None]
+    not_in_all: "tuple[str, ...]" = ()
+    add_arguments: "Optional[Callable[[argparse.ArgumentParser], None]]" = None
+    check_args: "Optional[Callable[[argparse.Namespace], None]]" = None
+    needs_login: Callable[["list[str]"], bool] = lambda steps: True
+    preflight: "Optional[Callable[[argparse.Namespace, Path, Group, list], None]]" = None
+    verdict: "Optional[Callable[[str, str, tuple, bool], Optional[str]]]" = None
+    failing_held: "tuple[str, ...]" = ("write",)
+    watched: "Optional[Callable[[Path, Group], dict]]" = None
+    record_fields: "Optional[Callable[[argparse.Namespace], dict]]" = None
+    finish: "Optional[Callable[[Run], list]]" = None
+
+
+# ------------------------------------------------------------------ 画面の段のファイル
+
+def _repo_root(start: Path) -> "Path | None":
+    """start を含む Git の作業ツリーの根（`.git` のある所）。"""
+    for p in (start, *start.parents):
+        if os.path.lexists(p / ".git"):
+            return p
+    return None
+
+
+def load_case(path_text: str) -> "tuple[CaseTool, Path, Path, str]":
+    """画面の段のファイルを読み、(CaseTool, 顧客 Repository の根, 案件のフォルダ, 根からの道) を返す。"""
+    path = Path(path_text)
+    if not path.is_absolute():
+        raise Stop(f"--case-steps は絶対の道で渡してください: {path_text}")
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise Stop(f"画面の段のファイルがありません: {path}") from None
+    if not stat.S_ISREG(st.st_mode) or path.suffix != ".py":
+        raise Stop(f"画面の段のファイルが普通の .py のファイルでない（リンクを含む）: {path}")
+    if st.st_uid != os.geteuid() or st.st_mode & 0o002:
+        raise Stop(f"画面の段のファイルが本人の物でないか、ほかの人（others）が書ける: {path}")
+    repo = _repo_root(path.parent.resolve())
+    if repo is None:
+        raise Stop(f"画面の段のファイルが Git の作業ツリーの中にありません: {path}")
+    if repo.resolve() == Path(__file__).resolve().parents[2]:
+        raise Stop("画面の段のファイルは顧客 Repository の物を渡してください（この Repository の物は流さない）")
+    spec = importlib.util.spec_from_file_location("mirumeai_case_screen_steps", path)
+    if spec is None or spec.loader is None:
+        raise Stop(f"画面の段のファイルを読めません: {path}")
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        maker = getattr(mod, "case_tool", None)
+        if not callable(maker):
+            raise Stop(f"画面の段のファイルに case_tool(sw) がありません: {path}")
+        tool = maker(sys.modules[__name__])
+    except Stop:
+        raise
+    except Exception as e:   # noqa: BLE001 - 案件のファイルの誤り
+        raise Stop(f"画面の段のファイルを読めません（{type(e).__name__}）: {path}") from None
+    if not isinstance(tool, CaseTool):
+        raise Stop(f"画面の段のファイルの case_tool(sw) が CaseTool を返しません: {path}")
+    bad = [s for s in tool.steps if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", s) or s in ("login", "all")]
+    if not tool.steps or bad or len(set(tool.steps)) != len(tool.steps):
+        raise Stop(f"画面の段の名前が読めません（英小文字・数字・- だけ、login と all は使えない）: {','.join(bad) or '空'}")
+    return tool, repo, repo.parent, path.resolve().relative_to(repo.resolve()).as_posix()
+
+
+# ------------------------------------------------------------------ 流れ
+
+def _git_commit(where: Path) -> "str | None":
+    try:
+        out = subprocess.run(["git", "-C", str(where), "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=10, check=True,
+                             env={k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ})
+        return out.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def abs_path(text_: str, what: str) -> Path:
+    p = Path(text_)
+    if not p.is_absolute():
+        raise Stop(f"{what} は絶対の道で渡してください: {text_}")
+    return p
+
+
+def inside(path: Path, case: Path, what: str) -> None:
+    try:
+        path.resolve().relative_to(case.resolve())
+    except ValueError:
+        raise Stop(f"{what} が案件のフォルダ（{case}）の中にありません: {path}") from None
+
+
+#: 合図の扱い。最初の 1 度だけ例外にし、後片付けの間とその後に来た合図は記録だけにする
+SIGNALS: dict = {"raise": True, "seen": []}
+HANDLED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+def _on_signal(signum, _frame):
+    name = signal.Signals(signum).name
+    SIGNALS["seen"].append(name)
+    if SIGNALS["raise"]:
+        SIGNALS["raise"] = False
+        raise Interrupted(name)
+
+
+@contextmanager
+def chromium(pw_dir: Path):
+    """Playwright の Chromium を起こす（合図でブラウザを閉じさせない。後片付けは道具が順に行う）。"""
+    from playwright.sync_api import sync_playwright   # 環境を入れ替えた後に読む
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, env=browser_env(dict(os.environ), pw_dir),
+                                    handle_sigint=False, handle_sigterm=False, handle_sighup=False)
+        try:
+            yield browser
+        finally:
+            try:
+                browser.close()
+            except Exception:   # noqa: BLE001
+                pass
+
+
+CASE_STEPS_HELP = "顧客 Repository の画面の段のファイル（絶対の道。案件のフォルダはその Repository の 1 つ上）"
+#: 組の口の形（read_run_record が作る形。道具が照らし直す）
+GROUP_ORIGIN = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})")
+
+
+def _parser(tool: "CaseTool | None") -> argparse.ArgumentParser:
+    """引数の読み手。tool が None なら、画面の段の無い形（--help と引数の誤りを出すため）。"""
+    ap = argparse.ArgumentParser(
+        description=tool.description if tool is not None else "開発の機体で、案件の組の画面を確かめる共通の道具",
+        epilog=None if tool is not None else "画面の段の説明と引数は、--case-steps を渡して --help で出す")
+    ap.add_argument("--case-steps", required=True, help=CASE_STEPS_HELP)
+    ap.add_argument("--work-root", required=True, help="作業ルート（起動の記録がある所。案件のフォルダの中の絶対の道）")
+    ap.add_argument("--secret", required=True, help="合言葉のファイル（案件のフォルダの中の絶対の道。値は渡さない）")
+    ap.add_argument("--steps", default="all",
+                    help="all か段の組み合わせ（カンマ区切り）" if tool is None else
+                    f"all（{','.join(tool.not_in_all) or 'すべて'}{'を除く' if tool.not_in_all else ''}）か "
+                    f"{','.join(tool.steps)} の組み合わせ")
+    ap.add_argument("--playwright-dir", default=str(Path(sys.prefix).resolve().parent),
+                    help="Playwright の置き場（既定はこの Python の venv の 1 つ上）")
+    if tool is not None and tool.add_arguments is not None:
+        _hook("add_arguments", tool.add_arguments, ap)
+    return ap
+
+
+def _hook(name: str, fn, *args):
+    """画面の段の hook を流す。Stop はそのまま、ほかの例外は始める前の止め（Stop）にする（文に値を入れない）。"""
+    try:
+        return fn(*args)
+    except Stop:
+        raise
+    except Exception as e:   # noqa: BLE001 - 画面の段の誤り
+        raise Stop(f"画面の段の {name} で止まりました（{type(e).__name__}）") from None
+
+
+#: 起動の記録の pids の役の名前の形（PID の印のファイルの名前に使う）
+ROLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def check_group(work_root: Path, group: "Group", *, _alive=run_marked) -> "Group":
+    """画面の段が決めた組を、道具自身が照らし直し、照らした組を写し取って固めた物を返す。
+
+    画面の段の find_group の誤りで、外の口や別の組へ行かないように照らす: 口がどれも `http://127.0.0.1:<番号>` の形・
+    ログインする口が組の口・起動の記録が作業ルートの今の記録（`app_run/runs/<app_run/state/run_id>.json`）・記録が
+    「起動した」で終わっていない開発の機体のデモの組で、作業ルートが同じ・記録のどの役の処理も PID の印
+    （`app_run/state/<役>.pid`）と合い、組の印を持つ・待ち受けがこの機械の口・口の番号が記録の待ち受けの番号に入る。
+    返す組の origins と info は変えられない形（照らした後に画面の段の hook が変えても、門・直の要求・記録は変わらない）。
+    _alive は組の印の照らし（定義の時に決まる。画面の段が module の関数を差し替えても変わらない）。
+    """
+    if not isinstance(group, Group) or not isinstance(group.origins, dict) or not group.origins \
+            or not isinstance(group.info, dict) or not isinstance(group.run_id, str) \
+            or not isinstance(group.login, str) or not isinstance(group.record, Path) \
+            or not (group.config_root is None or isinstance(group.config_root, Path)):
+        raise Stop("画面の段の find_group が組（Group。record と config_root は Path、origins と info は dict）を返しません")
+    origins = dict(group.origins)
+    ports = []
+    for name, origin in origins.items():
+        m = GROUP_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+        if m is None or not 0 < int(m.group(1)) < 65536:
+            raise Stop(f"組の口 {name} が、この機械の http の口（http://127.0.0.1:<番号>）でない")
+        ports.append(int(m.group(1)))
+    if len(set(ports)) != len(ports):
+        raise Stop("組の口が重なっています")
+    if group.login not in origins.values():
+        raise Stop("ログインする口が、組の口でない")
+    run = work_root / "app_run"
+    try:
+        run_id = (run / "state" / "run_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        raise Stop(f"組が動いていません（{run}/state/run_id が無い）") from None
+    if not RUN_ID.fullmatch(run_id) or group.run_id != run_id:
+        raise Stop("画面の段が決めた組が、作業ルートの今の起動の記録の組でない")
+    record = run / "runs" / f"{run_id}.json"
+    if group.record != record:
+        raise Stop("画面の段が決めた起動の記録が、作業ルートの今の起動の記録でない")
+    try:
+        rec = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Stop(f"起動の記録を読めません: {record}") from None
+    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
+        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {record}")
+    if rec.get("dev") is not True or rec.get("mode") != "demo":
+        raise Stop(f"開発の機体のデモの組でない（この道具は開発の機体のデモの組だけを相手にする）: {record}")
+    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
+    if paths.get("work_root") != str(work_root):
+        raise Stop(f"起動の記録の作業ルートが違う: {record}")
+    pids = rec.get("pids")
+    if not isinstance(pids, dict) or not pids:
+        raise Stop(f"起動の記録に組の処理（pids）がありません: {record}")
+    for name, pid in pids.items():
+        if not isinstance(name, str) or not ROLE_NAME.fullmatch(name):
+            raise Stop("起動の記録の pids の役の名前が読めません")
+        try:
+            have = int((run / "state" / f"{name}.pid").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            raise Stop(f"組の {name} の PID の印が読めません（{run}/state/{name}.pid）") from None
+        if not _int(pid) or pid != have or not _alive(pid, run_id):
+            raise Stop(f"組の {name} が動いていません（起動の記録の PID と合わない・止まっている・組の印が無い）")
+    listen = rec.get("listen") if isinstance(rec.get("listen"), dict) else {}
+    if LOCAL_HOSTS.get(str(listen.get("host") or "")) is None:
+        raise Stop("組の待ち受けがこの機械の口でない（127.0.0.1・localhost・0.0.0.0 だけを開く）")
+    listened = {v for k, v in listen.items() if k != "host" and _int(v)}
+    if not set(ports) <= listened:
+        raise Stop("組の口の番号が、起動の記録の待ち受けの番号に無い")
+    return Group(run_id, record, MappingProxyType(origins), group.login, group.config_root,
+                 MappingProxyType(dict(group.info)))
+
+
+def _plain(v, depth: int = 0):
+    """記録に書ける形にする（辞書の鍵を文字にし、深すぎる所は切る。値は json.dumps の default=str に任せる）。"""
+    if depth > 40:
+        return "…"
+    if isinstance(v, Mapping):
+        return {str(k): _plain(x, depth + 1) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x, depth + 1) for x in v]
+    return v
+
+
+def main(argv: "list[str] | None" = None, *, launch=None) -> int:
+    """道具の入口。launch は (Playwright の置き場) からブラウザを渡す context manager（試験が差し替える）。"""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    first = argparse.ArgumentParser(add_help=False)
+    first.add_argument("--case-steps", default=None)
+    known, _ = first.parse_known_args(argv)
+    if known.case_steps is None:
+        _parser(None).parse_args(argv)        # --help か、引数の誤りを出して終わる
+        return 2
+    try:
+        tool, repo, case, steps_rel = load_case(known.case_steps)
+        ap = _parser(tool)
+    except Stop as e:
+        print(f"[walk] 止めます: {e}", file=sys.stderr)
+        return 2
+    args = ap.parse_args(argv)
+
+    try:
+        work_root = abs_path(args.work_root, "--work-root")
+        secret_path = abs_path(args.secret, "--secret")
+        pw_dir = abs_path(args.playwright_dir, "--playwright-dir")
+        cache = case / ".cache"
+        steps = parse_steps(args.steps, tool.steps, tool.not_in_all)
+        if tool.check_args is not None:
+            _hook("check_args", tool.check_args, args)
+        if not case.is_dir():
+            raise Stop(f"案件のフォルダがありません: {case}")
+        inside(work_root, case, "作業ルート")
+        inside(secret_path, case, "合言葉のファイル")
+        if not (pw_dir / "browsers").is_dir() or not (pw_dir / "fonts.conf").is_file():
+            raise Stop(f"Playwright の置き場が違います（browsers・fonts.conf が無い）: {pw_dir}")
+        if not cache.is_dir() or cache.is_symlink():
+            raise Stop(f"捨ててよい物の置き場がありません（リンクを含む）: {cache}")
+        fail_mark = cache / "screen-walk" / LOGIN_FAILED
+        group = check_group(work_root, _hook("find_group", tool.find_group, work_root))   # 以後は照らした写し
+        if group.config_root is not None:
+            inside(group.config_root, case, "起動の記録の設定の置き場所")
+        if tool.preflight is not None:
+            _hook("preflight", tool.preflight, args, work_root, group, steps)
+        needs_login = bool(_hook("needs_login", tool.needs_login, steps))
+        read_secret(secret_path)              # どの流れでも、置き場と権限を確かめる（値は捨てる）
+        if needs_login and os.path.lexists(fail_mark):
+            raise Stop(f"前にログインが通りませんでした（{fail_mark}）。人が確かめて、この印を消すまで流しません")
+        places = _hook("watched", tool.watched, work_root, group) if tool.watched is not None else {}
+        extra = _hook("record_fields", tool.record_fields, args) if tool.record_fields is not None else {}
+        if not isinstance(places, dict) or not isinstance(extra, dict):
+            raise Stop("画面の段の watched か record_fields が辞書を返しません")
+        try:
+            before = snapshot(places)
+        except Exception as e:   # noqa: BLE001 - 画面の段の置き場の形の誤り
+            raise Stop(f"照らす置き場の形を読めません（{type(e).__name__}）。前と後の照らしができないので始めません") from None
+    except Stop as e:
+        print(f"[walk] 止めます: {e}", file=sys.stderr)
+        return 2
+
+    mask = os.umask(0o077)                    # 写し・記録・一時の置き場を本人だけのものにする
+    start_env = dict(os.environ)
+    old_handlers = {sig: signal.getsignal(sig) for sig in HANDLED}
+    SIGNALS["raise"], SIGNALS["seen"] = True, []
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        out = private_dir(work_root / "app_run" / "screen_walk" / f"{stamp}-{os.getpid()}")
+        tmp = Path(tempfile.mkdtemp(prefix="tmp-", dir=private_dir(cache / "screen-walk")))
+    except (Stop, OSError) as e:
+        os.umask(mask)
+        print(f"[walk] 止めます: 記録か一時の置き場を作れません（{e if isinstance(e, Stop) else type(e).__name__}）",
+              file=sys.stderr)
+        return 2
+    origins = tuple(group.origins.values())
+    sess = Session(group.login, fail_mark)   # 失敗の印の道は、どの流れでも渡す
+    record: dict = {"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "tool_commit": _git_commit(Path(__file__).resolve().parent),
+                    "steps_file": steps_rel, "customer_repository_commit": _git_commit(repo),
+                    "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "run_id": group.run_id, "run_record": str(group.record), "origins": list(origins),
+                    "group": dict(group.info), "steps_wanted": steps, "held": [], "refused_dialogs": []}
+    record.update({k: v for k, v in extra.items() if k not in record})
+    gate = Gate(origins, record["held"], tool.verdict)
+    walk = Walk(out)
+    run = Run(args, group, secret_path, steps, walk, pw_dir, sess, gate, record, tool.failing_held,
+              login_allowed=needs_login)
+    launch = launch or chromium
+    print(f"[walk] 組 {group.run_id}（{'・'.join(origins)}）。写しと記録: {out}", flush=True)
+    failed = False
+    finish_msgs: list = []
+    record_error = None
+    failing: list = []
+    unchanged, changes = True, {}
+    try:
+        os.environ.clear()
+        os.environ.update(clean_environ(start_env, pw_dir / "browsers", tmp))
+        for sig in HANDLED:
+            signal.signal(sig, _on_signal)
+        with launch(pw_dir) as browser:
+            run.browser = browser
+            record["browser"] = getattr(browser, "version", None)
+            tool.walk(run)
+    except (Interrupted, KeyboardInterrupt) as e:
+        record["interrupted"] = str(e) or type(e).__name__
+        failed = True
+    except Exception as e:   # noqa: BLE001
+        record["crashed"] = type(e).__name__
+        failed = True
+    finally:
+        SIGNALS["raise"] = False              # ここからの合図は記録だけにする（後片付けを通す）
+        end_session(sess)                     # まだ済んでいなければ、控えた token でログアウトして確かめる
+        if sess.attempted and sess.logout != "confirmed" and sess.fail_mark is not None \
+                and not os.path.lexists(sess.fail_mark):
+            sess.mark_failed("ログインを送った後、ログアウトを確かめて終われなかった")
+        if tool.finish is not None:
+            try:
+                finish_msgs = [str(m) for m in (tool.finish(run) or [])]
+            except Exception as e:   # noqa: BLE001
+                finish_msgs = [f"後片付けで止まりました（{type(e).__name__}）"]
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.environ.clear()
+        os.environ.update(start_env)
+        for sig, h in old_handlers.items():
+            signal.signal(sig, h)
+        os.umask(mask)
+        code = 1
+        record["finish"] = finish_msgs
+        record["logout"] = sess.logout
+        record["signals"] = SIGNALS["seen"]
+        record["steps"] = walk.steps
+        record["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            try:
+                after = snapshot(places)
+                changes = {name: tree_changes(before[name], after[name]) for name in before}
+                changes = {name: c for name, c in changes.items() if c["added"] or c["removed"] or c["changed"]}
+            except Exception as e:   # noqa: BLE001 - 照らせないときは変わった扱い
+                changes = {"error": type(e).__name__}
+            unchanged = not changes
+            record["unchanged"] = unchanged
+            if not unchanged:
+                record["changes"] = changes
+            record["refused_dialogs"] = [r for d in run.dialogs for r in d.refused]
+            done = [s["step"] for s in walk.steps if s.get("ok")]
+            wanted = (["login"] if needs_login else []) + steps
+            failing = run.failing()
+            if not (failed or not all(s.get("ok") for s in walk.steps) or [s for s in wanted if s not in done]
+                    or record["refused_dialogs"] or failing or not unchanged or finish_msgs):
+                code = 0
+        except Exception as e:   # noqa: BLE001 - 画面の段が流れの値を崩した。通らない扱いにする
+            record_error = f"流れの結果を照らせません（{type(e).__name__}）"
+        if sess.attempted and sess.logout not in ("confirmed", "no_session"):
+            code = 3
+        record["result"] = {0: "passed", 1: "failed", 3: "logout_unconfirmed"}[code]
+        try:
+            try:
+                data = (json.dumps(_plain(record), ensure_ascii=False, indent=2, default=str) + "\n").encode("utf-8")
+            except UnicodeError:              # UTF-8 に直せない文字（道の名前など）は、\u の形で残す
+                data = (json.dumps(_plain(record), ensure_ascii=True, indent=2, default=str) + "\n").encode("ascii")
+        except Exception as e:   # noqa: BLE001 - 画面の段の値が書けない。決めた値だけを残し、通らない扱いにする
+            code = 3 if code == 3 else 1
+            record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
+            record_error = f"記録の値を書けません（{type(e).__name__}）"
+            data = (json.dumps({"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "result": record["result"],
+                                "logout": str(sess.logout), "record_error": record_error}, ensure_ascii=True, indent=2)
+                    + "\n").encode("ascii")
+        walk_json = out / "walk.json"
+        try:
+            fd = os.open(walk_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            code = 3 if code == 3 else 1
+            record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
+            record_error = f"記録（walk.json）を書けません（{type(e).__name__}）"
+    try:
+        _report(record, walk.steps, failing, finish_msgs, unchanged, changes)
+    except Exception:   # noqa: BLE001 - 画面の段の値で知らせが崩れても、下の知らせと終了コードは残す
+        print("[walk] 流れの知らせを出せませんでした。walk.json を見てください", file=sys.stderr)
+    if sess.fail_mark is not None and sess.attempted and os.path.lexists(sess.fail_mark):
+        print(f"[walk] ログインの失敗の印を残しました（{sess.fail_mark}）。人に知らせてください。"
+              " 人が確かめて消すまで流しません", file=sys.stderr)
+    if record_error:
+        print(f"[walk] {record_error}。通らない扱いにします。人に知らせてください", file=sys.stderr)
+    if code == 3:
+        print(f"[walk] ログアウトを確かめられませんでした（{sess.logout}）。人に知らせてください。"
+              " ログインしたままのセッションが残っているかもしれません", file=sys.stderr)
+    print(f"[walk] 結果: {record['result']}（ログアウト: {sess.logout}）。記録: {walk_json}", flush=True)
+    return code
+
+
+def _report(record: dict, steps: list, failing: list, finish_msgs: list, unchanged: bool, changes: dict) -> None:
+    """流れの知らせ（止めた要求・画面の確かめ・段の知らせ・後片付け・置き場の変化）を出す。"""
+    if record["held"]:
+        kinds = sorted({f"{h['why']} {h['method']} {h['where']}" for h in record["held"]})
+        print(f"[walk] 止めた要求: {kinds}", flush=True)
+    if failing:
+        print("[walk] 画面が、通らない扱いの要求を送ろうとしたので止めました（段が通らない）。人に知らせてください",
+              file=sys.stderr)
+    if record["refused_dialogs"]:
+        print(f"[walk] 画面の確かめを断りました（この道具はどの確かめも受けない）: {record['refused_dialogs']}", flush=True)
+    for notice in dict.fromkeys(s["notice"] for s in steps if s.get("notice")):
+        print(f"[walk] {notice}", file=sys.stderr)
+    for m in finish_msgs:
+        print(f"[walk] {m}。人に知らせてください", file=sys.stderr)
+    if not unchanged:
+        counts = {name: ({k: v for k, v in c.items() if k != "paths"} if isinstance(c, dict) else c)
+                  for name, c in changes.items()}
+        print(f"[walk] 照らす置き場の中が、流す前と変わりました（{counts}。道は walk.json）。人に知らせてください",
+              file=sys.stderr)
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -33,12 +33,12 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 作業の型
 
-案件の中の作業は、どの案件でも同じ型で行う。型の正本は development-docs の `01_getting_started/development_standard.md`（開発の標準）の 1〜4 章で、ここはその入口だけ。食い違うときは標準に従う。
+案件の中の作業は、どの案件でも同じ型で行う。型の正本は development-docs の `01_getting_started/development_standard.md`（開発の標準）の 1〜4 章と、そこから指す文書と command で、ここはその入口だけ。食い違うときは正本に従う。
 
-- 作業ツリー: Issue ごとに `/branch <Issue 番号>` で作る（案件のフォルダの `<Repository>-<Issue 番号>/`。この clone の checkout と手元の `main` は動かさない。標準の 1 章）
-- 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）。標準の 2 章
-- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`・PoC 評価レポートと実験レポートは作業ルートの `reports/`）。PDF・docx などの組み上がった物は Git に入れず、原稿・素材・組み立ての道具だけを入れる
-- 片付け: merge した時・取りやめた時に、作ったセッションが作業ツリー・手元の Branch・`.cache/` の検査の記録を片付ける。作業ツリーを外す前の確かめは、開発の手順（`02_github_workflow/github_rules.md`）の §7 のとおり。標準の 4 章
+- 作業ツリー: Issue ごとに `/branch <Issue 番号>` で作る（案件のフォルダの `<Repository>-<Issue 番号>/`。`/branch` は、この clone の checkout と手元の `main` を動かさない。標準の 1 章）
+- 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない。消すのは人）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）。標準の 2 章
+- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。PoC 評価レポートと実験レポートは作業ルートの `reports/` に置き、Git に入れない（作業ルートの物を動かす・消すのは人）
+- 片付け: 作ったセッションが、標準の 4 章と `/branch` の「片付け」のとおりに片付ける。Pull Request の無い Branch は、残す物が無いことを人が確かめてから消す。外す・消す前に、開発の手順（`02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめ（作業ツリーを外す前の確かめと、Branch を消す条件）をすべて行う。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
 
 ## 顧客の間の混入の検査（customer-profile.yaml）
 

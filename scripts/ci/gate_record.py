@@ -75,6 +75,9 @@ head の Required Verification の PASS は、 今までどおり記録の行で
 人が名指しした head・引き継いだ物を書き、 merge の命令は merge する head を固定する。 1 つでも外れたら止まり、 今の門
 （Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が 2 つ以上（取り込みを重ねた）の
 ときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
+引き継ぎか下の正本の進みの照らしを使うときは、 動いている門の道具が今の正本の main の物（`GATE_TOOL`）と同じことも
+照らし、 違えば止まる（`check_gate_tool`。 古い clone の道具の照らしで代えない。 clone を最新にして流し直す。 検査の
+流し直しは要らない）。
 
 **正本の進み**（#455）: 検査の後に正本の main が進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物
 （`CANON_NOT_READ`）なら、 検査の道具と正本の検査のファイルの中身が記録した時と同じとして、 流し直しを求めない
@@ -144,6 +147,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fnmatch
 import hashlib
 import json
 import os
@@ -333,14 +337,18 @@ GATE_HEADING = "## Merge の門の記録"
 #: 守りの境のファイル（development-docs の `02_github_workflow/pull_request_review.md` の「人の判断が要る変更」の表の
 #: 守りの境の行が並べる物: ガード `.claude/hooks/` とその回帰テスト・`.claude/settings*.json`・ガードを入れる道具
 #: `install-user-hooks.py`・Reviewer の定義 `.claude/agents/`・CI の守りの検査とその試験と `.ci-copy-allow`・それを走らせる
-#: workflow・差し込みの部品を入れて照らす道具と部品を守る試験〔`dev/`・`deploy/bundle/`〕）。 取り込みだけの head の変化の
+#: workflow・差し込みの部品を入れて照らす道具と部品を守る試験〔`dev/`・`deploy/bundle/`〕）。 守りの検査の対象外と許しの
+#: 一覧（`.ci-` で始まる名前の物: `.ci-copy-allow`〔写しの照合〕・`.ci-ignore`〔機械チェックと秘密の走査〕・
+#: `.ci-leak-allow`〔顧客の値の混入〕・`.ci-imports-allow`〔依存の宣言〕。 これから足す物も）と、 `scripts/ci/` の外に置いた
+#: 守りの検査の試験（Core の `tests/ci/`）も入れる（#460 の Reviewer A の MAJOR-1・B の B-2）。 取り込みだけの head の変化の
 #: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば引き継がない。 **決まりの文はこの一覧を指す。** 表の行を
-#: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/` は下の物を全部。 人の確認が
-#: 要る宣言 `customer-profile.yaml` も）。 広く取っても、 引き継がずに今の門へ戻るだけ。 道のどの段の下でも当て（雛形の
-#: 下の物も）、 大文字と小文字を区別しない。 名前の変更は、 消すと足すに分けて前と後の両方の道で見る
-GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "dev/", "deploy/bundle/")
-GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guard_main.sh", ".ci-copy-allow",
-               PROFILE, "settings.json", "settings.local.json")
+#: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/`・`tests/ci/` は下の物を全部。
+#: 人の確認が要る宣言 `customer-profile.yaml` も）。 広く取っても、 引き継がずに今の門へ戻るだけ。 道のどの段の下でも当て
+#: （雛形の下の物も）、 大文字と小文字を区別しない。 名前は glob の形（`*`）でも書ける。 名前の変更は、 消すと足すに分けて
+#: 前と後の両方の道で見る
+GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "tests/ci/", "dev/", "deploy/bundle/")
+GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guard_main.sh", ".ci-*", ".ci-copy-allow",
+               ".ci-ignore", ".ci-leak-allow", ".ci-imports-allow", PROFILE, "settings.json", "settings.local.json")
 #: 正本（`MirumeAI/.github`）の中で、 Required Verification が流す検査が読まない物（人と Agent の道具とその試験・
 #: 人の読む文書）。 検査の後に正本の main が進んだとき（#455）、 進みで変わったファイルがどれもこれなら、 検査の道具と
 #: 正本の検査のファイルの中身が記録した時と同じとして、 検査を流し直さない。 **ここに無い物は全部、 検査が読む物として
@@ -365,6 +373,10 @@ CANON_NOT_READ = {
 REUSABLE = re.compile(r"MirumeAI/\.github/\.github/workflows/([A-Za-z0-9_.-]+)@", re.I)
 #: 正本の進みの照らしで、 中身が同じことを門の記録に名指しする検査の道具
 RV_TOOL = "scripts/ci/run_required_verification.py"
+#: 門の記録の道具（この道具）の正本の道。 引き継ぎか正本の進みの照らしを使うときは、 動いているこの道具が今の正本の main の
+#: 物と同じことを照らす（古い clone の道具の照らしで、 確かめ直しと人の判断の取り直しを代えない。 #460 の Reviewer B の B-1。
+#: `--sync` の `SYNC_TOOLS` と同じ形）
+GATE_TOOL = "scripts/ci/gate_record.py"
 #: 門の記録・止める文に並べる道の数の上限
 SHOW_MAX = 20
 
@@ -1241,10 +1253,17 @@ def _shown(paths, masked: bool) -> str:
     return "（" + "・".join(f"`{p}`" for p in paths[:SHOW_MAX]) + more + "）"
 
 
+def _fold(path: str) -> str:
+    """名前を比べる形（NFC にそろえてから、 大文字と小文字をそろえる。 #460 の Reviewer B の B-3）。"""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def _under(path: str, prefixes, names) -> bool:
-    """道が、 どれかの dir の下（道のどの段からでも）か、 どれかの名前のファイル（大文字と小文字を区別しない）。"""
-    p = "/" + path.casefold()
-    return any(f"/{d.casefold()}" in p for d in prefixes) or p.rsplit("/", 1)[-1] in {n.casefold() for n in names}
+    """道が、 どれかの dir の下（道のどの段からでも）か、 どれかの名前（glob の形も）のファイル（NFC にそろえ、 大文字と
+    小文字を区別しない）。"""
+    p = "/" + _fold(path)
+    base = p.rsplit("/", 1)[-1]
+    return any(f"/{_fold(d)}" in p for d in prefixes) or any(fnmatch.fnmatchcase(base, _fold(n)) for n in names)
 
 
 def guard_boundary(path: str) -> bool:
@@ -1274,7 +1293,7 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
           差（分かれ目から 2 つ目の親）と、 道・mode・中身まで同じ（片方の親の中身を選んで main の変更を捨てた取り込みも、
           `--cc` には出ないので、 ここで外す）
       (3) 取り込んだ main の差のファイルが、 Pull Request の差のファイル（分かれ目から `prev` と、 2 つ目の親から head）と
-          交わらない（大文字と小文字を区別しない）
+          交わらない（NFC にそろえ、 大文字と小文字を区別しない）
       (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い
     """
     def miss(why: str) -> "NoReturn":
@@ -1305,8 +1324,8 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
     taken = _diff_entries(ctx.wt, base, side)
     main_files = {e[0] for e in taken}
     pr_files = {e[0] for e in _diff_entries(ctx.wt, base, prev)} | {e[0] for e in _diff_entries(ctx.wt, side, h)}
-    folded = {p.casefold() for p in pr_files}
-    both = [p for p in main_files if p.casefold() in folded]
+    folded = {_fold(p) for p in pr_files}
+    both = [p for p in main_files if _fold(p) in folded]
     if both:
         miss(f"(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと {len(both)} 個交わります"
              + _shown(both, ctx.masked))
@@ -1316,6 +1335,18 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
     if _diff_entries(ctx.wt, prev, h) != taken:
         miss("(2) 取り込みで足された差が、取り込んだ main の差と同じではありません（取り込みのほかの直しがあります）")
     return {"prev": prev, "side": side, "base": base, "main_files": len(main_files), "pr_files": len(pr_files)}
+
+
+def check_gate_tool(canon: str, why: str) -> None:
+    """動いている門の記録の道具が、 今の正本の main（`canon`）の `GATE_TOOL` と同じこと。 違えば Stop（検査の流し直しは
+    要らない。 clone を最新にして、 その clone の門の道具で流し直す）。 正本は、 この道具の置き場の clone から読む（今の
+    正本の main の commit が無ければ、 origin の main を fetch する）。"""
+    if not _has_commit(CANONICAL_ROOT, canon):
+        _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
+    if (HERE / Path(GATE_TOOL).name).read_bytes() != _blob(CANONICAL_ROOT, f"{canon}:{GATE_TOOL}"):
+        raise Stop(f"{why}。そのときは、門の記録の道具（`{GATE_TOOL}`）が今の正本（{CANONICAL} の main）と同じことを求めますが、"
+                   "違うか、照らせません（#455）。正本の clone を最新にして、その clone の門の道具で流し直してください"
+                   "（Required Verification の流し直しは要りません）")
 
 
 def _tree_texts(root: Path, commit: str, top: str) -> str:
@@ -1329,6 +1360,11 @@ def _tree_texts(root: Path, commit: str, top: str) -> str:
         if data is not None:
             out.append(data.decode("utf-8", "replace"))
     return "\n".join(out)
+
+
+def _skipped(path: str, entry: str) -> bool:
+    """`CANON_NOT_READ` の項目に当たるか（`/` で終わる項目はその下の物、 ほかは同じ道だけ）。"""
+    return path == entry or (entry.endswith("/") and path.startswith(entry))
 
 
 def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
@@ -1361,11 +1397,13 @@ def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
     theirs = [_blob(root, f"{c}:.github/workflows/{n}") or b"" for c in (old, canon) for n in used]
     words = "\n".join([mine, *(t.decode("utf-8", "replace") for t in theirs)]).casefold()
     skip = {p: w for p, w in CANON_NOT_READ.items() if w.casefold() not in words}
-    read = [p for p in changed if not any(p == s or (s.endswith("/") and p.startswith(s)) for s in skip)]
+    read = [p for p in changed if not any(_skipped(p, s) for s in skip)]
     if read:
         miss(f"正本の検査が読むファイルが {len(read)} 個変わりました" + _shown(read, False))
     if _blob(root, f"{old}:{RV_TOOL}") != _blob(root, f"{canon}:{RV_TOOL}"):
         miss(f"検査の道具（`{RV_TOOL}`）の中身が変わりました")     # 上で外れるが、 名指しの照らしとして残す
+    check_gate_tool(canon, "検査の後に正本の main が進み、変わったのが正本の検査が読まない物だけなので、流し直さずに通そうと"
+                    "しました")
     return {"old": old, "canon": canon, "changed": changed}
 
 
@@ -1376,7 +1414,8 @@ def canonical_line(adv: "dict | None") -> list:
     return [f"- 正本の進み（#455）: 検査の後に正本（`{CANONICAL}` の main）が `{adv['old'][:12]}` から `{adv['canon'][:12]}` へ"
             f"進んだ。進みで変わったファイル {len(adv['changed'])} 個{_shown(adv['changed'], False)}は、どれも正本の検査が"
             f"読まない物（`gate_record.CANON_NOT_READ`）で、検査の道具（`{RV_TOOL}`）と正本の検査のファイルの中身は記録した時と"
-            "同じ（道具が照らした）。検査は流し直さない。merge の命令は、今の正本の main を確かめ直す"]
+            f"同じ（道具が照らした。門の記録の道具〔`{GATE_TOOL}`〕も今の正本の main の物と同じ）。検査は流し直さない。merge の命令は、"
+            "今の正本の main を確かめ直す"]
 
 
 def cmd_gate(a) -> "tuple[Ctx, str, str]":
@@ -1465,7 +1504,11 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     named = named_head(ctx, hr["adjudication"]["words"], prev) if hr["applies"] else ""
     if named and not ctx.head.startswith(named):
         inherited.append("人の判断")
-    chk = inherit_check(ctx, prev, "・".join(inherited) + " が、merge する head の前の head の物です") if inherited else None
+    chk = None
+    if inherited:
+        why = "・".join(inherited) + "が、merge する head の前の head の物です"
+        chk = inherit_check(ctx, prev, why)
+        check_gate_tool(canon, why + "（取り込みだけの head の変化の引き継ぎ）")
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
@@ -1487,7 +1530,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                 f"- (3) 取り込んだ main の差のファイル（{chk['main_files']} 個）は、Pull Request の差のファイル"
                 f"（{chk['pr_files']} 個）と交わらない",
                 "- (4) 取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い",
-                "- (5) merge する head で Required Verification が PASS（上の記録の行）"]
+                "- (5) merge する head で Required Verification が PASS（上の記録の行）",
+                f"- 門の記録の道具（`{GATE_TOOL}`）は、今の正本の main の物と同じ"]
     out += ["", "### follow-up", ""]
     out += [f"- {label}: {'・'.join(follow.get(k, [])) or 'なし'}" for k, label in FOLLOW]
     out += ["", "### 人の判断が要る変更か", ""]
@@ -1504,7 +1548,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         if ctx.head.startswith(named):
             same = "は、merge する head と同じ（判断の後に head は変わっていない）。"
         else:
-            same = (f"の head は前に確かめた head で、merge する head `{ctx.head}` は、それに main を取り込んだだけ"
+            same = (f"のうち、head は前に確かめた head で、merge する head `{ctx.head}` は、それに main を取り込んだだけ"
                     "（上の取り込みだけの head の変化の照らしをすべて満たす）。人の判断を引き継ぐ。")
         out += [head_line + guessed, "",
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"

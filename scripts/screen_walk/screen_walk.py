@@ -474,8 +474,9 @@ NO_OTHER_CHANNELS = """(() => {
   }
 })();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(BLOCKED_MARK))
 #: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）。
-#  fetchLater を使えなくする（初めの script と重ねて守る）
-CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-features=FetchLaterAPI")
+#  fetchLater を使えなくする（初めの script と重ねて守る）。`--disable-features` は使わない（Playwright が既定で渡す
+#  `--disable-features` の並びを置き換え、既定で止めている機能が戻るため）。`--enable-features` も同じ理由で使わない
+CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-blink-features=FetchLaterAPI")
 
 
 class NoExit:

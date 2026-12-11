@@ -1011,7 +1011,9 @@ class PartsTest(unittest.TestCase):
                 else:
                     sys.modules[k] = v
         self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", seen["args"])
-        self.assertIn("--disable-features=FetchLaterAPI", seen["args"])
+        self.assertIn("--disable-blink-features=FetchLaterAPI", seen["args"])
+        # Playwright が既定で渡す --disable-features・--enable-features の並びを置き換えない
+        self.assertFalse([a for a in seen["args"] if a.startswith(("--disable-features", "--enable-features"))])
         self.assertEqual(list(sw.CHROMIUM_ARGS), seen["args"])
         self.assertTrue(seen["headless"])
 

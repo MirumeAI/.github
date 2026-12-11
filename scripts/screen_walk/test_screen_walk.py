@@ -11,6 +11,7 @@ import json
 import os
 import pickle
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import screen_walk as sw
 
@@ -184,32 +186,6 @@ def redirecting(code):
 
 # ------------------------------------------------------------------ 偽のブラウザ
 
-class FakeResp:
-    def __init__(self, status, body):
-        self.status = status
-        self.ok = 200 <= status < 300
-        self._body = body
-
-    def json(self):
-        return json.loads(self._body)
-
-
-class FakeRequestAPI:
-    def __init__(self, ctx):
-        self.ctx = ctx
-
-    def get(self, url, headers=None):
-        h = dict(headers or {})
-        if self.ctx.token:
-            h["Cookie"] = f"{sw.SESSION_COOKIE}={self.ctx.token}"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(urllib.request.Request(url, headers=h), timeout=5) as r:
-                return FakeResp(r.status, r.read())
-        except urllib.error.HTTPError as e:
-            return FakeResp(e.code, b"{}")
-
-
 class FakeLocator:
     def __init__(self, page, sel):
         self.page, self.sel = page, sel
@@ -248,7 +224,7 @@ class FakeWS:
         self.connected = False
 
     def close(self, **k):
-        self.closed = True
+        self.closed = True          # 本物の同期の API では、扱いの中で呼ぶと戻らない（道具は呼ばない）
 
     def connect_to_server(self):
         self.connected = True
@@ -273,8 +249,12 @@ class FakePage:
         self.unmasked = 0
         self.fill_raises = False
         self.after_login = "/pages/index.html"
+        self.goto_origin = None      # 移動の先の口を変える（転送の先が別の口のとき）
+        self.after_origin = None     # ログインの後の口を変える
 
     def goto(self, url):
+        if self.goto_origin:
+            url = self.goto_origin + urlsplit(url).path
         self.url = url
 
     def wait_for_selector(self, *a, **k):
@@ -298,7 +278,7 @@ class FakePage:
         tok = self.ctx.browser.gk.try_login(self.filled.get("#u"), self.filled.get("#p"))
         if tok:
             self.ctx.token = tok
-            self.url = self.ctx.browser.gk.origin + self.after_login
+            self.url = (self.after_origin or self.ctx.browser.gk.origin) + self.after_login
         if self.ctx.browser.interrupt_click:
             raise sw.Interrupted("SIGTERM")
 
@@ -316,9 +296,17 @@ class FakeCtx:
         self.ws_routes = []
         self.ws_opened = []
         self.dialog_handlers = []
-        self.request = FakeRequestAPI(self)
+        self.failed_handlers = []
+        self.init_scripts = []
         self.closed = False
         self.pages = []
+
+    @property
+    def request(self):
+        raise AssertionError("道具は ctx.request を使わない（門を通らず、転送に付いていく）")
+
+    def add_init_script(self, script):
+        self.init_scripts.append(script)
 
     def set_default_timeout(self, ms):
         pass
@@ -332,6 +320,8 @@ class FakeCtx:
     def on(self, event, fn):
         if event == "dialog":
             self.dialog_handlers.append(fn)
+        if event == "requestfailed":
+            self.failed_handlers.append(fn)
 
     def new_page(self):
         p = FakePage(self)
@@ -365,6 +355,12 @@ class FakeCtx:
         if not hit:
             ws.connect_to_server()
         return ws
+
+    def fake_failed(self, method, url, failure):
+        """門を通らない要求（転送の先など）が網の段で止まった。"""
+        req = type("Req", (), {"method": method, "url": url, "failure": failure})()
+        for fn in self.failed_handlers:
+            fn(req)
 
     def fake_dialog(self, type_, message):
         d = FakeDialog(type_, message)
@@ -454,6 +450,9 @@ def case_tool(sw):
             ctx.fake_request("POST", run.group.login + "/auth/login")
         if mode == "websocket":
             ctx.fake_ws(run.group.login.replace("http://", "ws://") + "/ws/live?token=q-Secret-1")
+        if mode == "outside":
+            ctx.fake_failed("GET", "http://u-Secret-1:p-Secret-1@127.0.0.1:1/leak?k=q-Secret-1",
+                            "net::ERR_PROXY_CONNECTION_FAILED")
         shot = run.walk.shot(page, "top")
         return {"screens": [shot], "env": sorted(os.environ), "masks": page.masks}
 
@@ -851,7 +850,7 @@ class PartsTest(unittest.TestCase):
         same, other = FakeWS("ws://127.0.0.1:8100/ws/live?token=q-Secret-1"), FakeWS("wss://example.com/x?k=v")
         g.websocket(same)
         g.websocket(other)
-        self.assertTrue(same.closed and other.closed)
+        self.assertFalse(same.closed or other.closed)    # 扱いの中で Playwright の待つ形の API を呼ばない
         self.assertFalse(same.connected or other.connected)
         self.assertEqual(held, [{"why": "websocket", "method": "WEBSOCKET", "where": "/ws/live"},
                                 {"why": "websocket", "method": "WEBSOCKET", "where": "wss://example.com"}])
@@ -867,6 +866,74 @@ class PartsTest(unittest.TestCase):
 
         g.websocket(Odd())                               # 読めない・閉じられないときも止めた扱い
         self.assertEqual(held[-1]["why"], "websocket")
+
+    def test_held_where_keeps_no_userinfo_or_query(self):
+        o = ("http://127.0.0.1:8100",)
+        for url, want in [
+            ("http://127.0.0.1:8100/api/x?token=q-Secret-1", "/api/x"),
+            ("ws://127.0.0.1:8100/ws/live?token=q-Secret-1", "/ws/live"),
+            ("http://u-Secret-1:p-Secret-1@127.0.0.1:8100/x?q=q-Secret-1", "http://127.0.0.1:8100"),
+            ("https://u-Secret-1:p-Secret-1@example.com/x?q=q-Secret-1", "https://example.com"),
+            ("wss://u-Secret-1@example.com:8443/x", "wss://example.com:8443"),
+            ("http://[::1]:9000/x", "http://[::1]:9000"),
+            ("http://127.0.0.1:99999/x", "http://127.0.0.1"),
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(sw.held_where(url, o), want)
+        held = []
+        g = sw.Gate(o, held)
+        r = FakeRoute("GET", "http://u-Secret-1:p-Secret-1@127.0.0.1:8200/x?q=q-Secret-1")
+        g(r)
+        g.websocket(FakeWS("ws://u-Secret-1:p-Secret-1@127.0.0.1:8200/x?q=q-Secret-1"))
+        self.assertEqual([h["where"] for h in held], ["http://127.0.0.1:8200", "ws://127.0.0.1:8200"])
+        self.assertNotIn("Secret", json.dumps(held))
+
+    def test_gate_records_only_network_stops(self):
+        held = []
+        g = sw.Gate(("http://127.0.0.1:8100",), held)
+        mk = lambda url, failure: type("Req", (), {"method": "GET", "url": url, "failure": failure})()   # noqa: E731
+        g.failed(mk("http://127.0.0.1:8100/pages/x.html", "net::ERR_ABORTED"))      # 門が止めた・画面が止めた
+        g.failed(mk("http://127.0.0.1:8200/x", None))
+        self.assertEqual(held, [])
+        g.failed(mk("http://u-Secret-1@127.0.0.1:8200/leak?k=q-Secret-1", "net::ERR_PROXY_CONNECTION_FAILED"))
+        self.assertEqual(held, [{"why": "outside", "method": "GET", "where": "http://127.0.0.1:8200"}])
+
+        class Odd:
+            @property
+            def failure(self):
+                raise RuntimeError("closed")
+
+        g.failed(Odd())                                  # 読めなくても、止まった扱いで残す
+        self.assertEqual(held[-1]["why"], "outside")
+
+    def test_new_context_stops_network_outside_group_and_workers(self):
+        origins = ("http://127.0.0.1:8100", "http://127.0.0.1:8200")
+        b = FakeBrowser(None)
+        run = sw.Run(None, None, None, [], None, None, sw.Session(origins[0]), sw.Gate(origins, []), {}, ())
+        run.browser = b
+        ctx = run.new_context()
+        ctx2 = run.new_context()
+        try:
+            kw = ctx.kw
+            port = run.no_exit.port
+            self.assertEqual(kw["proxy"], {"server": f"http://127.0.0.1:{port}",
+                                           "bypass": "127.0.0.1:8100,127.0.0.1:8200"})
+            self.assertEqual(ctx2.kw["proxy"], kw["proxy"])          # 口は 1 つを使い回す
+            self.assertEqual(kw["service_workers"], "block")
+            self.assertEqual(ctx.init_scripts, [sw.NO_WORKERS])
+            self.assertIn('"Worker", "SharedWorker"', sw.NO_WORKERS)
+            self.assertEqual(len(ctx.failed_handlers), 1)
+            ctx.fake_failed("GET", "http://127.0.0.1:9/x", "net::ERR_PROXY_CONNECTION_FAILED")
+            self.assertEqual([h["why"] for h in run.failing()], ["outside"])
+            with self.assertRaises(ConnectionRefusedError):          # proxy の口は、どこにも繋がらない
+                socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        finally:
+            run.release()
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", port))                          # 返した後は、口を持っていない
+        finally:
+            probe.close()
 
     def test_run_step_records_failure_and_notice(self):
         w = sw.Walk(Path("/nonexistent"))
@@ -1050,6 +1117,42 @@ class LoginTest(unittest.TestCase):
         self.assertEqual([h["why"] for h in held], ["login-closed"])
         sw.end_session(sess, ctx)
 
+    def test_auth_state_reads_directly_with_cookie_and_no_redirect(self):
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code), redirecting(code) as (origin, seen):
+                ctx = FakeBrowser(self.gk).new_context()
+                ctx.token = "tok-1"
+                with self.assertRaises(sw.StepFailed):
+                    sw.auth_state(ctx, origin)
+                self.assertEqual(seen, [])               # 転送の先へは何も送らない（Cookie も）
+        for origin in ("https://127.0.0.1:1", "http://example.com:80"):
+            with self.subTest(origin=origin), self.assertRaises(sw.StepFailed):   # この機械の http の口でない
+                sw.auth_state(FakeBrowser(self.gk).new_context(), origin)
+        ctx = FakeBrowser(self.gk).new_context()
+        self.assertIsNone(sw.auth_state(ctx, self.gk.origin).get("user"))
+        ctx.token = self.gk.try_login(USER, PASSWORD)    # 文脈の cookie を付けて読む
+        self.assertEqual(sw.auth_state(ctx, self.gk.origin)["user"]["role"], sw.ROLE_ADMIN)
+
+    def test_refuses_login_page_on_other_origin(self):
+        other = "http://127.0.0.1:1"
+        ctx, page, sess, gate = self.login()
+        page.goto_origin = other                         # ログインの画面への移動が、別の口へ転送された
+        with self.assertRaises(sw.StepFailed):
+            sw.login(ctx, page, self.gk.origin, self.secret, sess, gate)
+        self.assertEqual(page.filled, {})                # 入れない
+        self.assertFalse(sess.attempted)
+        self.assertEqual(self.gk.srv.login_posts, 0)
+
+    def test_refuses_other_origin_after_sending(self):
+        ctx, page, sess, gate = self.login()
+        page.after_origin = "http://127.0.0.1:1"
+        with self.assertRaises(sw.StepFailed):
+            sw.login(ctx, page, self.gk.origin, self.secret, sess, gate)
+        self.assertTrue(sess.attempted)
+        self.assertTrue(self.mark.exists())              # 送った後なので、失敗の印を残す
+        sw.end_session(sess, ctx)
+        self.assertEqual(sess.logout, "confirmed")
+
     def test_refuses_odd_gatekeeper_state(self):
         self.gk.srv.odd_state = True
         ctx, page, sess, gate = self.login()
@@ -1221,12 +1324,27 @@ class MainTest(unittest.TestCase):
         code, out, err, browser = run_main(c, self.gk)
         self.assertEqual(code, 1, out + err)
         ws = browser.contexts[0].ws_opened[0]
-        self.assertTrue(ws.closed)
+        self.assertFalse(ws.closed)                      # 呼ばない（本物の同期の API では戻らない）
         self.assertFalse(ws.connected)
         held = c.walk_json()["held"]
         self.assertEqual(held, [{"why": "websocket", "method": "WEBSOCKET", "where": "/ws/live"}])
         self.assertNotIn("q-Secret-1", c.all_text())
         self.assertEqual(c.walk_json()["logout"], "confirmed")
+
+    def test_network_stop_fails_and_keeps_no_secret(self):
+        c = self.case({"look": "outside"})
+        code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        held = c.walk_json()["held"]
+        self.assertEqual(held, [{"why": "outside", "method": "GET", "where": "http://127.0.0.1:1"}])
+        self.assertNotIn("Secret-1", c.all_text() + out + err)
+        self.assertEqual(c.walk_json()["logout"], "confirmed")
+        port = int(browser.contexts[0].kw["proxy"]["server"].rsplit(":", 1)[1])
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", port))              # 流れの後に、どこにも繋がらない口を返している
+        finally:
+            probe.close()
 
     def test_playwright_without_websocket_gate_stops_before_login(self):
         c = self.case()

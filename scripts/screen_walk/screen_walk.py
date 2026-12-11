@@ -36,9 +36,13 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
   確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
 - ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
-  渡せる。WebSocket は通さない（断って、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では
-  文脈を作らずに止める）。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
-  （断って印を残し、通らない扱いにする）
+  渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
+  繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
+  （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
+  閉じて止める）。Worker・SharedWorker・service worker は使えなくする（Worker の中の WebSocket は門に掛からないため）。
+  止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
+  合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
+  門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
 - Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
   `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
@@ -64,11 +68,13 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -331,6 +337,22 @@ def _origin(url: str) -> str:
     return f"{u.scheme}://{u.netloc}"
 
 
+def held_where(url: str, origins: "tuple[str, ...]") -> str:
+    """止めた要求の記録に残す場所: 組の口なら道だけ、ほかは scheme と host と port だけ（問い合わせの値・URL の
+    利用者名と合言葉の部分は残さない）。WebSocket（ws・wss）は http・https に読み替えて組の口と照らす。"""
+    u = urlsplit(url)
+    http_like = {"ws": "http", "wss": "https"}.get(u.scheme, u.scheme)
+    if f"{http_like}://{u.netloc}" in origins:
+        return u.path
+    try:
+        host, port = u.hostname or "", u.port
+    except ValueError:
+        host, port = u.hostname or "", None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def origin_verdict(method: str, url: str, origins: "tuple[str, ...]", login_open: bool) -> "str | None":
     """既定の決め方: この組の口（と data:・blob:・about:）だけを通す。通すなら None、止めるなら理由の種類。"""
     u = urlsplit(url)
@@ -378,24 +400,75 @@ class Gate:
         if why is None:
             route.continue_()
             return
-        u = urlsplit(req.url)
-        where = u.path if _origin(req.url) in self.origins else f"{u.scheme}://{u.netloc}"
-        self.held.append({"why": why, "method": req.method, "where": where})
+        self.held.append({"why": why, "method": req.method, "where": held_where(req.url, self.origins)})
         route.abort()
 
     def websocket(self, ws) -> None:
-        """WebSocket は、どの決め方でも通さない（ctx.route_web_socket に渡す）。組の口へも繋がずに閉じ、道だけを残す。"""
+        """WebSocket は、どの決め方でも通さない（ctx.route_web_socket に渡す）。記録だけにする。
+
+        `connect_to_server` を呼ばないので、組の口へもほかの口へも繋がらない（画面には、どこへも繋がらない WebSocket が
+        残る）。扱いの中では、Playwright の待つ形の API（`ws.close()` など）を呼ばない（同期の API では、扱いの中で
+        呼ぶと戻らず、流れが止まる）。
+        """
         try:
             url = str(ws.url)
         except Exception:   # noqa: BLE001 - 読めなくても止める
             url = ""
-        u = urlsplit(url)
-        http_like = {"ws": "http", "wss": "https"}.get(u.scheme, u.scheme)
-        where = u.path if f"{http_like}://{u.netloc}" in self.origins else f"{u.scheme}://{u.netloc}"
-        self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": where})
+        self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": held_where(url, self.origins)})
+
+    def failed(self, request) -> None:
+        """門を通らずに網へ出ようとして、網の段で止まった要求を記録する（ctx.on("requestfailed") に渡す）。
+
+        転送の先の要求は門（route）を通らない。組の口でない先は、文脈の proxy（どこにも繋がらない口）で止まる。
+        """
         try:
-            ws.close()
-        except Exception:   # noqa: BLE001 - 閉じられなくても、組の口へは繋がない（connect_to_server を呼ばない）
+            failure = str(request.failure or "")
+            if NO_EXIT_FAILURE not in failure:
+                return
+            self.held.append({"why": "outside", "method": str(request.method),
+                              "where": held_where(str(request.url), self.origins)})
+        except Exception:   # noqa: BLE001 - 読めなくても、要求は網の段で止まっている
+            self.held.append({"why": "outside", "method": "?", "where": "?"})
+
+
+#: 網の段で止まった要求の失敗の文（文脈の proxy に繋がらない）
+NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
+#: 画面の文脈の初めの script。Worker と SharedWorker を使えなくする（Worker の中は、門〔route_web_socket〕の
+#  WebSocket の差し替えが入らないため。service worker は文脈の service_workers="block" で止める）
+NO_WORKERS = """(() => {
+  for (const name of ["Worker", "SharedWorker"]) {
+    try {
+      Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false, enumerable: false});
+    } catch (e) {}
+  }
+})();"""
+
+
+class NoExit:
+    """どこにも繋がらない口（この機械の口を 1 つ取って、待ち受けずに持つ）。画面の文脈の proxy に渡す。
+
+    組の口のほかへの要求（門を通らない転送の先など）は、この口に繋がらず止まる（中身は送られない）。口を持つ間は、
+    ほかの処理がこの口で待ち受けられない。
+    """
+
+    def __init__(self) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock.bind(("127.0.0.1", 0))
+        except OSError:
+            self.sock.close()
+            raise
+        self.port = self.sock.getsockname()[1]
+
+    def proxy(self, origins: "tuple[str, ...]") -> dict:
+        """組の口（`http://127.0.0.1:<番号>`）だけを proxy を通さずに送り、ほかはこの口へ送る形。"""
+        return {"server": f"http://127.0.0.1:{self.port}",
+                "bypass": ",".join(urlsplit(o).netloc for o in origins)}
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
             pass
 
 
@@ -629,10 +702,28 @@ def end_session(sess: Session, ctx=None) -> None:
 # ------------------------------------------------------------------ ログイン
 
 def auth_state(ctx, origin: str) -> dict:
-    r = ctx.request.get(origin + "/auth/state", headers={"Accept": "application/json"})
-    if not r.ok:
-        raise StepFailed(f"門番の状態を読めません（{r.status}）")
-    st = r.json()
+    """門番の状態を、この組の口へ直に読む（文脈の cookie を付ける。proxy を通さず、転送に付いていかない）。
+
+    `ctx.request` は使わない（門を通らず、転送に付いていく。画面の文脈では、網の段でも止まる）。
+    """
+    hdr = {"Accept": "application/json"}
+    try:
+        jar = "; ".join(f"{c['name']}={c['value']}" for c in ctx.cookies(origin)
+                        if isinstance(c.get("name"), str) and isinstance(c.get("value"), str))
+    except Exception:   # noqa: BLE001 - ブラウザが落ちている
+        raise StepFailed("門番の状態を読めません（文脈の cookie を読めない）") from None
+    if jar:
+        hdr["Cookie"] = jar
+    try:
+        body = direct("GET", origin + "/auth/state", hdr, origins=(origin,))
+    except urllib.error.HTTPError as e:
+        raise StepFailed(f"門番の状態を読めません（{e.code}）") from None
+    except Exception as e:   # noqa: BLE001 - 届かない・この組の口でない・口の形の誤り
+        raise StepFailed(f"門番の状態を読めません（{type(e).__name__}）") from None
+    try:
+        st = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise StepFailed("門番の状態の形が読めません") from None
     if not isinstance(st, dict):
         raise StepFailed("門番の状態の形が読めません")
     return st
@@ -658,8 +749,8 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
     try:
         page.goto(origin + LOGIN_PATH)
         page.wait_for_selector("#go", state="visible", timeout=30000)
-        if urlsplit(page.url).path != LOGIN_PATH:
-            raise StepFailed("ログインの画面にいません。入れずに止めます")
+        if _origin(page.url) != origin or urlsplit(page.url).path != LOGIN_PATH:
+            raise StepFailed("ログインの画面（ログインする組の口の）にいません。入れずに止めます")
         if page.locator("#p").get_attribute("type") != "password":
             raise StepFailed("合言葉の入力欄が伏せ字でない。入れずに止めます")
         secret.fill(page)
@@ -689,6 +780,8 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
         _after_failed_login(page, sess, filled)
         raise
     try:
+        if _origin(page.url) != origin:
+            raise StepFailed("ログインの後の画面が、ログインした組の口の外です。試し直さずに止めます。人に知らせてください")
         path = urlsplit(page.url).path
         if path == LOGIN_PATH:
             raise StepFailed("ログインできませんでした。試し直さずに止めます。人に知らせてください")
@@ -774,27 +867,44 @@ class Run:
     browser: Any = None
     state: dict = field(default_factory=dict)
     dialogs: list = field(default_factory=list)
+    no_exit: "NoExit | None" = None
 
     def new_context(self):
-        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロードと service worker は
-        止める）。門に WebSocket を通せない Playwright では、文脈を閉じて止める（StepFailed）。"""
+        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロード・service worker・
+        Worker は止める。組の口のほかへの網の要求は、proxy〔どこにも繋がらない口〕で止める）。
+
+        門に WebSocket を通せない Playwright では、作った文脈を閉じて止める（StepFailed）。
+        """
+        if self.no_exit is None:
+            try:
+                self.no_exit = NoExit()
+            except OSError as e:
+                raise StepFailed(f"網の段の止め（どこにも繋がらない口）を作れません（{type(e).__name__}）。"
+                                 "文脈を作らずに止めます") from None
         d = Dialogs()
         self.dialogs.append(d)
         ctx = self.browser.new_context(viewport=VIEWPORT, locale="ja-JP", accept_downloads=False,
-                                       service_workers="block")
+                                       service_workers="block", proxy=self.no_exit.proxy(self.gate.origins))
         try:
             ws_route = getattr(ctx, "route_web_socket", None)
             if ws_route is None:
                 raise StepFailed("この Playwright は門に WebSocket を通せません（route_web_socket が無い版）。"
                                  "新しい版の Playwright の venv で流してください")
             ctx.set_default_timeout(60000)
+            ctx.add_init_script(NO_WORKERS)
             ctx.route("**/*", lambda route: self.gate(route))
             ws_route(lambda _url: True, lambda ws: self.gate.websocket(ws))
+            ctx.on("requestfailed", lambda request: self.gate.failed(request))
             ctx.on("dialog", d)
         except BaseException:
             close(ctx)
             raise
         return ctx
+
+    def release(self) -> None:
+        """どこにも繋がらない口を返す（ブラウザを閉じた後に呼ぶ）。"""
+        if self.no_exit is not None:
+            self.no_exit.close()
 
     def troubled(self) -> bool:
         """画面の確かめを断った・通らない扱いの要求を止めた。"""
@@ -802,7 +912,7 @@ class Run:
 
     def failing(self) -> list:
         return [h for h in self.gate.held
-                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket")]
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
@@ -1211,6 +1321,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
                 finish_msgs = [str(m) for m in (tool.finish(run) or [])]
             except Exception as e:   # noqa: BLE001
                 finish_msgs = [f"後片付けで止まりました（{type(e).__name__}）"]
+        run.release()                         # ブラウザを閉じた後に、どこにも繋がらない口を返す
         shutil.rmtree(tmp, ignore_errors=True)
         os.environ.clear()
         os.environ.update(start_env)

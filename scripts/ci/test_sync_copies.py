@@ -1221,6 +1221,37 @@ class SyncTest(unittest.TestCase):
         self.assertIn("commit していない変更", out)
         self.assertTrue((self.w.wt("pdm") / "notes.txt").exists())
 
+    def test_cleanup_keeps_a_worktree_with_ignored_files(self) -> None:
+        # git worktree remove は --force が無くても Git で外した物を黙って消すので、 それがあれば片付けない（#437）。
+        # status.showUntrackedFiles=no でも同じ
+        self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
+        clone = self.w.state / "clones" / "pdm"
+        pr = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]
+        pr.update(state="MERGED", headRefOid=self.w.remote_heads("GDM-inspection")[f"refs/heads/{pr['head']}"])
+        git("-C", clone, "config", "status.showUntrackedFiles", "no")
+        exclude = Path(git("-C", clone, "rev-parse", "--git-common-dir"))
+        if not exclude.is_absolute():
+            exclude = clone / exclude
+        exclude = exclude / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as f:
+            f.write("*.docx\n")
+        kept = self.w.wt("pdm") / "out.docx"
+        kept.write_text("x\n", encoding="utf-8")
+        self.assertEqual(git("-C", self.w.wt("pdm"), "status", "--porcelain"), "", "ふつうの status には出ない")
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Git で外した物", out)
+        self.assertNoSecret(out)
+        self.assertTrue(kept.exists(), "Git で外した物は消さない")
+        self.assertTrue(self.w.wt("pdm").exists())
+        # 人が要らないと確かめて片付けた後は、 片付ける
+        kept.unlink()
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        self.assertIn("片付けた", out)
+        self.assertFalse(self.w.wt("pdm").exists())
+
     def test_cleanup_checks_the_origin_and_the_branch_shape(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"

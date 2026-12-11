@@ -1093,8 +1093,15 @@ def cleanup_one(ctx: Ctx, t: Target) -> str:
     head = pr.get("headRefOid") or ""
     wt = ctx.run_dir / "wt" / t.alias
     if wt.exists():
-        if run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]).out.strip():
+        # git worktree remove は、 --force が無くても .gitignore で外した物を作業ツリーごと黙って消すので、
+        # --ignored で Git で外した物も見て、 あれば外さない（片付けの道具 case_cleanup.py と同じ厳しさ。 #437）
+        status = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"]).out
+        lines = [ln for ln in status.splitlines() if ln.strip()]
+        if any(not ln.startswith("!! ") for ln in lines):
             raise Stop(f"作業ツリー（{wt}）に commit していない変更があります（片付けません）")
+        if lines:
+            raise Stop(f"作業ツリー（{wt}）に Git で外した物（.gitignore の物）があります（片付けません。"
+                       " 中を開かずに名前で確かめ、 要らないと分かった物を片付けてから流し直す）")
         if run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip() != head:
             raise Stop(f"作業ツリー（{wt}）の先頭が、 merge された head と違います（片付けません）")
         run(["git", "-C", t.clone, "worktree", "remove", wt], what="作業ツリーの片付け")

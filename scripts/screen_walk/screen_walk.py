@@ -39,9 +39,11 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
   繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
   （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
-  閉じて止める）。門を通らずに送る口（Worker・SharedWorker・WebSocketStream・RTCPeerConnection・WebTransport）は、
-  初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で止め、WebRTC の
-  UDP はブラウザの起動の引数でも止める）。
+  閉じて止める）。門を通らずに送る口（Worker・SharedWorker・WebSocketStream・RTCPeerConnection・WebTransport・
+  fetchLater）は、初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で
+  止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも止める）。画面の段の決め方と、ログインの送り口を閉じる
+  守りは、ブラウザが自分で送る GET（先読み〔speculation rules〕と、ダウンロードのリンク）には効かない（組の口へは届く。
+  組の口のほかへは網の段で止まる）。
   止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
   合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
   門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
@@ -452,9 +454,9 @@ NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
 #: 画面の文脈で使えなくする口。どれも門（route・route_web_socket）を通らずに送る:
 #  Worker・SharedWorker（中の WebSocket に門の差し替えが入らない。service worker は文脈の service_workers="block" で
 #  止める）・WebSocketStream（門の差し替えは WebSocket だけ）・RTCPeerConnection（UDP は門にも proxy にも掛からない。
-#  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport
+#  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport・fetchLater（ブラウザの側から送る。起動の引数でも止める）
 BLOCKED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
-                "WebTransport")
+                "WebTransport", "fetchLater")
 #: 使えなくした口を画面が使おうとしたときの知らせ（console）の頭
 BLOCKED_MARK = "mirumeai-screen-walk-blocked:"
 #: 画面の文脈の初めの script。BLOCKED_APIS を、呼ぶと知らせて断る形に置き換え、置き換え直せなくする
@@ -471,8 +473,9 @@ NO_OTHER_CHANNELS = """(() => {
     } catch (e) {}
   }
 })();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(BLOCKED_MARK))
-#: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）
-CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp",)
+#: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）。
+#  fetchLater を使えなくする（初めの script と重ねて守る）
+CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-features=FetchLaterAPI")
 
 
 class NoExit:

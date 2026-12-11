@@ -934,10 +934,19 @@ class PartsTest(unittest.TestCase):
             self.assertEqual(ctx2.kw["proxy"], kw["proxy"])          # 口は 1 つを使い回す
             self.assertEqual(kw["service_workers"], "block")
             self.assertEqual(ctx.init_scripts, [sw.NO_OTHER_CHANNELS])
-            for name in ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection"):
+            for name in ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
+                         "WebTransport", "fetchLater"):
                 self.assertIn(name, sw.BLOCKED_APIS)
                 self.assertIn(json.dumps(name), sw.NO_OTHER_CHANNELS)
             self.assertIn(json.dumps(sw.BLOCKED_MARK), sw.NO_OTHER_CHANNELS)
+            script = sw.NO_OTHER_CHANNELS
+            # 置き換えた口は、画面が置き換え直せない
+            self.assertIn("{value: blocked, writable: false, configurable: false, enumerable: false}", script)
+            # 知らせの console は、画面の script より先に（初めの script が流れたときに）控え、断る口の中ではそれを使う
+            self.assertIn("const tell = console.warn.bind(console);", script)
+            self.assertLess(script.index("const tell = console.warn.bind(console);"), script.index("for (const name of names)"))
+            self.assertIn("try { tell(mark + name); } catch (e) {}", script)
+            self.assertNotIn("console.warn(", script)
             self.assertEqual(len(ctx.failed_handlers), 1)
             self.assertEqual(len(ctx.console_handlers), 1)
             ctx.fake_console(sw.BLOCKED_MARK + "RTCPeerConnection")
@@ -974,7 +983,7 @@ class PartsTest(unittest.TestCase):
         g.blocked(Odd())
         self.assertEqual(len(held), 2)
 
-    def test_chromium_launch_stops_webrtc_udp(self):
+    def test_chromium_launch_stops_webrtc_udp_and_fetch_later(self):
         seen = {}
 
         class FakeChromium:
@@ -1002,6 +1011,7 @@ class PartsTest(unittest.TestCase):
                 else:
                     sys.modules[k] = v
         self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", seen["args"])
+        self.assertIn("--disable-features=FetchLaterAPI", seen["args"])
         self.assertEqual(list(sw.CHROMIUM_ARGS), seen["args"])
         self.assertTrue(seen["headless"])
 

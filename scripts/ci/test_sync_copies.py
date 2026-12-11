@@ -1512,31 +1512,56 @@ class SyncTest(unittest.TestCase):
         git("-C", wt, "commit", "-q", "-m", "d")
         git("-C", repo, "update-ref", "refs/keep/d", git("-C", wt, "rev-parse", "HEAD"))   # ref から辿れる（Branch の reflog には無い）
         git("-C", wt, "checkout", "-q", "work")
+        git("-C", wt, "config", "core.fsmonitor", "false")                   # 真偽で読み直す所まで届く形
         real = S.Runner(base / "commands.log", lambda s: None)
         S.check_worktree(real, wt, "片付けません")
         refs = ("for-each-ref", "--format=%(refname)", "refs/worktree")
         heads = ("for-each-ref", "--format=%(refname)", "refs/heads")
         every = ("for-each-ref", "--format=%(objectname)")
         head_log = ("log", "-g", "--format=%H", "HEAD")
-        branch_log = ("log", "-g", "--format=%H", "refs/heads/main")
-        cases = [(("config", "--get"), 2, ""), (("status",), 1, ""), (("status",), 0, "warning: x"),
-                 (("ls-files", "-v"), 1, ""), (("ls-files", "-v"), 0, "warning: x"),
-                 (("ls-files", "-s"), 1, ""), (("ls-files", "-s"), 0, "warning: x")]
-        cases += [(key, rc, err) for key in (refs, heads, every, ("rev-parse", "--git-path"), head_log, branch_log,
-                                             ("rev-list",)) for rc, err in ((1, ""), (0, "warning: x"))]
-        cases += [(("rev-parse", "--git-path"), 0, "short")]               # 印の道の数が合わない
-        for key, rc, err in cases:
-            def run(args, _key=key, _rc=rc, _err=err, **k):
+        branch_log = ("log", "-g", "--format=%H", "--stdin")
+        as_bool = ("config", "--get", "--type=bool")
+        cases = [(("config", "--get", "core.fsmonitor"), 2, "", None), (as_bool, 128, "", None),
+                 (as_bool, 0, "warning: x", None), (("status",), 1, "", None), (("status",), 0, "warning: x", None),
+                 (("ls-files", "-v"), 1, "", None), (("ls-files", "-v"), 0, "warning: x", None),
+                 (("ls-files", "-s"), 1, "", None), (("ls-files", "-s"), 0, "warning: x", None)]
+        cases += [(key, rc, err, None) for key in (("rev-parse", "--absolute-git-dir"), refs, heads, every,
+                                                   ("rev-parse", "--git-path"), head_log, branch_log, ("rev-list",))
+                  for rc, err in ((1, ""), (0, "warning: x"))]
+        cases += [(("rev-parse", "--absolute-git-dir"), 0, "", ""),          # git dir の道が出ない
+                  (("rev-parse", "--git-path"), 0, "", "short"),             # 印の道の数が合わない
+                  (("rev-list",), 0, "", "x\n")]                             # 数が出ない
+        for key, rc, err, out in cases:
+            def run(args, _key=key, _rc=rc, _err=err, _out=out, **k):
                 r = real(args, **k)
                 if tuple(str(a) for a in args[3:3 + len(_key)]) == _key:
-                    if _err == "short":
+                    if _out == "short":
                         return S.Result(0, "\n".join(r.out.splitlines()[1:]) + "\n", r.err)
-                    return S.Result(_rc, r.out, _err or r.err)
+                    return S.Result(_rc, r.out if _out is None else _out, _err or r.err)
                 return r
-            with self.subTest(key=key, rc=rc, err=err):
+            with self.subTest(key=key, rc=rc, err=err, out=out):
                 self._stops(run, wt)
         with mock.patch.object(S, "nested_git", lambda root: None):          # 名前をたどれない dir がある
             self.assertIn("名前をたどれない dir", self._stops(real, wt))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root は読めない物も読める")
+    def test_check_worktree_stops_on_an_unreadable_git_dir(self) -> None:
+        # 読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 git dir の中を先に見る（#442。
+        # development-docs#1046 の Reviewer B の 2 回目の MINOR-2）
+        base, repo, wt = self._plain_repo()
+        run = S.Runner(base / "commands.log", lambda s: None)
+        gd = Path(git("-C", wt, "rev-parse", "--absolute-git-dir"))
+        git("-C", wt, "update-ref", "refs/worktree/keep", "HEAD")
+        for p, mode in ((gd / "logs" / "HEAD", 0o644), (gd / "refs" / "worktree", 0o755)):
+            p.chmod(0)
+            try:
+                self.assertIn("git dir に、 読めない物", self._stops(run, wt), p.name)
+            finally:
+                p.chmod(mode)
+        git("-C", wt, "update-ref", "-d", "refs/worktree/keep")
+        S.check_worktree(run, wt, "片付けません")
+        (gd / "link").symlink_to(base / "nowhere")                          # symlink はたどらない
+        S.check_worktree(run, wt, "片付けません")
 
     def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:
         base = Path(tempfile.mkdtemp(dir=self.w.base))

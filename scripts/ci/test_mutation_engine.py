@@ -298,8 +298,8 @@ class RowSecondsTest(_Repo, unittest.TestCase):
 #: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す。 正本では、
 #: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
-    "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cleanup.py", "scripts/ci/test_customer_data.py",
-    "scripts/ci/test_customer_isolation.py",
+    "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cleanup.py", "scripts/ci/test_copy_sync.py",
+    "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
     "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",

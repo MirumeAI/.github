@@ -25,6 +25,12 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 前の正本を読むつもりの git が、 受け継いだ GIT_DIR の指すほかの Repository を
+# 読む（移りの扱いの試験。 #406）。 子の処理にも渡らない
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
 HERE = Path(__file__).resolve().parent
 CHECKER = HERE / "copy_sync_check.py"
 ROOT = HERE.parents[1]

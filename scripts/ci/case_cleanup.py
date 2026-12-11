@@ -43,7 +43,7 @@
     remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 変更を status に出さなくする印
     （assume-unchanged・skip-worktree。 `git ls-files -v`）の付いたファイル・submodule・fsmonitor・根より下の `.git`
     という名の物（名前だけをたどる。 中は開かない）・作業ツリーだけの Git の記録（作業ツリーだけの ref・途中で止まった
-    操作・作業ツリーの reflog にだけある commit。 #442）・作業ツリーごとの git dir の中の読めない物（git が黙って読み飛ばす）があるときと、 `git status` が警告（読めない dir など。 その中は
+    操作・作業ツリーの reflog にだけある commit。 #442）・作業ツリーごとの git dir の中の読めない物と symlink（git が黙って読み飛ばす）があるときと、 `git status` が警告（読めない dir など。 その中は
     status に出ない）を出したときも、 同じ理由で消さない（警告の文は名前が入るので出さない。 #440）。 一覧を作ってから消すまで（gh への
     問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
     Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
@@ -497,13 +497,13 @@ def check_tree(it: Item, t: Tree) -> None:
         return
     # 読めない reflog や ref の dir は git が黙って読み飛ばすので、 作業ツリーだけの記録の前に git dir が読めるかを見る（#442）
     gd = _git(t.path, "rev-parse", "--absolute-git-dir")
-    if not _ok(gd) or gd.stderr.strip() or not _out(gd).strip():
+    if not _ok(gd) or gd.stderr.strip() or not _out(gd).rstrip("\n"):
         it.changes = "読めない"
         it.stop("変更を読めない", "作業ツリーの git dir を読めない（人が確かめて片付ける）")
         return
-    if unreadable_in(_out(gd).strip()):
+    if unreadable_in(_out(gd).rstrip("\n")):
         it.changes = "読めない所がある"
-        it.stop("変更を読めない", "作業ツリーの git dir に読めない物がある（読めない reflog や ref は git が黙って読み飛ばす。"
+        it.stop("変更を読めない", "作業ツリーの git dir に読めない物か symlink がある（読めない reflog や ref は git が黙って読み飛ばす。"
                 " 中は開かない。 人が確かめて片付ける）")
         return
     records = worktree_records(t.path)
@@ -602,8 +602,9 @@ def nested_git(root: str) -> "bool | None":
 
 
 def unreadable_in(root: str) -> bool:
-    """作業ツリーごとの git dir の中に、 読めない物（読めないファイル・入れない dir）があるか（#442）。
-    読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 ほかの確かめに出ない。
+    """作業ツリーごとの git dir の中に、 読めない物（読めないファイル・入れない dir）か symlink があるか（#442）。
+    読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 ほかの確かめに出ない。 git は
+    この dir に symlink を作らず、 symlink の先の読めない物も同じく読み飛ばすので、 symlink があれば止まる。
     中は開かず、 symlink はたどらない。"""
     todo = [root]
     while todo:
@@ -613,9 +614,11 @@ def unreadable_in(root: str) -> bool:
         try:
             with os.scandir(d) as entries:
                 for e in entries:
+                    if e.is_symlink():
+                        return True
                     if e.is_dir(follow_symlinks=False):
                         todo.append(e.path)
-                    elif not e.is_symlink() and not os.access(e.path, os.R_OK):
+                    elif not os.access(e.path, os.R_OK):
                         return True
         except OSError:
             return True

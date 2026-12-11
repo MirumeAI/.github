@@ -1555,12 +1555,26 @@ class SyncTest(unittest.TestCase):
         for p, mode in ((gd / "logs" / "HEAD", 0o644), (gd / "refs" / "worktree", 0o755)):
             p.chmod(0)
             try:
-                self.assertIn("git dir に、 読めない物", self._stops(run, wt), p.name)
+                self.assertIn("git dir に、 読めない物か symlink", self._stops(run, wt), p.name)
             finally:
                 p.chmod(mode)
         git("-C", wt, "update-ref", "-d", "refs/worktree/keep")
         S.check_worktree(run, wt, "片付けません")
-        (gd / "link").symlink_to(base / "nowhere")                          # symlink はたどらない
+
+    def test_check_worktree_stops_on_a_link_in_the_git_dir(self) -> None:
+        # git は作業ツリーごとの git dir に symlink を作らず、 symlink の先の読めない物も黙って読み飛ばすので、 symlink が
+        # あれば止まる（中はたどらない。 #443 の Reviewer B の 3 回目の MINOR-1）
+        base, repo, wt = self._plain_repo()
+        run = S.Runner(base / "commands.log", lambda s: None)
+        gd = Path(git("-C", wt, "rev-parse", "--absolute-git-dir"))
+        S.check_worktree(run, wt, "片付けません")
+        (base / "elsewhere").mkdir()
+        for target in (base / "nowhere", base / "elsewhere"):               # 壊れた symlink も、 dir への symlink も
+            (gd / "logs" / "link").symlink_to(target)
+            try:
+                self.assertIn("git dir に、 読めない物か symlink", self._stops(run, wt), target.name)
+            finally:
+                (gd / "logs" / "link").unlink()
         S.check_worktree(run, wt, "片付けません")
 
     def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:

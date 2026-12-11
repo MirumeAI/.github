@@ -661,11 +661,21 @@ class RemoveTest(Case):
                 p.chmod(mode)
         git("update-ref", "-d", "refs/worktree/keep", cwd=wt)
         self.assertEqual(self._check(wt).code, "")
-        (gd / "link").symlink_to(gd / "nowhere")                               # symlink はたどらない
-        try:
-            self.assertEqual(self._check(wt).code, "")
-        finally:
-            (gd / "link").unlink()
+
+    def test_link_in_the_git_dir_blocks(self) -> None:
+        """git は作業ツリーごとの git dir に symlink を作らず、 symlink の先の読めない物も黙って読み飛ばすので、 消さない
+        （中はたどらない。 #443 の Reviewer B の 3 回目の MINOR-1）。"""
+        wt = self.w.case / "tool-a-12"
+        gd = Path(git("rev-parse", "--absolute-git-dir", cwd=wt))
+        self.assertEqual(self._check(wt).code, "")
+        for target in (gd / "nowhere", gd / "logs"):                          # 壊れた symlink も、 在る dir への symlink も
+            (gd / "logs" / "link").symlink_to(target)
+            try:
+                it = self._check(wt)
+                self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない所がある"), target.name)
+            finally:
+                (gd / "logs" / "link").unlink()
+        self.assertEqual(self._check(wt).code, "")
 
     def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:
         """名前だけをたどり、 symlink はたどらない（輪でも終わる）。 たどれない dir があれば None（#441 の Reviewer A の

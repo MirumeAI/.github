@@ -46,7 +46,7 @@ Reviewer A・B と人の判断を省く（development-docs#966 の利用者の�
 違う・作業ツリーに Git で外した物（`.gitignore` の物）か、 変更を status に出さなくする印の付いたファイルがある・
 確かめで git が標準エラーに何か出す・submodule がある・fsmonitor を使う・Branch の上に無い・根より下に `.git` という
 名の物がある・作業ツリーだけの Git の記録（作業ツリーだけの ref・途中で止まった操作・作業ツリーの reflog にだけある
-commit）がある・作業ツリーごとの git dir に読めない物がある、 のどれかなら触らない。 `git worktree remove` は `--force` が無くても、 これらの物を消すか辿れなくするため。
+commit）がある・作業ツリーごとの git dir に読めない物か symlink がある、 のどれかなら触らない。 `git worktree remove` は `--force` が無くても、 これらの物を消すか辿れなくするため。
 中を開かず、 表示も一覧もせずに人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない。 #437・#440〕。 `apply` も、
 続ける作業ツリーに同じ物があれば止まる（main の取り込みの前にも確かめる。 git merge は Git で外した物を上書きしうるため）。
 リモートの Branch は GitHub が消すので触らない）。
@@ -780,8 +780,9 @@ def nested_git(root: Path) -> "bool | None":
 
 
 def unreadable_in(root: Path) -> bool:
-    """作業ツリーごとの git dir の中に、 読めない物（読めないファイル・入れない dir）があるか（#442）。
-    読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 ほかの確かめに出ない。
+    """作業ツリーごとの git dir の中に、 読めない物（読めないファイル・入れない dir）か symlink があるか（#442）。
+    読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 ほかの確かめに出ない。 git は
+    この dir に symlink を作らず、 symlink の先の読めない物も同じく読み飛ばすので、 symlink があれば止まる。
     中は開かず、 symlink はたどらない。"""
     todo = [os.fspath(root)]
     while todo:
@@ -791,9 +792,11 @@ def unreadable_in(root: Path) -> bool:
         try:
             with os.scandir(d) as entries:
                 for e in entries:
+                    if e.is_symlink():
+                        return True
                     if e.is_dir(follow_symlinks=False):
                         todo.append(e.path)
-                    elif not e.is_symlink() and not os.access(e.path, os.R_OK):
+                    elif not os.access(e.path, os.R_OK):
                         return True
         except OSError:
             return True
@@ -814,7 +817,7 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     - 根より下の `.git` という名の物（Git が Repository と見なさない物は status に出ず、 `git worktree remove` が消す）
     - 作業ツリーだけが持つ Git の記録（作業ツリーだけの ref・途中で止まった操作の印・作業ツリーの reflog にだけある
       commit。 `git worktree remove` が消し、 外すとどこからも辿れなくなる。 #442）
-    - 作業ツリーごとの git dir の中の読めない物（読めない reflog や ref は、 git が黙って読み飛ばす。 #442）
+    - 作業ツリーごとの git dir の中の読めない物と symlink（読めない reflog や ref は、 git が黙って読み飛ばす。 #442）
     消すか・戻すか・印を外すかは人が決める（Agent は消さない・戻さない・印を外さない）。"""
     ask = (f"（{doing}。 中は開かず、 表示も一覧もしない。 人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない〕。"
            " 人が片付けたら流し直す）")
@@ -862,11 +865,11 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     # 作業ツリーだけが持つ Git の記録（`git worktree remove` が消し、 外すとどこからも辿れなくなる物。 #442）。
     # 読めない reflog や ref の dir は git が黙って読み飛ばすので、 先に git dir の中が読めることを確かめる
     gd = run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], quiet=True, quiet_err=True, check=False)
-    if gd.rc != 0 or gd.err.strip() or not gd.out.strip():
+    if gd.rc != 0 or gd.err.strip() or not gd.out.rstrip("\n"):
         raise Stop(f"作業ツリー（{wt}）の git rev-parse が失敗しました{ask}")
-    if unreadable_in(Path(gd.out.strip())):
-        raise Stop(f"作業ツリー（{wt}）の git dir に、 読めない物があります（読めない reflog や ref は、 git が黙って"
-                   f"読み飛ばします）{ask}")
+    if unreadable_in(Path(gd.out.rstrip("\n"))):
+        raise Stop(f"作業ツリー（{wt}）の git dir に、 読めない物か symlink があります（読めない reflog や ref は、 git が"
+                   f"黙って読み飛ばします）{ask}")
     refs = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect",
                 "refs/rewritten"],
                quiet=True, quiet_err=True, check=False)

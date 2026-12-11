@@ -1580,7 +1580,7 @@ GUARD = ".claude/hooks/guard-main.sh"
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
 TOOL = "deploy/bundle/install_set.py"
 DEV = "dev/make_venvs.py"
-#: development-docs の、 回帰テストの件数を書いたほかの行のファイル
+#: development-docs の、 前に回帰テストの件数を書いたほかの行のファイル（#406 で、 写しの同期の差として受けない）
 OPERATION = "00_management/current_github_operation.md"
 #: 試験の正本のガードの回帰テスト（件数だけを出す。 正本の main の件数は 41）
 FAKE_GUARD_TEST = "#!/bin/bash\necho '合格 41 / 不合格 0'\n"
@@ -1726,8 +1726,7 @@ class SyncGateTest(unittest.TestCase):
                                        f"- Required Verification: {w.line(h)}\n\n"
                                        "### 写しの同期の照らし（道具が確かめた）\n\n"), out)
         for line in (f"- 正本: `MirumeAI/.github` の main `{w.canon}`（",
-                     "- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、決まった行（回帰テストの件数の行の数）"
-                     f"だけ: 写し `{CMD}`\n",
+                     f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し `{CMD}`\n",
                      "- (b) 変えた写しの中身は、正本の main とバイトまで同じ\n",
                      "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い\n",
                      "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）。前の写しの"
@@ -1767,63 +1766,25 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("人の確認（Human Verification）が要る", err)
 
-    def test_the_count_lines_may_change_only_in_the_number(self) -> None:
+    def test_the_count_lines_are_not_part_of_a_sync(self) -> None:
+        """回帰テストの件数の行の差は、 写しの同期の差として受けない（#406。 写しの同期の道具が直さなくなり、 ガードの
+        回帰テストも文書の件数と照らさない）。 数だけの差でも、 今の門へ戻す。"""
         w = self.w
         w.change({"CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
-        rc, out, err = w.sync()
-        self.assertEqual(rc, 0, err)
-        self.assertIn(f"だけ: 写し `{CMD}`、決まった行 `CLAUDE.md`（40 → 41。正本の main の件数と同じ）\n", out)
-        # development-docs は、 運用の現状の文書の件数の行も（BOM つきの文書）
-        row = "﻿# 現状\n\n| `guard-main.sh` の回帰テスト | {} ケース |\n"
+        self.assertMiss(w.sync(), "(a) 写しのほかの差が 1 個あります（`CLAUDE.md`）")
+        row = "\ufeff# 現状\n\n| `guard-main.sh` の回帰テスト | {} ケース |\n"
         dd = self.world("dd", repo="development-docs", main_files={OPERATION: row.format(40)})
-        dd.change({"CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n", OPERATION: row.format(41)})
-        rc, out, err = dd.sync()
-        self.assertEqual(rc, 0, err)
-        self.assertIn(f"決まった行 `{OPERATION}`（40 → 41。正本の main の件数と同じ）・`CLAUDE.md`（40 → 41。正本の main の"
-                      "件数と同じ）\n", out)
-        # ほかの Repository では、 その文書は決まった行ではない
-        other = self.world("other-op", main_files={OPERATION: row.format(40)})
-        other.change({OPERATION: row.format(41)})
-        self.assertMiss(other.sync(), f"(a) 写しと決まった行のほかの差が 1 個あります（`{OPERATION}`）")
-        # 数のほかの差・BOM の付け外し・前の行の数のまま後ろの行を変える差は外れる
-        for i, text in enumerate(("# y\n\nガードの回帰テスト 41 ケース\n", "﻿# x\n\nガードの回帰テスト 40 ケース\n",
-                                  "# x\n\nガードの回帰テスト 40 ケース\n手順 3 ケース\n", "# x\n\nガードの回帰テスト\n")):
-            with self.subTest(text=text):
-                w = self.world(f"count-{i}")
-                w.change({"CLAUDE.md": text})
-                self.assertMiss(w.sync(), "(a) `CLAUDE.md` の差が、決まった行（回帰テストの件数の行）の数だけではありません")
-
-    def test_the_count_lines_follow_the_sync_tool(self) -> None:
-        # 写しの置き換えが 1 つも無い差（決まった行の数だけ）は、 写しの同期ではない（#412 の Reviewer A の MINOR-1）
+        dd.change({OPERATION: row.format(41)})
+        self.assertMiss(dd.sync(), f"(a) 写しのほかの差が 1 個あります（`{OPERATION}`）")
+        # 写しの置き換えが 1 つも無い差も、 写しの同期ではない
         w = self.world("only")
         w.change({CMD: "v1\n", "CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
-        self.assertMiss(w.sync(), "(a) 写しの中身の置き換えがありません")
-        # 新しい数は、 正本の main のガードの回帰テストの件数と同じ（#412 の Reviewer A の MINOR-2）
-        w = self.world("number")
-        w.change({"CLAUDE.md": "# x\n\nガードの回帰テスト 42 ケース\n"})
-        self.assertMiss(w.sync(), "(a) `CLAUDE.md` の件数 42 が、正本の main のガードの回帰テストの件数 41 と違います")
-        # ガードの回帰テストの写しを持たない（か `.ci-copy-allow` にある）Repository の件数の行は、 同期の道具が直さない
-        for name, files in (("no-test", {GUARD_TEST: None}),
-                            ("allowed-test", {".ci-copy-allow": f"{GUARD_TEST}  # 試験の理由\n"})):
-            with self.subTest(name=name):
-                w = self.world(name, main_files=files)
-                w.change({"CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
-                self.assertMiss(w.sync(), f"(a) `CLAUDE.md` の件数の行を変えていますが、この Repository はガードの回帰テストの"
-                                          f"写し（`{GUARD_TEST}`）を照らしの対象として持ちません")
-        # UTF-8 で読めない件数の行のファイルは、 例外でなく今の門へ戻す（#412 の Reviewer A の MINOR-3）
-        w = self.world("bytes", main_files={"CLAUDE.md": b"# x\xff\n\n\xe3\x82\xac 40 \xe3\x82\xb1\xe3\x83\xbc\xe3\x82\xb9\n"})
-        w.change({"CLAUDE.md": b"# x\xff\n\n\xe3\x82\xac 41 \xe3\x82\xb1\xe3\x83\xbc\xe3\x82\xb9\n"})
-        self.assertMiss(w.sync(), "(a) `CLAUDE.md` が UTF-8 で読めず")
-        # 正本のガードの回帰テストが通らなければ、 数を照らせないので外れる
-        w = self.world("broken")
-        w.advance_canon({GUARD_TEST: "#!/bin/bash\necho '合格 40 / 不合格 1'\nexit 1\n"}, "ガードの試験を変える (#16)")
-        w.change({"CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
-        self.assertMiss(w.sync(), "(a) 決まった行の数を照らす、正本の main のガードの回帰テストが通りません")
+        self.assertMiss(w.sync(), "(a) 写しのほかの差が 1 個あります（`CLAUDE.md`）")
 
     def test_a_difference_other_than_the_copies_falls_back_to_the_usual_gate(self) -> None:
-        # (a) 写しと決まった行のほかの差・写しを足す・消す・mode や種類を変える差・差が無い
-        cases = (({"src/app.py": "x = 2\n"}, "(a) 写しと決まった行のほかの差が 1 個あります（`src/app.py`）"),
-                 ({".ci-copy-allow": f"{TOOL}  # 理由\n"}, "(a) 写しと決まった行のほかの差が 1 個あります（`.ci-copy-allow`）"),
+        # (a) 写しのほかの差・写しを足す・消す・mode や種類を変える差・差が無い
+        cases = (({"src/app.py": "x = 2\n"}, "(a) 写しのほかの差が 1 個あります（`src/app.py`）"),
+                 ({".ci-copy-allow": f"{TOOL}  # 理由\n"}, "(a) 写しのほかの差が 1 個あります（`.ci-copy-allow`）"),
                  ({"scripts/ci/customer_data_check.py": "p\n"}, "(a) `scripts/ci/customer_data_check.py` の差が、普通のファイルの中身の置き換えでは"),
                  ({TOOL: None}, f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは"),
                  ({CMD: "v1\n"}, "(a) 基準の main との差がありません"))
@@ -1980,7 +1941,7 @@ class SyncGateTest(unittest.TestCase):
         clean = w.head
         h = w.change({"src/app.py": "x = 666\n"})
         git("replace", h, clean, cwd=w.wt)
-        self.assertMiss(w.sync(), "(a) 写しと決まった行のほかの差が 1 個あります（`src/app.py`）")
+        self.assertMiss(w.sync(), "(a) 写しのほかの差が 1 個あります（`src/app.py`）")
 
     def test_the_tools_must_be_the_canonical_main(self) -> None:
         w = self.world("tool")
@@ -2032,7 +1993,7 @@ class SyncGateTest(unittest.TestCase):
         w.change({f"config/{SECRET}.json": "{}\n"})
         rc, out, err = w.sync("--out", w.base / "o.md")
         self.assertEqual(rc, 1, err)
-        self.assertIn("(a) 写しと決まった行のほかの差が 1 個あります。", err)
+        self.assertIn("(a) 写しのほかの差が 1 個あります。", err)
         self.assertNotIn(SECRET, out + err)
         self.assertNotIn("alpha", out + err)
 

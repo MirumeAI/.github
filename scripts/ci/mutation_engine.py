@@ -820,9 +820,10 @@ def workflow_problems(wf: str) -> "list[str]":
 
 # ---------------------------------------------------------------- 仕組み自身を壊す行
 #: 仕組み自身を壊す行（壊す先はこの file、 照らすのは共通の試験 `scripts/ci/test_mutation_engine.py`）。
-#: 各 Core が表（`Table.rows`）に足して流す（正本には変異の job が無いので、 正本では流さない。 共通の試験が、
-#: どの行も壊す先を見つけ、 当てても読め、 照らす試験があることを確かめる）。 前は各 Core が同じ行を自分の写しに
-#: 向けて持っていた（PDM 44 行・撮像側 57 行）。
+#: 正本の CI の job が `python scripts/ci/mutation_engine.py self` で流す（#406。 Core は仕組みを写さず正本から読むので、
+#: Core の変異の job では当てる先が無い。 写しを消すまでは、 各 Core も表〔`Table.rows`〕に足して自分の写しに当てる）。
+#: 共通の試験が、 どの行も壊す先を見つけ、 当てても読め、 照らす試験があることも確かめる。 前は各 Core が同じ行を
+#: 自分の写しに向けて持っていた（PDM 44 行・撮像側 57 行）。
 _T = ENGINE_TESTS
 ENGINE_MUTATIONS = (
     # ---- workflow の照らし（#208 の Reviewer B の MAJOR-1）
@@ -1129,9 +1130,19 @@ ENGINE_MUTATIONS = (
 del _T
 
 
+def self_table() -> Table:
+    """仕組み自身を壊す行の表。 正本（この file を置いた Repository）の写しで、 正本の試験が落ちることを確かめる。
+    正本の CI の job が流す（#406。 前は各 Core の変異の job が、 自分の写しに当てていた）。"""
+    root = HERE.parents[1]
+    return Table(rows=ENGINE_MUTATIONS, root=root, seconds=HERE / SECONDS_NAME)
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["seconds"]:
         sys.exit(seconds_main(sys.argv[2:]))
+    if sys.argv[1:] == ["self"]:
+        sys.exit(main([], self_table()))
     print("使い方: python scripts/ci/mutation_engine.py seconds [--out <道>] <変異の job の記録>...\n"
+          "       python scripts/ci/mutation_engine.py self   # 仕組み自身を壊す行を、 この file を置いた Repository で流す\n"
           "（変異の確かめは、 各 Core の python scripts/ci/mutation_check.py [--part K/N] で流す）", file=sys.stderr)
     sys.exit(2)

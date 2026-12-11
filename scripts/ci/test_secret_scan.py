@@ -270,12 +270,13 @@ class NewFilesAreCheckedBeforeAddTest(unittest.TestCase):
         self.assertNotIn("NG", out)
 
 
-class TheDocumentedCountMustMatchTest(unittest.TestCase):
-    """**数字を作る側が、 文書との一致も確かめること。**
+class TheDocumentedCountIsNotComparedTest(unittest.TestCase):
+    """**ガードの回帰テストは、 文書の件数と照らさない**（#406）。
 
-    5 Repository の `CLAUDE.md` が「63 ケース」と書いていたが、 実行すると
-    65 ケース通る状態だった。 ケースを足したときに数字を直す仕組みが無く、
-    **文章に書いた数字は実装が増えても変わらない**。 人では気づけない。
+    前は、 5 Repository の `CLAUDE.md` が「63 ケース」と書いていたのに実行すると 65 ケース通った
+    ことから、 `CI_ROOT` の `CLAUDE.md` の件数と実測を照らしていた。 照らすと、 ケースを 1 つ足すたびに、
+    再利用 workflow を呼ぶ全部の Repository の検査が、 件数の行を直す写しの同期が merge するまで落ちた。
+    件数は文書に書かない（書いた件数は、 Organization の監査が知らせる）。
     """
 
     def _run(self, claude_md: "str | None") -> tuple:
@@ -294,22 +295,10 @@ class TheDocumentedCountMustMatchTest(unittest.TestCase):
                                capture_output=True, text=True, env=env)
             return r.returncode, r.stdout + r.stderr
 
-    def test_a_stale_count_fails(self) -> None:
+    def test_a_stale_count_does_not_fail(self) -> None:
         code, out = self._run("`test_guard_main.sh` が 63 ケースで検証している。")
-        self.assertEqual(code, 1, "ずれているのに通っています")
-        self.assertIn("不一致", out)
-        self.assertIn("63", out)
-
-    def test_a_matching_count_passes(self) -> None:
-        # 実測の件数をまず取る（ケースを足しても壊れないように）
-        _, out = self._run(None)
-        import re
-        m = re.search(r"合格 (\d+)", out)
-        self.assertIsNotNone(m)
-        code, out2 = self._run(
-            f"`test_guard_main.sh` が {m.group(1)} ケースで検証している。")
-        self.assertEqual(code, 0, out2[-300:])
-        self.assertNotIn("不一致", out2)
+        self.assertEqual(code, 0, out[-300:])
+        self.assertNotIn("不一致", out)
 
     def test_no_count_is_not_an_error(self) -> None:
         """件数を書いていない Repository では何もしないこと。"""

@@ -32,11 +32,12 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   画面の合言葉の欄を空にする。ログアウトを確かめて終われなかったときも印を残す。ログインの送り口への送りは、道具が
   送る間のほかは門が止める。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
 - ログアウト: 終わりと、途中で落ちたとき・止められたとき（SIGTERM・SIGHUP・SIGINT）に、控えたセッションで、
-  ブラウザに頼らず（urllib・proxy なし・この組の口だけ）ログアウトし、取り消されたかを確かめる。確かめられないと、
+  ブラウザに頼らず（urllib・proxy なし・この組の口だけ・転送に付いていかない）ログアウトし、取り消されたかを確かめる。確かめられないと、
   人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
   確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
 - ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
-  渡せる。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
+  渡せる。WebSocket は通さない（断って、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では
+  文脈を作らずに止める）。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
   （断って印を残し、通らない扱いにする）
 - Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
@@ -382,6 +383,21 @@ class Gate:
         self.held.append({"why": why, "method": req.method, "where": where})
         route.abort()
 
+    def websocket(self, ws) -> None:
+        """WebSocket は、どの決め方でも通さない（ctx.route_web_socket に渡す）。組の口へも繋がずに閉じ、道だけを残す。"""
+        try:
+            url = str(ws.url)
+        except Exception:   # noqa: BLE001 - 読めなくても止める
+            url = ""
+        u = urlsplit(url)
+        http_like = {"ws": "http", "wss": "https"}.get(u.scheme, u.scheme)
+        where = u.path if f"{http_like}://{u.netloc}" in self.origins else f"{u.scheme}://{u.netloc}"
+        self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": where})
+        try:
+            ws.close()
+        except Exception:   # noqa: BLE001 - 閉じられなくても、組の口へは繋がない（connect_to_server を呼ばない）
+            pass
+
 
 class Dialogs:
     """画面の確かめ（confirm・alert・prompt）。どれも受けず、断って印を残す。"""
@@ -496,15 +512,23 @@ def wait(page, js: str, timeout_s: float) -> None:
 
 # ------------------------------------------------------------------ 組への直の要求（ブラウザに頼らない）
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """転送に付いていかない（3xx は付いていかずに HTTPError にする。見出しを転送の先へ送らない）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):   # noqa: D102
+        return None
+
+
 def direct(method: str, url: str, headers: "dict[str, str]", *, origins, timeout: float = 15) -> bytes:
     """この組の口へ、proxy を通さずに送る（ログアウトと後片付け。ブラウザが落ちていても動く）。
 
-    送る先は、この機械の http の口で、origins（この組の口）のどれかに限る。
+    送る先は、この機械の http の口で、origins（この組の口）のどれかに限る。転送（3xx）には付いていかない
+    （urllib.error.HTTPError。OSError として、呼ぶ側では「確かめられない」扱い）。
     """
     u = urlsplit(url)
     if u.scheme != "http" or u.hostname not in LOCAL_HOSTS or _origin(url) not in tuple(origins):
         raise ValueError("この機械のこの組の口でない")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     req = urllib.request.Request(url, data=b"" if method == "POST" else None, headers=headers, method=method)
     with opener.open(req, timeout=timeout) as resp:   # noqa: S310 - この組の口だけ
         return resp.read()
@@ -752,14 +776,24 @@ class Run:
     dialogs: list = field(default_factory=list)
 
     def new_context(self):
-        """ブラウザの文脈（要求は門を通し、画面の確かめは受けない。ダウンロードと service worker は止める）。"""
+        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロードと service worker は
+        止める）。門に WebSocket を通せない Playwright では、文脈を閉じて止める（StepFailed）。"""
         d = Dialogs()
         self.dialogs.append(d)
         ctx = self.browser.new_context(viewport=VIEWPORT, locale="ja-JP", accept_downloads=False,
                                        service_workers="block")
-        ctx.set_default_timeout(60000)
-        ctx.route("**/*", lambda route: self.gate(route))
-        ctx.on("dialog", d)
+        try:
+            ws_route = getattr(ctx, "route_web_socket", None)
+            if ws_route is None:
+                raise StepFailed("この Playwright は門に WebSocket を通せません（route_web_socket が無い版）。"
+                                 "新しい版の Playwright の venv で流してください")
+            ctx.set_default_timeout(60000)
+            ctx.route("**/*", lambda route: self.gate(route))
+            ws_route(lambda _url: True, lambda ws: self.gate.websocket(ws))
+            ctx.on("dialog", d)
+        except BaseException:
+            close(ctx)
+            raise
         return ctx
 
     def troubled(self) -> bool:
@@ -768,7 +802,7 @@ class Run:
 
     def failing(self) -> list:
         return [h for h in self.gate.held
-                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed")]
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)

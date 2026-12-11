@@ -2,15 +2,15 @@
 """個人の設定に共通の command と Issue Form の道具を置く道具（`.claude/scripts/install-org-commands.py`）の試験（#405）。
 
 守ること:
-  ・この clone で git が追跡している `.claude/commands/*.md` を個人の設定の `commands/` に、 `issue-form.sh` を
-    `scripts/` に、 この clone の正本へのリンクで置く（名前は変えない）。 追跡していない物と下のフォルダの物は置かない
+  ・この clone で git が追跡している `.claude/commands/*.md` を個人の設定の `commands/` に、 `issue-form.sh` と
+    `work-setup.py` を `scripts/` に、 この clone の正本へのリンクで置く（名前は変えない）。 追跡していない物と下のフォルダの物は置かない
   ・`--copy` は、 最後の行に印のある写しで置く（道具の実行の権限も写す）。 `--copy` を付けずに流し直すとリンクに戻す
   ・**読み込み元の clone が main で、 commit していない変更が無いときだけ置く**。 外すのはいつでもできる
   ・何度流しても同じ。 前の clone を指す先の無いリンクは置き換え、 clone から消えた command のリンクは外す。
     clone から消えた物の写しは消さずに知らせる
   ・同じ名前で、 この道具が置いた物でない物（自分のファイル・別の所を指すリンク）があれば、 何も置かない
   ・--uninstall は、 この道具が置いた物だけを外す。 --dry-run は何も変えない。 個人の設定のほかの物に触れない
-  ・正本の command は、 道具を置いた道（`~/.claude/scripts/issue-form.sh`）で呼ぶ
+  ・正本の command は、 道具を置いた道（`~/.claude/scripts/issue-form.sh`・`~/.claude/scripts/work-setup.py`）で呼ぶ
 
 本物の個人の設定には触れない（一時の HOME と --claude-dir で流す）。 道具は自分の clone が main であることを
 確かめるので、 一時フォルダに main の Repository を作り、 そこへ写して流す。
@@ -78,6 +78,8 @@ class InstallOrgCommandsTest(unittest.TestCase):
         scripts.mkdir()
         (scripts / "issue-form.sh").write_text("#!/usr/bin/env bash\necho form\n", encoding="utf-8")
         (scripts / "issue-form.sh").chmod(0o755)
+        (scripts / "work-setup.py").write_text("#!/usr/bin/env python3\nprint('setup')\n", encoding="utf-8")
+        (scripts / "work-setup.py").chmod(0o755)
         (scripts / "other.sh").write_text("echo other\n", encoding="utf-8")
         shutil.copy(TOOL, scripts / TOOL.name)
         git(p, "init", "-q", "-b", "main")
@@ -102,11 +104,11 @@ class InstallOrgCommandsTest(unittest.TestCase):
 
     def assert_links(self) -> None:
         got = self.placed()
-        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh"])
+        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh", "scripts/work-setup.py"])
         for rel, p in got.items():
             with self.subTest(rel=rel):
                 self.assertTrue(p.is_symlink(), f"{rel} がリンクでない")
-                src = self.cmd / p.name if rel.startswith("commands/") else self.form
+                src = self.cmd / p.name if rel.startswith("commands/") else self.form.parent / p.name
                 self.assertEqual(os.readlink(p), str(src.resolve()))
 
     def commit(self, msg: str = "change", *add: str) -> None:
@@ -275,17 +277,18 @@ class InstallOrgCommandsTest(unittest.TestCase):
         r = self.run_tool("--copy")
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.placed()
-        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh"])
+        self.assertEqual(sorted(got), ["commands/issue.md", "commands/pr.md", "scripts/issue-form.sh", "scripts/work-setup.py"])
         for rel, p in got.items():
             with self.subTest(rel=rel):
                 self.assertFalse(p.is_symlink())
-                src = self.cmd / p.name if rel.startswith("commands/") else self.form
+                src = self.cmd / p.name if rel.startswith("commands/") else self.form.parent / p.name
                 data = p.read_bytes()
                 self.assertTrue(data.startswith(src.read_bytes()), "正本の中身のまま写していない")
                 last = data.rstrip(b"\n").split(b"\n")[-1].decode("utf-8")
                 self.assertIn(T.MARK_KEY, last)
                 self.assertTrue(last.startswith("<!--" if rel.endswith(".md") else "# "), "印の行の書き方")
-        self.assertTrue(got["scripts/issue-form.sh"].stat().st_mode & stat.S_IXUSR, "実行の権限を写していない")
+        for name in ("issue-form.sh", "work-setup.py"):
+            self.assertTrue(got[f"scripts/{name}"].stat().st_mode & stat.S_IXUSR, f"{name} の実行の権限を写していない")
         self.assertIn("変えるものはありません", self.run_tool("--copy").stdout)
         # 正本が新しくなったら、 写しを流し直して合わせる
         (self.cmd / "pr.md").write_text("新しい /pr\n", encoding="utf-8")
@@ -315,7 +318,7 @@ class InstallOrgCommandsTest(unittest.TestCase):
         self.commit("remove pr")
         r = self.run_tool()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(sorted(self.placed()), ["commands/issue.md", "scripts/issue-form.sh"])
+        self.assertEqual(sorted(self.placed()), ["commands/issue.md", "scripts/issue-form.sh", "scripts/work-setup.py"])
         # 写しで置いた後に消えた物は、 消さずに知らせる
         (self.cmd / "pr.md").write_text("pr\n", encoding="utf-8")
         self.commit("add pr", ".claude/commands/pr.md")
@@ -367,10 +370,11 @@ class TheCanonicalCommandsTest(unittest.TestCase):
 
     def test_it_places_every_command_and_the_form_tool_of_this_repository(self) -> None:
         names = {p.name for p in (ROOT / ".claude" / "commands").iterdir() if p.is_file()}
-        self.assertTrue({"issue.md", "pr.md", "branch.md", "customer-request.md", "docs-sync.md"} <= names)
+        self.assertTrue({"issue.md", "pr.md", "branch.md", "experiment.md", "customer-request.md", "docs-sync.md"} <= names)
         self.assertTrue(all(n.endswith(".md") for n in names))
-        self.assertTrue((ROOT / ".claude" / "scripts" / "issue-form.sh").is_file())
-        self.assertEqual([k[3] for k in T.KINDS], [None, ("issue-form.sh",)])
+        for name in ("issue-form.sh", "work-setup.py"):
+            self.assertTrue((ROOT / ".claude" / "scripts" / name).is_file())
+        self.assertEqual([k[3] for k in T.KINDS], [None, ("issue-form.sh", "work-setup.py")])
         self.assertEqual([k[2] for k in T.KINDS], ["commands", "scripts"])
 
     def test_the_commands_call_the_form_tool_where_it_is_placed(self) -> None:
@@ -383,8 +387,22 @@ class TheCanonicalCommandsTest(unittest.TestCase):
         for p in sorted((ROOT / ".claude" / "commands").glob("*.md")):
             with self.subTest(command=p.name):
                 text = p.read_text(encoding="utf-8")
-                self.assertEqual(re.findall(r"(?<![~/\w])\.claude/scripts/issue-form\.sh", text), [],
-                                 "Repository の中の写しの道で呼んでいる")
+                self.assertEqual(re.findall(r"(?<![~/\w])\.claude/scripts/(?:issue-form\.sh|work-setup\.py)", text), [],
+                                 "Repository の中の道で呼んでいる")
+
+    def test_the_branch_and_experiment_commands_call_the_setup_tool_where_it_is_placed(self) -> None:
+        """`/branch`・`/experiment` は、 道具が置く道（`~/.claude/scripts/work-setup.py`）で作業の置き場を作り、
+        clone の checkout を切り替える命令（`git switch`・`git checkout`）を持たない（#454）。"""
+        for name, subs in (("branch.md", ("worktree",)), ("experiment.md", ("worktree", "experiment-dir", "record", "check"))):
+            with self.subTest(command=name):
+                text = (ROOT / ".claude" / "commands" / name).read_text(encoding="utf-8")
+                self.assertIn("Bash(python3 ~/.claude/scripts/work-setup.py:*)", text)
+                for sub in subs:
+                    self.assertIn(f"python3 ~/.claude/scripts/work-setup.py {sub}", text)
+                self.assertNotRegex(text, r"Bash\(git (?:switch|checkout|pull)", "checkout を動かす命令を許している")
+                code = "\n".join(re.findall(r"^```[a-z]*\n(.*?)^```", text, flags=re.S | re.M))
+                self.assertIn("work-setup.py", code)
+                self.assertNotRegex(code, r"\bgit (?:switch|checkout|pull)\b", "checkout を動かす命令を流させている")
 
 
 if __name__ == "__main__":

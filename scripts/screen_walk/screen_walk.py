@@ -12,6 +12,13 @@ Playwright の venv で流す:
 画面の段のファイルは、関数 `case_tool(sw)` を持つ（`sw` はこの道具の module。画面の段のファイルは、この道具を
 import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseTool` の説明にある。
 
+**画面の段のファイルはコードとして、この道具と同じ処理の中で、流す人の権限のまま流れる**（合言葉のファイルを読める
+権限で、読み込んだときに中身がまるごと流れる）。下の守りは、うっかりを止める壁で、画面の段のコードを閉じ込める箱では
+ない。画面の段は、ブラウザの文脈・ログイン・段・直の要求を、`run.new_context`・`run.login`・`run.step`・`run.close`・
+`run.direct` だけで扱う（`run.browser` から直に文脈を作らない・`ctx.request` で門を通さずに送らない・合言葉の
+ファイルを自分で読まない・`sw` の関数を差し替えない）。画面の段のファイルを変える Pull Request は、秘密と認証の守りに
+触れる変更として見る。
+
 この道具が受け持つこと（画面の段では書かない）:
 
 - 合言葉: 受け取るのはファイルの道だけ（`--secret`。値は命令行・環境変数で受けない）。本人の持ち物で、群と others の
@@ -31,6 +38,9 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 - Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
   `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
+- 組: 画面の段が決めた組を、道具自身が照らし直す（口がこの機械の http の口〔`http://127.0.0.1:<番号>`〕で、
+  起動の記録が作業ルートの今の記録で、開発の機体のデモの組で、口の番号が記録の待ち受けの番号に入る）。外れたら
+  始める前に止める
 - 作業ルート・合言葉のファイル・起動の記録の設定の置き場所は、案件のフォルダ（画面の段のファイルがある Git の
   作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る。ブラウザの一時の置き場とログインの
   失敗の印は、案件のフォルダの `.cache/screen-walk/` に置く
@@ -338,10 +348,16 @@ class Gate:
         self.verdict = verdict or origin_verdict
 
     def why(self, method: str, url: str) -> "str | None":
-        base = origin_verdict(method, url, self.origins, self.login_open)
-        if base is not None:
-            return base
-        return self.verdict(method, url, self.origins, self.login_open)
+        # 組の口の照らしは、この関数の中に持つ（module の関数の名前で引かない。画面の段が差し替えても外れない）
+        from urllib.parse import urlsplit as split
+        u = split(url)
+        if u.scheme not in ("data", "blob", "about") and f"{u.scheme}://{u.netloc}" not in self.origins:
+            return "other-origin"
+        try:
+            got = self.verdict(method, url, self.origins, self.login_open)
+        except Exception:   # noqa: BLE001 - 決め方の誤りは止める側に倒す
+            return "verdict-error"
+        return got
 
     def __call__(self, route) -> None:
         req = route.request
@@ -694,6 +710,7 @@ class Run:
     gate: Gate
     record: dict
     failing_held: "tuple[str, ...]"
+    login_allowed: bool = True
     browser: Any = None
     state: dict = field(default_factory=dict)
     dialogs: list = field(default_factory=list)
@@ -714,13 +731,16 @@ class Run:
         return any(d.refused for d in self.dialogs) or bool(self.failing())
 
     def failing(self) -> list:
-        return [h for h in self.gate.held if h.get("why") in self.failing_held]
+        return [h for h in self.gate.held if h.get("why") in self.failing_held or h.get("why") == "verdict-error"]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
         return ok and not self.troubled()
 
     def login(self, ctx, page) -> dict:
+        """ログインする（画面の段の needs_login が偽で始めた流れでは、送らずに止める）。"""
+        if not self.login_allowed:
+            raise StepFailed("この流れはログインしない形で始めました（画面の段の needs_login が偽）。送らずに止めます")
         return login(ctx, page, self.group.login, self.secret_path, self.sess, self.gate)
 
     def close(self, ctx, *, logout: bool = False) -> None:
@@ -744,7 +764,8 @@ class CaseTool:
     - not_in_all: `all` に入れない段（名指しのときだけ流す）
     - add_arguments(parser): 案件の引数を足す（`--case-steps`・`--work-root`・`--secret`・`--steps`・`--playwright-dir` は道具の物）
     - check_args(args): 案件の引数を照らす（外れたら Stop）
-    - needs_login(steps) -> bool: 合言葉を読むか（既定はいつも読む）
+    - needs_login(steps) -> bool: その段の並びでログインするか（既定はいつもする）。偽で始めた流れでは `run.login` が
+      送らずに止まる。合言葉のファイルの照らしと、失敗の印を残す道は、どちらでも効く
     - preflight(args, work_root, group, steps): 始める前の案件の照らし（外れたら Stop）
     - verdict: ブラウザの要求の決め方（`origin_verdict` と同じ形。組の口でない要求は、どの決め方でも止める）
     - failing_held: 止めた要求のうち、通らない扱いにする理由の種類
@@ -875,32 +896,104 @@ def chromium(pw_dir: Path):
                 pass
 
 
-def _parser(description: str) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=description)
-    ap.add_argument("--case-steps", required=True,
-                    help="顧客 Repository の画面の段のファイル（絶対の道。案件のフォルダはその Repository の 1 つ上）")
+CASE_STEPS_HELP = "顧客 Repository の画面の段のファイル（絶対の道。案件のフォルダはその Repository の 1 つ上）"
+#: 組の口の形（read_run_record が作る形。道具が照らし直す）
+GROUP_ORIGIN = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})")
+
+
+def _parser(tool: "CaseTool | None") -> argparse.ArgumentParser:
+    """引数の読み手。tool が None なら、画面の段の無い形（--help と引数の誤りを出すため）。"""
+    ap = argparse.ArgumentParser(
+        description=tool.description if tool is not None else "開発の機体で、案件の組の画面を確かめる共通の道具",
+        epilog=None if tool is not None else "画面の段の説明と引数は、--case-steps を渡して --help で出す")
+    ap.add_argument("--case-steps", required=True, help=CASE_STEPS_HELP)
+    ap.add_argument("--work-root", required=True, help="作業ルート（起動の記録がある所。案件のフォルダの中の絶対の道）")
+    ap.add_argument("--secret", required=True, help="合言葉のファイル（案件のフォルダの中の絶対の道。値は渡さない）")
+    ap.add_argument("--steps", default="all",
+                    help="all か段の組み合わせ（カンマ区切り）" if tool is None else
+                    f"all（{','.join(tool.not_in_all) or 'すべて'}{'を除く' if tool.not_in_all else ''}）か "
+                    f"{','.join(tool.steps)} の組み合わせ")
+    ap.add_argument("--playwright-dir", default=str(Path(sys.prefix).resolve().parent),
+                    help="Playwright の置き場（既定はこの Python の venv の 1 つ上）")
+    if tool is not None and tool.add_arguments is not None:
+        _hook("add_arguments", tool.add_arguments, ap)
     return ap
+
+
+def _hook(name: str, fn, *args):
+    """画面の段の hook を流す。Stop はそのまま、ほかの例外は始める前の止め（Stop）にする（文に値を入れない）。"""
+    try:
+        return fn(*args)
+    except Stop:
+        raise
+    except Exception as e:   # noqa: BLE001 - 画面の段の誤り
+        raise Stop(f"画面の段の {name} で止まりました（{type(e).__name__}）") from None
+
+
+def check_group(work_root: Path, group: "Group") -> None:
+    """画面の段が決めた組を、道具自身が照らし直す（画面の段の find_group の誤りで、外の口や別の組へ行かないように）。
+
+    口がどれも `http://127.0.0.1:<番号>` の形・ログインする口が組の口・起動の記録が作業ルートの今の記録
+    （`app_run/runs/<app_run/state/run_id>.json`）・記録が「起動した」で終わっていない開発の機体のデモの組で、
+    作業ルートが同じ・待ち受けがこの機械の口・口の番号が記録の待ち受けの番号に入る。
+    """
+    if not isinstance(group, Group) or not isinstance(group.origins, dict) or not group.origins \
+            or not isinstance(group.info, dict):
+        raise Stop("画面の段の find_group が組（Group）を返しません")
+    ports = []
+    for name, origin in group.origins.items():
+        m = GROUP_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+        if m is None or not 0 < int(m.group(1)) < 65536:
+            raise Stop(f"組の口 {name} が、この機械の http の口（http://127.0.0.1:<番号>）でない")
+        ports.append(int(m.group(1)))
+    if len(set(ports)) != len(ports):
+        raise Stop("組の口が重なっています")
+    if group.login not in group.origins.values():
+        raise Stop("ログインする口が、組の口でない")
+    run = work_root / "app_run"
+    try:
+        run_id = (run / "state" / "run_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        raise Stop(f"組が動いていません（{run}/state/run_id が無い）") from None
+    if not RUN_ID.fullmatch(run_id) or group.run_id != run_id:
+        raise Stop("画面の段が決めた組が、作業ルートの今の起動の記録の組でない")
+    record = run / "runs" / f"{run_id}.json"
+    if Path(group.record) != record:
+        raise Stop("画面の段が決めた起動の記録が、作業ルートの今の起動の記録でない")
+    try:
+        rec = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Stop(f"起動の記録を読めません: {record}") from None
+    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
+        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {record}")
+    if rec.get("dev") is not True or rec.get("mode") != "demo":
+        raise Stop(f"開発の機体のデモの組でない（この道具は開発の機体のデモの組だけを相手にする）: {record}")
+    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
+    if paths.get("work_root") != str(work_root):
+        raise Stop(f"起動の記録の作業ルートが違う: {record}")
+    listen = rec.get("listen") if isinstance(rec.get("listen"), dict) else {}
+    if LOCAL_HOSTS.get(str(listen.get("host") or "")) is None:
+        raise Stop("組の待ち受けがこの機械の口でない（127.0.0.1・localhost・0.0.0.0 だけを開く）")
+    listened = {v for k, v in listen.items() if k != "host" and _int(v)}
+    if not set(ports) <= listened:
+        raise Stop("組の口の番号が、起動の記録の待ち受けの番号に無い")
 
 
 def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     """道具の入口。launch は (Playwright の置き場) からブラウザを渡す context manager（試験が差し替える）。"""
     argv = list(sys.argv[1:] if argv is None else argv)
-    first, _ = _parser("画面の段のファイルを読む").parse_known_args(argv)
+    first = argparse.ArgumentParser(add_help=False)
+    first.add_argument("--case-steps", default=None)
+    known, _ = first.parse_known_args(argv)
+    if not known.case_steps:
+        _parser(None).parse_args(argv)        # --help か、引数の誤りを出して終わる
+        return 2
     try:
-        tool, repo, case, steps_rel = load_case(first.case_steps)
+        tool, repo, case, steps_rel = load_case(known.case_steps)
+        ap = _parser(tool)
     except Stop as e:
         print(f"[walk] 止めます: {e}", file=sys.stderr)
         return 2
-    ap = _parser(tool.description)
-    ap.add_argument("--work-root", required=True, help="作業ルート（起動の記録がある所。案件のフォルダの中の絶対の道）")
-    ap.add_argument("--secret", required=True, help="合言葉のファイル（案件のフォルダの中の絶対の道。値は渡さない）")
-    ap.add_argument("--steps", default="all",
-                    help=f"all（{','.join(tool.not_in_all) or 'すべて'}{'を除く' if tool.not_in_all else ''}）か "
-                         f"{','.join(tool.steps)} の組み合わせ")
-    ap.add_argument("--playwright-dir", default=str(Path(sys.prefix).resolve().parent),
-                    help="Playwright の置き場（既定はこの Python の venv の 1 つ上）")
-    if tool.add_arguments is not None:
-        tool.add_arguments(ap)
     args = ap.parse_args(argv)
 
     try:
@@ -910,32 +1003,33 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         cache = case / ".cache"
         steps = parse_steps(args.steps, tool.steps, tool.not_in_all)
         if tool.check_args is not None:
-            tool.check_args(args)
+            _hook("check_args", tool.check_args, args)
         if not case.is_dir():
             raise Stop(f"案件のフォルダがありません: {case}")
         inside(work_root, case, "作業ルート")
+        inside(secret_path, case, "合言葉のファイル")
         if not (pw_dir / "browsers").is_dir() or not (pw_dir / "fonts.conf").is_file():
             raise Stop(f"Playwright の置き場が違います（browsers・fonts.conf が無い）: {pw_dir}")
         if not cache.is_dir() or cache.is_symlink():
             raise Stop(f"捨ててよい物の置き場がありません（リンクを含む）: {cache}")
         fail_mark = cache / "screen-walk" / LOGIN_FAILED
-        group = tool.find_group(work_root)
-        if not isinstance(group, Group) or group.login not in group.origins.values():
-            raise Stop("画面の段の find_group が、ログインする口を組の口から決めていません")
+        group = _hook("find_group", tool.find_group, work_root)
+        check_group(work_root, group)
         if group.config_root is not None:
             inside(group.config_root, case, "起動の記録の設定の置き場所")
         if tool.preflight is not None:
-            tool.preflight(args, work_root, group, steps)
-        needs_login = bool(tool.needs_login(steps))
-        if needs_login:
-            inside(secret_path, case, "合言葉のファイル")
-            if os.path.lexists(fail_mark):
-                raise Stop(f"前にログインが通りませんでした（{fail_mark}）。人が確かめて、この印を消すまで流しません")
-            read_secret(secret_path)          # 始める前に置き場と権限を確かめる（値は捨てる）
-        places = tool.watched(work_root, group) if tool.watched is not None else {}
+            _hook("preflight", tool.preflight, args, work_root, group, steps)
+        needs_login = bool(_hook("needs_login", tool.needs_login, steps))
+        read_secret(secret_path)              # どの流れでも、置き場と権限を確かめる（値は捨てる）
+        if needs_login and os.path.lexists(fail_mark):
+            raise Stop(f"前にログインが通りませんでした（{fail_mark}）。人が確かめて、この印を消すまで流しません")
+        places = _hook("watched", tool.watched, work_root, group) if tool.watched is not None else {}
+        extra = _hook("record_fields", tool.record_fields, args) if tool.record_fields is not None else {}
+        if not isinstance(places, dict) or not isinstance(extra, dict):
+            raise Stop("画面の段の watched か record_fields が辞書を返しません")
         try:
             before = snapshot(places)
-        except OSError as e:
+        except (OSError, TypeError, ValueError) as e:
             raise Stop(f"照らす置き場の形を読めません（{type(e).__name__}）。前と後の照らしができないので始めません") from None
     except Stop as e:
         print(f"[walk] 止めます: {e}", file=sys.stderr)
@@ -955,17 +1049,17 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
               file=sys.stderr)
         return 2
     origins = tuple(group.origins.values())
-    sess = Session(group.login, fail_mark if needs_login else None)
+    sess = Session(group.login, fail_mark)   # 失敗の印の道は、どの流れでも渡す
     record: dict = {"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "tool_commit": _git_commit(Path(__file__).resolve().parent),
                     "steps_file": steps_rel, "customer_repository_commit": _git_commit(repo),
                     "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "run_id": group.run_id, "run_record": str(group.record), "origins": list(origins),
                     "group": dict(group.info), "steps_wanted": steps, "held": [], "refused_dialogs": []}
-    if tool.record_fields is not None:
-        record.update({k: v for k, v in tool.record_fields(args).items() if k not in record})
+    record.update({k: v for k, v in extra.items() if k not in record})
     gate = Gate(origins, record["held"], tool.verdict)
     walk = Walk(out)
-    run = Run(args, group, secret_path, steps, walk, pw_dir, sess, gate, record, tool.failing_held)
+    run = Run(args, group, secret_path, steps, walk, pw_dir, sess, gate, record, tool.failing_held,
+              login_allowed=needs_login)
     launch = launch or chromium
     print(f"[walk] 組 {group.run_id}（{'・'.join(origins)}）。写しと記録: {out}", flush=True)
     failed = False
@@ -1029,7 +1123,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         walk_json = out / "walk.json"
         fd = os.open(walk_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+            f.write(json.dumps(record, ensure_ascii=False, indent=2, default=str) + "\n")
     if record["held"]:
         kinds = sorted({f"{h['why']} {h['method']} {h['where']}" for h in record["held"]})
         print(f"[walk] 止めた要求: {kinds}", flush=True)

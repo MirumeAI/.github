@@ -11,6 +11,9 @@
   ・Reviewer の数の写し違い（BLOCKER と MAJOR を In-PR に数えない・FAIL なのに In-PR が 0）は受け付けない
   ・merge の命令は、 merge する head を固定し、 main が進んでいたら merge まで進まない形
   ・**顧客 Repository の名前を画面に出さない**（文は `--out` のファイルにだけ書く。 止まったときの文にも出さない）
+  ・取り込みだけで head が変わったときは、 照らし（main の取り込みの merge 1 つ・`--cc` が空で足された差が main の差と同じ・
+    ファイルが交わらない・守りの境のファイルが無い・新しい head の検査が PASS）が全部通ったときだけ、 前の head の Reviewer の
+    結果と人の判断を引き継ぐ。 検査の後に正本が進んでも、 変わったのが正本の検査が読まない物だけなら流し直さない（#455）
 
 GitHub は、 手元の bare repository と、 gh の代わりの小さな道具でまねる。
 """
@@ -124,6 +127,9 @@ class World:
         gh.chmod(0o755)
         self.db_path = base / "gh.json"
         self.canon = "a" * 40
+        # 正本の中身を読む clone（正本の進みの照らし。 #455）。 既定は空で origin も無い（fetch は外に出ずに落ちる）
+        self.canon_root = base / "canon-empty"
+        git("init", "-q", self.canon_root)
         self.db = {"calls": [], "canonical": self.canon, "prs": {"7": {
             "url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
             "baseRefName": "main", "isDraft": True, "mergeCommit": None,
@@ -204,7 +210,7 @@ class World:
         out, err = io.StringIO(), io.StringIO()
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_GH_DB=str(self.db_path),
                    **GIT_ENV)
-        with mock.patch.dict(os.environ, env, clear=True), \
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(G, "CANONICAL_ROOT", self.canon_root), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = G.main([str(x) for x in argv])
@@ -2035,6 +2041,422 @@ class SyncGateTest(unittest.TestCase):
         self.assertIn("(a) 写しと決まった行のほかの差が 1 個あります。", err)
         self.assertNotIn(SECRET, out + err)
         self.assertNotIn("alpha", out + err)
+
+
+
+# ---------------------------------------------------------------- 取り込みだけの head の変化と正本の進み（#455）
+def take_main(w: World, files: dict, name: str, merge: bool = True) -> "tuple[str, str]":
+    """別の clone から origin の main に `files` を足して進め（値が None なら消す）、 作業 Branch に main を merge で取り込む
+    （`merge` が False なら取り込まない）。 Pull Request の head・基準を新しくし、 (前の head, 新しい head) を返す。"""
+    other = w.base / name
+    git("clone", "-q", "-b", "main", w.origin, other)
+    put(other, files, f"main {name}")
+    git("push", "-q", "origin", "HEAD:main", cwd=other)
+    git("fetch", "-q", "origin", cwd=w.wt)
+    w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
+    prev = w.head
+    if merge:
+        git("merge", "-q", "--no-edit", "origin/main", cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+    return prev, w.head
+
+
+def seen(head: str) -> list:
+    return [{"name": "1 回目", "head": head, "a": ok(), "b": ok()}]
+
+
+def approve(words: str, author: bool = True) -> dict:
+    return {"applies": True, "reason": "門の道具を変える（守りの境）。",
+            "readings": {"author": author, "a": True, "b": True},
+            "adjudication": {"words": words, "at": "2026-12-11 23:30（チャット）"}}
+
+
+class InheritTest(Base):
+    """取り込みだけで head が変わったとき、 照らしが全部通ったときだけ、 前の head の Reviewer の結果と人の判断を引き継ぐ
+    （#455。 development-docs#1053 の利用者の決定 a）。 条件ごとに、 満たす形と外れる形。"""
+
+    def gate_for(self, prev: str, words: "str | None" = None, **kw) -> "tuple[int, str, str]":
+        over = {"rounds": kw.pop("rounds", seen(prev))}
+        if words is not None:
+            over["human_required"] = approve(words)
+        return self.w.gate(**over, **kw)
+
+    def assertInheritMiss(self, got, word: str) -> None:
+        self.assertStops(got, word)
+        rc, out, err = got
+        self.assertIn("取り込みだけの head の変化の照らしが通りません（#455）", err)
+        self.assertIn("引き継がず、今の門のままです", err)
+        self.assertNotIn("gh pr merge", err)
+
+    def test_a_merge_of_main_only_carries_over_the_reviewers_and_the_human_judgment(self) -> None:
+        prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        rc, out, err = self.gate_for(prev, f"PR #7（head {prev[:12]}）の merge を承認します")
+        self.assertEqual(rc, 0, err)
+        side = git("rev-parse", "HEAD^2", cwd=self.w.wt)
+        for line in ("### 取り込みだけの head の変化の引き継ぎ（#455。道具が照らした）\n",
+                     f"- 前に確かめた head: `{prev}` → merge する head: `{h}`（main の取り込みの merge。"
+                     f"main 側の親 `{side[:12]}`）\n",
+                     "- 引き継いだもの: Reviewer A の結果・Reviewer B の結果・人の判断（前に確かめた head の物）\n",
+                     "- (1) 足された commit は main の取り込みの merge 1 つだけで、Pull Request 側の親は前に確かめた head\n",
+                     "- (2) `git show --cc` は空（解いた衝突は 0）。取り込みで足された差は、取り込んだ main の差と同じ\n",
+                     "- (3) 取り込んだ main の差のファイル（1 個）は、Pull Request の差のファイル（1 個）と交わらない\n",
+                     "- (4) 取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い\n",
+                     "- (5) merge する head で Required Verification が PASS（上の記録の行）\n",
+                     f"人の判断（人の言葉のまま）: 「PR #7（head {prev[:12]}）の merge を承認します」（2026-12-11 23:30（チャット））。"
+                     f"言葉が名指しした Pull Request #7 と head `{prev[:12]}` の head は前に確かめた head で、merge する head "
+                     f"`{h}` は、それに main を取り込んだだけ（上の取り込みだけの head の変化の照らしをすべて満たす）。"
+                     "人の判断を引き継ぐ。\n",
+                     "人の判断が要る変更の読み・取り込みだけの head の変化の引き継ぎ）は満たす。"):
+            self.assertIn(line, out)
+        # merge の命令は、 新しい head を固定する
+        cmd = err.strip().splitlines()[-1]
+        self.assertTrue(cmd.endswith(f"gh pr merge 7 --squash --match-head-commit {h}"), cmd)
+        self.assertIn(f'[ "$(git rev-parse origin/main)" = "{self.w.base_sha}" ]', cmd)
+
+    def test_only_what_saw_the_previous_head_is_carried_over(self) -> None:
+        prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        # Reviewer だけ前の head（人の判断は要らない）
+        rc, out, err = self.gate_for(prev)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 引き継いだもの: Reviewer A の結果・Reviewer B の結果（前に確かめた head の物）\n", out)
+        # Reviewer は新しい head を確かめ直し、 人の判断だけ前の head
+        rc, out, err = self.gate_for(prev, f"PR #7（head {prev[:12]}）の merge を承認します", rounds=seen(h))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 引き継いだもの: 人の判断（前に確かめた head の物）\n", out)
+        # 全部が新しい head を見たなら、 引き継ぎの節は無い（今までと同じ）
+        rc, out, err = self.gate_for(h, f"PR #7（head {h[:12]}）の merge を承認します", rounds=seen(h))
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("引き継ぎ", out)
+        self.assertIn("は、merge する head と同じ（判断の後に head は変わっていない）。", out)
+
+    def test_1_commits_other_than_one_merge_of_main(self) -> None:
+        prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        # 取り込みの後に commit を足した（親が 1 つ）
+        self.w.head = self.w.commit("c.txt", "1\n")
+        self.w.pr()["headRefOid"] = self.w.head
+        self.assertStops(self.gate_for(prev), "Reviewer A の最後の結果が、merge する head を見ていません")
+        self.assertStops(self.gate_for(self.w.head, f"PR #7（head {prev[:12]}）の merge を承認します",
+                                       rounds=seen(self.w.head)), "merge する head と違います")
+
+    def test_1_two_merges_of_main_are_not_carried_over(self) -> None:
+        prev, _ = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        take_main(self.w, {"n.txt": "x\n"}, "main2")
+        self.assertStops(self.gate_for(prev), "Reviewer A の最後の結果が、merge する head を見ていません")
+        self.assertStops(self.gate_for(self.w.head, f"PR #7（head {prev[:12]}）の merge を承認します",
+                                       rounds=seen(self.w.head)), "merge する head と違います")
+
+    def test_1_a_merge_whose_pull_request_side_is_not_the_previous_head(self) -> None:
+        # Reviewer が見たのは 1 つ前の commit（first）。 merge の 1 つ目の親は head
+        take_main(self.w, {"m.txt": "x\n"}, "main1")
+        self.assertStops(self.gate_for(self.w.first), "Reviewer A の最後の結果が、merge する head を見ていません")
+        # main を 1 つ目の親にした merge（main の側から Pull Request を取り込んだ形）
+        w = self.w
+        take_main(w, {"n.txt": "x\n"}, "main2", merge=False)
+        prev = w.head
+        git("switch", "-q", "--detach", "origin/main", cwd=w.wt)
+        git("merge", "-q", "--no-ff", "--no-edit", prev, cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        main_parent = git("rev-parse", "HEAD^1", cwd=w.wt)
+        self.assertEqual(git("rev-parse", "HEAD^2", cwd=w.wt), prev)
+        self.assertStops(self.gate_for(prev), "Reviewer A の最後の結果が、merge する head を見ていません")
+        # 1 つ目の親（main の commit）を前の head として渡しても、 2 つ目の親が main でないので外れる
+        self.assertInheritMiss(self.gate_for(main_parent),
+                               "(1) merge commit の 2 つ目の親が、前に確かめた head を含まない main の commit ではありません")
+
+    def test_1_a_merge_of_something_other_than_main(self) -> None:
+        w = self.w
+        git("switch", "-q", "-c", "side", w.base_sha, cwd=w.wt)
+        put(w.wt, {"s.txt": "1\n"}, "side")
+        git("switch", "-q", "feature/7-x", cwd=w.wt)
+        prev = w.head
+        git("merge", "-q", "--no-edit", "side", cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertInheritMiss(self.gate_for(prev), "(1) merge commit の 2 つ目の親が、前に確かめた head を含まない main の commit ではありません")
+
+    def test_2_a_resolved_conflict(self) -> None:
+        w = self.w
+        take_main(w, {"b.txt": "main\n"}, "main1", merge=False)
+        prev = w.head
+        r = subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=w.wt, capture_output=True,
+                           env=dict(os.environ, **GIT_ENV))
+        self.assertNotEqual(r.returncode, 0, "衝突する")
+        put(w.wt, {"b.txt": "2\nmain\n"}, "衝突を解く")
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertEqual(len(git("rev-list", "--parents", "-n", "1", w.head, cwd=w.wt).split()), 3)
+        self.assertInheritMiss(self.gate_for(prev), "(2) `git show --cc` が空ではありません")
+
+    def test_2_an_extra_change_in_the_merge(self) -> None:
+        w = self.w
+        take_main(w, {"m.txt": "x\n"}, "main1", merge=False)
+        prev = w.head
+        git("merge", "-q", "--no-commit", "origin/main", cwd=w.wt)
+        put(w.wt, {"extra.txt": "evil\n"}, "取り込みに直しを混ぜる")
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertInheritMiss(self.gate_for(prev), "(2) `git show --cc` が空ではありません")
+
+    def drop(self, path: str) -> str:
+        """main を取り込み、 片方の親の中身を選んで `path` の変更を捨てた merge にする（`--cc` に出ない）。 前の head を返す。"""
+        w = self.w
+        take_main(w, {"m.txt": "x\n"}, "main1", merge=False)
+        prev = w.head
+        git("merge", "-q", "--no-commit", "origin/main", cwd=w.wt)
+        git("rm", "-q", "-f", path, cwd=w.wt)
+        git("commit", "-q", "--no-edit", cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertEqual(git("show", "--cc", "--format=", w.head, cwd=w.wt), "")
+        return prev
+
+    def test_2_a_merge_that_drops_the_change_of_the_pull_request(self) -> None:
+        # Pull Request の変更（b.txt を足した）を、 取り込みで捨てた
+        self.assertInheritMiss(self.gate_for(self.drop("b.txt")),
+                               "(2) 取り込みで足された差が、取り込んだ main の差と同じではありません")
+
+    def test_2_a_merge_that_drops_the_change_of_main(self) -> None:
+        # main の変更（m.txt を足した）を、 取り込みで捨てた。 捨てた道は、 Pull Request の差（取り込んだ main から head）にも
+        # 出るので、 (3) で外れる
+        self.assertInheritMiss(self.gate_for(self.drop("m.txt")), "(3) 取り込んだ main の差のファイルが、Pull Request の差の"
+                                                                  "ファイルと 1 個交わります（`m.txt`）")
+
+    def test_3_files_of_main_that_the_pull_request_also_changes(self) -> None:
+        w = self.w
+        # Pull Request と main が同じファイルの別の所を変える（衝突しない）
+        lines = "".join(f"{i}\n" for i in range(20))
+        take_main(w, {"big.txt": lines}, "main0")
+        w.head = put(w.wt, {"big.txt": "first\n" + lines[2:]}, "Pull Request の直し")
+        w.pr()["headRefOid"] = w.head
+        prev, h = take_main(w, {"big.txt": lines[:-3] + "last\n"}, "main1")
+        self.assertEqual(git("show", "--cc", "--format=", h, cwd=w.wt), "")
+        self.assertInheritMiss(self.gate_for(prev), "(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと 1 個交わります（`big.txt`）")
+
+    def test_3_names_that_differ_only_in_case(self) -> None:
+        prev, _ = take_main(self.w, {"B.TXT": "x\n"}, "main1")
+        self.assertInheritMiss(self.gate_for(prev), "(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと 1 個交わります")
+
+    def test_4_guard_boundary_files_in_main(self) -> None:
+        prev, _ = take_main(self.w, {".claude/hooks/guard-main.sh": "g\n", "m.txt": "x\n"}, "main1")
+        self.assertInheritMiss(self.gate_for(prev), "(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります"
+                                                    "（`.claude/hooks/guard-main.sh`）")
+
+    def test_4_the_boundary_list(self) -> None:
+        for path in (".claude/hooks/guard-main.sh", ".claude/settings.json", ".claude/settings.local.json",
+                     ".claude/agents/mirumeai-reviewer-a.md", ".claude/scripts/install-user-hooks.py",
+                     "scripts/ci/test_install_user_hooks.py", "scripts/ci/test_guard_main.sh", "scripts/ci/basic_checks.py",
+                     "scripts/ci/customer_isolation_check.py", ".ci-copy-allow", ".github/workflows/basic-checks.yml",
+                     "dev/make_venvs.py", "deploy/bundle/install_set.py", "deploy/bundle/test_install_set.py",
+                     "templates/customer-project/.github/workflows/basic-checks.yml", "customer-profile.yaml",
+                     "Scripts/CI/Basic_Checks.py", ".Claude/Hooks/x.sh", "sub/.claude/settings.json"):
+            with self.subTest(path=path):
+                self.assertTrue(G.guard_boundary(path))
+        for path in ("src/app.py", "docs/readme.md", "scripts/tool.py", "a/scripts/cix/b.py", "development/x.md",
+                     "my.claude/x", "CLAUDE.md", "README.md"):
+            with self.subTest(path=path):
+                self.assertFalse(G.guard_boundary(path))
+
+    def test_5_the_new_head_needs_its_own_required_verification(self) -> None:
+        prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        self.assertStops(self.gate_for(prev, rv=self.w.rv(head=prev, base=self.w.base_sha)),
+                         "記録の行の head が今の head と違います")
+
+    def test_words_naming_both_heads_or_another_head(self) -> None:
+        prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+        self.assertStops(self.gate_for(prev, f"PR #7（head {prev[:12]} と {h[:12]}）の merge を承認します"),
+                         "両方を名指し")
+        self.assertStops(self.gate_for(prev, f"PR #7（head {prev[:12]}・{h[:8]}）の merge を承認します"),
+                         "先頭と違う短い head")
+        self.assertStops(self.gate_for(prev, f"PR #7（head {self.w.first[:12]}）の merge を承認します"),
+                         "merge する head と違います")
+
+    def test_judgment_naming_the_previous_head_is_checked_too(self) -> None:
+        # Reviewer は新しい head を見たが、 人の判断の head の後の取り込みが照らしを通らない
+        prev, h = take_main(self.w, {".github/workflows/x.yml": "on: push\n"}, "main1")
+        self.assertInheritMiss(self.gate_for(prev, f"PR #7（head {prev[:12]}）の merge を承認します", rounds=seen(h)),
+                               "人の判断 が、merge する head の前の head の物です")
+
+    def test_customer_paths_are_not_shown(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(Path(td.name), repo=SECRET, wt_name=f"{SECRET}-wt")
+        prev, _ = take_main(w, {f".claude/hooks/{SECRET}.sh": "g\n", f"{SECRET}/b.txt": "x\n"}, "main1")
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record", w.record(rounds=seen(prev)),
+                             "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります。", err)
+        self.assertNotIn(SECRET, err)
+
+
+def canon_world(test: unittest.TestCase, workflow: str = "") -> World:
+    """正本（`MirumeAI/.github`）を、 検査の道具・検査・道具・再利用 workflow・正本の自分の workflow（道具の試験を名指し
+    する）を持つ一時の Repository でまねる World。 Pull Request の head の workflow は、 正本の再利用 workflow を使う。 検査の
+    記録の行の正本は、 その初めの commit。"""
+    td = tempfile.TemporaryDirectory()
+    test.addCleanup(td.cleanup)
+    w = World(Path(td.name))
+    w.canon_root = w.base / "canonical"
+    git("init", "-q", w.canon_root)
+    w.canon = put(w.canon_root, {G.RV_TOOL: "rv1\n", "scripts/ci/basic_checks.py": "c1\n",
+                                 "scripts/ci/gate_record.py": "g1\n", "scripts/screen_walk/screen_walk.py": "s1\n",
+                                 "README.md": "r1\n",
+                                 ".github/workflows/basic-checks-reusable.yml":
+                                     "run: python validators/scripts/ci/basic_checks.py\n" + workflow,
+                                 ".github/workflows/basic-checks.yml":
+                                     "run: python scripts/ci/test_gate_record.py\n"
+                                     "run: python -m unittest discover -s scripts/screen_walk\n"}, "初め")
+    w.db["canonical"] = w.canon
+    w.head = put(w.wt, {".github/workflows/basic-checks.yml":
+                        "jobs:\n  c:\n    uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main\n"}, "wf")
+    w.pr()["headRefOid"] = w.head
+    return w
+
+
+def advance(w: World, files: dict) -> str:
+    """検査の後に、 正本の main を進める（記録の行の正本は前のまま）。"""
+    canon = put(w.canon_root, files, "進める")
+    w.db["canonical"] = canon
+    return canon
+
+
+class CanonicalAdvanceTest(unittest.TestCase):
+    """検査の後に正本の main が進んでも、 進みで変わったファイルがどれも正本の検査が読まない物なら、 流し直さない（#455）。"""
+
+    def assertRedo(self, got, word: str) -> None:
+        rc, out, err = got
+        self.assertEqual((rc, out), (1, ""), err)
+        for w in ("正本（MirumeAI/.github の main）が検査の後に進みました", "同じ head で検査を流し直してください",
+                  "Reviewer の確かめ直しは要りません", "正本の進みの照らし（#455）: ", word):
+            self.assertIn(w, err)
+
+    def test_an_advance_of_tools_the_checks_do_not_read(self) -> None:
+        w = canon_world(self)
+        rv = w.rv()
+        old = w.canon
+        canon = advance(w, {"scripts/ci/gate_record.py": "g2\n", "README.md": "r2\n",
+                            "scripts/screen_walk/screen_walk.py": "s2\n"})
+        rc, out, err = w.gate(rv=rv)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本（`MirumeAI/.github` の main）が `{old[:12]}` から `{canon[:12]}` へ"
+                      "進んだ。進みで変わったファイル 3 個（`README.md`・`scripts/ci/gate_record.py`・"
+                      "`scripts/screen_walk/screen_walk.py`）は、どれも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、"
+                      f"検査の道具（`{G.RV_TOOL}`）と正本の検査のファイルの中身は記録した時と同じ（道具が照らした）。検査は流し直さない。"
+                      "merge の命令は、今の正本の main を確かめ直す\n", out)
+        # merge の命令は、 今の正本の main を固定する
+        self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{canon}" ]',
+                      err.strip().splitlines()[-1])
+
+    def test_an_advance_of_the_checks_or_the_tool(self) -> None:
+        for files, word in (({"scripts/ci/basic_checks.py": "c2\n"}, "正本の検査が読むファイルが 1 個変わりました"
+                             "（`scripts/ci/basic_checks.py`）"),
+                            ({G.RV_TOOL: "rv2\n"}, f"（`{G.RV_TOOL}`）"),
+                            ({"scripts/ci/new_check.py": "n\n"}, "（`scripts/ci/new_check.py`）"),
+                            ({".github/workflows/basic-checks-reusable.yml": "x\n"}, "`.github/workflows/basic-checks-reusable.yml`"),
+                            ({"scripts/ci/gate_record.py": "g2\n", "scripts/ci/basic_checks.py": "c2\n"}, "1 個変わりました")):
+            with self.subTest(files=sorted(files)):
+                w = canon_world(self)
+                rv = w.rv()
+                advance(w, files)
+                self.assertRedo(w.gate(rv=rv), word)
+
+    def test_tools_named_in_a_workflow_are_read(self) -> None:
+        # 正本の再利用 workflow が名指しした物
+        w = canon_world(self, "run: python validators/scripts/screen_walk/screen_walk.py\n")
+        rv = w.rv()
+        advance(w, {"scripts/screen_walk/screen_walk.py": "s2\n"})
+        self.assertRedo(w.gate(rv=rv), "（`scripts/screen_walk/screen_walk.py`）")
+        # 再利用 workflow が、 進んだ後に名指しした物
+        w = canon_world(self)
+        rv = w.rv()
+        advance(w, {"scripts/ci/gate_record.py": "g2\n"})
+        put(w.canon_root, {".github/workflows/basic-checks-reusable.yml": "run: python validators/scripts/ci/gate_record.py\n"},
+            "名指し")
+        w.db["canonical"] = git("rev-parse", "HEAD", cwd=w.canon_root)
+        rc, out, err = w.gate(rv=rv, rounds=seen(w.head))
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("（`.github/workflows/basic-checks-reusable.yml`・`scripts/ci/gate_record.py`）", err)
+        # Pull Request の head の workflow が名指しした物
+        w = canon_world(self)
+        put(w.wt, {".github/workflows/own.yml": "run: python validators/scripts/ci/gate_record.py\n"}, "wf")
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        rv = w.rv()
+        advance(w, {"scripts/ci/gate_record.py": "g2\n"})
+        self.assertRedo(w.gate(rv=rv, rounds=seen(w.head)), "（`scripts/ci/gate_record.py`）")
+
+    def test_a_recorded_canonical_that_cannot_be_traced(self) -> None:
+        # 記録の正本の commit が今の正本の main の祖先でない（正本の履歴が変わった）
+        w = canon_world(self)
+        git("switch", "-q", "-c", "other", cwd=w.canon_root)
+        w.canon = put(w.canon_root, {"README.md": "x\n"}, "別の枝")
+        rv = w.rv()
+        git("switch", "-q", "-", cwd=w.canon_root)
+        advance(w, {"README.md": "r2\n"})
+        self.assertRedo(w.gate(rv=rv), "今の正本の main の祖先ではありません")
+        # 今の正本の main の commit が clone に無い（origin も無いので fetch で取れない）
+        w = canon_world(self)
+        rv = w.rv()
+        w.db["canonical"] = "c" * 40
+        self.assertRedo(w.gate(rv=rv), "今の正本の main の commit が、この道具の置き場の clone にありません")
+        # 記録の行の正本の commit が clone に無い
+        w = canon_world(self)
+        w.canon = "d" * 40
+        rv = w.rv()
+        w.canon = advance(w, {"README.md": "r2\n"})
+        self.assertRedo(w.gate(rv=rv), "記録の行の正本の commit を、この道具の置き場の clone で 1 つに決められません")
+
+    def test_the_lists_match_the_canonical_checks(self) -> None:
+        """正本の検査が読まない物（`CANON_NOT_READ`）は、 この Repository にあり、 ほかの物（検査とその import）から import
+        されず、 正本の workflow に名指しされない（名指しされたら、 照らしは読む物として扱い、 一覧が意味を持たない）。"""
+        root = HERE.parents[1]
+        skipped_stems = {Path(p).stem for p in G.CANON_NOT_READ if p.endswith(".py")}
+        for p in G.CANON_NOT_READ:
+            with self.subTest(path=p):
+                self.assertTrue((root / p).exists(), p)
+        for py in sorted((root / "scripts").rglob("*.py")):
+            rel = py.relative_to(root).as_posix()
+            if any(rel == s or (s.endswith("/") and rel.startswith(s)) for s in G.CANON_NOT_READ):
+                continue
+            tree = __import__("ast").parse(py.read_text(encoding="utf-8"))
+            names = set()
+            for node in __import__("ast").walk(tree):
+                if type(node).__name__ == "Import":
+                    names |= {a.name.split(".")[0] for a in node.names}
+                elif type(node).__name__ == "ImportFrom" and node.module:
+                    names.add(node.module.split(".")[0])
+            with self.subTest(file=rel):
+                self.assertFalse(names & skipped_stems, rel)
+        reusable = (root / ".github/workflows/basic-checks-reusable.yml").read_text(encoding="utf-8").casefold()
+        for p, word in G.CANON_NOT_READ.items():
+            with self.subTest(word=word):
+                self.assertNotIn(word.casefold(), reusable, p)
+        # 検査の道具と、 再利用 workflow が流す検査は、 読まない物に入れない
+        for p in (G.RV_TOOL, "scripts/ci/copy_sync_check.py", "scripts/ci/basic_checks.py", "scripts/ci/import_check.py",
+                  "scripts/ci/release_record_check.py", "scripts/ci/customer_isolation_check.py",
+                  "scripts/ci/test_guard_main.sh", ".github/workflows/basic-checks-reusable.yml", ".claude/hooks/guard-main.sh"):
+            with self.subTest(read=p):
+                self.assertFalse(any(p == s or (s.endswith("/") and p.startswith(s)) for s in G.CANON_NOT_READ), p)
+
+    def test_a_sync_pull_request_after_an_advance(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = SyncWorld(Path(td.name) / "w")
+        rv = w.rv()
+        old = w.canon
+        canon = w.advance_canon({"README.md": "r\n"}, "文書を直す (#20)")
+        rc, out, err = w.sync(rv=rv)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本（`MirumeAI/.github` の main）が `{old[:12]}` から "
+                      f"`{canon[:12]}` へ進んだ。進みで変わったファイル 1 個（`README.md`）は", out)
+        self.assertIn(f"- 正本: `MirumeAI/.github` の main `{canon}`（検査の記録の行の正本から進んだ。進みの照らしは上の行。"
+                      "merge の命令でも確かめ直す）", out)
+        # 写しの正本が変わる進みは、 流し直す
+        w.advance_canon({CMD: "v3\n"}, "command を直す (#21)")
+        rc, out, err = w.sync(rv=rv)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("正本の進みの照らし（#455）: 正本の検査が読むファイルが", err)
 
 
 if __name__ == "__main__":

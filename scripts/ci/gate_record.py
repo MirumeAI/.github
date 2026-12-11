@@ -65,6 +65,23 @@ Agent が head を別の欄に書いて、 人が名指ししたことにする�
 人の判断が Pull Request のコメントの形（`Human Adjudication: MERGE APPROVED` と対象の head）の
 ときも、 この道具の外（決まりの形で手で書く）。 言葉が番号（`#<番号>` など）を含まないので `gate` が止まる。
 
+**取り込みだけの head の変化の引き継ぎ**（#455。 development-docs#1053 の 2026-12-11 の利用者の決定 a）: merge する head が
+main を取り込んだ merge commit のとき、 その 1 つ目の親（取り込む前の head。 前に確かめた head）を見た Reviewer A・B の
+最後の結果と、 前に確かめた head を名指しした人の判断を、 `inherit_check` の (1)〜(4) がすべて通ったときだけ引き継ぐ
+（(1) 足された commit が main の取り込みの merge 1 つだけで、 Pull Request 側の親が前に確かめた head・(2) `git show --cc`
+が空で、 取り込みで足された差が取り込んだ main の差と同じ・(3) 取り込んだ main の差のファイルが Pull Request の差の
+ファイルと交わらない・(4) 取り込んだ main の差に守りの境のファイル〔`GUARD_DIRS`・`GUARD_NAMES`〕が無い。 (5) merge する
+head の Required Verification の PASS は、 今までどおり記録の行で照らす）。 門の記録に、 照らした結果・前に確かめた head・
+人が名指しした head・引き継いだ物を書き、 merge の命令は merge する head を固定する。 1 つでも外れたら止まり、 今の門
+（Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が 2 つ以上（取り込みを重ねた）の
+ときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
+
+**正本の進み**（#455）: 検査の後に正本の main が進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物
+（`CANON_NOT_READ`）なら、 検査の道具と正本の検査のファイルの中身が記録した時と同じとして、 流し直しを求めない
+（`canonical_advance`。 正本の中身は、 この道具の置き場の clone から読み、 今の正本の main の commit が無ければ origin の
+main を fetch する。 門の記録に、 前と今の正本の commit と変わったファイルを書く。 merge の命令は今の正本の main を
+確かめ直す）。 外れたら今までどおり、 同じ head で流し直すと出して止まる。
+
 `gate --sync` は、 写しの同期の Pull Request（正本〔`MirumeAI/.github` の main〕の中身をそのまま写す物）を、
 Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通す（development-docs#972。 development-docs#966 の
 利用者の決定 5）。 `--record` の代わりに渡す。 上の機械の条件（head・検査の記録・main と正本の進み・人の確認）に
@@ -313,6 +330,44 @@ REGULAR = ("100644", "100755")
 #: 正本の Pull Request の門の記録のコメントの見出し（下の `cmd_gate` が作る記録の頭）
 GATE_HEADING = "## Merge の門の記録"
 
+#: 守りの境のファイル（development-docs の `02_github_workflow/pull_request_review.md` の「人の判断が要る変更」の表の
+#: 守りの境の行が並べる物: ガード `.claude/hooks/` とその回帰テスト・`.claude/settings*.json`・ガードを入れる道具
+#: `install-user-hooks.py`・Reviewer の定義 `.claude/agents/`・CI の守りの検査とその試験と `.ci-copy-allow`・それを走らせる
+#: workflow・差し込みの部品を入れて照らす道具と部品を守る試験〔`dev/`・`deploy/bundle/`〕）。 取り込みだけの head の変化の
+#: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば引き継がない。 **決まりの文はこの一覧を指す。** 表の行を
+#: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/` は下の物を全部。 人の確認が
+#: 要る宣言 `customer-profile.yaml` も）。 広く取っても、 引き継がずに今の門へ戻るだけ。 道のどの段の下でも当て（雛形の
+#: 下の物も）、 大文字と小文字を区別しない。 名前の変更は、 消すと足すに分けて前と後の両方の道で見る
+GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "dev/", "deploy/bundle/")
+GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guard_main.sh", ".ci-copy-allow",
+               PROFILE, "settings.json", "settings.local.json")
+#: 正本（`MirumeAI/.github`）の中で、 Required Verification が流す検査が読まない物（人と Agent の道具とその試験・
+#: 人の読む文書）。 検査の後に正本の main が進んだとき（#455）、 進みで変わったファイルがどれもこれなら、 検査の道具と
+#: 正本の検査のファイルの中身が記録した時と同じとして、 検査を流し直さない。 **ここに無い物は全部、 検査が読む物として
+#: 扱う**（新しいファイルも）。 値は、 workflow（Pull Request の head の `.github/` の下と、 head が使う正本の再利用
+#: workflow の前と後）に書かれていたら、 その物を検査が読む物に戻す言葉（正本の自分の workflow は、 正本の Pull Request の
+#: 検査だけが流すので見ない）。 再利用 workflow の検査（`copy_sync_check.py`・`basic_checks.py`・`import_check.py`・
+#: `release_record_check.py`・`customer_isolation_check.py`・`test_guard_main.sh`）とその import が、 ここの物を読まない
+#: ことは試験が照らす（import と workflow の言葉）。 検査がここの物を読むように変える Pull Request は、 同じ時にここから外す
+CANON_NOT_READ = {
+    "scripts/ci/gate_record.py": "gate_record", "scripts/ci/test_gate_record.py": "gate_record",
+    "scripts/ci/case_cache.py": "case_cache", "scripts/ci/test_case_cache.py": "case_cache",
+    "scripts/ci/case_cleanup.py": "case_cleanup", "scripts/ci/test_case_cleanup.py": "case_cleanup",
+    "scripts/ci/org_audit.py": "org_audit", "scripts/ci/test_org_audit.py": "org_audit",
+    "scripts/ci/sync_copies.py": "sync_copies", "scripts/ci/test_sync_copies.py": "sync_copies",
+    "scripts/ci/new_customer_repo.py": "new_customer_repo", "scripts/ci/test_new_customer_repo.py": "new_customer_repo",
+    "scripts/ci/README.md": "README.md",
+    "scripts/screen_walk/": "screen_walk",
+    "templates/": "templates/",
+    "README.md": "README.md", "CLAUDE.md": "CLAUDE.md", "SECURITY.md": "SECURITY.md", "SUPPORT.md": "SUPPORT.md",
+}
+#: Pull Request の workflow が使う、 正本の再利用 workflow の名前
+REUSABLE = re.compile(r"MirumeAI/\.github/\.github/workflows/([A-Za-z0-9_.-]+)@", re.I)
+#: 正本の進みの照らしで、 中身が同じことを門の記録に名指しする検査の道具
+RV_TOOL = "scripts/ci/run_required_verification.py"
+#: 門の記録・止める文に並べる道の数の上限
+SHOW_MAX = 20
+
 FOLLOW = (("in_pr", "In-PR Required Fix"), ("post_merge", "Post-Merge"),
           ("external", "External Task"), ("backlog", "Backlog"))
 HEX = re.compile(r"^[0-9a-f]{7,40}$")
@@ -465,6 +520,7 @@ class Ctx:
             raise Fatal("Pull Request の URL を読めません")
         self.slug = m.group(1)
         self.masked = self.slug.split("/", 1)[1] not in KNOWN
+        self.canon_adv = None           # 正本の進みの照らしが通ったときの結果（#455）
         if self.masked and not out:
             raise Fatal("顧客 Repository の文は画面に出しません。--out でファイルに書いてください")
 
@@ -828,8 +884,12 @@ def _pull_slugs(text: str) -> "list[tuple[str, str]]":
     return out
 
 
-def named_head(ctx: Ctx, words: str) -> str:
+def named_head(ctx: Ctx, words: str, prev: "str | None" = None) -> str:
     """人の言葉が、 この Pull Request と今の head だけを名指ししていること。 名指しした head を返す。
+
+    `prev`（merge する head が main の取り込みの merge のときの 1 つ目の親）を渡したら、 今の head の代わりに `prev` だけを
+    名指しした言葉も受ける（取り込みだけの head の変化の引き継ぎ。 照らしは呼ぶ側の `inherit_check`。 #455）。 今の head と
+    `prev` の両方を名指しした言葉は受けない（1 つの言葉で名指しするのは 1 つの head）。
 
     元の文と、 全角を NFKC で半角にそろえた文の **両方** で（それぞれ結合の字を外した文と外さない文で）、
     番号・head・Repository の名前を探して合わせる（そろえた文だけで探すと、 全角の字が隣に来て見えなくなる並びがある）。 16 進と
@@ -896,9 +956,13 @@ def named_head(ctx: Ctx, words: str) -> str:
     heads = sorted({h for t in texts for h in HEX_TOKEN.findall(t.lower())})
     if not heads:
         raise Stop("人の判断の言葉に head（12 桁以上）がありません")
-    if any(not ctx.head.startswith(h) for h in heads):
+    target = next((t for t in (ctx.head, prev) if t and all(t.startswith(h) for h in heads)), None)
+    if target is None:
+        if prev and all(ctx.head.startswith(h) or prev.startswith(h) for h in heads):
+            raise Stop("人の判断の言葉が、merge する head と、その前の head の両方を名指ししています（1 つの言葉で名指しするのは"
+                       "1 つの head）")
         raise Stop("人の判断の言葉が名指しした head が、merge する head と違います（判断の後に head が変わったら、人の判断を取り直してください）")
-    if any(re.search("[a-f]", s) and not ctx.head.startswith(s) for t in texts for s in SHORT_HEX.findall(t.lower())):
+    if any(re.search("[a-f]", s) and not target.startswith(s) for t in texts for s in SHORT_HEX.findall(t.lower())):
         raise Stop("人の判断の言葉に、merge する head の先頭と違う短い head（7〜11 桁）があります（別の head を並べた言葉は引かない）")
     return max(heads, key=len)
 
@@ -1131,10 +1195,12 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
     fixed = "・".join(f"`{p}`（{b} → {a}。正本の main の件数と同じ）" for p, b, a in s["counts"])
     out = ["## Merge の門の記録（AUTO MERGE Gate・写しの同期）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
-           f"- Required Verification: {m.group(0)}",
+           f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### 写しの同期の照らし（道具が確かめた）", "",
-           f"- 正本: `{CANONICAL}` の main `{canon}`（検査の記録の行の正本と同じ。merge の命令でも確かめ直す）",
+           f"- 正本: `{CANONICAL}` の main `{canon}`（"
+           + ("検査の記録の行の正本から進んだ。進みの照らしは上の行" if ctx.canon_adv else "検査の記録の行の正本と同じ")
+           + "。merge の命令でも確かめ直す）",
            f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、決まった行（回帰テストの件数の行の数）だけ: "
            f"写し {held}" + (f"、決まった行 {fixed}" if fixed else ""),
            "- (b) 変えた写しの中身は、正本の main とバイトまで同じ",
@@ -1163,6 +1229,154 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
             "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
             "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
     return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- 引き継ぎと正本の進み（#455）
+def _shown(paths, masked: bool) -> str:
+    """道の並び（門の記録と止める文に出す形）。 顧客 Repository の道は、 名前を含みうるので出さない。"""
+    if masked or not paths:
+        return ""
+    paths = sorted(paths)
+    more = f"・ほか {len(paths) - SHOW_MAX} 個" if len(paths) > SHOW_MAX else ""
+    return "（" + "・".join(f"`{p}`" for p in paths[:SHOW_MAX]) + more + "）"
+
+
+def _under(path: str, prefixes, names) -> bool:
+    """道が、 どれかの dir の下（道のどの段からでも）か、 どれかの名前のファイル（大文字と小文字を区別しない）。"""
+    p = "/" + path.casefold()
+    return any(f"/{d.casefold()}" in p for d in prefixes) or p.rsplit("/", 1)[-1] in {n.casefold() for n in names}
+
+
+def guard_boundary(path: str) -> bool:
+    """守りの境のファイルか（`GUARD_DIRS`・`GUARD_NAMES`）。"""
+    return _under(path, GUARD_DIRS, GUARD_NAMES)
+
+
+def _parents(wt: Path, commit: str) -> list:
+    r = _git_out(wt, "rev-list", "--parents", "-n", "1", commit)
+    if r.returncode != 0:
+        raise Fatal("git rev-list が失敗しました")
+    return r.stdout.decode("ascii", "replace").split()[1:]
+
+
+def _ancestor(wt: Path, a: str, b: str) -> bool:
+    return _git_out(wt, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
+    """取り込みだけの head の変化の照らし（#455。 development-docs#1053 の利用者の決定 a）。 前に確かめた head `prev`
+    から merge する head までが、 main を取り込んだだけで、 次の (1)〜(4) をすべて満たすこと（(5) 新しい head の Required
+    Verification の PASS は、 門の記録の行の照らしで済む）。 1 つでも外れたら Stop（引き継がず、 今の門のまま）。
+
+      (1) 足された commit が main の取り込みの merge 1 つだけ: merge する head の親が 2 つで、 1 つ目（Pull Request 側）が
+          `prev`、 2 つ目が main の commit（今の origin/main の祖先）で `prev` を含まない。 分かれ目は 1 つ
+      (2) `git show --cc` が空（解いた衝突が 0）。 加えて、 取り込みで足された差（`prev` から head）が、 取り込んだ main の
+          差（分かれ目から 2 つ目の親）と、 道・mode・中身まで同じ（片方の親の中身を選んで main の変更を捨てた取り込みも、
+          `--cc` には出ないので、 ここで外す）
+      (3) 取り込んだ main の差のファイルが、 Pull Request の差のファイル（分かれ目から `prev` と、 2 つ目の親から head）と
+          交わらない（大文字と小文字を区別しない）
+      (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い
+    """
+    def miss(why: str) -> "NoReturn":
+        raise Stop(f"{why_needed}。取り込みだけの head の変化の照らしが通りません（#455）: {why}。前の head `{prev[:12]}` の"
+                   "結果と人の判断は引き継がず、今の門のままです（Reviewer に merge する head を確かめ直してもらい、人の判断が"
+                   "要るなら、merge する head を名指しした判断を取り直してください）")
+
+    h = ctx.head
+    parents = _parents(ctx.wt, h)
+    if len(parents) != 2:
+        miss("(1) merge する head が、親が 2 つの merge commit ではありません")
+    if parents[0] != prev:
+        miss("(1) merge commit の 1 つ目の親（Pull Request 側）が、前に確かめた head ではありません")
+    side = parents[1]
+    if not _ancestor(ctx.wt, side, "refs/remotes/origin/main") or _ancestor(ctx.wt, prev, side):
+        miss("(1) merge commit の 2 つ目の親が、前に確かめた head を含まない main の commit ではありません")
+    r = _git_out(ctx.wt, "merge-base", "--all", prev, side)
+    bases = r.stdout.decode("ascii", "replace").split() if r.returncode == 0 else []
+    if len(bases) != 1:
+        miss("(1) 前に確かめた head と取り込んだ main の分かれ目が 1 つではありません")
+    base = bases[0]
+    cc = _git_out(ctx.wt, "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "--no-textconv",
+                  "--no-show-signature", "--ignore-submodules=none", h)
+    if cc.returncode != 0:
+        raise Fatal("git show --cc が失敗しました")
+    if cc.stdout.strip():
+        miss("(2) `git show --cc` が空ではありません（解いた衝突か、取り込みのほかの直しがあります）")
+    taken = _diff_entries(ctx.wt, base, side)
+    main_files = {e[0] for e in taken}
+    pr_files = {e[0] for e in _diff_entries(ctx.wt, base, prev)} | {e[0] for e in _diff_entries(ctx.wt, side, h)}
+    folded = {p.casefold() for p in pr_files}
+    both = [p for p in main_files if p.casefold() in folded]
+    if both:
+        miss(f"(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと {len(both)} 個交わります"
+             + _shown(both, ctx.masked))
+    guards = [p for p in main_files if guard_boundary(p)]
+    if guards:
+        miss(f"(4) 取り込んだ main の差に、守りの境のファイルが {len(guards)} 個あります" + _shown(guards, ctx.masked))
+    if _diff_entries(ctx.wt, prev, h) != taken:
+        miss("(2) 取り込みで足された差が、取り込んだ main の差と同じではありません（取り込みのほかの直しがあります）")
+    return {"prev": prev, "side": side, "base": base, "main_files": len(main_files), "pr_files": len(pr_files)}
+
+
+def _tree_texts(root: Path, commit: str, top: str) -> str:
+    """`commit` の `top` の下のファイルの中身をつないだ文（読めない物は飛ばす。 言葉を探すだけ）。"""
+    r = _git_out(root, "ls-tree", "-r", "-z", "--name-only", commit, "--", top)
+    if r.returncode != 0:
+        raise Fatal("git ls-tree が失敗しました")
+    out = []
+    for rel in filter(None, r.stdout.split(b"\0")):
+        data = _blob(root, f"{commit}:{rel.decode('utf-8', 'surrogateescape')}")
+        if data is not None:
+            out.append(data.decode("utf-8", "replace"))
+    return "\n".join(out)
+
+
+def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
+    """検査の後に正本の main が進んだとき（#455）、 進みで変わったファイルが、 どれも正本の検査が読まない物
+    （`CANON_NOT_READ`）であること。 そのときだけ、 検査の道具（`RV_TOOL`）と正本の検査のファイルの中身が記録した時と同じと
+    して、 検査を流し直さない。 外れたら Stop（今のまま、 同じ head で流し直す）。 正本は、 この道具の置き場の clone から読む
+    （今の正本の main の commit が無ければ、 origin の main を fetch する）。"""
+    redo = (f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を流し直してください。"
+            "head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
+
+    def miss(why: str) -> "NoReturn":
+        raise Stop(f"{redo}。正本の進みの照らし（#455）: {why}")
+
+    root = CANONICAL_ROOT
+    if not _has_commit(root, canon):
+        _run(["git", *FETCH_MAIN], root)
+        if not _has_commit(root, canon):
+            miss("今の正本の main の commit が、この道具の置き場の clone にありません")
+    r = _git_out(root, "rev-parse", "--verify", "-q", f"{short}^{{commit}}")
+    old = r.stdout.decode("ascii", "replace").strip() if r.returncode == 0 else ""
+    if not FULL.match(old):
+        miss("検査の記録の行の正本の commit を、この道具の置き場の clone で 1 つに決められません")
+    if not _ancestor(root, old, canon):
+        miss("検査の記録の行の正本の commit が、今の正本の main の祖先ではありません")
+    changed = [e[0] for e in _diff_entries(root, old, canon)]
+    # workflow に書かれた言葉の物は、 検査が読む物に戻す（Pull Request の head の `.github/` の下と、 head が使う正本の
+    # 再利用 workflow の前と後。 正本の自分の workflow は、 正本の Pull Request の検査だけが流すので見ない）
+    mine = _tree_texts(ctx.wt, ctx.head, ".github")
+    used = sorted(set(REUSABLE.findall(mine)))
+    theirs = [_blob(root, f"{c}:.github/workflows/{n}") or b"" for c in (old, canon) for n in used]
+    words = "\n".join([mine, *(t.decode("utf-8", "replace") for t in theirs)]).casefold()
+    skip = {p: w for p, w in CANON_NOT_READ.items() if w.casefold() not in words}
+    read = [p for p in changed if not any(p == s or (s.endswith("/") and p.startswith(s)) for s in skip)]
+    if read:
+        miss(f"正本の検査が読むファイルが {len(read)} 個変わりました" + _shown(read, False))
+    if _blob(root, f"{old}:{RV_TOOL}") != _blob(root, f"{canon}:{RV_TOOL}"):
+        miss(f"検査の道具（`{RV_TOOL}`）の中身が変わりました")     # 上で外れるが、 名指しの照らしとして残す
+    return {"old": old, "canon": canon, "changed": changed}
+
+
+def canonical_line(adv: "dict | None") -> list:
+    """正本の進みの照らしが通ったときの、 門の記録の行。"""
+    if adv is None:
+        return []
+    return [f"- 正本の進み（#455）: 検査の後に正本（`{CANONICAL}` の main）が `{adv['old'][:12]}` から `{adv['canon'][:12]}` へ"
+            f"進んだ。進みで変わったファイル {len(adv['changed'])} 個{_shown(adv['changed'], False)}は、どれも正本の検査が"
+            f"読まない物（`gate_record.CANON_NOT_READ`）で、検査の道具（`{RV_TOOL}`）と正本の検査のファイルの中身は記録した時と"
+            "同じ（道具が照らした）。検査は流し直さない。merge の命令は、今の正本の main を確かめ直す"]
 
 
 def cmd_gate(a) -> "tuple[Ctx, str, str]":
@@ -1201,10 +1415,9 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if _run(["git", "merge-base", "--is-ancestor", main, ctx.head], ctx.wt).returncode != 0:
         raise Stop("head が main を含みません")
     # 正本が検査の後に進んでいないか（進んでいたら、 正本の clone を最新にして流し直す。 #311）
+    # 進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物なら、 流し直さない（#455）
     canon = canonical_main(ctx.wt)
-    if not canon.startswith(m["canon"]):
-        raise Stop(f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を"
-                   "流し直してください。head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
+    ctx.canon_adv = None if canon.startswith(m["canon"]) else canonical_advance(ctx, m["canon"], canon)
     check_human_verification(ctx, a.rv_log, m)
     if a.sync:
         s = check_sync(ctx, main, canon)
@@ -1219,13 +1432,22 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         for role in ("a", "b"):
             if role in r:
                 last[role] = (r["head"], r[role])
+    # merge する head が main の取り込みの merge なら、 1 つ目の親（取り込む前の head）を見た結果と、 それを名指しした人の
+    # 判断は、 取り込みだけの head の変化の照らしが通ったときだけ引き継ぐ（#455）
+    ps = _parents(ctx.wt, ctx.head)
+    prev = ps[0] if len(ps) == 2 else None
+    inherited = []
     for role in ("a", "b"):
         letter = ROLES[role][0]
         if role not in last:
             raise Stop(f"Reviewer {letter} の結果がありません")
         seen, x = last[role]
         if seen != ctx.head:
-            raise Stop(f"Reviewer {letter} の最後の結果が、merge する head を見ていません（確かめ直してもらってください）")
+            if seen != prev:
+                raise Stop(f"Reviewer {letter} の最後の結果が、merge する head を見ていません（確かめ直してもらってください。"
+                           "取り込みだけの head の変化で引き継げるのは、merge する head〔main の取り込みの merge〕の 1 つ目の"
+                           "親を見た結果だけ。#455）")
+            inherited.append(f"Reviewer {letter} の結果")
         if any(x[k] for k in COUNTS):
             raise Stop(f"Reviewer {letter} の BLOCKER・MAJOR・IN-PR が 0 ではありません（直して確かめ直してもらってください）")
     follow = rec.get("follow_up", {})
@@ -1240,11 +1462,14 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if any(seen.values()) and not hr["applies"]:
         raise Stop("人の判断が要る変更かの読みに「当たる」があります（作成者・A・B のどれかが当たると読んだら、"
                    "applies を true にして、人の判断に回してください）")
-    named = named_head(ctx, hr["adjudication"]["words"]) if hr["applies"] else ""
+    named = named_head(ctx, hr["adjudication"]["words"], prev) if hr["applies"] else ""
+    if named and not ctx.head.startswith(named):
+        inherited.append("人の判断")
+    chk = inherit_check(ctx, prev, "・".join(inherited) + " が、merge する head の前の head の物です") if inherited else None
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
-           f"- Required Verification: {m.group(0)}",
+           f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### Reviewer", "",
            "| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |",
@@ -1252,6 +1477,17 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     out += [f"| {r['name']} | {r['head'][:12]} | {_cell(r.get('a'))} | {_cell(r.get('b'))} |" for r in rec["rounds"]]
     if rec.get("summary", "").strip():
         out += ["", rec["summary"].strip()]
+    if chk:
+        out += ["", "### 取り込みだけの head の変化の引き継ぎ（#455。道具が照らした）", "",
+                f"- 前に確かめた head: `{chk['prev']}` → merge する head: `{ctx.head}`（main の取り込みの merge。"
+                f"main 側の親 `{chk['side'][:12]}`）",
+                f"- 引き継いだもの: {'・'.join(inherited)}（前に確かめた head の物）",
+                "- (1) 足された commit は main の取り込みの merge 1 つだけで、Pull Request 側の親は前に確かめた head",
+                "- (2) `git show --cc` は空（解いた衝突は 0）。取り込みで足された差は、取り込んだ main の差と同じ",
+                f"- (3) 取り込んだ main の差のファイル（{chk['main_files']} 個）は、Pull Request の差のファイル"
+                f"（{chk['pr_files']} 個）と交わらない",
+                "- (4) 取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い",
+                "- (5) merge する head で Required Verification が PASS（上の記録の行）"]
     out += ["", "### follow-up", ""]
     out += [f"- {label}: {'・'.join(follow.get(k, [])) or 'なし'}" for k, label in FOLLOW]
     out += ["", "### 人の判断が要る変更か", ""]
@@ -1265,14 +1501,18 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             head_line = f"当たるものとして扱う（作成者・A・B とも当たらないと読んだが、人の判断に回した）。{hr['reason']}"
         else:
             head_line = f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}"
+        if ctx.head.startswith(named):
+            same = "は、merge する head と同じ（判断の後に head は変わっていない）。"
+        else:
+            same = (f"の head は前に確かめた head で、merge する head `{ctx.head}` は、それに main を取り込んだだけ"
+                    "（上の取り込みだけの head の変化の照らしをすべて満たす）。人の判断を引き継ぐ。")
         out += [head_line + guessed, "",
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"
-                f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` は、merge する head と同じ"
-                "（判断の後に head は変わっていない）。"]
+                f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` {same}"]
     else:
         out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}" + guessed]
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
-            "人の判断が要る変更の読み）は満たす。道具が見ない条件（development-docs の "
+            "人の判断が要る変更の読み" + ("・取り込みだけの head の変化の引き継ぎ" if chk else "") + "）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"

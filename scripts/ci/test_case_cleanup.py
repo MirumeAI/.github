@@ -543,6 +543,102 @@ class RemoveTest(Case):
         finally:
             git("rm", "-q", "--cached", "sm-dir-name", cwd=wt)
 
+    def _check(self, wt: Path) -> "K.Item":
+        it = K.Item(kind="wt", name="wt:tool-a-12", repo=K.Repo(probe=wt), branch="feature/12-done", path=str(wt))
+        K.check_tree(it, K.Tree(path=str(wt), head="", branch="feature/12-done"))
+        return it
+
+    def _detached_commit(self, wt: Path) -> str:
+        """detached HEAD で commit を作り、 Branch に戻る（その commit は作業ツリーの HEAD の reflog にだけ残る）。"""
+        git("checkout", "-q", "--detach", cwd=wt)
+        git("commit", "-q", "--allow-empty", "-m", "d", cwd=wt)
+        sha = git("rev-parse", "HEAD", cwd=wt)
+        git("checkout", "-q", "feature/12-done", cwd=wt)
+        return sha
+
+    def test_records_only_the_worktree_has_block(self) -> None:
+        """作業ツリーの reflog にだけある commit・作業ツリーだけの ref・途中で止まった操作は、 git worktree remove が
+        消し、 外すと辿れなくなるので、 消さない（#442）。 amend・reset の前の commit（Branch の reflog に残る）では止めない。"""
+        wt = self.w.case / "tool-a-12"
+        self.assertEqual(self._check(wt).code, "")
+        git("commit", "-q", "--allow-empty", "-m", "x", cwd=wt)
+        git("commit", "-q", "--allow-empty", "--amend", "-m", "y", cwd=wt)
+        git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+        sha = self._detached_commit(wt)
+        it = self._check(wt)
+        self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーの reflog にだけある commit 1"))
+        git("branch", "keep-d", sha, cwd=wt)                                   # Branch から辿れれば止めない
+        self.assertEqual(self._check(wt).code, "")
+        for ref in ("refs/worktree/keep", "refs/bisect/bad"):
+            git("update-ref", ref, "HEAD", cwd=wt)
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーだけの ref 1"), ref)
+            git("update-ref", "-d", ref, cwd=wt)
+        head = git("rev-parse", "HEAD", cwd=wt)
+        for name in K.IN_PROGRESS:
+            p = Path(git("rev-parse", "--git-path", name, cwd=wt))
+            p = p if p.is_absolute() else wt / p
+            if name in ("rebase-apply", "rebase-merge", "sequencer"):
+                p.mkdir()
+            else:
+                p.write_text((head if name.endswith("_HEAD") else "feature/12-done") + "\n", encoding="utf-8")
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更が残る", "途中で止まった git の操作 1"), name)
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        self.assertEqual(self._check(wt).code, "")
+
+    def test_names_and_fsmonitor_are_read_like_git(self) -> None:
+        """core.ignorecase の下では git が .GIT なども読み飛ばすので、 名前は大文字小文字を問わずに見る。 fsmonitor は
+        git が切る値（大文字小文字を問わない false・no・off・0 と、 空の値）だけで止めず、 値の無い形（使う）では止める（#442）。"""
+        wt = self.w.case / "tool-a-12"
+        git("config", "core.ignorecase", "true", cwd=wt)
+        try:
+            (wt / "x-dir").mkdir()
+            (wt / "x-dir" / ".GIT").write_text("x\n", encoding="utf-8")
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
+            shutil.rmtree(wt / "x-dir")
+        finally:
+            git("config", "--unset", "core.ignorecase", cwd=wt)
+        for v in ("off", "0", "No", "FALSE", ""):
+            git("config", "core.fsmonitor", v, cwd=wt)
+            self.assertEqual(self._check(wt).code, "", v)
+        git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=wt))
+        with (common / "config").open("a", encoding="utf-8") as f:            # 値の無い形（git は真と読む）
+            f.write("[core]\n\tfsmonitor\n")
+        try:
+            self.assertEqual(self._check(wt).changes, "fsmonitor 1")
+        finally:
+            git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+
+    def test_failed_checks_block(self) -> None:
+        """確かめの命令が失敗したか標準エラーに何か出したら、 消さない（#441 の Reviewer A の A-3）。"""
+        wt = self.w.case / "tool-a-12"
+        git("update-ref", "refs/keep/d", self._detached_commit(wt), cwd=wt)  # rev-list まで届く形（ref から辿れる）
+        self.assertEqual(self._check(wt).code, "")
+        real = K._git
+        cases = [(("config", "--get"), 2, b""), (("ls-files", "-s"), 1, b""), (("ls-files", "-s"), 0, b"warning: x"),
+                 (("for-each-ref",), 1, b""), (("for-each-ref",), 0, b"warning: x"),
+                 (("rev-parse", "--git-path"), 1, b""), (("log", "-g"), 1, b""), (("rev-list",), 1, b"")]
+        for key, rc, err in cases:
+            def fake(where, *args, _key=key, _rc=rc, _err=err):
+                r = real(where, *args)
+                if r is not None and tuple(args[:len(_key)]) == _key:
+                    return subprocess.CompletedProcess(r.args, _rc, r.stdout, _err or r.stderr)
+                return r
+            with self.subTest(key=key, rc=rc, err=err), mock.patch.object(K, "_git", fake):
+                it = self._check(wt)
+                self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない"))
+        with mock.patch.object(K, "nested_git", lambda root: None):
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない"))
+
     def test_pushed_head_and_ancestor(self) -> None:
         w = self.w
         w.db["prs"][f"{SLUG}|feature/18-ahead"][0]["headRefOid"] = git("rev-parse", "HEAD", cwd=w.case / "tool-a-18")
@@ -632,7 +728,7 @@ class RemoveTest(Case):
             rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/12-done")
         self.assertEqual(rc, 0, err)
         reads = {("rev-parse",), ("config", "--get"), ("worktree", "list"), ("for-each-ref",), ("merge-base",),
-                 ("status",), ("ls-files",)}
+                 ("status",), ("ls-files",), ("log", "-g"), ("rev-list",)}
         writes = []
         for cmd in calls:
             self.assertEqual(cmd[1], "-C", cmd)

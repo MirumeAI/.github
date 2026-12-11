@@ -1411,6 +1411,125 @@ class SyncTest(unittest.TestCase):
         for name in ("nest-dir-name", "sm-dir-name", "a.txt"):
             self.assertNotIn(name, text)
 
+    def _stops(self, run, wt: Path) -> str:
+        with self.assertRaises(S.Stop) as cm:
+            S.check_worktree(run, wt, "片付けません")
+        text = str(cm.exception)
+        self.assertIn("扱いは人が決める〔Agent は消さない・戻さない〕", text)
+        return text
+
+    def test_check_worktree_stops_on_records_only_the_worktree_has(self) -> None:
+        # 作業ツリーだけが持つ Git の記録は、 git worktree remove が消し、 外すと辿れなくなる（#442）。
+        # amend・reset の前の commit は Branch の reflog に残るので止まらない
+        base, repo, wt = self._plain_repo()
+        log = base / "commands.log"
+        run = S.Runner(log, lambda s: None)
+        (wt / "b.txt").write_text("b\n", encoding="utf-8")
+        git("-C", wt, "add", "b.txt")
+        git("-C", wt, "commit", "-q", "-m", "b")
+        git("-C", wt, "commit", "-q", "--amend", "-m", "b2")
+        git("-C", wt, "reset", "-q", "--hard", "HEAD~1")
+        S.check_worktree(run, wt, "片付けません")
+        # detached HEAD で作り、 Branch に戻った commit
+        git("-C", wt, "checkout", "-q", "--detach")
+        (wt / "d.txt").write_text("d\n", encoding="utf-8")
+        git("-C", wt, "add", "d.txt")
+        git("-C", wt, "commit", "-q", "-m", "d")
+        git("-C", wt, "checkout", "-q", "work")
+        self.assertIn("作業ツリーの reflog にだけある commit", self._stops(run, wt))
+        git("-C", wt, "branch", "keep-d", "HEAD@{1}")                        # Branch から辿れれば通る
+        S.check_worktree(run, wt, "片付けません")
+        # 作業ツリーだけの ref
+        for ref in ("refs/worktree/keep", "refs/bisect/bad"):
+            git("-C", wt, "update-ref", ref, "HEAD")
+            self.assertIn("作業ツリーだけの ref", self._stops(run, wt))
+            git("-C", wt, "update-ref", "-d", ref)
+        # 途中で止まった操作の印
+        head = git("-C", wt, "rev-parse", "HEAD")
+        for name in S.IN_PROGRESS:
+            p = Path(git("-C", wt, "rev-parse", "--git-path", name))
+            p = p if p.is_absolute() else wt / p
+            if name in ("rebase-apply", "rebase-merge", "sequencer"):
+                p.mkdir()
+            else:
+                p.write_text((head if name.endswith("_HEAD") else "work") + "\n", encoding="utf-8")
+            self.assertIn("途中で止まった git の操作", self._stops(run, wt), name)
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        S.check_worktree(run, wt, "片付けません")
+        self.assertNotIn("d.txt", log.read_text(encoding="utf-8"))
+
+    def test_check_worktree_reads_names_and_fsmonitor_like_git(self) -> None:
+        # core.ignorecase の下では git が .GIT なども読み飛ばすので、 名前は大文字小文字を問わずに見る。 fsmonitor は
+        # git が切る値（大文字小文字を問わない false・no・off・0 と、 空の値）だけで進み、 値の無い形（使う）では止まる（#442）
+        base, repo, wt = self._plain_repo()
+        run = S.Runner(base / "commands.log", lambda s: None)
+        git("-C", wt, "config", "core.ignorecase", "true")
+        (wt / "x-dir").mkdir()
+        (wt / "x-dir" / ".GIT").write_text("x\n", encoding="utf-8")
+        self.assertIn("`.git` という名の物", self._stops(run, wt))
+        shutil.rmtree(wt / "x-dir")
+        (wt / ".Git").write_text("x\n", encoding="utf-8")                   # 根でも、 その名のとおりの .git でなければ
+        self.assertIn("`.git` という名の物", self._stops(run, wt))
+        (wt / ".Git").unlink()
+        git("-C", wt, "config", "--unset", "core.ignorecase")
+        for v in ("off", "0", "No", "FALSE", ""):
+            git("-C", wt, "config", "core.fsmonitor", v)
+            S.check_worktree(run, wt, "片付けません")
+        git("-C", wt, "config", "--unset-all", "core.fsmonitor")
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as f:   # 値の無い形（git は真と読む）
+            f.write("[core]\n\tfsmonitor\n")
+        self.assertIn("fsmonitor", self._stops(run, wt))
+        git("-C", wt, "config", "--unset-all", "core.fsmonitor")
+        S.check_worktree(run, wt, "片付けません")
+
+    def test_check_worktree_stops_when_a_check_fails(self) -> None:
+        # 確かめの命令が失敗したか標準エラーに何か出したら、 進まずに止まる（#441 の Reviewer A の A-3）
+        base, repo, wt = self._plain_repo()
+        git("-C", wt, "checkout", "-q", "--detach")                          # rev-list まで届く形を作る
+        (wt / "d.txt").write_text("d\n", encoding="utf-8")
+        git("-C", wt, "add", "d.txt")
+        git("-C", wt, "commit", "-q", "-m", "d")
+        git("-C", repo, "update-ref", "refs/keep/d", git("-C", wt, "rev-parse", "HEAD"))   # ref から辿れる（Branch の reflog には無い）
+        git("-C", wt, "checkout", "-q", "work")
+        real = S.Runner(base / "commands.log", lambda s: None)
+        S.check_worktree(real, wt, "片付けません")
+        cases = [(("config", "--get"), 2, ""), (("ls-files", "-v"), 1, ""), (("ls-files", "-v"), 0, "warning: x"),
+                 (("ls-files", "-s"), 1, ""), (("ls-files", "-s"), 0, "warning: x"), (("for-each-ref",), 1, ""),
+                 (("for-each-ref",), 0, "warning: x"), (("rev-parse", "--git-path"), 1, ""), (("log", "-g"), 1, ""),
+                 (("rev-list",), 1, "")]
+        for key, rc, err in cases:
+            def run(args, _key=key, _rc=rc, _err=err, **k):
+                r = real(args, **k)
+                if tuple(str(a) for a in args[3:3 + len(_key)]) == _key:
+                    return S.Result(_rc, r.out, _err or r.err)
+                return r
+            with self.subTest(key=key, rc=rc, err=err):
+                self._stops(run, wt)
+
+    def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:
+        base = Path(tempfile.mkdtemp(dir=self.w.base))
+        root, out = base / "root", base / "outside"
+        (out / "inner" / ".git").mkdir(parents=True)
+        root.mkdir()
+        (root / ".git").write_text("gitdir: x\n", encoding="utf-8")
+        (root / "sub").mkdir()
+        (root / "link-out").symlink_to(out)                                  # 外の .git へは降りない
+        (root / "sub" / "loop").symlink_to(root)                             # 輪でも終わる
+        self.assertIs(S.nested_git(root), False)
+        (root / "sub" / ".Git").write_text("x\n", encoding="utf-8")
+        self.assertIs(S.nested_git(root), True)
+        (root / "sub" / ".Git").unlink()
+        if os.geteuid() != 0:
+            (root / "sub" / "closed").mkdir()
+            (root / "sub" / "closed").chmod(0)
+            try:
+                self.assertIsNone(S.nested_git(root))
+            finally:
+                (root / "sub" / "closed").chmod(0o700)
+
     def test_cleanup_checks_the_origin_and_the_branch_shape(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         clone = self.w.state / "clones" / "pdm"

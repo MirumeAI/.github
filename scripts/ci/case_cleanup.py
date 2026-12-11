@@ -42,7 +42,8 @@
     dir がある物。 Git の外の物は `git status --porcelain --ignored` で数だけを見る（中は開かない）。 `git worktree
     remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 変更を status に出さなくする印
     （assume-unchanged・skip-worktree。 `git ls-files -v`）の付いたファイル・submodule・fsmonitor・根より下の `.git`
-    という名の物（名前だけをたどる。 中は開かない）があるときと、 `git status` が警告（読めない dir など。 その中は
+    という名の物（名前だけをたどる。 中は開かない）・作業ツリーだけの Git の記録（作業ツリーだけの ref・途中で止まった
+    操作・作業ツリーの reflog にだけある commit。 #442）があるときと、 `git status` が警告（読めない dir など。 その中は
     status に出ない）を出したときも、 同じ理由で消さない（警告の文は名前が入るので出さない。 #440）。 一覧を作ってから消すまで（gh への
     問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
     Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
@@ -468,7 +469,7 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "読めない"
         it.stop("変更を読めない", "git config を読めない")
         return
-    if f.returncode == 0 and f.stdout.strip().lower() not in (b"", b"false", b"no", b"off", b"0"):
+    if f.returncode == 0 and fsmonitor_on(t.path, f.stdout):
         it.changes = "fsmonitor 1"
         it.stop("変更を読めない", "fsmonitor 1 がある（中は開かない。 人が確かめて片付ける）")
         return
@@ -493,21 +494,79 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "読めない"
         it.stop("変更を読めない", "作業ツリーの形を読めない（中は開かない。 人が確かめて片付ける）")
         return
+    records = worktree_records(t.path)
+    if records is None:
+        it.changes = "読めない"
+        it.stop("変更を読めない", "作業ツリーの Git の記録を読めない（人が確かめて片付ける）")
+        return
+    wrefs, ops, lost = records
     tracked, untracked, ignored = status_counts(r.stdout)
     hidden = hidden_marks(m.stdout)
     links = sum(1 for x in s.stdout.split(b"\0") if x.startswith(b"160000 "))
-    it.tracked, it.outer = tracked + hidden, untracked + ignored
+    it.tracked, it.outer = tracked + hidden + wrefs + ops + lost, untracked + ignored
     found = [f"{what} {n}" for what, n in (("commit していない変更", tracked), ("追跡していない物", untracked),
                                            ("無視された物", ignored), ("status に出ない印の付いたファイル", hidden),
-                                           ("submodule", links), ("入れ子の .git", int(nested))) if n]
+                                           ("submodule", links), ("入れ子の .git", int(nested)),
+                                           ("作業ツリーだけの ref", wrefs), ("途中で止まった git の操作", ops),
+                                           ("作業ツリーの reflog にだけある commit", lost)) if n]
     it.changes = "・".join(found) or "なし"
     if found:
         # git worktree remove は、 無視された物（.gitignore で外した物）・変更を status に出さなくする印
         # （assume-unchanged・skip-worktree）の付いたファイルの変更・初期化していない submodule の dir の物・Git が
         # Repository と見なさない入れ子の .git を、 --force が無くても消す。 どれも中は開かない（#440）
-        it.stop("変更が残る" if (tracked or hidden) else
+        it.stop("変更が残る" if (tracked or hidden or wrefs or ops or lost) else
                 "Git の外の物が残る" if (untracked or ignored) else "変更を読めない",
                 f"{it.changes} がある（中は開かない。 人が確かめて片付ける）")
+
+
+# 途中で止まった git の操作の印（作業ツリーごとの git dir に置かれ、 `git worktree remove` が消す。 #442）
+IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START",
+               "BISECT_LOG", "sequencer")
+
+
+def fsmonitor_on(path: str, value: bytes) -> bool:
+    """`git config --get core.fsmonitor` の値から、 fsmonitor を使うか（git が切る値のときだけ False）。
+    空の行は、 空の値（切る）と値の無い形（使う）の両方から出るので、 真偽で読み直す（#442）。"""
+    v = value.strip().lower()
+    if v:
+        return v not in (b"false", b"no", b"off", b"0")
+    b = _git(path, "config", "--get", "--type=bool", "core.fsmonitor")
+    return not _ok(b) or _out(b).strip() != "false"
+
+
+def worktree_records(path: str) -> "tuple[int, int, int] | None":
+    """作業ツリーだけが持つ Git の記録を数える（#442）: 作業ツリーだけの ref（refs/worktree・refs/bisect）・途中で
+    止まった操作の印・作業ツリーの HEAD の reflog にだけあり、 ref からも Branch の reflog からも辿れない commit
+    （detached HEAD で作り、 Branch に戻った後の物。 amend や reset の前の commit は Branch の reflog に残るので数えない）。
+    どれも `git worktree remove` が消し、 外すとどこからも辿れなくなる。 読めなければ None。"""
+    refs = _git(path, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect")
+    gp = _git(path, "rev-parse", *[a for p in IN_PROGRESS for a in ("--git-path", p)])
+    head = _git(path, "log", "-g", "--format=%H", "HEAD")
+    heads = _git(path, "for-each-ref", "--format=%(refname)", "refs/heads")
+    if not all(_ok(x) and not x.stderr.strip() for x in (refs, gp, heads)) or not _ok(head):
+        return None
+    marks = _out(gp).splitlines()
+    if len(marks) != len(IN_PROGRESS):
+        return None
+    wrefs = len(_out(refs).split())
+    ops = sum(1 for p in marks if os.path.lexists(os.path.join(path, p)))
+    seen, names, kept = set(_out(head).split()), _out(heads).split(), set()
+    if seen and names:
+        b = _git(path, "log", "-g", "--format=%H", *names)
+        if _ok(b):
+            kept = set(_out(b).split())
+        else:                                                       # reflog の無い Branch があれば 1 つずつ
+            for n in names:
+                one = _git(path, "log", "-g", "--format=%H", n)
+                if _ok(one):
+                    kept |= set(_out(one).split())
+    cand, lost = sorted(seen - kept), 0
+    for i in range(0, len(cand), 500):
+        r = _git(path, "rev-list", "--count", "--ignore-missing", *cand[i:i + 500], "--not", "--all")
+        if not _ok(r):
+            return None
+        lost += int(_out(r).strip() or "0")
+    return wrefs, ops, lost
 
 
 def nested_git(root: str) -> "bool | None":
@@ -519,8 +578,8 @@ def nested_git(root: str) -> "bool | None":
         try:
             with os.scandir(d) as entries:
                 for e in entries:
-                    if e.name == ".git":
-                        if d != root:
+                    if e.name.lower() == ".git":                       # core.ignorecase の下の .GIT なども（#442）
+                        if d != root or e.name != ".git":
                             return True
                         continue
                     if e.is_dir(follow_symlinks=False):

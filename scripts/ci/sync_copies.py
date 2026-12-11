@@ -45,7 +45,8 @@ Reviewer A・B と人の判断を省く（development-docs#966 の利用者の�
 作業ツリーに commit していない変更がある・ローカルの Branch の先頭が merge された head と
 違う・作業ツリーに Git で外した物（`.gitignore` の物）か、 変更を status に出さなくする印の付いたファイルがある・
 確かめで git が標準エラーに何か出す・submodule がある・fsmonitor を使う・Branch の上に無い・根より下に `.git` という
-名の物がある、 のどれかなら触らない。 `git worktree remove` は `--force` が無くても、 これらの物を消すか辿れなくするため。
+名の物がある・作業ツリーだけの Git の記録（作業ツリーだけの ref・途中で止まった操作・作業ツリーの reflog にだけある
+commit）がある、 のどれかなら触らない。 `git worktree remove` は `--force` が無くても、 これらの物を消すか辿れなくするため。
 中を開かず、 表示も一覧もせずに人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない。 #437・#440〕。 `apply` も、
 続ける作業ツリーに同じ物があれば止まる（main の取り込みの前にも確かめる。 git merge は Git で外した物を上書きしうるため）。
 リモートの Branch は GitHub が消すので触らない）。
@@ -745,17 +746,33 @@ def ensure_issue(ctx: Ctx, t: Target, a: Analysis) -> int:
     raise Stop(f"Issue を作れませんでした（記録: {ctx.run.log}。{LOG_NOTE}）")
 
 
+# 途中で止まった git の操作の印（作業ツリーごとの git dir に置かれ、 `git worktree remove` が消す。 #442）
+IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START",
+               "BISECT_LOG", "sequencer")
+
+
+def fsmonitor_on(value: str, as_bool) -> bool:
+    """`git config --get core.fsmonitor` の値から、 fsmonitor を使うか（git が切る値のときだけ False）。
+    空の行は、 空の値（切る）と値の無い形（使う）の両方から出るので、 真偽で読み直す（#442）。"""
+    v = value.strip().lower()
+    if v:
+        return v not in ("false", "no", "off", "0")
+    b = as_bool()
+    return b.rc != 0 or b.out.strip() != "false"
+
+
 def nested_git(root: Path) -> "bool | None":
     """作業ツリーの根より下に `.git` という名の物があるか（名前だけをたどる。 中は開かず、 symlink はたどらない）。
-    たどれない dir があれば None。"""
+    名前は大文字小文字を問わない（core.ignorecase の下では git が `.GIT` なども読み飛ばす。 #442）。
+    根の `.git`（その名のとおりの物）だけは外す。 たどれない dir があれば None。"""
     todo = [os.fspath(root)]
     while todo:
         d = todo.pop()
         try:
             with os.scandir(d) as entries:
                 for e in entries:
-                    if e.name == ".git":
-                        if d != os.fspath(root):
+                    if e.name.lower() == ".git":
+                        if d != os.fspath(root) or e.name != ".git":
                             return True
                         continue
                     if e.is_dir(follow_symlinks=False):
@@ -777,6 +794,8 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     - submodule（初期化していない submodule の dir に置いた物は status に出ず、 `git worktree remove` が消す）
     - fsmonitor（変更を知らせない hook の下の変更は、 status にも印にも出ない）
     - 根より下の `.git` という名の物（Git が Repository と見なさない物は status に出ず、 `git worktree remove` が消す）
+    - 作業ツリーだけが持つ Git の記録（作業ツリーだけの ref・途中で止まった操作の印・作業ツリーの reflog にだけある
+      commit。 `git worktree remove` が消し、 外すとどこからも辿れなくなる。 #442）
     消すか・戻すか・印を外すかは人が決める（Agent は消さない・戻さない・印を外さない）。"""
     ask = (f"（{doing}。 中は開かず、 表示も一覧もしない。 人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない〕。"
            " 人が片付けたら流し直す）")
@@ -784,7 +803,11 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
         raise Stop(f"作業ツリー（{wt}）が Branch の上にありません（detached HEAD）{ask}")
     # fsmonitor の下では status 自体が変更を見落としうるので、 status より先に見る
     fsm = run(["git", "-C", wt, "config", "--get", "core.fsmonitor"], quiet=True, quiet_err=True, check=False)
-    if fsm.rc == 0 and fsm.out.strip().lower() not in ("", "false", "no", "off", "0"):
+    if fsm.rc not in (0, 1):                                        # 1 は「無い」
+        raise Stop(f"作業ツリー（{wt}）の git config が失敗しました{ask}")
+    if fsm.rc == 0 and fsmonitor_on(fsm.out, lambda: run(
+            ["git", "-C", wt, "config", "--get", "--type=bool", "core.fsmonitor"], quiet=True, quiet_err=True,
+            check=False)):
         raise Stop(f"作業ツリー（{wt}）は fsmonitor を使います{ask}")
     st = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"],
              quiet=True, quiet_err=True, check=False)
@@ -808,6 +831,8 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     stages = run(["git", "-C", wt, "ls-files", "-s", "-z"], quiet=True, quiet_err=True, check=False)
     if stages.rc != 0:
         raise Stop(f"作業ツリー（{wt}）の git ls-files が失敗しました{ask}")
+    if stages.err.strip():
+        raise Stop(f"作業ツリー（{wt}）を確かめると git が警告を出しました（読めない dir など）{ask}")
     if any(f.startswith("160000 ") for f in stages.out.split("\0")):
         raise Stop(f"作業ツリー（{wt}）に submodule があります{ask}")
     nested = nested_git(wt)
@@ -815,6 +840,59 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
         raise Stop(f"作業ツリー（{wt}）の中に、 名前をたどれない dir があります{ask}")
     if nested:
         raise Stop(f"作業ツリー（{wt}）の下に `.git` という名の物があります{ask}")
+    # 作業ツリーだけが持つ Git の記録（`git worktree remove` が消し、 外すとどこからも辿れなくなる物。 #442）
+    refs = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect"],
+               quiet=True, quiet_err=True, check=False)
+    if refs.rc != 0 or refs.err.strip():
+        raise Stop(f"作業ツリー（{wt}）の git for-each-ref が失敗しました{ask}")
+    if refs.out.strip():
+        raise Stop(f"作業ツリー（{wt}）に、 作業ツリーだけの ref（refs/worktree・refs/bisect）があります{ask}")
+    paths = run(["git", "-C", wt, "rev-parse", *[a for p in IN_PROGRESS for a in ("--git-path", p)]],
+                quiet=True, quiet_err=True, check=False)
+    if paths.rc != 0 or len(paths.out.splitlines()) != len(IN_PROGRESS):
+        raise Stop(f"作業ツリー（{wt}）の git rev-parse が失敗しました{ask}")
+    if any(os.path.lexists(Path(wt) / p) for p in paths.out.splitlines()):
+        raise Stop(f"作業ツリー（{wt}）に、 途中で止まった git の操作（rebase・am・merge・cherry-pick・revert・bisect"
+                   f" など）があります{ask}")
+    lost = reflog_only_commits(run, wt)
+    if lost is None:
+        raise Stop(f"作業ツリー（{wt}）の reflog を読めません{ask}")
+    if lost:
+        raise Stop(f"作業ツリー（{wt}）に、 作業ツリーの reflog にだけある commit（Branch に無い commit）があります{ask}")
+
+
+def reflog_only_commits(run: Runner, wt: Path) -> "bool | None":
+    """作業ツリーの HEAD の reflog にだけあり、 ref からも Branch の reflog からも辿れない commit があるか（#442）。
+    detached HEAD で作った commit は、 Branch に戻った後は作業ツリーの HEAD の reflog にだけ残り、 外すと辿れなくなる。
+    amend や reset の前の commit は Branch の reflog（作業ツリーを外しても残る）にあるので数えない。 読めなければ None。"""
+    q = {"quiet": True, "quiet_err": True, "check": False}
+    head = run(["git", "-C", wt, "log", "-g", "--format=%H", "HEAD"], **q)
+    if head.rc != 0:
+        return None
+    seen = set(head.out.split())
+    if not seen:
+        return False
+    heads = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/heads"], **q)
+    if heads.rc != 0:
+        return None
+    names, kept = heads.out.split(), set()
+    if names:
+        b = run(["git", "-C", wt, "log", "-g", "--format=%H", *names], **q)
+        if b.rc == 0:
+            kept = set(b.out.split())
+        else:                                                       # reflog の無い Branch があれば 1 つずつ
+            for n in names:
+                one = run(["git", "-C", wt, "log", "-g", "--format=%H", n], **q)
+                if one.rc == 0:
+                    kept |= set(one.out.split())
+    cand = sorted(seen - kept)
+    for i in range(0, len(cand), 500):
+        r = run(["git", "-C", wt, "rev-list", "-n", "1", "--ignore-missing", *cand[i:i + 500], "--not", "--all"], **q)
+        if r.rc != 0:
+            return None
+        if r.out.strip():
+            return True
+    return False
 
 
 def ensure_worktree(ctx: Ctx, t: Target, br: str) -> Path:

@@ -122,7 +122,8 @@ class ItFindsDriftTest(unittest.TestCase):
         108 本だった。 development-docs#966）。
         """
         for rel in (".claude/commands/issue.md", ".claude/commands/pr.md", ".claude/commands/branch.md",
-                    ".claude/commands/docs-sync.md", ".claude/commands/customer-request.md"):
+                    ".claude/commands/experiment.md", ".claude/commands/docs-sync.md",
+                    ".claude/commands/customer-request.md", ".claude/scripts/work-setup.py"):
             with self.subTest(file=rel):
                 self.assertTrue((ROOT / rel).is_file(), f"{rel} の正本が無い")
                 self.assertNotIn(rel, C.SHARED)

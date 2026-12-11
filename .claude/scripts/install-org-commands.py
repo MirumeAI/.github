@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""個人の Claude Code の設定に、 MirumeAI の共通の command と Issue Form の道具を置く。
+"""個人の Claude Code の設定に、 MirumeAI の共通の command と、 command が呼ぶ道具を置く。
 
-**なぜ要るか。** 共通の command（`/issue`・`/pr`・`/branch`・`/customer-request`・`/docs-sync`）と Issue Form の
-道具（`issue-form.sh`）の正本は、 この Repository（`MirumeAI/.github`）の `.claude/` にある。 前は各 Repository に
-写して同期していて、 写しの同期の Pull Request の多くが command だけの物だった（development-docs#966。 #405）。
+**なぜ要るか。** 共通の command（`/issue`・`/pr`・`/branch`・`/experiment`・`/customer-request`・`/docs-sync`）と、
+command が呼ぶ道具（Issue Form の道具 `issue-form.sh` と、 作業の置き場を作る道具 `work-setup.py`）の正本は、
+この Repository（`MirumeAI/.github`）の `.claude/` にある。 前は各 Repository に写して同期していて、 写しの同期の Pull Request の多くが command だけの物だった（development-docs#966。 #405）。
 個人の設定に、 この clone の正本へのリンクを置けば、 どの Repository・フォルダで起動しても同じ command が使え、
 clone を pull すれば新しくなる（Reviewer の定義を個人の `agents/` に置く development-docs の
 `install-org-rules.py` と同じ形）。
 
 置く物（名前は変えない。 `/issue` などで呼ぶ）:
   ・この clone で git が追跡している `.claude/commands/*.md` → 個人の設定の `commands/`
-  ・`.claude/scripts/issue-form.sh` → 個人の設定の `scripts/`（command は `bash ~/.claude/scripts/issue-form.sh` で
-    呼ぶので、 個人の設定は `~/.claude` に置く）
+  ・`.claude/scripts/issue-form.sh`・`.claude/scripts/work-setup.py` → 個人の設定の `scripts/`（command は
+    `bash ~/.claude/scripts/issue-form.sh`・`python3 ~/.claude/scripts/work-setup.py` で呼ぶので、 個人の設定は
+    `~/.claude` に置く。 道具を足したら、 各自が流し直すまで個人の設定に無い）
   追跡していない・無視されたファイルと、 下のフォルダのファイルは置かない。
 
 **既定はリンク、 `--copy` で写し。** Claude Code が `commands/` の中のリンクを読むかは、 Claude Code の文書に
@@ -65,7 +66,7 @@ ROOT = Path(__file__).resolve().parents[2]
 #: (置く物の呼び名, この clone の置き場, 個人の設定の中の置き場の名前, 置く物の名前〔None は `*.md` の全部〕)
 KINDS = (
     ("command", ROOT / ".claude" / "commands", "commands", None),
-    ("道具", ROOT / ".claude" / "scripts", "scripts", ("issue-form.sh",)),
+    ("道具", ROOT / ".claude" / "scripts", "scripts", ("issue-form.sh", "work-setup.py")),
 )
 #: 写しを見分ける印（写しの最後の行に付ける。 道具が付けるだけで、 正本のファイルには無い）
 MARK_KEY = "MirumeAI/.github の install-org-commands.py が置いた写し"
@@ -251,9 +252,9 @@ def apply(plan: list) -> "list[str]":
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    ap = argparse.ArgumentParser(description="個人の Claude Code の設定に、 MirumeAI の共通の command と Issue Form の道具を置く")
+    ap = argparse.ArgumentParser(description="個人の Claude Code の設定に、 MirumeAI の共通の command と、 command が呼ぶ道具を置く")
     ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"),
-                    help="個人の設定の場所（既定: ~/.claude。 command が ~/.claude/scripts/issue-form.sh を呼ぶので変えない）")
+                    help="個人の設定の場所（既定: ~/.claude。 command が ~/.claude/scripts/ の道具を呼ぶので変えない）")
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--copy", action="store_true", help="リンクでなく写しで置く（リンクが読まれないとき）")
     how.add_argument("--uninstall", action="store_true", help="この道具が置いた物を外す")

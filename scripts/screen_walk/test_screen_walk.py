@@ -948,6 +948,8 @@ class PartsTest(unittest.TestCase):
             self.assertIn(json.dumps(sw.KEEPALIVE), sw.NO_OTHER_CHANNELS)
             self.assertEqual(sw.BLOCKED_NAMES, sw.BLOCKED_APIS + ("sendBeacon", "keepalive"))
             script = sw.NO_OTHER_CHANNELS
+            # strict にする（画面の関数が `.caller` で中の関数を取れない）
+            self.assertTrue(script.startswith('(() => {\n  "use strict";\n'))
             # 置き換えた口は、画面が置き換え直せない
             self.assertIn("{value: value, writable: false, configurable: false, enumerable: enumerable}", script)
             self.assertIn("lock(globalThis, name, function () { throw refuse(name); }, false);", script)
@@ -968,6 +970,10 @@ class PartsTest(unittest.TestCase):
             self.assertIn("request = new NativeRequest(input, arguments[1]);", script)
             self.assertIn("if (call(keepaliveOf, request)) {\n      return PromiseReject(refuse(keepaliveName));", script)
             self.assertIn("return call(nativeFetch, globalThis, request);", script)    # ほかの送りは、作った要求を元の fetch へ
+            # 引数の無い fetch は、元の fetch に渡す（元のとおり、引数が足りないと断る）
+            no_arg = "if (arguments.length === 0) return call(nativeFetch, globalThis);"
+            self.assertIn(no_arg, script)
+            self.assertLess(script.index(no_arg), script.index("request = new NativeRequest(input, arguments[1]);"))
             # 知らせの console と localStorage の口は、画面の script より先に（初めの script が流れたときに）控え、断る口と
             # 知らせ直しの中ではそれを使う
             self.assertIn("const tell = console.warn.bind(console);", script)
@@ -979,6 +985,13 @@ class PartsTest(unittest.TestCase):
             # 断るたびに、印つきで知らせ、同じ origin の localStorage にも残す（離れる途中の文書の知らせは道具に届かない）
             self.assertIn('try { tell(key + ":" + name); } catch (e) {}\n'
                           "    if (store) { try { call(setItem, store, key, name); } catch (e) {} }", script)
+            # 記録の受け渡しの置き場は、同じ origin の窓と文書の間で分け合う localStorage（sessionStorage は窓ごと）
+            self.assertIn("const store = (() => { try { return globalThis.localStorage; } catch (e) { return null; } })();",
+                          script)
+            self.assertNotIn("sessionStorage", script)
+            # 掃く輪は、置き場の終わりの鍵から 0 番の鍵まで、どれも見る
+            self.assertIn("for (let i = call(lengthOf, store) - 1; i >= 0; i--) {", script)
+            self.assertEqual(script.count("for (let i = "), 1)
             # 残った知らせは、文書が出来たときと storage の知らせで出して消す
             self.assertIn("  sweep();\n  addEventListener(\"storage\", sweep, true);", script)
             self.assertIn("call(removeItem, store, key);\n        if (name !== null) tell(key + \":\" + name);", script)

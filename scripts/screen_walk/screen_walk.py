@@ -41,11 +41,14 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
   閉じて止める）。ブラウザの側から出て門（route）を通らない送りは、知っている口を断る形で追う: Worker・SharedWorker・
   WebSocketStream・RTCPeerConnection・WebTransport・fetchLater・navigator.sendBeacon と、keepalive の fetch・Request は、
-  初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で止め、WebRTC の UDP と
-  fetchLater はブラウザの起動の引数でも止める）。同じ種類の残り（ブラウザの側から出て、門を通らずに組の口へ届く送り）は、
-  組の口への送りも proxy で照らす二重の門（MirumeAI/.github#461）で塞ぐ。それまでは、画面の段の決め方とログインの
-  送り口を閉じる守りが効かない送りが残りうる（たとえば、先読み〔speculation rules〕とダウンロードのリンクの GET は、
-  今は決め方に当たらない。組の口へは届く。組の口のほかへは網の段で止まる）。
+  初めの script で使えなくする（service worker は文脈で止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも
+  止める）。画面が使おうとした送りは断られ、どこにも届かない。断りの記録は、できる限りのもの: 記録に残れば通らない
+  扱いにするが、離れる文書と同じ origin の文書が後に無いとき（組のもう 1 つの口へ移ったとき・最後の窓を閉じたときなど）
+  や、保存〔localStorage〕が使えない文書・画面が保存を消したときは、記録に残らないことがある。同じ種類の残り（ブラウザの
+  側から出て、門を通らずに組の口へ届く送り）は、組の口への送りも proxy で照らす二重の門（MirumeAI/.github#461）で
+  塞ぐ。#461 までは、画面の段の決め方とログインの送り口を閉じる守りが効かない送り（書き込みを含む）が残りうる（組の口
+  へは届く。組の口のほかへは網の段で止まる。先読み〔speculation rules〕とダウンロードのリンクの GET も、今は決め方に
+  当たらない）。
   止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
   合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
   門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
@@ -480,14 +483,18 @@ BLOCKED_MARK = "mirumeai-screen-walk-blocked:"
 #  知らせて断る形に置き換える。fetch と Request は呼び出しの入口だけを包む: fetch は送る前に元の Request で要求を作って
 #  keepalive を照らし、立っていれば知らせて断る（ほかの送りは、作った要求を元の fetch に渡す）。Request は作った後に
 #  keepalive を照らし、立っていれば知らせて断る（Request.prototype.constructor も包んだ物にする）。どれも置き換え直せない
-#  形にし、使う元の口・照らしの getter・知らせの console と localStorage の口は、画面の script より先に控える
+#  形にし、使う元の口・照らしの getter・知らせの console と localStorage の口は、画面の script より先に控える。strict に
+#  して、画面の関数が `.caller` で中の関数を取れないようにする
 NO_OTHER_CHANNELS = """(() => {
+  "use strict";
   const names = %s, navNames = %s, mark = %s, keepaliveName = %s;
   const tell = console.warn.bind(console);
   const call = Function.prototype.call.bind(Function.prototype.call);
   // 知らせは「頭 + 断りの印 + ":" + 口の名前」。離れる途中の文書（移った・開いた側に閉じられた）の console は道具に
   // 届かないので、断るたびに同じ origin の localStorage にも残し、同じ origin のほかの文書（移った先・開いた側）が、
-  // 出来たときと storage の知らせで console に出して消す。道具は断りの印で重なりを除く
+  // 出来たときと storage の知らせで console に出して消す。道具は断りの印で重なりを除く。記録はできる限りのもの: 同じ
+  // origin の文書が後に無いとき・localStorage が使えない文書・画面が localStorage を消したときは、記録に残らないことが
+  // ある（送りはどれも断る）
   const store = (() => { try { return globalThis.localStorage; } catch (e) { return null; } })();
   const SP = Storage.prototype, random = Math.random, floor = Math.floor, startsWith = String.prototype.startsWith;
   const getItem = SP.getItem, setItem = SP.setItem, removeItem = SP.removeItem, keyAt = SP.key;
@@ -540,6 +547,7 @@ NO_OTHER_CHANNELS = """(() => {
   lock(globalThis, "Request", Request, false);
   lock(NativeRequest.prototype, "constructor", Request, false);
   lock(globalThis, "fetch", function fetch(input) {
+    if (arguments.length === 0) return call(nativeFetch, globalThis);   // 元のとおり、引数が足りないと断る
     let request;
     try {
       request = new NativeRequest(input, arguments[1]);

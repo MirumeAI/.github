@@ -16,8 +16,9 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 権限で、読み込んだときに中身がまるごと流れる）。下の守りは、うっかりを止める壁で、画面の段のコードを閉じ込める箱では
 ない。画面の段は、ブラウザの文脈・ログイン・段・直の要求を、`run.new_context`・`run.login`・`run.step`・`run.close`・
 `run.direct` だけで扱う（`run.browser` から直に文脈を作らない・`ctx.request` で門を通さずに送らない・合言葉の
-ファイルを自分で読まない・`sw` の関数を差し替えない）。画面の段のファイルを変える Pull Request は、秘密と認証の守りに
-触れる変更として見る。
+ファイルを自分で読まない・`sw` の関数を差し替えない・流れと門の値〔`run.sess`・`run.gate`・`run.group` など〕を
+付け替えない・`sw.Session` を自分で作って `sw.login` を呼ばない）。画面の段のファイルを変える Pull Request は、
+秘密と認証の守りに触れる変更として見る。
 
 この道具が受け持つこと（画面の段では書かない）:
 
@@ -27,11 +28,13 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   どれも伏せ字のときだけ撮る。trace と HAR は取らない
 - ログイン: 1 つの流れで 1 度だけ（2 度目は送らずに止める）。1 度失敗したら試し直さずに止め、失敗の印
   （`<案件のフォルダ>/.cache/screen-walk/LOGIN_FAILED`）を残す。印があるうちは流さず、送る前にも印を照らす（人が
-  確かめて消す）。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
+  確かめて消す）。送った後は、合図で止められたときも含めて、どの止まり方でも印を残し、通らなかったときはログインの
+  画面の合言葉の欄を空にする。ログアウトを確かめて終われなかったときも印を残す。ログインの送り口への送りは、道具が
+  送る間のほかは門が止める。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
 - ログアウト: 終わりと、途中で落ちたとき・止められたとき（SIGTERM・SIGHUP・SIGINT）に、控えたセッションで、
   ブラウザに頼らず（urllib・proxy なし・この組の口だけ）ログアウトし、取り消されたかを確かめる。確かめられないと、
-  人に知らせる文を出して終了コード 3 で止まる。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は
-  記録だけにする
+  人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
+  確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
 - ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
   渡せる。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
   （断って印を残し、通らない扱いにする）
@@ -341,8 +344,12 @@ class Gate:
     """ブラウザの要求を決めた形だけに通す（ctx.route に渡す）。止めた要求は道だけを残す（問い合わせの値は残さない）。
 
     verdict は (method, url, origins, login_open) から、通すなら None・止めるなら理由の種類を返す関数。
-    どの決め方でも、組の口でない要求は止める（画面の段の決め方が通しても）。
+    どの決め方でも、組の口でない要求と、ログインを送る間のほかのログインの送り口への送りは止める（画面の段の決め方が
+    通しても）。
     """
+
+    #: ログインの送り口。道具がログインを送る間（login_open）のほかは、どの決め方でも止める
+    LOGIN = LOGIN_PATH
 
     def __init__(self, origins: "tuple[str, ...]", held: "list | None" = None, verdict=None) -> None:
         self.origins = tuple(origins)
@@ -356,6 +363,8 @@ class Gate:
         u = split(url)
         if u.scheme not in ("data", "blob", "about") and f"{u.scheme}://{u.netloc}" not in self.origins:
             return "other-origin"
+        if not self.login_open and method not in ("GET", "HEAD") and u.path.rstrip("/") == self.LOGIN:
+            return "login-closed"
         try:
             got = self.verdict(method, url, self.origins, self.login_open)
         except Exception:   # noqa: BLE001 - 決め方の誤りは止める側に倒す
@@ -504,7 +513,7 @@ def direct(method: str, url: str, headers: "dict[str, str]", *, origins, timeout
 class Session:
     """門番のログインの状態。道具が持ち、どの道の後片付けからも読む。token は表示しない。"""
 
-    __slots__ = ("origin", "fail_mark", "attempted", "token", "token_known", "logout")
+    __slots__ = ("origin", "fail_mark", "attempted", "token", "token_known", "logout", "ctx")
 
     def __init__(self, origin: str, fail_mark: "Path | None" = None) -> None:
         self.origin = origin
@@ -513,6 +522,7 @@ class Session:
         self.token: "str | None" = None
         self.token_known = False       # 押した後に cookie を読めたか（読めないと、セッションの有無が分からない）
         self.logout: "str | None" = None
+        self.ctx = None                # ログインを送った文脈（セッションの有無はこの文脈からだけ読む）
 
     def __repr__(self) -> str:
         return f"Session(attempted={self.attempted}, logout={self.logout!r})"
@@ -525,12 +535,12 @@ class Session:
         self.token = next((c.get("value") for c in cookies if c.get("name") == SESSION_COOKIE), None) or None
         self.token_known = True
 
-    def mark_failed(self) -> None:
+    def mark_failed(self, why: str = "ログインが通らなかった") -> None:
         if self.fail_mark is None:
             return
         try:
             self.fail_mark.write_text(
-                f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} ログインが通らなかった。"
+                f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {why}。"
                 " 人が確かめてから、このファイルを消す\n", encoding="utf-8")
         except OSError:
             pass
@@ -554,24 +564,26 @@ def logout_direct(origin: str, token: str) -> None:
 def end_session(sess: Session, ctx=None) -> None:
     """ログアウトして確かめる。どの道からも呼んでよく、済んでいれば何もしない。
 
-    ブラウザ（ctx）は、押した後の cookie をまだ読めていないときと、cookie を消すときにだけ使い、
-    どの例外も「確かめられない」として扱う。ログアウトそのものは urllib で送る。
+    押した後の cookie をまだ読めていないときは、ログインを送った文脈（sess.ctx）からだけ読む（ほかの文脈からは
+    読まない）。読めなければ「確かめられない」として扱う。cookie は、ログインを送った文脈と渡した文脈（ctx）から消す。
+    ログアウトそのものは urllib で送る。
     """
     if sess.logout is not None:
         return
     if not sess.attempted:
         sess.logout = "not_logged_in"
         return
-    if ctx is not None:
-        if not sess.token_known:
-            try:
-                sess.capture(ctx)
-            except Exception:   # noqa: BLE001 - ブラウザが落ちている
-                pass
+    if not sess.token_known and sess.ctx is not None:
         try:
-            ctx.clear_cookies()
-        except Exception:   # noqa: BLE001
+            sess.capture(sess.ctx)
+        except Exception:   # noqa: BLE001 - ブラウザが落ちている
             pass
+    for c in (sess.ctx, ctx):
+        if c is not None:
+            try:
+                c.clear_cookies()
+            except Exception:   # noqa: BLE001
+                pass
     if not sess.token_known:
         sess.logout = "unconfirmed: セッションの有無を読めない"
         return
@@ -618,6 +630,7 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
         raise StepFailed("ログインの前の状態が違います（ライセンスが使えない・初めの設定が要る・"
                          "もうログインしている）。押さずに止めます。人が確かめてください")
     secret = read_secret(secret_path)
+    filled = False
     try:
         page.goto(origin + LOGIN_PATH)
         page.wait_for_selector("#go", state="visible", timeout=30000)
@@ -626,9 +639,11 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
         if page.locator("#p").get_attribute("type") != "password":
             raise StepFailed("合言葉の入力欄が伏せ字でない。入れずに止めます")
         secret.fill(page)
+        filled = True
         del secret
         if page.locator("#p").get_attribute("type") != "password":
             raise StepFailed("合言葉の入力欄が伏せ字でなくなった。送らずに止めます")
+        sess.ctx = ctx
         sess.attempted = True
         if gate is not None:
             gate.login_open = True
@@ -641,13 +656,14 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
                 gate.login_open = False
         sess.capture(ctx)
     except StepFailed:
-        if sess.attempted:
-            sess.mark_failed()
+        _after_failed_login(page, sess, filled)
         raise
     except Exception as e:   # Playwright の文（呼び出しの記録。入れた値を含みうる）を出さない
-        if sess.attempted:
-            sess.mark_failed()
+        _after_failed_login(page, sess, filled)
         raise StepFailed(f"ログインの段で止まりました（{type(e).__name__}）。試し直しません") from None
+    except BaseException:   # 合図（Interrupted）など。送った後なら、どの止まり方でも印を残す
+        _after_failed_login(page, sess, filled)
+        raise
     try:
         path = urlsplit(page.url).path
         if path == LOGIN_PATH:
@@ -662,9 +678,21 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
         if user.get("role") != ROLE_ADMIN:
             raise StepFailed("ログインした利用者が管理者でない。押さずに止めます")
     except BaseException:
-        sess.mark_failed()
+        _after_failed_login(page, sess, True)
         raise
     return {"role": ROLE_ADMIN}
+
+
+def _after_failed_login(page, sess: Session, filled: bool) -> None:
+    """ログインが通らなかった後: 送った後なら失敗の印を残し、ログインの画面に残った合言葉の欄を空にする。"""
+    if sess.attempted:
+        sess.mark_failed()
+    if filled:
+        try:
+            if urlsplit(page.url).path == LOGIN_PATH:
+                page.fill("#p", "", timeout=5000)
+        except Exception:   # noqa: BLE001 - 空にできなくても、止まる道を変えない
+            pass
 
 
 # ------------------------------------------------------------------ 段
@@ -739,7 +767,8 @@ class Run:
         return any(d.refused for d in self.dialogs) or bool(self.failing())
 
     def failing(self) -> list:
-        return [h for h in self.gate.held if h.get("why") in self.failing_held or h.get("why") == "verdict-error"]
+        return [h for h in self.gate.held
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
@@ -756,7 +785,13 @@ class Run:
         return login(ctx, page, self.group.login, self.secret_path, self.sess, self.gate)
 
     def close(self, ctx, *, logout: bool = False) -> None:
-        """文脈を閉じる。logout ならその前にログアウトして確かめる（ブラウザに頼らない）。"""
+        """文脈を閉じる。logout ならその前にログアウトして確かめる（ブラウザに頼らない）。ログインを送った文脈なら、
+        閉じる前にセッションの有無を読む（閉じた後は読めない）。"""
+        if ctx is self.sess.ctx and not self.sess.token_known:
+            try:
+                self.sess.capture(ctx)
+            except Exception:   # noqa: BLE001 - 読めなければ「確かめられない」のまま
+                pass
         if logout:
             end_session(self.sess, ctx)
         close(ctx)
@@ -774,7 +809,8 @@ class CaseTool:
     - find_group(work_root) -> Group: 起動の記録から組を決める（`read_run_record` で共通の照らしを流し、案件の照らしを足す）。
       道具が照らし直し、写し取って固めた組を、ほかの hook と `run.group` に渡す
     - walk(run: Run): 画面を押す（`run.new_context`・`run.login`・`run.step`・`run.close` を使う。`run.login` は
-      1 つの流れで 1 度だけ）
+      1 つの流れで 1 度だけ。ログインの前に `run.close(ctx, logout=True)` を呼ぶと、その流れのセッションを終えた
+      扱いになり、その後の `run.login` は送らずに止まる。ログアウトつきで閉じるのは、ログインの後にする）
     - not_in_all: `all` に入れない段（名指しのときだけ流す）
     - add_arguments(parser): 案件の引数を足す（`--case-steps`・`--work-root`・`--secret`・`--steps`・`--playwright-dir` は道具の物）
     - check_args(args): 案件の引数を照らす（外れたら Stop）
@@ -1077,7 +1113,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
             raise Stop("画面の段の watched か record_fields が辞書を返しません")
         try:
             before = snapshot(places)
-        except (OSError, TypeError, ValueError, AttributeError) as e:
+        except Exception as e:   # noqa: BLE001 - 画面の段の置き場の形の誤り
             raise Stop(f"照らす置き場の形を読めません（{type(e).__name__}）。前と後の照らしができないので始めません") from None
     except Stop as e:
         print(f"[walk] 止めます: {e}", file=sys.stderr)
@@ -1113,6 +1149,8 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     failed = False
     finish_msgs: list = []
     record_error = None
+    failing: list = []
+    unchanged, changes = True, {}
     try:
         os.environ.clear()
         os.environ.update(clean_environ(start_env, pw_dir / "browsers", tmp))
@@ -1131,6 +1169,9 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     finally:
         SIGNALS["raise"] = False              # ここからの合図は記録だけにする（後片付けを通す）
         end_session(sess)                     # まだ済んでいなければ、控えた token でログアウトして確かめる
+        if sess.attempted and sess.logout != "confirmed" and sess.fail_mark is not None \
+                and not os.path.lexists(sess.fail_mark):
+            sess.mark_failed("ログインを送った後、ログアウトを確かめて終われなかった")
         if tool.finish is not None:
             try:
                 finish_msgs = [str(m) for m in (tool.finish(run) or [])]
@@ -1142,72 +1183,62 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         for sig, h in old_handlers.items():
             signal.signal(sig, h)
         os.umask(mask)
-        try:
-            after = snapshot(places)
-            changes = {name: tree_changes(before[name], after[name]) for name in before}
-            changes = {name: c for name, c in changes.items() if c["added"] or c["removed"] or c["changed"]}
-        except Exception as e:   # noqa: BLE001 - 照らせないときは変わった扱い
-            changes = {"error": type(e).__name__}
-        unchanged = not changes
-        record["unchanged"] = unchanged
-        if not unchanged:
-            record["changes"] = changes
-        record["refused_dialogs"] = [r for d in run.dialogs for r in d.refused]
+        code = 1
         record["finish"] = finish_msgs
         record["logout"] = sess.logout
         record["signals"] = SIGNALS["seen"]
         record["steps"] = walk.steps
         record["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        done = [s["step"] for s in walk.steps if s.get("ok")]
-        wanted = (["login"] if needs_login else []) + steps
-        failing = run.failing()
-        if (failed or not all(s.get("ok") for s in walk.steps) or [s for s in wanted if s not in done]
-                or record["refused_dialogs"] or failing or not unchanged or finish_msgs):
-            code = 1
-        else:
-            code = 0
+        try:
+            try:
+                after = snapshot(places)
+                changes = {name: tree_changes(before[name], after[name]) for name in before}
+                changes = {name: c for name, c in changes.items() if c["added"] or c["removed"] or c["changed"]}
+            except Exception as e:   # noqa: BLE001 - 照らせないときは変わった扱い
+                changes = {"error": type(e).__name__}
+            unchanged = not changes
+            record["unchanged"] = unchanged
+            if not unchanged:
+                record["changes"] = changes
+            record["refused_dialogs"] = [r for d in run.dialogs for r in d.refused]
+            done = [s["step"] for s in walk.steps if s.get("ok")]
+            wanted = (["login"] if needs_login else []) + steps
+            failing = run.failing()
+            if not (failed or not all(s.get("ok") for s in walk.steps) or [s for s in wanted if s not in done]
+                    or record["refused_dialogs"] or failing or not unchanged or finish_msgs):
+                code = 0
+        except Exception as e:   # noqa: BLE001 - 画面の段が流れの値を崩した。通らない扱いにする
+            record_error = f"流れの結果を照らせません（{type(e).__name__}）"
         if sess.attempted and sess.logout not in ("confirmed", "no_session"):
             code = 3
         record["result"] = {0: "passed", 1: "failed", 3: "logout_unconfirmed"}[code]
         try:
-            body = json.dumps(_plain(record), ensure_ascii=False, indent=2, default=str)
+            try:
+                data = (json.dumps(_plain(record), ensure_ascii=False, indent=2, default=str) + "\n").encode("utf-8")
+            except UnicodeError:              # UTF-8 に直せない文字（道の名前など）は、\u の形で残す
+                data = (json.dumps(_plain(record), ensure_ascii=True, indent=2, default=str) + "\n").encode("ascii")
         except Exception as e:   # noqa: BLE001 - 画面の段の値が書けない。決めた値だけを残し、通らない扱いにする
             code = 3 if code == 3 else 1
             record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
             record_error = f"記録の値を書けません（{type(e).__name__}）"
-            body = json.dumps({"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "run_id": str(group.run_id),
-                               "result": record["result"], "logout": str(sess.logout), "record_error": record_error,
-                               "steps": [{"step": str(s.get("step")), "ok": s.get("ok") is True}
-                                         for s in walk.steps if isinstance(s, dict)]},
-                              ensure_ascii=False, indent=2)
+            data = (json.dumps({"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "result": record["result"],
+                                "logout": str(sess.logout), "record_error": record_error}, ensure_ascii=True, indent=2)
+                    + "\n").encode("ascii")
         walk_json = out / "walk.json"
         try:
             fd = os.open(walk_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(body + "\n")
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
         except OSError as e:
             code = 3 if code == 3 else 1
             record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
             record_error = f"記録（walk.json）を書けません（{type(e).__name__}）"
-    if record["held"]:
-        kinds = sorted({f"{h['why']} {h['method']} {h['where']}" for h in record["held"]})
-        print(f"[walk] 止めた要求: {kinds}", flush=True)
-    if failing:
-        print("[walk] 画面が、通らない扱いの要求を送ろうとしたので止めました（段が通らない）。人に知らせてください",
-              file=sys.stderr)
-    if record["refused_dialogs"]:
-        print(f"[walk] 画面の確かめを断りました（この道具はどの確かめも受けない）: {record['refused_dialogs']}", flush=True)
-    for notice in dict.fromkeys(s["notice"] for s in walk.steps if s.get("notice")):
-        print(f"[walk] {notice}", file=sys.stderr)
-    for m in finish_msgs:
-        print(f"[walk] {m}。人に知らせてください", file=sys.stderr)
-    if not unchanged:
-        counts = {name: ({k: v for k, v in c.items() if k != "paths"} if isinstance(c, dict) else c)
-                  for name, c in changes.items()}
-        print(f"[walk] 照らす置き場の中が、流す前と変わりました（{counts}。道は walk.json）。人に知らせてください",
-              file=sys.stderr)
+    try:
+        _report(record, walk.steps, failing, finish_msgs, unchanged, changes)
+    except Exception:   # noqa: BLE001 - 画面の段の値で知らせが崩れても、下の知らせと終了コードは残す
+        print("[walk] 流れの知らせを出せませんでした。walk.json を見てください", file=sys.stderr)
     if sess.fail_mark is not None and sess.attempted and os.path.lexists(sess.fail_mark):
-        print(f"[walk] ログインが通らなかった印を残しました（{sess.fail_mark}）。人に知らせてください。"
+        print(f"[walk] ログインの失敗の印を残しました（{sess.fail_mark}）。人に知らせてください。"
               " 人が確かめて消すまで流しません", file=sys.stderr)
     if record_error:
         print(f"[walk] {record_error}。通らない扱いにします。人に知らせてください", file=sys.stderr)
@@ -1217,6 +1248,26 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     print(f"[walk] 結果: {record['result']}（ログアウト: {sess.logout}）。記録: {walk_json}", flush=True)
     return code
 
+
+def _report(record: dict, steps: list, failing: list, finish_msgs: list, unchanged: bool, changes: dict) -> None:
+    """流れの知らせ（止めた要求・画面の確かめ・段の知らせ・後片付け・置き場の変化）を出す。"""
+    if record["held"]:
+        kinds = sorted({f"{h['why']} {h['method']} {h['where']}" for h in record["held"]})
+        print(f"[walk] 止めた要求: {kinds}", flush=True)
+    if failing:
+        print("[walk] 画面が、通らない扱いの要求を送ろうとしたので止めました（段が通らない）。人に知らせてください",
+              file=sys.stderr)
+    if record["refused_dialogs"]:
+        print(f"[walk] 画面の確かめを断りました（この道具はどの確かめも受けない）: {record['refused_dialogs']}", flush=True)
+    for notice in dict.fromkeys(s["notice"] for s in steps if s.get("notice")):
+        print(f"[walk] {notice}", file=sys.stderr)
+    for m in finish_msgs:
+        print(f"[walk] {m}。人に知らせてください", file=sys.stderr)
+    if not unchanged:
+        counts = {name: ({k: v for k, v in c.items() if k != "paths"} if isinstance(c, dict) else c)
+                  for name, c in changes.items()}
+        print(f"[walk] 照らす置き場の中が、流す前と変わりました（{counts}。道は walk.json）。人に知らせてください",
+              file=sys.stderr)
 
 if __name__ == "__main__":
     sys.exit(main())

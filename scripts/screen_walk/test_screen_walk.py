@@ -214,12 +214,13 @@ class FakePage:
         pass
 
     def wait_for_function(self, *a, **k):
-        pass
+        if self.ctx.browser.wait_fails:
+            raise TimeoutError("wait_for_function: Timeout")
 
     def locator(self, sel):
         return FakeLocator(self, sel)
 
-    def fill(self, sel, value):
+    def fill(self, sel, value, **k):
         if self.fill_raises:
             raise RuntimeError(f"locator.fill: Timeout while filling {sel} with value {value!r}")
         self.filled[sel] = value
@@ -231,6 +232,8 @@ class FakePage:
         if tok:
             self.ctx.token = tok
             self.url = self.ctx.browser.gk.origin + self.after_login
+        if self.ctx.browser.interrupt_click:
+            raise sw.Interrupted("SIGTERM")
 
     def screenshot(self, path, **k):
         self.masks = [m.sel for m in k.get("mask") or []]
@@ -290,9 +293,11 @@ class FakeCtx:
 class FakeBrowser:
     version = "fake-browser 1.0"
 
-    def __init__(self, gk, fill_raises=False):
+    def __init__(self, gk, fill_raises=False, wait_fails=False, interrupt_click=False):
         self.gk = gk
         self.fill_raises = fill_raises
+        self.wait_fails = wait_fails
+        self.interrupt_click = interrupt_click
         self.contexts = []
 
     def new_context(self, **kw):
@@ -308,6 +313,7 @@ import json, os, signal
 from pathlib import Path
 
 CFG = json.loads((Path(__file__).parent / "steps.json").read_text(encoding="utf-8"))
+KEPT = {}
 
 
 def case_tool(sw):
@@ -323,7 +329,8 @@ def case_tool(sw):
                             config_root=CFG.get("raw_config_root"), info=CFG.get("info", {}))
         rr = sw.read_run_record(work_root, roles={"ui": "ui_port", "gdm": "gdm_port"}, alive=lambda pid, rid: True)
         root = Path(CFG["config_root"]) if CFG.get("config_root") else None
-        return sw.Group(rr.run_id, rr.path, rr.origins, rr.origins["gdm"], config_root=root, info={"commit": "abc"})
+        KEPT["origins"], KEPT["info"] = rr.origins, {"commit": "abc"}
+        return sw.Group(rr.run_id, rr.path, rr.origins, rr.origins["gdm"], config_root=root, info=KEPT["info"])
 
     def look(run, ctx, page):
         page.goto(run.group.login + "/pages/index.html")
@@ -346,10 +353,34 @@ def case_tool(sw):
             (Path(run.args.work_root) / "data.txt").write_text("changed", encoding="utf-8")
         if mode == "probe":
             ctx.fake_request("GET", run.group.login + "/probe")
+        if mode == "odd_name":
+            (Path(run.args.work_root) / "odd-\udcff").write_bytes(b"x")
+        if mode == "prewrite":
+            (run.walk.out / "walk.json").write_text("{}", encoding="utf-8")
+        if mode == "odd_place":
+            KEPT["places"]["w2"] = (123, ())
+        if mode == "broken_steps":
+            run.walk.steps.append(object())
+        if mode == "login_post":
+            ctx.fake_request("POST", run.group.login + "/auth/login")
         shot = run.walk.shot(page, "top")
         return {"screens": [shot], "env": sorted(os.environ), "masks": page.masks}
 
     def walk(run):
+        if CFG.get("split_close"):
+            ctx = run.new_context()
+            page = ctx.new_page()
+            run.step("login", lambda: run.login(ctx, page))
+            other = run.new_context()
+            if CFG["split_close"] == "login_first":
+                run.close(ctx)
+                run.close(other, logout=True)
+            elif CFG["split_close"] == "other_first":
+                run.close(other, logout=True)
+                run.close(ctx)
+            else:                                   # ログインした文脈は開いたまま
+                run.close(other, logout=True)
+            return
         ctx = run.new_context()
         try:
             page = ctx.new_page()
@@ -379,6 +410,8 @@ def case_tool(sw):
             raise RuntimeError("boom")
         if CFG.get("verdict") == "crash_probe" and urlsplit(url).path == "/probe":
             raise RuntimeError("boom")
+        if CFG.get("verdict") == "open":
+            return None
         if method == "POST" and urlsplit(url).path == "/auth/login" and login_open:
             return None
         return None if method in ("GET", "HEAD") else "write"
@@ -405,6 +438,9 @@ def case_tool(sw):
             raise RuntimeError("boom")
         if mode == "widen":
             group.origins["more"] = "http://127.0.0.1:1"
+        if mode == "widen_kept":
+            KEPT["origins"]["more"] = "http://127.0.0.1:1"
+            KEPT["info"]["commit"] = "changed"
 
     class Odd:
         def __str__(self):
@@ -437,7 +473,8 @@ def case_tool(sw):
             return [str(work_root)]
         if mode == "odd":
             return {"w": (123, ())}
-        return {"work_root": (work_root, ("app_run",))}
+        KEPT["places"] = {"work_root": (work_root, ("app_run",))}
+        return KEPT["places"]
 
     return sw.CaseTool(
         description="試験の画面の段",
@@ -526,8 +563,8 @@ class Case:
         self.tmp.cleanup()
 
 
-def run_main(case, gk, *extra, fill_raises=False, env=None):
-    browser = FakeBrowser(gk, fill_raises=fill_raises)
+def run_main(case, gk, *extra, fill_raises=False, env=None, wait_fails=False, interrupt_click=False):
+    browser = FakeBrowser(gk, fill_raises=fill_raises, wait_fails=wait_fails, interrupt_click=interrupt_click)
 
     @contextmanager
     def launch(pw_dir):
@@ -671,6 +708,22 @@ class PartsTest(unittest.TestCase):
             self.assertEqual(r.result, "abort")
         finally:
             sw.origin_verdict, sw._origin = saved
+
+    def test_gate_closes_login_outside_login(self):
+        o = "http://127.0.0.1:8100"
+        held = []
+        g = sw.Gate((o,), held)
+        for method, url, want in [("POST", o + "/auth/login", "abort"), ("POST", o + "/auth/login/", "abort"),
+                                  ("PUT", o + "/auth/login", "abort"), ("GET", o + "/auth/login", "continue"),
+                                  ("POST", o + "/api/x", "continue")]:
+            r = FakeRoute(method, url)
+            g(r)
+            self.assertEqual(r.result, want, (method, url))
+        self.assertEqual({h["why"] for h in held}, {"login-closed"})
+        g.login_open = True
+        r = FakeRoute("POST", o + "/auth/login")
+        g(r)
+        self.assertEqual(r.result, "continue")
 
     def test_gate_verdict_error_holds(self):
         def broken(*a):
@@ -834,8 +887,8 @@ class LoginTest(unittest.TestCase):
         self.gk.stop()
         self.tmp.cleanup()
 
-    def login(self, fill_raises=False, after="/pages/index.html", password_type="password"):
-        b = FakeBrowser(self.gk, fill_raises=fill_raises)
+    def login(self, fill_raises=False, after="/pages/index.html", password_type="password", **opts):
+        b = FakeBrowser(self.gk, fill_raises=fill_raises, **opts)
         ctx = b.new_context()
         page = ctx.new_page()
         page.after_login = after
@@ -861,7 +914,7 @@ class LoginTest(unittest.TestCase):
         sw.login(ctx, page, self.gk.origin, self.secret, sess, gate)
         self.assertEqual(held, [])
         self.assertEqual(ctx.fake_request("POST", self.gk.origin + "/auth/login"), "abort")
-        self.assertEqual([h["why"] for h in held], ["write"])
+        self.assertEqual([h["why"] for h in held], ["login-closed"])
         sw.end_session(sess, ctx)
 
     def test_refuses_odd_gatekeeper_state(self):
@@ -879,6 +932,22 @@ class LoginTest(unittest.TestCase):
             sw.login(ctx, page, self.gk.origin, self.secret, sess, gate)
         self.assertTrue(self.mark.exists())
         self.assertNotIn(PASSWORD, self.mark.read_text(encoding="utf-8"))
+        self.assertEqual(page.filled["#p"], "")                       # 合言葉の欄を空にした
+
+    def test_mark_left_on_any_stop_after_sending(self):
+        for wrong in (True, False):
+            with self.subTest(wrong=wrong):
+                if self.mark.exists():
+                    self.mark.unlink()
+                pw = f"wrong-{PASSWORD}" if wrong else PASSWORD
+                self.secret.write_text(f"{USER}\n{pw}\n", encoding="utf-8")
+                ctx, page, sess, gate = self.login(interrupt_click=True)
+                with self.assertRaises(sw.Interrupted):
+                    sw.login(ctx, page, self.gk.origin, self.secret, sess, gate)
+                self.assertTrue(self.mark.exists())
+                self.assertFalse(gate.login_open)
+                sw.end_session(sess, ctx)
+                self.assertEqual(self.gk.srv.sessions, set())
 
     def test_unmasked_field_is_not_filled(self):
         ctx, page, sess, gate = self.login(password_type="text")
@@ -1036,7 +1105,65 @@ class MainTest(unittest.TestCase):
         code, out, err, _ = run_main(c, self.gk)
         self.assertEqual(code, 3)
         self.assertIn("ログアウトを確かめられません", err)
+        self.assertTrue((c.case / ".cache" / "screen-walk" / sw.LOGIN_FAILED).exists())   # 人が確かめるまで流さない
         self.assert_no_secret(c, out, err)
+        code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 2)
+        self.assertEqual(browser.contexts, [])
+
+    def test_session_is_read_only_from_login_context(self):
+        for order in ("login_first", "other_first", "login_open"):
+            with self.subTest(order=order):
+                c = self.case({"split_close": order})
+                code, out, err, browser = run_main(c, self.gk, wait_fails=True)
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(c.walk_json()["logout"], "confirmed")
+                self.assertEqual(self.gk.srv.sessions, set())
+                self.assertTrue((c.case / ".cache" / "screen-walk" / sw.LOGIN_FAILED).exists())
+                self.assertIsNone(browser.contexts[0].token)            # ログインした文脈の cookie も消す
+
+    def test_login_send_outside_login_fails(self):
+        c = self.case({"verdict": "open", "look": "login_post"})
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual([h["why"] for h in c.walk_json()["held"]], ["login-closed"])
+        self.assertEqual(self.gk.srv.login_posts, 1)
+
+    def test_record_and_notice_survive_odd_values(self):
+        for look, why in (("odd_name", None), ("broken_steps", "流れの結果を照らせません"),
+                          ("prewrite", "walk.json）を書けません")):
+            for keep in (False, True):
+                with self.subTest(look=look, keep=keep):
+                    self.gk.srv.keep_session = keep
+                    c = self.case({"look": look})
+                    code, out, err, _ = run_main(c, self.gk)
+                    self.assertEqual(code, 3 if keep else 1, out + err)
+                    if why:
+                        self.assertIn(why, err)
+                    if keep:
+                        self.assertIn("ログアウトを確かめられません", err)
+                    if look == "odd_name":
+                        rec = c.walk_json()
+                        self.assertEqual(rec["changes"]["work_root"]["added"], 1)
+                        if not keep:
+                            self.assertEqual(rec["logout"], "confirmed")
+                    self.assert_no_secret(c, out, err)
+        self.gk.srv.keep_session = False
+
+    def test_checked_group_does_not_follow_later_changes(self):
+        c = self.case({"preflight": "widen_kept", "look": "other"})
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 0, out + err)
+        rec = c.walk_json()
+        self.assertEqual(len(rec["origins"]), 2)
+        self.assertEqual(rec["group"], {"commit": "abc"})
+        self.assertEqual([h["why"] for h in rec["held"]], ["other-origin"])
+
+    def test_place_check_error_after_run_fails(self):
+        c = self.case({"look": "odd_place"})
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(c.walk_json()["changes"], {"error": "TypeError"})
 
     def test_finish_message_fails(self):
         c = self.case({"finish": "検査を終えられませんでした"})
@@ -1147,6 +1274,8 @@ class MainTest(unittest.TestCase):
             ({"origins": good, "login": good["gdm"]}, {"pids": {}}, "pids"),
             ({"origins": good, "login": good["gdm"]}, {"pids": {"../x": MARKED["ui"]}}, "役の名前"),
             ({"origins": good, "login": good["gdm"]}, {"pids": {"ui": MARKED["ui"], "gdm": 999999}},
+             "gdm が動いていません"),
+            ({"origins": good, "login": good["gdm"]}, {"pids": {"ui": MARKED["ui"], "gdm": MARKED["ui"]}},
              "gdm が動いていません"),
         ]
         for cfg, rec_change, why in bad:

@@ -1,12 +1,14 @@
 ---
-description: development-docs / .github の変更時に必要な整合確認と、変更記録の要否の確認と追記を行う
+description: development-docs / .github の変更時に必要な整合確認を行う（運用の現状・変更記録は週 1 回のまとめ）
 ---
 
 GitHub 運用、`MirumeAI/.github`、`MirumeAI/development-docs` を変更したので、次を確認・実施してください。
 
-## 1. 現状文書との整合
+運用の現状（`00_management/current_github_operation.md`）・変更記録（`00_management/implementation_changelog.md`）・新しく参加する人向けの資料の素材は、Pull Request ごとには直さない。プラットフォームのセッションが毎週月曜日に、前の週の分をまとめて直す（development-docs の開発の手順〔`02_github_workflow/github_rules.md`〕の「決まりの文書を変えるとき」の「週 1 回のまとめ」。2026-12-11 の利用者の決定）。
 
-`00_management/current_github_operation.md` を読み、今回の変更後の実態と一致しているか確認する。
+## 1. 守りの記述との整合
+
+守りの決まり（ガード・設定・守りの検査・秘密・Public に書かないこと・データと顧客の間の混入の決まり・Merge の門・人の判断・人の確認・消す手順と動かす手順）を変えたときだけ、`00_management/current_github_operation.md` の守りの記述が今回の変更の後の実態と一致しているか確認し、食い違えばこの Pull Request で直す（development-docs の外〔`MirumeAI/.github` など〕で変えたときは、development-docs の Issue と Pull Request を別に作り、週を待たずに直す）。ほかの文書がその時に運用の現状を直すと決めている物（混入の照合を有効にした Repository の記録・Repository を作った後の一覧など）も同じ。
 特に次を取り違えないこと。
 
 - **実装済み**: リポジトリ内のファイルで確認できる
@@ -15,15 +17,15 @@ GitHub 運用、`MirumeAI/.github`、`MirumeAI/development-docs` を変更した
 
 確認していない GitHub 設定を「実装済み」と書かない。
 
-## 2. 変更記録
+## 2. 変更記録（週 1 回のまとめのときだけ）
 
-`00_management/implementation_changelog.md` の「記録ルール」に当たる変更（GitHub の設定を変えた・運用ルールそのものを変えた・社内開発手順書の更新が要る・後から理由を探しそうな判断をした）なら、「記録（1行形式）」の先頭に 1 行を足す。当たらなければ書かない。
+Pull Request ごとには書かない。週 1 回のまとめでは、development-docs の `python3 scripts/weekly_changes.py --since <前の週の月曜日> --until <今週の月曜日>` が出す下書き（その週に merge した development-docs と `MirumeAI/.github` の Pull Request。写しの同期は出さない）から、`00_management/implementation_changelog.md` の「記録ルール」に当たる行（GitHub の設定を変えた・運用ルールそのものを変えた・社内開発手順書の更新が要る・後から理由を探しそうな判断をした）だけを残し、「記録（1行形式）」の先頭に足す。
 
 ```markdown
 - YYYY-MM-DD #<Issue番号> 変更の要約（社内開発手順書で更新すべき章があれば、その章）
 ```
 
-番号は Issue の番号を書く（Pull Request の番号は、作る前は分からないため）（別の Repository の Issue は `MirumeAI/<Repository>#<番号>` と書く）。並んだ Pull Request と衝突したら、両方の行を残す（新しいものを上）。
+番号は Issue の番号を書く（別の Repository の Issue は `MirumeAI/<Repository>#<番号>` と書く）。
 
 ## 3. .github との矛盾確認
 

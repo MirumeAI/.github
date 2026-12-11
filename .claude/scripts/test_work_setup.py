@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""作業の置き場を開発の標準の形で作る道具（`.claude/scripts/work-setup.py`）の試験（#454・#403）。
+
+守ること:
+  ・worktree: clone の隣に `<clone の名前>-<Issue 番号>/` の作業ツリーと `<頭>/<Issue 番号>-<説明>` の Branch を、
+    origin の main（取り直した物）から作る。 **clone の checkout（Branch・HEAD・作業中のファイル）と手元の main は
+    動かさない**。 作業ツリーの中から流しても、 元の clone の隣に作る。 置き場に物がある・同じ Issue の Branch が
+    手元か origin にある・頭と説明と番号の形が違う・`.venvs/` の下では、 何も作らずに止まる
+  ・experiment-dir: 案件のフォルダの作業ルート（`<名前>_data/`。 1 つだけ）に `experiments/<Issue 番号>/` を作る。
+    既にあれば中に触らない。 作業ルートを決められない・リンク・案件のフォルダの直下でない所では止まる
+  ・record: Experiment の作業ツリーの `evaluation/<日付>_<題>.md` に 6 つの見出しの骨組みを作る。 ほかの Branch・
+    既にある記録・題と日付の形の誤りでは止まり、 既にある物を上書きしない
+  ・check: 名前・見出しの並び・中身・データの版・結論の値と、 書かない物（IP・手元の絶対の道・作業ルートの道・
+    manifest の行）を照らし、 当たった所は行の番号と種類だけを出す（中身を出さない）
+
+本物の clone と作業ルートには触れない（一時フォルダに origin・案件のフォルダ・clone を作って流す）。
+"""
+from __future__ import annotations
+
+import os
+
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
+import subprocess                                           # noqa: E402
+import sys                                                  # noqa: E402
+import tempfile                                             # noqa: E402
+import unittest                                             # noqa: E402
+from pathlib import Path                                    # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE / "work-setup.py"
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+ENV = dict(os.environ, **GIT_ENV)
+SHA = "sha256:" + "ab" * 32
+#: 照らしの試験に使う、 書いてはいけない物の見本（文書用に取ってある住所と、 実在しない手元の道。 この
+#: Repository は Public なので、 試験の中でも字のまま書かずに組み立てる）
+SAMPLE_IP = ".".join(("192", "0", "2", "10"))
+SAMPLE_HOME = "/" + "/".join(("home", "someone", "x_data", "experiments", "1"))
+
+
+def git(repo: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args],
+                       check=True, capture_output=True, text=True, env=ENV)
+    return r.stdout.strip()
+
+
+def good_record(**change: str) -> str:
+    parts = {"目的": "方式 A と B のどちらを使うかを決める。",
+             "データの版": f"- 評価: DS-01・120 枚・40 MB・{SHA}",
+             "条件": "Baseline から前処理だけを変えた。",
+             "結果": "| 指標 | 値 | 成功条件 |\n|---|---|---|\n| 見逃し | 0/40 | 0 |",
+             "結論": "採用。 成功条件を満たした。",
+             "次": "製品のパッケージに入れる。"}
+    parts.update(change)
+    return "# 題\n\n" + "".join(f"## {k}\n\n{v}\n\n" for k, v in parts.items())
+
+
+class Base(unittest.TestCase):
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        self.origin = self.dir / "origin.git"
+        seed = self.dir / "seed"
+        seed.mkdir()
+        git(seed, "init", "-q", "-b", "main")
+        (seed / "evaluation").mkdir()
+        (seed / "evaluation" / "README.md").write_text("評価の記録\n", encoding="utf-8")
+        (seed / "src").mkdir()
+        (seed / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "first")
+        git(self.dir, "clone", "-q", "--bare", str(seed), str(self.origin))
+        self.seed = seed
+        git(seed, "remote", "add", "origin", str(self.origin))
+        self.case = self.dir / "case"
+        self.case.mkdir()
+        self.clone = self.case / "repo"
+        git(self.dir, "clone", "-q", str(self.origin), str(self.clone))
+
+    def run_tool(self, *args: str, cwd: "Path | None" = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True,
+                              cwd=str(cwd or self.clone), env=ENV)
+
+    def snapshot(self) -> "tuple[str, str, str, str]":
+        """clone の checkout の様子（Branch・HEAD・手元の main・作業中の変更）。"""
+        return (git(self.clone, "branch", "--show-current"), git(self.clone, "rev-parse", "HEAD"),
+                git(self.clone, "rev-parse", "refs/heads/main"),
+                git(self.clone, "status", "--porcelain=v1", "--untracked-files=all"))
+
+
+class WorktreeTest(Base):
+
+    def test_it_makes_the_worktree_beside_the_clone_without_moving_the_checkout(self) -> None:
+        # origin の main が進み、 clone はまだ取っていない。 clone に作業中の変更がある
+        (self.seed / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+        git(self.seed, "commit", "-q", "-a", "-m", "second")
+        git(self.seed, "push", "-q", "origin", "main")
+        new_main = git(self.seed, "rev-parse", "HEAD")
+        (self.clone / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
+        before = self.snapshot()
+        r = self.run_tool("worktree", "42", "feature", "camera-reconnect")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = self.case / "repo-42"
+        self.assertTrue((wt / ".git").is_file())
+        self.assertEqual(git(wt, "branch", "--show-current"), "feature/42-camera-reconnect")
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), new_main, "origin の main（取り直した物）から作っていない")
+        self.assertEqual((wt / "src" / "app.py").read_text(encoding="utf-8"), "x = 2\n")
+        self.assertEqual(self.snapshot(), before, "clone の checkout か手元の main を動かした")
+        self.assertEqual((self.clone / "src" / "app.py").read_text(encoding="utf-8"), "x = 99\n")
+        self.assertIn(str(wt), r.stdout)
+        self.assertIn("merge した時・取りやめた時", r.stdout)
+        # 追跡の設定を付けない（push の先を決めるのは push の時）
+        self.assertEqual(subprocess.run(["git", "-C", str(wt), "config", "branch.feature/42-camera-reconnect.merge"],
+                                        capture_output=True, env=ENV).returncode, 1)
+
+    def test_each_issue_kind_gets_its_prefix(self) -> None:
+        for n, kind in ((1, "feature"), (2, "fix"), (3, "experiment")):
+            with self.subTest(kind=kind):
+                r = self.run_tool("worktree", str(n), kind, "x")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(git(self.case / f"repo-{n}", "branch", "--show-current"), f"{kind}/{n}-x")
+
+    def test_from_inside_a_worktree_it_still_goes_beside_the_clone(self) -> None:
+        self.assertEqual(self.run_tool("worktree", "5", "fix", "a").returncode, 0)
+        r = self.run_tool("worktree", "6", "fix", "b", cwd=self.case / "repo-5" / "src")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.case / "repo-6").is_dir())
+        self.assertFalse((self.case / "repo-5-6").exists())
+
+    def test_it_stops_when_something_is_already_there(self) -> None:
+        mine = self.case / "repo-7"
+        mine.mkdir()
+        (mine / "keep.txt").write_text("人の物\n", encoding="utf-8")
+        before = self.snapshot()
+        r = self.run_tool("worktree", "7", "feature", "a")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("既に物があります", r.stderr)
+        self.assertEqual([p.name for p in mine.iterdir()], ["keep.txt"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(git(self.clone, "branch", "--list", "feature/7-*"), "")
+
+    def test_one_branch_per_issue_locally_and_on_origin(self) -> None:
+        git(self.clone, "branch", "fix/8-old", "main")
+        r = self.run_tool("worktree", "8", "feature", "new")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("手元に既にあります", r.stderr)
+        self.assertFalse((self.case / "repo-8").exists())
+        git(self.seed, "push", "-q", "origin", "main:refs/heads/experiment/9-other")
+        r = self.run_tool("worktree", "9", "experiment", "mine")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("origin に", r.stderr)
+        self.assertFalse((self.case / "repo-9").exists())
+
+    def test_another_issue_whose_number_starts_the_same_is_not_this_issue(self) -> None:
+        """Issue 9 の Branch を探すとき、 Issue 90 の Branch（手元・origin）に当たらない（番号の後の `-` まで見る）。"""
+        git(self.clone, "branch", "fix/90-old", "main")
+        git(self.seed, "push", "-q", "origin", "main:refs/heads/feature/90-x")
+        r = self.run_tool("worktree", "9", "experiment", "y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.case / "repo-9", "branch", "--show-current"), "experiment/9-y")
+
+    def test_it_stops_on_wrong_forms(self) -> None:
+        for args in (("0", "feature", "a"), ("12a", "feature", "a"), ("12", "feature", "Camera"),
+                     ("12", "feature", "カメラ"), ("12", "feature", "a--b"), ("12", "feature", "-a"),
+                     ("12", "feature", "a" * 51)):
+            with self.subTest(args=args):
+                r = self.run_tool("worktree", *args)
+                self.assertIn(r.returncode, (1, 2), r.stderr)   # - で始まる物は引数の誤り（2）
+                self.assertFalse((self.case / "repo-12").exists())
+        r = self.run_tool("worktree", "12", "hotfix", "a")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((self.case / "repo-12").exists())
+
+    def test_it_does_not_work_under_venvs(self) -> None:
+        under = self.case / ".venvs" / "src"
+        under.mkdir(parents=True)
+        core = under / "core"
+        git(self.dir, "clone", "-q", str(self.origin), str(core))
+        r = self.run_tool("worktree", "13", "fix", "a", cwd=core)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(".venvs", r.stderr)
+        self.assertEqual(sorted(p.name for p in under.iterdir()), ["core"])
+
+    def test_it_does_not_work_in_a_venvs_worktree_of_a_clone_outside(self) -> None:
+        """運用の形: 組の venv が読む `.venvs/src/<Core>-<12 桁>/` は、 案件のフォルダの Core の clone の作業ツリー。
+        その中から流しても、 clone の隣に作らずに止まる（子の命令のどれも）。"""
+        core = self.case / "core"
+        git(self.dir, "clone", "-q", str(self.origin), str(core))
+        (self.case / "case_data").mkdir()
+        venv_wt = self.case / ".venvs" / "src" / "core-0123456789ab"
+        venv_wt.parent.mkdir(parents=True)
+        git(core, "worktree", "add", "-q", "-b", "experiment/15-a", str(venv_wt), "main")
+        before = sorted(p.name for p in self.case.iterdir())
+        for args in (("worktree", "15", "fix", "a"), ("experiment-dir", "15"), ("record", "15", "題")):
+            with self.subTest(args=args[0]):
+                r = self.run_tool(*args, cwd=venv_wt / "src")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(".venvs", r.stderr)
+                self.assertEqual(sorted(p.name for p in self.case.iterdir()), before)
+                self.assertFalse((self.case / "case_data" / "experiments").exists())
+                self.assertEqual([p.name for p in (venv_wt / "evaluation").iterdir()], ["README.md"])
+
+    def test_outside_git_it_stops(self) -> None:
+        r = self.run_tool("worktree", "14", "fix", "a", cwd=self.case)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("git の checkout の中ではありません", r.stderr)
+
+
+class ExperimentDirTest(Base):
+
+    def test_it_makes_the_issue_folder_under_the_work_root_and_keeps_what_is_there(self) -> None:
+        wr = self.case / "case_data"
+        wr.mkdir()
+        (self.case / "case_data_try").mkdir()
+        r = self.run_tool("experiment-dir", "21")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = wr / "experiments" / "21"
+        self.assertTrue(out.is_dir())
+        self.assertIn("作った", r.stdout)
+        self.assertFalse((self.case / "case_data_try" / "experiments").exists())
+        (out / "result.csv").write_text("1\n", encoding="utf-8")
+        r = self.run_tool("experiment-dir", "21")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("既にある", r.stdout)
+        self.assertEqual((out / "result.csv").read_text(encoding="utf-8"), "1\n")
+
+    def test_from_a_worktree_it_uses_the_case_folder_of_the_clone(self) -> None:
+        (self.case / "case_data").mkdir()
+        self.assertEqual(self.run_tool("worktree", "22", "experiment", "a").returncode, 0)
+        r = self.run_tool("experiment-dir", "22", cwd=self.case / "repo-22")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.case / "case_data" / "experiments" / "22").is_dir())
+
+    def test_it_stops_when_the_work_root_is_not_one(self) -> None:
+        r = self.run_tool("experiment-dir", "23")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 つに決められません", r.stderr)
+        (self.case / "a_data").mkdir()
+        (self.case / "b_data").mkdir()
+        r = self.run_tool("experiment-dir", "23")
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse((self.case / "a_data" / "experiments").exists())
+        r = self.run_tool("experiment-dir", "23", "--work-root", str(self.case / "b_data"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.case / "b_data" / "experiments" / "23").is_dir())
+
+    def test_it_takes_only_a_work_root_by_name_and_outside_git(self) -> None:
+        """名指しの作業ルートも、 案件のフォルダの直下の `<名前>_data`・`<名前>_data_try` で、 Git の作業ツリーの外の
+        物だけを受ける（B の MAJOR-1・A の 1）。"""
+        self.assertEqual(self.run_tool("worktree", "25", "experiment", "a").returncode, 0)
+        wt = self.case / "repo-25"
+        for name in (".cache", ".secrets", "config", ".venvs", "other", "data"):
+            (self.case / name).mkdir()
+        git_root = self.case / "g_data"          # 名前は合うが、 Git の作業ツリー
+        git_root.mkdir()
+        git(git_root, "init", "-q", "-b", "main")
+        cases = {"作業ツリー": (str(wt), self.case), "作業ツリー（.）": (".", wt), "clone": (str(self.clone), self.case),
+                 ".cache": (str(self.case / ".cache"), self.case), ".secrets": (str(self.case / ".secrets"), self.case),
+                 "config": (str(self.case / "config"), self.case), ".venvs": (str(self.case / ".venvs"), self.case),
+                 "名前の違うフォルダ": (str(self.case / "other"), self.case),
+                 "data": (str(self.case / "data"), self.case), "Git の作業ツリー": (str(git_root), self.case)}
+        for label, (given, cwd) in cases.items():
+            with self.subTest(label=label):
+                r = self.run_tool("experiment-dir", "25", "--work-root", given, cwd=wt if cwd == self.case else cwd)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                target = (cwd / given) if not Path(given).is_absolute() else Path(given)
+                self.assertFalse((target / "experiments").exists(), f"{label} に置き場を作った")
+        self.assertIn("`<名前>_data/`", self.run_tool("experiment-dir", "25", "--work-root", str(wt), cwd=wt).stderr)
+        self.assertIn("Git の作業ツリー", self.run_tool("experiment-dir", "25", "--work-root", str(git_root), cwd=wt).stderr)
+        # 管理者の試しの作業ルートは、 名指しすれば受ける
+        tried = self.case / "case_data_try"
+        tried.mkdir()
+        r = self.run_tool("experiment-dir", "25", "--work-root", str(tried), cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((tried / "experiments" / "25").is_dir())
+
+    def test_the_folders_it_makes_are_only_for_the_owner(self) -> None:
+        wr = self.case / "case_data"
+        wr.mkdir()
+        old = os.umask(0o002)
+        try:
+            self.assertEqual(self.run_tool("experiment-dir", "26").returncode, 0)
+        finally:
+            os.umask(old)
+        for p in (wr / "experiments", wr / "experiments" / "26"):
+            with self.subTest(p=p.name):
+                self.assertEqual(p.stat().st_mode & 0o777, 0o700)
+        # 既にある置き場の権限は変えない
+        (wr / "experiments").chmod(0o750)
+        self.assertEqual(self.run_tool("experiment-dir", "27").returncode, 0)
+        self.assertEqual((wr / "experiments").stat().st_mode & 0o777, 0o750)
+        self.assertEqual((wr / "experiments" / "27").stat().st_mode & 0o777, 0o700)
+
+    def test_it_does_not_follow_links_or_leave_the_case_folder(self) -> None:
+        elsewhere = self.dir / "elsewhere_data"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.case / "x_data")
+        r = self.run_tool("experiment-dir", "24")
+        self.assertEqual(r.returncode, 1)
+        r = self.run_tool("experiment-dir", "24", "--work-root", str(self.case / "x_data"))
+        self.assertEqual(r.returncode, 1)
+        r = self.run_tool("experiment-dir", "24", "--work-root", str(elsewhere))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("直下", r.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        wr = self.case / "c_data"
+        wr.mkdir()
+        os.symlink(elsewhere, wr / "experiments")
+        r = self.run_tool("experiment-dir", "24", "--work-root", str(wr))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        (wr / "experiments").unlink()
+        (wr / "experiments").write_text("ファイル\n", encoding="utf-8")
+        self.assertEqual(self.run_tool("experiment-dir", "24", "--work-root", str(wr)).returncode, 1)
+        self.assertEqual((wr / "experiments").read_text(encoding="utf-8"), "ファイル\n")
+
+
+class RecordTest(Base):
+
+    def worktree(self, n: str = "31") -> Path:
+        self.assertEqual(self.run_tool("worktree", n, "experiment", "a").returncode, 0)
+        return self.case / f"repo-{n}"
+
+    def test_it_makes_a_skeleton_that_the_check_does_not_pass_until_filled(self) -> None:
+        wt = self.worktree()
+        r = self.run_tool("record", "31", "前処理の比べ", "--date", "2026-12-11", cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = wt / "evaluation" / "2026-12-11_前処理の比べ.md"
+        text = rec.read_text(encoding="utf-8")
+        self.assertEqual([ln[3:] for ln in text.splitlines() if ln.startswith("## ")],
+                         ["目的", "データの版", "条件", "結果", "結論", "次"])
+        self.assertIn("#31", text)
+        r = self.run_tool("check", str(rec))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("骨組み", r.stdout)
+        rec.write_text(good_record(), encoding="utf-8")
+        r = self.run_tool("check", str(rec))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("OK", r.stdout)
+
+    def test_the_date_defaults_to_today(self) -> None:
+        from datetime import date
+        wt = self.worktree()
+        self.assertEqual(self.run_tool("record", "31", "題", cwd=wt).returncode, 0)
+        self.assertTrue((wt / "evaluation" / f"{date.today().isoformat()}_題.md").is_file())
+
+    def test_it_needs_the_experiment_branch_of_the_issue(self) -> None:
+        r = self.run_tool("record", "31", "題", cwd=self.clone)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("experiment/31-", r.stderr)
+        wt = self.worktree("32")
+        r = self.run_tool("record", "31", "題", cwd=wt)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
+        # 番号の頭が同じ別の Issue（`experiment/32-a` の作業ツリーで Issue 3）も止まる
+        r = self.run_tool("record", "3", "題", cwd=wt)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("experiment/3-", r.stderr)
+        self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
+
+    def test_it_does_not_overwrite(self) -> None:
+        wt = self.worktree()
+        rec = wt / "evaluation" / "2026-12-11_題.md"
+        rec.write_text("前からの記録\n", encoding="utf-8")
+        r = self.run_tool("record", "31", "題", "--date", "2026-12-11", cwd=wt)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("既にあります", r.stderr)
+        self.assertEqual(rec.read_text(encoding="utf-8"), "前からの記録\n")
+
+    def test_it_stops_on_wrong_titles_and_dates(self) -> None:
+        wt = self.worktree()
+        for title in ("", "a/b", "a b", "..x", "-x", "x" * 61, "a\\b", "a:b"):
+            with self.subTest(title=title):
+                self.assertIn(self.run_tool("record", "31", title, cwd=wt).returncode, (1, 2))
+        self.assertEqual(self.run_tool("record", "31", "題", "--date", "2026-13-01", cwd=wt).returncode, 1)
+        self.assertEqual(self.run_tool("record", "31", "題", "--date", "12/11", cwd=wt).returncode, 1)
+        for day in ("20261211", "2026-W50-5", "2026-12-11T00:00", "2026-12-1"):   # 3.11 からの fromisoformat が受ける形も
+            with self.subTest(day=day):
+                self.assertEqual(self.run_tool("record", "31", "題", "--date", day, cwd=wt).returncode, 1)
+        self.assertEqual([p.name for p in (wt / "evaluation").iterdir()], ["README.md"])
+
+    def test_it_needs_the_evaluation_folder(self) -> None:
+        wt = self.worktree()
+        (wt / "evaluation" / "README.md").unlink()
+        (wt / "evaluation").rmdir()
+        r = self.run_tool("record", "31", "題", cwd=wt)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("evaluation/", r.stderr)
+        self.assertFalse((wt / "evaluation").exists())
+
+
+class CheckTest(unittest.TestCase):
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+
+    def check(self, text: str, name: str = "2026-12-11_題.md") -> subprocess.CompletedProcess:
+        p = self.dir / name
+        p.write_text(text, encoding="utf-8")
+        return subprocess.run([sys.executable, str(TOOL), "check", str(p)], capture_output=True, text=True, env=ENV)
+
+    def assert_ng(self, text: str, why: str, name: str = "2026-12-11_題.md") -> str:
+        r = self.check(text, name)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(why, r.stdout)
+        return r.stdout
+
+    def test_a_good_record_passes_in_its_forms(self) -> None:
+        for change in ({}, {"結論": "- **不採用**: 届かなかった。"}, {"結論": "続ける。 データを足す。"},
+                       {"データの版": "測っていない（評価の道具が manifest を出さない）"},
+                       {"条件": "```\n## 見出しに見える行\n```\n\n### 細かい条件\n\n前処理を変えた。"}):
+            with self.subTest(change=change):
+                r = self.check(good_record(**change))
+                self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_the_name(self) -> None:
+        self.assert_ng(good_record(), "名前", name="題.md")
+        self.assert_ng(good_record(), "日付", name="2026-02-30_題.md")
+
+    def test_the_headings_their_order_and_contents(self) -> None:
+        self.assert_ng(good_record().replace("## 結果", "## 結果と考察"), "6 つをこの順")
+        swapped = good_record().replace("## 条件", "## X").replace("## 目的", "## 条件").replace("## X", "## 目的")
+        self.assert_ng(swapped, "6 つをこの順")
+        self.assert_ng(good_record() + "## 注意\n\nあ\n", "6 つをこの順")
+        self.assert_ng(good_record(次=""), "`## 次` の中身が空")
+        self.assert_ng(good_record(結論="良かった。"), "採用・不採用・続ける")
+        self.assert_ng(good_record(データの版="- 評価: DS-01・120 枚"), "データの版")
+
+    def test_what_records_must_not_hold_is_found_without_showing_it(self) -> None:
+        for change, kind in (({"条件": f"機体は {SAMPLE_IP} で流した。"}, "IPv4"),
+                             ({"条件": f"出力は {SAMPLE_HOME} に置いた。"}, "手元の絶対の道"),
+                             ({"条件": "出力は `~/out` に置いた。"}, "手元の絶対の道"),
+                             ({"条件": f"出力は{SAMPLE_HOME}に置いた。"}, "手元の絶対の道"),
+                             ({"条件": "出力は C:\\work\\out に置いた。"}, "手元の絶対の道"),
+                             ({"条件": "出力は case_data/experiments/1 に置いた。"}, "作業ルートの道"),
+                             ({"データの版": f"{SHA}\n\n{'cd' * 32}  images/0001.png"}, "manifest")):
+            with self.subTest(kind=kind):
+                out = self.assert_ng(good_record(**change), kind)
+                secret = list(change.values())[0].split("\n")[-1]
+                self.assertNotIn(secret, out, "当たった中身を出している")
+                self.assertRegex(out, r"\d+ 行: 記録に書かない物")
+
+    def test_numbers_that_are_not_addresses_pass(self) -> None:
+        r = self.check(good_record(条件="版 1.2.3 と 0.25・閾値 0.5・300.1.1.1 は住所でない。 道具は "
+                                        "`src/data/tool.py` と https://example.invalid/home/x を見た。"))
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_not_a_plain_file(self) -> None:
+        target = self.dir / "real.md"
+        target.write_text(good_record(), encoding="utf-8")
+        os.symlink(target, self.dir / "2026-12-11_link.md")
+        r = subprocess.run([sys.executable, str(TOOL), "check", str(self.dir / "2026-12-11_link.md")],
+                           capture_output=True, text=True, env=ENV)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("普通のファイルではない", r.stdout)
+
+    def test_every_file_is_checked(self) -> None:
+        good = self.dir / "2026-12-11_a.md"
+        good.write_text(good_record(), encoding="utf-8")
+        bad = self.dir / "2026-12-11_b.md"
+        bad.write_text(good_record(結論="良い"), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(TOOL), "check", str(good), str(bad)],
+                           capture_output=True, text=True, env=ENV)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("OK: 2026-12-11_a.md", r.stdout)
+        self.assertIn("NG: 2026-12-11_b.md", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

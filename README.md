@@ -17,7 +17,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 | 届き方 | 何が | どうなる |
 |---|---|---|
 | GitHub が既定として見せる | Issue と Pull Request の雛形（画面では白紙の Issue を選べない）、脆弱性の報告と困ったときの案内 | 各 Repository は複製せずに使う（同じ種類のファイルを持たないとき） |
-| 個人の設定に置く | 共通の command（`/issue`・`/pr`・`/branch`・`/customer-request`・`/docs-sync`）と Issue Form の道具（`issue-form.sh`） | 各 Repository に写さない。各自が、この Repository の clone（main）で `.claude/scripts/install-org-commands.py` を流し、個人の設定（`~/.claude/commands/`・`~/.claude/scripts/`）に正本へのリンクを置く。clone を pull すれば新しくなる（リンクが読まれないときは `--copy` で写しにする） |
+| 個人の設定に置く | 共通の command（`/issue`・`/pr`・`/branch`・`/experiment`・`/customer-request`・`/docs-sync`）と、command が呼ぶ道具（Issue Form の道具 `issue-form.sh`・作業の置き場を作る道具 `work-setup.py`） | 各 Repository に写さない。各自が、この Repository の clone（main）で `.claude/scripts/install-org-commands.py` を流し、個人の設定（`~/.claude/commands/`・`~/.claude/scripts/`）に正本へのリンクを置く。clone を pull すれば新しくなる（リンクが読まれないときは `--copy` で写しにする。command と道具が増えたときは流し直す） |
 | 各 Repository へ写す | Claude Code のガード、Issue Form の道具の今ある写し（新しい Repository には写さず、各 Repository の写しを消すまで照らす）、検査の道具の一部、顧客案件の据え付けの道具と開発の機体の venv の道具、顧客案件の納品書類の作業場所の `.gitignore`（一覧は `scripts/ci/copy_sync_check.py` の `SHARED`） | 各 Repository では直さない。ここで直し、同期の Pull Request で配る。写しが正本と同じかは、検査が照らす |
 | 呼んで・流して使う | 共通の検査（再利用 workflow と検査の道具）、開発の機体で案件の組の画面を確かめる道具（`scripts/screen_walk/`） | 各 Repository の workflow が呼ぶ。merge の前の検査は、この Repository の clone から手元で流す。画面の確かめの道具は、顧客 Repository が画面の段のファイルだけを持ち、この Repository の clone から流す（写さない） |
 | 新しい Repository の元にする | 顧客案件の Repository の雛形 | 顧客案件の Repository を作るときに写す |

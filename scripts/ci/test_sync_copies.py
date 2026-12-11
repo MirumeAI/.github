@@ -1242,8 +1242,18 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 1, out)
         self.assertIn("Git で外した物", out)
+        self.assertIn("人に知らせ、 消すかは人が決める〔Agent は消さない〕", out)
+        self.assertNotIn("out.docx", out, "Git で外した物の名前を出さない")
         self.assertNoSecret(out)
         self.assertTrue(kept.exists(), "Git で外した物は消さない")
+        # Git で外した物と追跡していない物が混ざっても、 止まって両方を残す
+        mixed = self.w.wt("pdm") / "notes.txt"
+        mixed.write_text("x\n", encoding="utf-8")
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 1, out)
+        self.assertIn("commit していない変更", out)
+        self.assertTrue(kept.exists() and mixed.exists())
+        mixed.unlink()
         self.assertTrue(self.w.wt("pdm").exists())
         # 人が要らないと確かめて片付けた後は、 片付ける
         kept.unlink()

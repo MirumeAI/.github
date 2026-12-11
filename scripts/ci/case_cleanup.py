@@ -40,7 +40,10 @@
     閉じていて（開いた Pull Request が無い）、 push 済み（上の 2）で、 commit していない変更が無く、 Git の外の物
     （追跡していない物と、 `.gitignore` で無視された物。 作業ツリーの中で組んだ渡す版など）も無く、 lock されておらず、
     dir がある物。 Git の外の物は `git status --porcelain --ignored` で数だけを見る（中は開かない）。 `git worktree
-    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 一覧を作ってから消すまで（gh への
+    remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 変更を status に出さなくする印
+    （assume-unchanged・skip-worktree。 `git ls-files -v`）の付いたファイル・submodule・fsmonitor・根より下の `.git`
+    という名の物（名前だけをたどる。 中は開かない）があるときと、 `git status` が警告（読めない dir など。 その中は
+    status に出ない）を出したときも、 同じ理由で消さない（警告の文は名前が入るので出さない。 #440）。 一覧を作ってから消すまで（gh への
     問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
     Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
     worktree remove`（`--force` を付けないので、 変更が残れば git も断る）。 Branch は残る（下で名指しして消す）。
@@ -459,20 +462,78 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "dir が無い"
         it.stop("dir が無い", "dir が無い（git worktree prune で外す。 この道具は外さない）")
         return
+    # fsmonitor の下では status 自体が変更を見落としうるので、 status より先に見る（#440）
+    f = _git(t.path, "config", "--get", "core.fsmonitor")             # 無ければ終了コード 1
+    if f is None or f.returncode not in (0, 1):
+        it.changes = "読めない"
+        it.stop("変更を読めない", "git config を読めない")
+        return
+    if f.returncode == 0 and f.stdout.strip().lower() not in (b"", b"false", b"no", b"off", b"0"):
+        it.changes = "fsmonitor 1"
+        it.stop("変更を読めない", "fsmonitor 1 がある（中は開かない。 人が確かめて片付ける）")
+        return
     r = _git(t.path, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored")
     if not _ok(r):
         it.changes = "読めない"
         it.stop("変更を読めない", "git status を読めない")
         return
+    if r.stderr.strip():
+        # 読めない dir などの中は status に出ないまま、 git worktree remove が外しかける。 警告の文（名前が入る）は出さない（#440）
+        it.changes = "読めない所がある"
+        it.stop("変更を読めない", "git status が警告を出した（読めない dir など。 中は開かない。 人が確かめて片付ける）")
+        return
+    m = _git(t.path, "ls-files", "-v", "-z")
+    s = _git(t.path, "ls-files", "-s", "-z")
+    if not _ok(m) or not _ok(s) or m.stderr.strip() or s.stderr.strip():
+        it.changes = "読めない"
+        it.stop("変更を読めない", "git ls-files を読めない")
+        return
+    nested = nested_git(t.path)
+    if nested is None:
+        it.changes = "読めない"
+        it.stop("変更を読めない", "作業ツリーの形を読めない（中は開かない。 人が確かめて片付ける）")
+        return
     tracked, untracked, ignored = status_counts(r.stdout)
-    it.tracked, it.outer = tracked, untracked + ignored
+    hidden = hidden_marks(m.stdout)
+    links = sum(1 for x in s.stdout.split(b"\0") if x.startswith(b"160000 "))
+    it.tracked, it.outer = tracked + hidden, untracked + ignored
     found = [f"{what} {n}" for what, n in (("commit していない変更", tracked), ("追跡していない物", untracked),
-                                           ("無視された物", ignored)) if n]
+                                           ("無視された物", ignored), ("status に出ない印の付いたファイル", hidden),
+                                           ("submodule", links), ("入れ子の .git", int(nested))) if n]
     it.changes = "・".join(found) or "なし"
     if found:
-        # git worktree remove は、 無視された物（.gitignore で外した物）を、 --force が無くても消す。 中は開かない
-        it.stop("変更が残る" if tracked else "Git の外の物が残る",
+        # git worktree remove は、 無視された物（.gitignore で外した物）・変更を status に出さなくする印
+        # （assume-unchanged・skip-worktree）の付いたファイルの変更・初期化していない submodule の dir の物・Git が
+        # Repository と見なさない入れ子の .git を、 --force が無くても消す。 どれも中は開かない（#440）
+        it.stop("変更が残る" if (tracked or hidden) else
+                "Git の外の物が残る" if (untracked or ignored) else "変更を読めない",
                 f"{it.changes} がある（中は開かない。 人が確かめて片付ける）")
+
+
+def nested_git(root: str) -> "bool | None":
+    """作業ツリーの根より下に `.git` という名の物があるか（名前だけをたどる。 中は開かず、 symlink はたどらない）。
+    たどれない dir があれば None。"""
+    todo = [root]
+    while todo:
+        d = todo.pop()
+        try:
+            with os.scandir(d) as entries:
+                for e in entries:
+                    if e.name == ".git":
+                        if d != root:
+                            return True
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+        except OSError:
+            return None
+    return False
+
+
+def hidden_marks(data: bytes) -> int:
+    """`git ls-files -v -z` のうち、 変更を status に出さなくする印（assume-unchanged は小文字・skip-worktree は S）の
+    付いたファイルの数。"""
+    return sum(1 for f in data.split(b"\0") if f[1:2] == b" " and (f[:1] == b"S" or f[:1].islower()))
 
 
 def status_counts(data: bytes) -> "tuple[int, int, int]":

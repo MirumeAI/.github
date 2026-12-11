@@ -43,9 +43,11 @@ Reviewer A・B と人の判断を省く（development-docs#966 の利用者の�
 `cleanup` は、 merge された同期の Pull Request の作業ツリーとローカルの作業 Branch と、
 その同期の検査の作業の場所（検査の作業の置き場〔`--work-dir`〕の下に道具が作った dir）を片付ける（merge されていない・
 作業ツリーに commit していない変更がある・ローカルの Branch の先頭が merge された head と
-違う・作業ツリーに Git で外した物（`.gitignore` の物）がある、 のどれかなら触らない。 `git worktree remove` は
-`--force` が無くても Git で外した物を消すため。 Git で外した物は、 中を開かず、 表示も一覧もせずに人に知らせ、
-消すかは人が決める〔Agent は消さない。 #437〕。
+違う・作業ツリーに Git で外した物（`.gitignore` の物）か、 変更を status に出さなくする印の付いたファイルがある・
+確かめで git が標準エラーに何か出す・submodule がある・fsmonitor を使う・Branch の上に無い・根より下に `.git` という
+名の物がある、 のどれかなら触らない。 `git worktree remove` は `--force` が無くても、 これらの物を消すか辿れなくするため。
+中を開かず、 表示も一覧もせずに人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない。 #437・#440〕。 `apply` も、
+続ける作業ツリーに同じ物があれば止まる（main の取り込みの前にも確かめる。 git merge は Git で外した物を上書きしうるため）。
 リモートの Branch は GitHub が消すので触らない）。
 Pull Request ができる前に止まった同期と、 merge されずに閉じた同期は、 検査の作業の置き場
 だけを片付ける（作業ツリーと作業 Branch は、 続きや見直しに使うので触らない）。
@@ -239,7 +241,8 @@ class Runner:
     """外の命令を流し、 出力を記録のファイルにだけ書く（画面には出さない）。
 
     記録にも、 分かっている名前は伏せて書く（`mask`）。 中身を読む命令（`git show`・
-    Organization の一覧・Issue の題の一覧）は、 出力を記録に書かない（`quiet`）。"""
+    Organization の一覧・Issue の題の一覧）は、 出力を記録に書かない（`quiet`）。 作業ツリーの中の名前が
+    標準エラーに出うる命令（外す前の確かめ）は、 標準エラーも書かない（`quiet_err`）。"""
 
     def __init__(self, log: Path, sleep, mask=None) -> None:
         self.log = log
@@ -247,7 +250,7 @@ class Runner:
         self.mask = mask or (lambda s: s)
 
     def __call__(self, args, *, cwd=None, check=True, retries=1, binary=False, quiet=False,
-                 env=None, what="") -> Result:
+                 quiet_err=False, env=None, what="") -> Result:
         args = [str(a) for a in args]
         rc, out, err = 1, b"", b""
         for attempt in range(retries):
@@ -256,7 +259,7 @@ class Runner:
                 rc, out, err = r.returncode, r.stdout, r.stderr
             except OSError as e:
                 rc, out, err = 127, b"", str(e).encode()
-            self._write(args, rc, b"" if (binary or quiet) else out, err)
+            self._write(args, rc, b"" if (binary or quiet) else out, b"" if quiet_err else err)
             if rc == 0:
                 break
             if attempt + 1 < retries:
@@ -742,6 +745,78 @@ def ensure_issue(ctx: Ctx, t: Target, a: Analysis) -> int:
     raise Stop(f"Issue を作れませんでした（記録: {ctx.run.log}。{LOG_NOTE}）")
 
 
+def nested_git(root: Path) -> "bool | None":
+    """作業ツリーの根より下に `.git` という名の物があるか（名前だけをたどる。 中は開かず、 symlink はたどらない）。
+    たどれない dir があれば None。"""
+    todo = [os.fspath(root)]
+    while todo:
+        d = todo.pop()
+        try:
+            with os.scandir(d) as entries:
+                for e in entries:
+                    if e.name == ".git":
+                        if d != os.fspath(root):
+                            return True
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+        except OSError:
+            return None
+    return False
+
+
+def check_worktree(run: Runner, wt: Path, doing: str) -> None:
+    """作業ツリーに、 確かめなしに失われうる物があれば止まる（#437・#440）。 中は開かず、 名前は記録にも出さない。
+
+    - Branch の上に無い（detached HEAD。 その上の commit は、 外すとどの Branch からも辿れなくなる）
+    - commit していない変更・追跡していない物（git の設定 status.showUntrackedFiles によらず見る）
+    - Git で外した物（`git worktree remove` は --force が無くても消し、 `git merge` は上書きしうる）
+    - git の標準エラーへの出力（読めない・入れない dir など。 その中は status に出ない）
+    - 変更を status に出さなくする印（assume-unchanged・skip-worktree）の付いたファイル（印の付いた
+      ファイルの変更は status に出ないまま、 `git worktree remove` が消す）
+    - submodule（初期化していない submodule の dir に置いた物は status に出ず、 `git worktree remove` が消す）
+    - fsmonitor（変更を知らせない hook の下の変更は、 status にも印にも出ない）
+    - 根より下の `.git` という名の物（Git が Repository と見なさない物は status に出ず、 `git worktree remove` が消す）
+    消すか・戻すか・印を外すかは人が決める（Agent は消さない・戻さない・印を外さない）。"""
+    ask = (f"（{doing}。 中は開かず、 表示も一覧もしない。 人に知らせ、 扱いは人が決める〔Agent は消さない・戻さない〕。"
+           " 人が片付けたら流し直す）")
+    if run(["git", "-C", wt, "symbolic-ref", "-q", "HEAD"], quiet_err=True, check=False).rc != 0:
+        raise Stop(f"作業ツリー（{wt}）が Branch の上にありません（detached HEAD）{ask}")
+    # fsmonitor の下では status 自体が変更を見落としうるので、 status より先に見る
+    fsm = run(["git", "-C", wt, "config", "--get", "core.fsmonitor"], quiet=True, quiet_err=True, check=False)
+    if fsm.rc == 0 and fsm.out.strip().lower() not in ("", "false", "no", "off", "0"):
+        raise Stop(f"作業ツリー（{wt}）は fsmonitor を使います{ask}")
+    st = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"],
+             quiet=True, quiet_err=True, check=False)
+    if st.rc != 0:
+        raise Stop(f"作業ツリー（{wt}）の git status が失敗しました{ask}")
+    if st.err.strip():
+        raise Stop(f"作業ツリー（{wt}）を確かめると git が警告を出しました（読めない dir など）{ask}")
+    lines = [ln for ln in st.out.splitlines() if ln.strip()]
+    if any(not ln.startswith("!! ") for ln in lines):
+        raise Stop(f"作業ツリー（{wt}）に commit していない変更があります{ask}")
+    if lines:
+        raise Stop(f"作業ツリー（{wt}）に Git で外した物（.gitignore の物）があります{ask}")
+    marks = run(["git", "-C", wt, "ls-files", "-v", "-z"], quiet=True, quiet_err=True, check=False)
+    if marks.rc != 0:
+        raise Stop(f"作業ツリー（{wt}）の git ls-files が失敗しました{ask}")
+    if marks.err.strip():
+        raise Stop(f"作業ツリー（{wt}）を確かめると git が警告を出しました（読めない dir など）{ask}")
+    if any(f[:1] == "S" or f[:1].islower() for f in marks.out.split("\0") if f[1:2] == " "):
+        raise Stop(f"作業ツリー（{wt}）に、 変更を status に出さなくする印（assume-unchanged・skip-worktree）の"
+                   f"付いたファイルがあります{ask}")
+    stages = run(["git", "-C", wt, "ls-files", "-s", "-z"], quiet=True, quiet_err=True, check=False)
+    if stages.rc != 0:
+        raise Stop(f"作業ツリー（{wt}）の git ls-files が失敗しました{ask}")
+    if any(f.startswith("160000 ") for f in stages.out.split("\0")):
+        raise Stop(f"作業ツリー（{wt}）に submodule があります{ask}")
+    nested = nested_git(wt)
+    if nested is None:
+        raise Stop(f"作業ツリー（{wt}）の中に、 名前をたどれない dir があります{ask}")
+    if nested:
+        raise Stop(f"作業ツリー（{wt}）の下に `.git` という名の物があります{ask}")
+
+
 def ensure_worktree(ctx: Ctx, t: Target, br: str) -> Path:
     run = ctx.run
     wt = ctx.run_dir / "wt" / t.alias
@@ -760,8 +835,7 @@ def ensure_worktree(ctx: Ctx, t: Target, br: str) -> Path:
     cur = run(["git", "-C", wt, "symbolic-ref", "--short", "HEAD"], check=False).out.strip()
     if cur != br:
         raise Stop(f"作業ツリー（{wt}）の Branch が {br} ではありません")
-    if run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]).out.strip():
-        raise Stop(f"作業ツリー（{wt}）に commit していない変更があります")
+    check_worktree(run, wt, "続けません")
     return wt
 
 
@@ -769,10 +843,13 @@ def bring_main(run: Runner, wt: Path) -> None:
     """main が進んでいれば取り込む（履歴は書き換えない）。"""
     if run(["git", "-C", wt, "merge-base", "--is-ancestor", "origin/main", "HEAD"], check=False).rc == 0:
         return
-    r = run(["git", "-C", wt, "merge", "-q", "--no-edit", "origin/main"], check=False)
+    # git merge は、 main が追跡し始めた道にある Git で外した物を上書きする。 --no-overwrite-ignore が効くのは早送りの
+    # ときだけなので、 守りは取り込む前の確かめ（check_worktree。 Git で外した物があれば止まる）で行う（#440）
+    check_worktree(run, wt, "取り込みません")
+    r = run(["git", "-C", wt, "merge", "-q", "--no-edit", "--no-overwrite-ignore", "origin/main"], check=False)
     if r.rc != 0:
         run(["git", "-C", wt, "merge", "--abort"], check=False)
-        raise Stop(f"main の取り込みで衝突しました（作業ツリー: {wt}）。 手で取り込んでから流し直してください")
+        raise Stop(f"main の取り込みで衝突しました（作業ツリー: {wt}）。 人に知らせ、 人が手で取り込んでから流し直す")
 
 
 def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
@@ -1096,17 +1173,9 @@ def cleanup_one(ctx: Ctx, t: Target) -> str:
     head = pr.get("headRefOid") or ""
     wt = ctx.run_dir / "wt" / t.alias
     if wt.exists():
-        # git worktree remove は、 --force が無くても .gitignore で外した物を作業ツリーごと黙って消すので、
-        # --ignored で Git で外した物も見て、 あれば外さない（片付けの道具 case_cleanup.py と同じ厳しさ。 #437）
-        # 有無と種類だけを見る。 名前（顧客の値が入りうる）は命令の記録に書かない（quiet）
-        status = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"], quiet=True).out
-        lines = [ln for ln in status.splitlines() if ln.strip()]
-        if any(not ln.startswith("!! ") for ln in lines):
-            raise Stop(f"作業ツリー（{wt}）に commit していない変更があります（片付けません）")
-        if lines:
-            raise Stop(f"作業ツリー（{wt}）に Git で外した物（.gitignore の物）があります（片付けません。"
-                       " 中は開かず、 表示も一覧もしない。 人に知らせ、 消すかは人が決める〔Agent は消さない〕。"
-                       " 人が片付けたら流し直す）")
+        # git worktree remove は、 --force が無くても Git で外した物と、 status に出ない印の付いたファイルの変更を
+        # 作業ツリーごと黙って消すので、 それらがあれば外さない（片付けの道具 case_cleanup.py と同じ厳しさ。 #437・#440）
+        check_worktree(run, wt, "片付けません")
         if run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip() != head:
             raise Stop(f"作業ツリー（{wt}）の先頭が、 merge された head と違います（片付けません）")
         run(["git", "-C", t.clone, "worktree", "remove", wt], what="作業ツリーの片付け")

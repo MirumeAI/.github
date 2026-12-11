@@ -1439,17 +1439,32 @@ class SyncTest(unittest.TestCase):
         self.assertIn("作業ツリーの reflog にだけある commit", self._stops(run, wt))
         git("-C", wt, "branch", "keep-d", "HEAD@{1}")                        # Branch から辿れれば通る
         S.check_worktree(run, wt, "片付けません")
+        # 2 回の rebase: 1 回目の途中の pick は HEAD の reflog にだけ残るが、 Branch の reflog の項の祖先なので通る
+        # （#443 の Reviewer A の MAJOR-1）
+        for n in ("r1", "r2"):
+            (wt / f"{n}.txt").write_text(f"{n}\n", encoding="utf-8")
+            git("-C", wt, "add", f"{n}.txt")
+            git("-C", wt, "commit", "-q", "-m", n)
+        for n in ("m1", "m2"):
+            (repo / f"{n}.txt").write_text(f"{n}\n", encoding="utf-8")
+            git("-C", repo, "add", f"{n}.txt")
+            git("-C", repo, "commit", "-q", "-m", n)
+            git("-C", wt, "rebase", "-q", "main")
+        S.check_worktree(run, wt, "片付けません")
         # 作業ツリーだけの ref
-        for ref in ("refs/worktree/keep", "refs/bisect/bad"):
+        for ref in ("refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/x"):
             git("-C", wt, "update-ref", ref, "HEAD")
             self.assertIn("作業ツリーだけの ref", self._stops(run, wt))
             git("-C", wt, "update-ref", "-d", ref)
-        # 途中で止まった操作の印
+        # 途中で止まった操作の印（並びは決まった値で照らす。 道具の並びから外すと落ちる）
+        self.assertEqual(S.IN_PROGRESS, ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH",
+                                         "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "BISECT_LOG", "sequencer",
+                                         "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF"))
         head = git("-C", wt, "rev-parse", "HEAD")
         for name in S.IN_PROGRESS:
             p = Path(git("-C", wt, "rev-parse", "--git-path", name))
             p = p if p.is_absolute() else wt / p
-            if name in ("rebase-apply", "rebase-merge", "sequencer"):
+            if name in ("rebase-apply", "rebase-merge", "sequencer", "NOTES_MERGE_PARTIAL"):
                 p.mkdir()
             else:
                 p.write_text((head if name.endswith("_HEAD") else "work") + "\n", encoding="utf-8")
@@ -1483,6 +1498,9 @@ class SyncTest(unittest.TestCase):
             f.write("[core]\n\tfsmonitor\n")
         self.assertIn("fsmonitor", self._stops(run, wt))
         git("-C", wt, "config", "--unset-all", "core.fsmonitor")
+        git("-C", wt, "config", "core.fsmonitor", "False ")                 # 真偽で読めない値は hook の道（git は使う）
+        self.assertIn("fsmonitor", self._stops(run, wt))
+        git("-C", wt, "config", "--unset-all", "core.fsmonitor")
         S.check_worktree(run, wt, "片付けません")
 
     def test_check_worktree_stops_when_a_check_fails(self) -> None:
@@ -1496,18 +1514,29 @@ class SyncTest(unittest.TestCase):
         git("-C", wt, "checkout", "-q", "work")
         real = S.Runner(base / "commands.log", lambda s: None)
         S.check_worktree(real, wt, "片付けません")
-        cases = [(("config", "--get"), 2, ""), (("ls-files", "-v"), 1, ""), (("ls-files", "-v"), 0, "warning: x"),
-                 (("ls-files", "-s"), 1, ""), (("ls-files", "-s"), 0, "warning: x"), (("for-each-ref",), 1, ""),
-                 (("for-each-ref",), 0, "warning: x"), (("rev-parse", "--git-path"), 1, ""), (("log", "-g"), 1, ""),
-                 (("rev-list",), 1, "")]
+        refs = ("for-each-ref", "--format=%(refname)", "refs/worktree")
+        heads = ("for-each-ref", "--format=%(refname)", "refs/heads")
+        every = ("for-each-ref", "--format=%(objectname)")
+        head_log = ("log", "-g", "--format=%H", "HEAD")
+        branch_log = ("log", "-g", "--format=%H", "refs/heads/main")
+        cases = [(("config", "--get"), 2, ""), (("status",), 1, ""), (("status",), 0, "warning: x"),
+                 (("ls-files", "-v"), 1, ""), (("ls-files", "-v"), 0, "warning: x"),
+                 (("ls-files", "-s"), 1, ""), (("ls-files", "-s"), 0, "warning: x")]
+        cases += [(key, rc, err) for key in (refs, heads, every, ("rev-parse", "--git-path"), head_log, branch_log,
+                                             ("rev-list",)) for rc, err in ((1, ""), (0, "warning: x"))]
+        cases += [(("rev-parse", "--git-path"), 0, "short")]               # 印の道の数が合わない
         for key, rc, err in cases:
             def run(args, _key=key, _rc=rc, _err=err, **k):
                 r = real(args, **k)
                 if tuple(str(a) for a in args[3:3 + len(_key)]) == _key:
+                    if _err == "short":
+                        return S.Result(0, "\n".join(r.out.splitlines()[1:]) + "\n", r.err)
                     return S.Result(_rc, r.out, _err or r.err)
                 return r
             with self.subTest(key=key, rc=rc, err=err):
                 self._stops(run, wt)
+        with mock.patch.object(S, "nested_git", lambda root: None):          # 名前をたどれない dir がある
+            self.assertIn("名前をたどれない dir", self._stops(real, wt))
 
     def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:
         base = Path(tempfile.mkdtemp(dir=self.w.base))

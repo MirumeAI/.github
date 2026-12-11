@@ -570,16 +570,34 @@ class RemoveTest(Case):
         self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーの reflog にだけある commit 1"))
         git("branch", "keep-d", sha, cwd=wt)                                   # Branch から辿れれば止めない
         self.assertEqual(self._check(wt).code, "")
-        for ref in ("refs/worktree/keep", "refs/bisect/bad"):
+        # 2 回の rebase: 1 回目の途中の pick は HEAD の reflog にだけ残るが、 Branch の reflog の項の祖先なので止めない
+        # （#443 の Reviewer A の MAJOR-1）
+        def put(n: str) -> None:
+            (wt / f"{n}.txt").write_text(f"{n}\n", encoding="utf-8")
+            git("add", f"{n}.txt", cwd=wt)
+            git("commit", "-q", "-m", n, cwd=wt)
+        for n in ("r1", "r2"):
+            put(n)
+        for n in ("m1", "m2"):
+            git("checkout", "-q", "--detach", "keep-d", cwd=wt)
+            put(n)
+            git("branch", "-f", "keep-d", "HEAD", cwd=wt)
+            git("checkout", "-q", "feature/12-done", cwd=wt)
+            git("rebase", "-q", "keep-d", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+        for ref in ("refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/x"):
             git("update-ref", ref, "HEAD", cwd=wt)
             it = self._check(wt)
             self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーだけの ref 1"), ref)
             git("update-ref", "-d", ref, cwd=wt)
+        self.assertEqual(K.IN_PROGRESS, ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH",
+                                         "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "BISECT_LOG", "sequencer",
+                                         "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF"))
         head = git("rev-parse", "HEAD", cwd=wt)
         for name in K.IN_PROGRESS:
             p = Path(git("rev-parse", "--git-path", name, cwd=wt))
             p = p if p.is_absolute() else wt / p
-            if name in ("rebase-apply", "rebase-merge", "sequencer"):
+            if name in ("rebase-apply", "rebase-merge", "sequencer", "NOTES_MERGE_PARTIAL"):
                 p.mkdir()
             else:
                 p.write_text((head if name.endswith("_HEAD") else "feature/12-done") + "\n", encoding="utf-8")
@@ -602,6 +620,10 @@ class RemoveTest(Case):
             it = self._check(wt)
             self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
             shutil.rmtree(wt / "x-dir")
+            (wt / ".Git").write_text("x\n", encoding="utf-8")                # 根でも、 その名のとおりの .git でなければ
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
+            (wt / ".Git").unlink()
         finally:
             git("config", "--unset", "core.ignorecase", cwd=wt)
         for v in ("off", "0", "No", "FALSE", ""):
@@ -615,6 +637,11 @@ class RemoveTest(Case):
             self.assertEqual(self._check(wt).changes, "fsmonitor 1")
         finally:
             git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        git("config", "core.fsmonitor", "False ", cwd=wt)                      # 真偽で読めない値は hook の道（git は使う）
+        try:
+            self.assertEqual(self._check(wt).changes, "fsmonitor 1")
+        finally:
+            git("config", "--unset-all", "core.fsmonitor", cwd=wt)
         self.assertEqual(self._check(wt).code, "")
 
     def test_failed_checks_block(self) -> None:
@@ -623,18 +650,30 @@ class RemoveTest(Case):
         git("update-ref", "refs/keep/d", self._detached_commit(wt), cwd=wt)  # rev-list まで届く形（ref から辿れる）
         self.assertEqual(self._check(wt).code, "")
         real = K._git
-        cases = [(("config", "--get"), 2, b""), (("ls-files", "-s"), 1, b""), (("ls-files", "-s"), 0, b"warning: x"),
-                 (("for-each-ref",), 1, b""), (("for-each-ref",), 0, b"warning: x"),
-                 (("rev-parse", "--git-path"), 1, b""), (("log", "-g"), 1, b""), (("rev-list",), 1, b"")]
+        keys = [("status",), ("ls-files", "-v"), ("ls-files", "-s"),
+                ("for-each-ref", "--format=%(refname)", "refs/worktree"),
+                ("for-each-ref", "--format=%(refname)", "refs/heads"), ("for-each-ref", "--format=%(objectname)"),
+                ("rev-parse", "--git-path"), ("log", "-g", "--format=%H", "HEAD"),
+                ("log", "-g", "--format=%H", "refs/"), ("rev-list",)]
+        cases = [(("config", "--get"), 2, b"")]
+        cases += [(k, rc, err) for k in keys for rc, err in ((1, b""), (0, b"warning: x"))]
+        cases += [(("rev-parse", "--git-path"), 0, b"short")]               # 印の道の数が合わない
         for key, rc, err in cases:
-            def fake(where, *args, _key=key, _rc=rc, _err=err):
-                r = real(where, *args)
-                if r is not None and tuple(args[:len(_key)]) == _key:
+            def fake(where, *args, _key=key, _rc=rc, _err=err, **kw):
+                r = real(where, *args, **kw)
+                got = tuple(args[:len(_key)])
+                if _key[-1] == "refs/":                                       # Branch の reflog（名前は案件の形による）
+                    got = got[:-1] + (got[-1][:5],) if len(got) == len(_key) else got
+                if r is not None and got == _key:
+                    if _err == b"short":
+                        return subprocess.CompletedProcess(r.args, 0, b"\n".join(r.stdout.splitlines()[1:]) + b"\n",
+                                                           r.stderr)
                     return subprocess.CompletedProcess(r.args, _rc, r.stdout, _err or r.stderr)
                 return r
             with self.subTest(key=key, rc=rc, err=err), mock.patch.object(K, "_git", fake):
                 it = self._check(wt)
-                self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない"))
+                want = "読めない所がある" if (key, rc) == (("status",), 0) else "読めない"   # status の警告は別の文
+                self.assertEqual((it.code, it.changes), ("変更を読めない", want))
         with mock.patch.object(K, "nested_git", lambda root: None):
             it = self._check(wt)
             self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない"))

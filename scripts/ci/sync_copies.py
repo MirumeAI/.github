@@ -251,12 +251,12 @@ class Runner:
         self.mask = mask or (lambda s: s)
 
     def __call__(self, args, *, cwd=None, check=True, retries=1, binary=False, quiet=False,
-                 quiet_err=False, env=None, what="") -> Result:
+                 quiet_err=False, env=None, what="", stdin: "bytes | None" = None) -> Result:
         args = [str(a) for a in args]
         rc, out, err = 1, b"", b""
         for attempt in range(retries):
             try:
-                r = subprocess.run(args, cwd=cwd, capture_output=True, env=env)
+                r = subprocess.run(args, cwd=cwd, capture_output=True, env=env, input=stdin)
                 rc, out, err = r.returncode, r.stdout, r.stderr
             except OSError as e:
                 rc, out, err = 127, b"", str(e).encode()
@@ -747,18 +747,15 @@ def ensure_issue(ctx: Ctx, t: Target, a: Analysis) -> int:
 
 
 # 途中で止まった git の操作の印（作業ツリーごとの git dir に置かれ、 `git worktree remove` が消す。 #442）
-IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START",
-               "BISECT_LOG", "sequencer")
+IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+               "BISECT_START", "BISECT_LOG", "sequencer", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF")
 
 
-def fsmonitor_on(value: str, as_bool) -> bool:
-    """`git config --get core.fsmonitor` の値から、 fsmonitor を使うか（git が切る値のときだけ False）。
-    空の行は、 空の値（切る）と値の無い形（使う）の両方から出るので、 真偽で読み直す（#442）。"""
-    v = value.strip().lower()
-    if v:
-        return v not in ("false", "no", "off", "0")
+def fsmonitor_on(as_bool) -> bool:
+    """core.fsmonitor があるとき、 fsmonitor を使うか。 git と同じく真偽で読み（`config --get --type=bool`）、 `false`
+    と読めたときだけ False。 真偽で読めない値（hook の道）と、 値の無い形（真）は使う（#442）。"""
     b = as_bool()
-    return b.rc != 0 or b.out.strip() != "false"
+    return b.rc != 0 or bool(b.err.strip()) or b.out.strip() != "false"
 
 
 def nested_git(root: Path) -> "bool | None":
@@ -805,7 +802,7 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     fsm = run(["git", "-C", wt, "config", "--get", "core.fsmonitor"], quiet=True, quiet_err=True, check=False)
     if fsm.rc not in (0, 1):                                        # 1 は「無い」
         raise Stop(f"作業ツリー（{wt}）の git config が失敗しました{ask}")
-    if fsm.rc == 0 and fsmonitor_on(fsm.out, lambda: run(
+    if fsm.rc == 0 and fsmonitor_on(lambda: run(
             ["git", "-C", wt, "config", "--get", "--type=bool", "core.fsmonitor"], quiet=True, quiet_err=True,
             check=False)):
         raise Stop(f"作業ツリー（{wt}）は fsmonitor を使います{ask}")
@@ -841,18 +838,19 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
     if nested:
         raise Stop(f"作業ツリー（{wt}）の下に `.git` という名の物があります{ask}")
     # 作業ツリーだけが持つ Git の記録（`git worktree remove` が消し、 外すとどこからも辿れなくなる物。 #442）
-    refs = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect"],
+    refs = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect",
+                "refs/rewritten"],
                quiet=True, quiet_err=True, check=False)
     if refs.rc != 0 or refs.err.strip():
         raise Stop(f"作業ツリー（{wt}）の git for-each-ref が失敗しました{ask}")
     if refs.out.strip():
-        raise Stop(f"作業ツリー（{wt}）に、 作業ツリーだけの ref（refs/worktree・refs/bisect）があります{ask}")
+        raise Stop(f"作業ツリー（{wt}）に、 作業ツリーだけの ref（refs/worktree・refs/bisect・refs/rewritten）があります{ask}")
     paths = run(["git", "-C", wt, "rev-parse", *[a for p in IN_PROGRESS for a in ("--git-path", p)]],
                 quiet=True, quiet_err=True, check=False)
-    if paths.rc != 0 or len(paths.out.splitlines()) != len(IN_PROGRESS):
+    if paths.rc != 0 or paths.err.strip() or len(paths.out.splitlines()) != len(IN_PROGRESS):
         raise Stop(f"作業ツリー（{wt}）の git rev-parse が失敗しました{ask}")
     if any(os.path.lexists(Path(wt) / p) for p in paths.out.splitlines()):
-        raise Stop(f"作業ツリー（{wt}）に、 途中で止まった git の操作（rebase・am・merge・cherry-pick・revert・bisect"
+        raise Stop(f"作業ツリー（{wt}）に、 途中で止まった git の操作（rebase・am・merge・cherry-pick・revert・bisect・notes の merge"
                    f" など）があります{ask}")
     lost = reflog_only_commits(run, wt)
     if lost is None:
@@ -864,35 +862,34 @@ def check_worktree(run: Runner, wt: Path, doing: str) -> None:
 def reflog_only_commits(run: Runner, wt: Path) -> "bool | None":
     """作業ツリーの HEAD の reflog にだけあり、 ref からも Branch の reflog からも辿れない commit があるか（#442）。
     detached HEAD で作った commit は、 Branch に戻った後は作業ツリーの HEAD の reflog にだけ残り、 外すと辿れなくなる。
-    amend や reset の前の commit は Branch の reflog（作業ツリーを外しても残る）にあるので数えない。 読めなければ None。"""
+    amend や reset の前の commit は Branch の reflog（作業ツリーを外しても残る）にあるので数えない（Branch の reflog と
+    ref から辿れる祖先も数えない。 手の手順〔development-docs の §7〕と同じ読み）。 読めなければ None。"""
     q = {"quiet": True, "quiet_err": True, "check": False}
+    failed = lambda r: r.rc != 0 or bool(r.err.strip())            # noqa: E731
     head = run(["git", "-C", wt, "log", "-g", "--format=%H", "HEAD"], **q)
-    if head.rc != 0:
+    if failed(head):
         return None
     seen = set(head.out.split())
     if not seen:
         return False
     heads = run(["git", "-C", wt, "for-each-ref", "--format=%(refname)", "refs/heads"], **q)
-    if heads.rc != 0:
+    refs = run(["git", "-C", wt, "for-each-ref", "--format=%(objectname)"], **q)
+    if failed(heads) or failed(refs):
         return None
-    names, kept = heads.out.split(), set()
+    names, kept = heads.out.split(), set(refs.out.split())
     if names:
+        # reflog の無い Branch は、 git が何も出さずに終了コード 0 で返す。 読めなければ止まる
         b = run(["git", "-C", wt, "log", "-g", "--format=%H", *names], **q)
-        if b.rc == 0:
-            kept = set(b.out.split())
-        else:                                                       # reflog の無い Branch があれば 1 つずつ
-            for n in names:
-                one = run(["git", "-C", wt, "log", "-g", "--format=%H", n], **q)
-                if one.rc == 0:
-                    kept |= set(one.out.split())
-    cand = sorted(seen - kept)
-    for i in range(0, len(cand), 500):
-        r = run(["git", "-C", wt, "rev-list", "-n", "1", "--ignore-missing", *cand[i:i + 500], "--not", "--all"], **q)
-        if r.rc != 0:
+        if failed(b):
             return None
-        if r.out.strip():
-            return True
-    return False
+        kept |= set(b.out.split())
+    # Branch の reflog と ref の祖先も除く（それらは作業ツリーを外しても残る）。 --not を使わず、 全部を標準入力で
+    # 渡す（commit の値を命令の記録に書かない）
+    feed = "".join(f"{c}\n" for c in sorted(seen)) + "".join(f"^{c}\n" for c in sorted(kept))
+    r = run(["git", "-C", wt, "rev-list", "--count", "--ignore-missing", "--stdin"], stdin=feed.encode(), **q)
+    if failed(r) or not r.out.strip().isdigit():
+        return None
+    return int(r.out.strip()) > 0
 
 
 def ensure_worktree(ctx: Ctx, t: Target, br: str) -> Path:

@@ -114,18 +114,8 @@ def _hits(body: str, name: str = "zz_probe.md") -> list:
 
 
 def _secret_uses(text: str) -> "list[str]":
-    """workflow の中で secret に触る所。 コメントの行は見ない。
-
-    `${{ }}` の式の中の `secrets`（`secrets.X`・`secrets['X']`・`toJSON(secrets)`
-    など）、 式の外の `secrets.`・`secrets[`、 `secrets:` の受け渡し
-    （`secrets: inherit` など）を拾う。
-    """
-    body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    found = [e for e in re.findall(r"\$\{\{(.*?)\}\}", body, re.S)
-             if re.search(r"\bsecrets\b", e, re.I)]
-    found += re.findall(r"\bsecrets\s*[.\[]", body, re.I)
-    found += re.findall(r"^\s*secrets\s*:", body, re.M)
-    return found
+    """workflow の中で secret に触る所（検査の `secret_uses`。 #406 で検査へ移した）。"""
+    return C.secret_uses(text)
 
 
 def _step(name: str = STEP) -> "list[str]":
@@ -446,6 +436,7 @@ class TheAllowListNeedsAReasonTest(unittest.TestCase):
         for path, why in C._allow(ROOT).items():
             with self.subTest(path=path):
                 self.assertNotIn("理由が書かれていません", why)
+        self.assertEqual(C.allow_problems(ROOT), [])
 
     def test_every_entry_points_at_a_real_file(self) -> None:
         """**実在しないパスを対象外にしないこと。**
@@ -456,6 +447,7 @@ class TheAllowListNeedsAReasonTest(unittest.TestCase):
         """
         missing = [p for p in C._allow(ROOT) if not (ROOT / p).is_file()]
         self.assertEqual(missing, [], f"実在しないのに対象外です: {missing}")
+        self.assertEqual(C.allow_problems(ROOT), [])
 
     def test_the_check_and_its_test_are_not_exempted(self) -> None:
         """**検査とその試験を除外しない。** 除外すると、 そこに書いた実在の値を
@@ -464,6 +456,95 @@ class TheAllowListNeedsAReasonTest(unittest.TestCase):
         for f in ("scripts/ci/customer_data_check.py", "scripts/ci/test_customer_data.py"):
             with self.subTest(file=f):
                 self.assertNotIn(f, got)
+
+
+class TheCallerIsCheckedThroughThePortTest(_TempRepo, unittest.TestCase):
+    """**正本の検査を `CI_ROOT` で流す口（#406）も、 呼び出し側の対象外の一覧と workflow を照らす。**
+
+    前は、 Core に置いた試験の写しが Core の木で照らしていた（対象外の一覧の理由・実在・検査とその試験を除かない、
+    workflow の secret と特権のイベント、 Core の workflow が検査を呼ぶこと）。 Core が写しを置かなくなると、 正本の
+    CI の試験は正本の木を読むので代わりにならない。 そこで検査そのものが照らし、 口から流れる。
+    """
+
+    CALL = ("name: basic-checks\non:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  checks:\n"
+            "    uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main\n"
+            "    with:\n      run-customer-data-check: {}\n")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.canon = self.base / "canon"
+        (self.canon / "scripts" / "ci").mkdir(parents=True)
+        shutil.copy2(HERE / "customer_data_check.py", self.canon / "scripts" / "ci")
+        self.workflow("basic-checks.yml", self.CALL.format("true"))
+
+    def workflow(self, name: str, text: str) -> None:
+        wf = self.repo / ".github" / "workflows" / name
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        wf.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+
+    def port(self) -> "tuple[int, str]":
+        """再利用 workflow の段と同じく、 正本の検査を `CI_ROOT` を呼び出し側に向けて流す。"""
+        env = dict(os.environ, CI_ROOT=str(self.repo))
+        r = subprocess.run([sys.executable, str(self.canon / "scripts" / "ci" / "customer_data_check.py")],
+                           cwd=self.canon, capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_caller_that_turns_the_input_on_passes(self) -> None:
+        code, out = self.port()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("守りの照らし", out)
+        # 写しを流す前の形（自分の段で検査を流す）も、 流している形
+        self.workflow("basic-checks.yml", "on:\n  pull_request:\njobs:\n  leak:\n    steps:\n"
+                      "      - run: python scripts/ci/customer_data_check.py\n")
+        self.assertEqual(self.port()[0], 0)
+
+    def test_a_workflow_that_does_not_run_the_check_fails(self) -> None:
+        for text in (self.CALL.format("false"), "on:\n  pull_request:\njobs: {}\n",
+                     self.CALL.format("true").replace("basic-checks-reusable.yml", "other.yml"),
+                     "on:\n  pull_request:\njobs:\n  x:\n    steps:\n      # - run: python scripts/ci/customer_data_check.py\n"):
+            with self.subTest(text=text):
+                self.workflow("basic-checks.yml", text)
+                code, out = self.port()
+                self.assertEqual(code, 1, out)
+                self.assertIn("この検査を流していません", out)
+
+    def test_secrets_and_privileged_events_fail(self) -> None:
+        for name, text, word in (("s.yml", "on: push\njobs:\n  x:\n    steps:\n      - run: echo ${{ secrets.X }}\n",
+                                  "secret を使っています"),
+                                 ("t.yml", "on:\n  pull_request_target:\njobs: {}\n", "pull_request_target"),
+                                 ("r.yml", "on:\n  workflow_run:\njobs: {}\n", "workflow_run")):
+            with self.subTest(word=word):
+                self.workflow(name, text)
+                code, out = self.port()
+                self.assertEqual(code, 1, out)
+                self.assertIn(word, out)
+                (self.repo / ".github" / "workflows" / name).unlink()
+                subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        self.assertEqual(self.port()[0], 0)
+
+    def test_the_allow_list_is_checked(self) -> None:
+        (self.repo / "site.md").write_text(f"plc = {SITE_IP_10}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        for text, word in (("site.md\n", "に理由がありません"),
+                           ("site.md  # 理由\nnone.md  # 無いファイル\n", "実在するファイルではありません"),
+                           ("site.md  # 理由\nscripts/ci/customer_data_check.py  # 理由\n", "検査とその試験"),
+                           ("site.md  # 理由\nscripts/ci/test_customer_data.py  # 理由\n", "検査とその試験")):
+            with self.subTest(text=text):
+                (self.repo / C.ALLOW_FILE).write_text(text, encoding="utf-8")
+                code, out = self.port()
+                self.assertEqual(code, 1, out)
+                self.assertIn(word, out)
+                self.assertIn("OK: 現場の値は見つかりませんでした", out)      # 対象外は効いたまま、 誤りで落ちる
+                self.assertNothingShown(out)
+        (self.repo / C.ALLOW_FILE).write_text("site.md  # 理由\n", encoding="utf-8")
+        self.assertEqual(self.port()[0], 0)
+
+    def test_the_problems_do_not_show_values_in_paths(self) -> None:
+        (self.repo / C.ALLOW_FILE).write_text(f"cam_{SITE_IP_192}.md\n", encoding="utf-8")
+        code, out = self.port()
+        self.assertEqual(code, 1, out)
+        self.assertNothingShown(out)
 
 
 class ItRunsOnThisRepositoryTest(unittest.TestCase):
@@ -553,6 +634,7 @@ class ItRunsOnThisRepositoryTest(unittest.TestCase):
                 self.assertEqual(_secret_uses(text), [])
                 self.assertNotIn("pull_request_target", text)
                 self.assertNotIn("workflow_run", text)
+        self.assertEqual(C.workflow_problems(ROOT), [])
 
     def test_the_secret_check_sees_every_form(self) -> None:
         """secret の書き方の違い（`secrets.X`・`secrets['X']`・`toJSON(secrets)`・

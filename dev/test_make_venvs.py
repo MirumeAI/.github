@@ -40,6 +40,8 @@ REPO = HERE.parent
 #: 照らす案件の Repository。案件は試験を写さず、正本の試験を `CI_ROOT=<案件の Repository>` で流す（再利用 workflow の
 #: 入力 `run-dev-venv-test`。MirumeAI/.github#406）。無ければ、この試験を置いた木（正本か、消すまでの写し）
 CASE_REPO = Path(os.environ.get("CI_ROOT") or REPO).resolve()
+#: 案件の Repository を `CI_ROOT` で渡したか（渡したのに案件でなければ、案件の試験を飛ばさずに落とす）
+CASE_GIVEN = bool(os.environ.get("CI_ROOT"))
 #: 照らす木が案件の Repository か（根に versions.yaml と pyproject.toml がある。正本〔MirumeAI/.github〕には無い）
 IN_CASE = (CASE_REPO / "versions.yaml").is_file() and (CASE_REPO / "pyproject.toml").is_file()
 NOT_IN_CASE = "案件の Repository でない（正本では、新しい案件を作る道具の試験が雛形から作った中身を照らす）"
@@ -52,6 +54,15 @@ NO_INSTALL = "据え付けの道具（deploy/bundle/install_venvs.py）を持た
 #: 記録の検査（versions.yaml の形の版ごとの Core の節の鍵を同じ表で持つ相手）
 RECORD_CHECK = REPO / "scripts" / "ci" / "release_record_check.py"
 NO_RECORD_CHECK = "記録の検査（scripts/ci/release_record_check.py）を持たない Repository"
+#: 再利用 workflow（正本にだけある）と、案件がこの試験を流す入力・段（#406）
+REUSABLE = REPO / ".github" / "workflows" / "basic-checks-reusable.yml"
+REUSABLE_INPUT = "run-dev-venv-test"
+PORT_STEP = "開発の機体の venv の道具の試験"
+_CALLS_REUSABLE = re.compile(r"^\s*(?:-\s*)?uses:\s*MirumeAI/\.github/\.github/workflows/basic-checks-reusable\.yml@", re.M)
+_INPUT_ON = re.compile(rf"^\s*{REUSABLE_INPUT}:\s*true\s*(?:#.*)?$", re.M)
+#: 案件が自分の段で試験を流す形（写しを消すまで）
+_RUNS_TESTS = re.compile(r"^\s*(?:-\s*)?(?:run:\s*)?python3?\s.*-m unittest discover -s (?:\S*/)?dev -p '?(?:test_\*\.py|test_make_venvs\.py)'?",
+                         re.M)
 
 
 def _load(name, path):
@@ -379,6 +390,100 @@ class Declaration(Tmp):
         d = MV.read_declaration(CASE_REPO)
         self.assertRegex(MV.product_version(CASE_REPO, d["package"]), r"\S")
         self.assertTrue((CASE_REPO / "src" / d["package"] / "__main__.py").is_file(), d["package"])
+
+
+class TheGivenCase(unittest.TestCase):
+    """`CI_ROOT` で渡した案件の Repository（#406）。渡したのに案件でない木なら、案件の試験を飛ばして合格にせず落とす。案件の
+    workflow がこの試験を流すことも照らす（前は案件に置いた試験の写しを、案件の段が流していた）。"""
+
+    def test_the_given_root_is_a_case(self):
+        if CASE_GIVEN and not IN_CASE:
+            self.fail(f"CI_ROOT（{CASE_REPO.name}）が案件の Repository ではありません（根に versions.yaml と pyproject.toml が"
+                      "ありません）。案件の試験を飛ばして合格にしません")
+
+    @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
+    def test_the_case_workflow_runs_these_tests(self):
+        """案件の workflow が、再利用 workflow の呼び出しの `run-dev-venv-test: true` か、この試験を流す段を持つ。入力を false に
+        した呼び出しでは、この試験そのものが流れないので、ここは流れている呼び出しの形を照らす。"""
+        found = []
+        for wf in sorted((CASE_REPO / ".github" / "workflows").glob("*.y*ml")):
+            body = "\n".join(ln for ln in wf.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+            if _RUNS_TESTS.search(body) or (_CALLS_REUSABLE.search(body) and _INPUT_ON.search(body)):
+                found.append(wf.name)
+        self.assertTrue(found, f"案件の workflow が、venv の道具の試験を流していません（再利用 workflow の呼び出しの "
+                               f"{REUSABLE_INPUT}: true か、この試験を流す段）")
+
+
+@unittest.skipUnless(REUSABLE.is_file(), "再利用 workflow は正本にだけある")
+class ThePortStepTest(Tmp):
+    """**再利用 workflow の、この試験を流す段の形**（#406）。混入の検査の段と同じく、入力が true のときだけ、`CI_ROOT` を呼び
+    出し側に向け、`-I -B` で、呼び出し側のガードを流す段より前で流す。入力の既定は false。"""
+
+    def test_the_step_of_the_reusable_workflow(self):
+        text = REUSABLE.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        uses = [i for i, ln in enumerate(lines) if "validators/dev" in ln and not ln.strip().startswith("#")]
+        self.assertEqual(len(uses), 1, "再利用 workflow の中でこの試験を流す段は 1 つだけ")
+        start = max(i for i in range(uses[0] + 1) if lines[i].strip().startswith("- name:"))
+        step = [ln.strip() for ln in lines[start:uses[0] + 1] if ln.strip() and not ln.strip().startswith("#")]
+        self.assertEqual(step, [f"- name: {PORT_STEP}",
+                                f"if: ${{{{ inputs.{REUSABLE_INPUT} }}}}",
+                                "env:",
+                                "CI_ROOT: ${{ github.workspace }}/target",
+                                "run: python -I -B -m unittest discover -s validators/dev -p 'test_*.py' -v"])
+        m = re.search(rf"^      {REUSABLE_INPUT}:\n(?:        .*\n)*?        default: (\S+)\n", text, re.M)
+        self.assertIsNotNone(m, f"入力 {REUSABLE_INPUT} の宣言")
+        self.assertEqual(m.group(1), "false")
+        guard = [i for i, ln in enumerate(lines) if ln.strip() == "- name: guard-main.sh の回帰テスト"]
+        self.assertEqual(len(guard), 1)
+        self.assertLess(uses[0], guard[0], "呼び出し側の hook を流す段より前に置く（その後の段は書き換えられた環境で動きうる）")
+
+    def fake_case(self, workflow):
+        self.product()
+        self.versions()
+        self.write(f"repo/src/{self.package}/__main__.py", '"""偽物。"""\n')
+        self.write("repo/.github/workflows/basic-checks.yml", workflow)
+        return self.repo
+
+    def run_case_tests(self, root):
+        """この試験の、案件を照らす試験だけを、CI_ROOT を root にして流す（段と同じ `-I -B`）。"""
+        env = {k: v for k, v in os.environ.items() if k != "CI_ROOT"}
+        env["CI_ROOT"] = str(root)
+        r = subprocess.run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", str(HERE), "-p",
+                            "test_make_venvs.py", "-k", "TheGivenCase", "-k", "test_the_repository_declaration_is_read",
+                            "-v"], capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_given_case_runs_the_case_tests(self):
+        call = ("on:\n  pull_request:\njobs:\n  checks:\n"
+                "    uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main\n"
+                f"    with:\n      {REUSABLE_INPUT}: true\n")
+        root = self.fake_case(call)
+        rc, out = self.run_case_tests(root)
+        self.assertEqual(rc, 0, out[-1500:])
+        self.assertIn("Ran 3 tests", out)
+        self.assertNotIn("skipped", out)
+        # 呼び出しが入力を true にしていない案件は落ちる
+        self.write("repo/.github/workflows/basic-checks.yml", call.replace("true", "false"))
+        rc, out = self.run_case_tests(root)
+        self.assertNotEqual(rc, 0, out[-1500:])
+        self.assertIn("venv の道具の試験を流していません", out)
+        # 写しを消すまでの形（自分の段で試験を流す）は、流している形
+        self.write("repo/.github/workflows/basic-checks.yml",
+                   "on:\n  pull_request:\njobs:\n  dev:\n    steps:\n"
+                   "      - run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v\n")
+        self.assertEqual(self.run_case_tests(root)[0], 0)
+
+    def test_a_given_root_that_is_not_a_case_fails(self):
+        for name, files in (("empty", {}), ("no-versions", {"pyproject.toml": "[project]\nname = 'x'\n"})):
+            with self.subTest(name=name):
+                root = self.tmp / name
+                root.mkdir()
+                for rel, text in files.items():
+                    (root / rel).write_text(text, encoding="utf-8")
+                rc, out = self.run_case_tests(root)
+                self.assertNotEqual(rc, 0, out[-1500:])
+                self.assertIn("案件の Repository ではありません", out)
 
 
 # ---------------------------------------------------------------- 版の選び方

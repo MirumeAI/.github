@@ -144,7 +144,7 @@ CANONICAL = ".github"
 REMOTE_BASE = f"https://github.com/{ORG}"
 SHARED = copy_sync_check.SHARED
 ALLOW_FILE = copy_sync_check.ALLOW_FILE
-#: ガードの回帰テストの写し（写しの種類の「ガードの回帰テスト」。 門の道具が、 ガードの写しの種類として照らす）
+#: ガードの回帰テストの写し（写しの種類の「ガードの回帰テスト」。 前は件数の行を直すかを決めた。 #406 の後は試験が読む）
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
 DEFAULT_STATE = Path.home() / ".cache" / "mirumeai" / "sync-copies"
 #: 検査の作業の置き場の既定。 状態の置き場と別の、 短い道（その下で試験が作る Unix ソケットの道を短くする。 #226）

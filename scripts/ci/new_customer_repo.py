@@ -154,8 +154,8 @@ NOT_FOR_CUSTOMER = {
         "据え付けの道具の試験。 道具と一緒に写す",
     "deploy/bundle/test_install_set.py":
         "据え付けの道具の試験。 道具と一緒に写す",
-    # 開発の機体の venv の道具（#237）。 Core の版を選び、 案件のフォルダに Core の配布物を置いた
-    # 案件が、 自分の Pull Request で写す（写した後は照合が見る）。 雛形から作ったばかりの案件は、
+    # 開発の機体の venv の道具（#237）。 案件へ写さず、 Core の版を選び、 案件のフォルダに Core の配布物を置いた
+    # 案件が、 正本の clone から流し、 試験を再利用 workflow の入力で流す（#406）。 雛形から作ったばかりの案件は、
     # versions.yaml の Core の commit が null で、 製品のパッケージに doctor を呼ぶ `python -m` の
     # 入口（`__main__.py`）も無い
     "dev/make_venvs.py":
@@ -698,8 +698,8 @@ def pr_body(plan: Plan) -> str:
 `MirumeAI/.github` の `{plan.commit[:12]}` から、`scripts/ci/new_customer_repo.py` で作った。
 
 - 雛形（`{TEMPLATE}/`）{plan.count("雛形")} ファイル。案件の題名は「{plan.title}」、案件の名前（開発の設定のファイルの名前・Core が案件を引く鍵）は `{plan.case}`、製品のパッケージの Python の名前は `{plan.package}`（`src/{plan.package}/`）
-- Claude Code のガードと、手元で実行する検査と、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる）
-- `{SETTINGS}`。正本に `*.lic` の拒否を足して作った
+- Claude Code のガードとその回帰テストと、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる。検査の道具は写さず、正本から流す。MirumeAI/.github#406）
+- `{SETTINGS}`。正本に `*.lic` の拒否を足し、写さない検査の道具を確認なしに流す許可の行を外して作った
 - `{PROFILE}`（顧客の間の混入の検査の宣言）は値の無い初期形で、状態は人の確認待ち。混入の照合はまだ動かない（`run-isolation-check: false`）。始め方は `README.md` の「顧客の間の混入の検査を始める」
 
 ## 確認結果

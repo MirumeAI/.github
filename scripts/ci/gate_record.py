@@ -344,8 +344,8 @@ GATE_HEADING = "## Merge の門の記録"
 #: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば引き継がない。 **決まりの文はこの一覧を指す。** 表の行を
 #: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/`・`tests/ci/` は下の物を全部。
 #: 人の確認が要る宣言 `customer-profile.yaml` も）。 広く取っても、 引き継がずに今の門へ戻るだけ。 道のどの段の下でも当て
-#: （雛形の下の物も）、 大文字と小文字を区別しない。 名前は glob の形（`*`）でも書ける。 名前の変更は、 消すと足すに分けて
-#: 前と後の両方の道で見る
+#: （雛形の下の物も。 dir の名前そのものの道〔そこに置く symlink や submodule〕も）、 NFC にそろえ、 大文字と小文字を
+#: 区別しない。 名前は glob の形（`*`）でも書ける。 名前の変更は、 消すと足すに分けて前と後の両方の道で見る
 GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "tests/ci/", "dev/", "deploy/bundle/")
 GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guard_main.sh", ".ci-*", ".ci-copy-allow",
                ".ci-ignore", ".ci-leak-allow", ".ci-imports-allow", PROFILE, "settings.json", "settings.local.json")
@@ -1259,11 +1259,12 @@ def _fold(path: str) -> str:
 
 
 def _under(path: str, prefixes, names) -> bool:
-    """道が、 どれかの dir の下（道のどの段からでも）か、 どれかの名前（glob の形も）のファイル（NFC にそろえ、 大文字と
-    小文字を区別しない）。"""
+    """道が、 どれかの dir の下（道のどの段からでも）か、 その dir の名前そのもの（そこに置く symlink や submodule。 道の
+    後ろに `/` を足してから当てる。 #460 の Reviewer B の B-6）か、 どれかの名前（glob の形も）のファイル（NFC にそろえ、
+    大文字と小文字を区別しない）。"""
     p = "/" + _fold(path)
     base = p.rsplit("/", 1)[-1]
-    return any(f"/{_fold(d)}" in p for d in prefixes) or any(fnmatch.fnmatchcase(base, _fold(n)) for n in names)
+    return any(f"/{_fold(d)}" in p + "/" for d in prefixes) or any(fnmatch.fnmatchcase(base, _fold(n)) for n in names)
 
 
 def guard_boundary(path: str) -> bool:

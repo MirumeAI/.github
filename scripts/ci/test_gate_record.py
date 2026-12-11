@@ -2273,12 +2273,15 @@ class InheritTest(Base):
                      # 守りの検査の対象外と許しの一覧と、 scripts/ci の外の守りの検査の試験（#460 の Reviewer A の MAJOR-1・B の B-2）
                      ".ci-ignore", ".ci-leak-allow", ".ci-imports-allow", ".ci-copy-allow", ".CI-Ignore", "sub/.ci-ignore",
                      ".ci-new-allow", "tests/ci/test_customer_codes.py", "tests/ci/__init__.py", "Tests/CI/x.py",
-                     "core/tests/ci/test_x.py"):
+                     "core/tests/ci/test_x.py",
+                     # dir の名前そのもの（そこに置く symlink や submodule。 #460 の Reviewer B の B-6）
+                     ".claude", ".github", "scripts/ci", "tests/ci", "dev", "deploy/bundle", "sub/.Claude", "core/tests/ci"):
             with self.subTest(path=path):
                 self.assertTrue(G.guard_boundary(path))
         for path in ("src/app.py", "docs/readme.md", "scripts/tool.py", "a/scripts/cix/b.py", "development/x.md",
                      "my.claude/x", "CLAUDE.md", "README.md", "my.ci-ignore", "ci-ignore", "tests/cix/a.py",
-                     "tests/unit/test_ci.py", "tests/test_ci.py"):
+                     "tests/unit/test_ci.py", "tests/test_ci.py", "scripts", "tests", "deploy", "scripts/cix", "my.claude",
+                     "development", "tests/ci.py"):
             with self.subTest(path=path):
                 self.assertFalse(G.guard_boundary(path))
 
@@ -2291,7 +2294,10 @@ class InheritTest(Base):
         prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
         self.assertStops(self.gate_for(prev, f"PR #7（head {prev[:12]} と {h[:12]}）の merge を承認します"),
                          "両方を名指し")
-        self.assertStops(self.gate_for(prev, f"PR #7（head {prev[:12]}・{h[:8]}）の merge を承認します"),
+        # 短い head は a〜f を必ず含め、 前の head の先頭とも違う物にする（道具は数字だけの短い並びを日付と見て数えないので、
+        # `h[:8]` が数字だけだと門が止まらない。 #460 の Reviewer B の B-5）
+        short = next(c for c in "abcdef" if c != prev[0]) + h[1:8]
+        self.assertStops(self.gate_for(prev, f"PR #7（head {prev[:12]}・{short}）の merge を承認します"),
                          "先頭と違う短い head")
         self.assertStops(self.gate_for(prev, f"PR #7（head {self.w.first[:12]}）の merge を承認します"),
                          "merge する head と違います")
@@ -2309,6 +2315,25 @@ class InheritTest(Base):
                 real_canon(self.w)
                 prev, _ = take_main(self.w, {path: "x\n"}, "main1")
                 self.assertInheritMiss(self.gate_for(prev), f"(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります（`{path}`）")
+
+    def test_4_a_symlink_named_as_a_guard_dir_in_main(self) -> None:
+        # main が、 守りの境の dir の名前そのもの（`tests/ci`）に symlink を置いた（#460 の Reviewer B の B-6）
+        w = self.w
+        other = w.base / "symlink"
+        git("clone", "-q", "-b", "main", w.origin, other)
+        (other / "tests").mkdir()
+        (other / "tests" / "ci").symlink_to("../elsewhere")
+        git("add", "tests/ci", cwd=other)
+        git("commit", "-q", "-m", "symlink", cwd=other)
+        self.assertEqual(git("ls-tree", "HEAD", "tests/ci", cwd=other).split()[0], "120000")
+        git("push", "-q", "origin", "HEAD:main", cwd=other)
+        git("fetch", "-q", "origin", cwd=w.wt)
+        w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
+        prev = w.head
+        git("merge", "-q", "--no-edit", "origin/main", cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertInheritMiss(self.gate_for(prev), "(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります（`tests/ci`）")
 
     def test_1_a_main_side_that_already_has_the_previous_head(self) -> None:
         # main が前の head を取り込んだ後に、 Pull Request が main を取り込んだ（2 つ目の親が前の head を含む）

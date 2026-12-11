@@ -42,7 +42,8 @@
     dir がある物。 Git の外の物は `git status --porcelain --ignored` で数だけを見る（中は開かない）。 `git worktree
     remove` は無視された物を `--force` 無しでも消すので、 この道具が先に止める。 変更を status に出さなくする印
     （assume-unchanged・skip-worktree。 `git ls-files -v`）の付いたファイル・submodule・fsmonitor・根より下の `.git`
-    という名の物（名前だけをたどる。 中は開かない）があるときと、 `git status` が警告（読めない dir など。 その中は
+    という名の物（名前だけをたどる。 中は開かない）・作業ツリーだけの Git の記録（作業ツリーだけの ref・途中で止まった
+    操作・作業ツリーの reflog にだけある commit。 #442）・作業ツリーごとの git dir の中の読めない物と symlink（git が黙って読み飛ばす）があるときと、 `git status` が警告（読めない dir など。 その中は
     status に出ない）を出したときも、 同じ理由で消さない（警告の文は名前が入るので出さない。 #440）。 一覧を作ってから消すまで（gh への
     問いの間）に変わりうるので、 `git worktree remove` の直前に、 作業ツリーの記録（Branch・先・lock）・dir・変更と
     Git の外の物を見直し、 何かあれば消さない（手元の Branch の「先が変わった」の見直しと同じ）。 外すのは `git
@@ -143,12 +144,13 @@ def skipped(name: str) -> bool:
 
 
 # ------------------------------------------------------------------ git と gh
-def _git(where, *args: str) -> "subprocess.CompletedProcess | None":
+def _git(where, *args: str, stdin: "bytes | None" = None) -> "subprocess.CompletedProcess | None":
     """git を流す（index を書かない・聞き返さない）。 流せなければ None。"""
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    feed = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
     try:
         return subprocess.run(["git", "-C", os.fspath(where), *args], capture_output=True, env=env,
-                              stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+                              timeout=GIT_TIMEOUT, **feed)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -468,7 +470,7 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "読めない"
         it.stop("変更を読めない", "git config を読めない")
         return
-    if f.returncode == 0 and f.stdout.strip().lower() not in (b"", b"false", b"no", b"off", b"0"):
+    if f.returncode == 0 and fsmonitor_on(t.path):
         it.changes = "fsmonitor 1"
         it.stop("変更を読めない", "fsmonitor 1 がある（中は開かない。 人が確かめて片付ける）")
         return
@@ -493,21 +495,90 @@ def check_tree(it: Item, t: Tree) -> None:
         it.changes = "読めない"
         it.stop("変更を読めない", "作業ツリーの形を読めない（中は開かない。 人が確かめて片付ける）")
         return
+    # 読めない reflog や ref の dir は git が黙って読み飛ばすので、 作業ツリーだけの記録の前に git dir が読めるかを見る（#442）
+    gd = _git(t.path, "rev-parse", "--absolute-git-dir")
+    if not _ok(gd) or gd.stderr.strip() or not _out(gd).rstrip("\n"):
+        it.changes = "読めない"
+        it.stop("変更を読めない", "作業ツリーの git dir を読めない（人が確かめて片付ける）")
+        return
+    if unreadable_in(_out(gd).rstrip("\n")):
+        it.changes = "読めない所がある"
+        it.stop("変更を読めない", "作業ツリーの git dir に読めない物か symlink がある（読めない reflog や ref は git が黙って読み飛ばす。"
+                " 中は開かない。 人が確かめて片付ける）")
+        return
+    records = worktree_records(t.path)
+    if records is None:
+        it.changes = "読めない"
+        it.stop("変更を読めない", "作業ツリーの Git の記録を読めない（人が確かめて片付ける）")
+        return
+    wrefs, ops, lost = records
     tracked, untracked, ignored = status_counts(r.stdout)
     hidden = hidden_marks(m.stdout)
     links = sum(1 for x in s.stdout.split(b"\0") if x.startswith(b"160000 "))
-    it.tracked, it.outer = tracked + hidden, untracked + ignored
+    it.tracked, it.outer = tracked + hidden + wrefs + ops + lost, untracked + ignored
     found = [f"{what} {n}" for what, n in (("commit していない変更", tracked), ("追跡していない物", untracked),
                                            ("無視された物", ignored), ("status に出ない印の付いたファイル", hidden),
-                                           ("submodule", links), ("入れ子の .git", int(nested))) if n]
+                                           ("submodule", links), ("入れ子の .git", int(nested)),
+                                           ("作業ツリーだけの ref", wrefs), ("途中で止まった git の操作", ops),
+                                           ("作業ツリーの reflog にだけある commit", lost)) if n]
     it.changes = "・".join(found) or "なし"
     if found:
         # git worktree remove は、 無視された物（.gitignore で外した物）・変更を status に出さなくする印
         # （assume-unchanged・skip-worktree）の付いたファイルの変更・初期化していない submodule の dir の物・Git が
         # Repository と見なさない入れ子の .git を、 --force が無くても消す。 どれも中は開かない（#440）
-        it.stop("変更が残る" if (tracked or hidden) else
+        it.stop("変更が残る" if (tracked or hidden or wrefs or ops or lost) else
                 "Git の外の物が残る" if (untracked or ignored) else "変更を読めない",
                 f"{it.changes} がある（中は開かない。 人が確かめて片付ける）")
+
+
+# 途中で止まった git の操作の印（作業ツリーごとの git dir に置かれ、 `git worktree remove` が消す。 #442）
+IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+               "BISECT_START", "BISECT_LOG", "sequencer", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF")
+
+
+def fsmonitor_on(path: str) -> bool:
+    """core.fsmonitor があるとき、 fsmonitor を使うか。 git と同じく真偽で読み（`config --get --type=bool`）、 `false`
+    と読めたときだけ False。 真偽で読めない値（hook の道）と、 値の無い形（真）は使う（#442）。"""
+    b = _git(path, "config", "--get", "--type=bool", "core.fsmonitor")
+    return not _ok(b) or bool(b.stderr.strip()) or _out(b).strip() != "false"
+
+
+def worktree_records(path: str) -> "tuple[int, int, int] | None":
+    """作業ツリーだけが持つ Git の記録を数える（#442）: 作業ツリーだけの ref（refs/worktree・refs/bisect・refs/rewritten）・途中で
+    止まった操作の印・作業ツリーの HEAD の reflog にだけあり、 ref からも Branch の reflog からも辿れない commit
+    （detached HEAD で作り、 Branch に戻った後の物。 amend や reset の前の commit は Branch の reflog に残るので数えない。
+    Branch の reflog と ref から辿れる祖先も数えない。 手の手順〔development-docs の §7〕と同じ読み）。
+    どれも `git worktree remove` が消し、 外すとどこからも辿れなくなる。 読めなければ None。"""
+    refs = _git(path, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+    gp = _git(path, "rev-parse", *[a for p in IN_PROGRESS for a in ("--git-path", p)])
+    head = _git(path, "log", "-g", "--format=%H", "HEAD")
+    heads = _git(path, "for-each-ref", "--format=%(refname)", "refs/heads")
+    if not all(_ok(x) and not x.stderr.strip() for x in (refs, gp, heads, head)):
+        return None
+    marks = _out(gp).splitlines()
+    if len(marks) != len(IN_PROGRESS):
+        return None
+    wrefs = len(_out(refs).split())
+    ops = sum(1 for p in marks if os.path.lexists(os.path.join(path, p)))
+    seen, names = set(_out(head).split()), _out(heads).split()
+    if not seen:
+        return wrefs, ops, 0
+    every = _git(path, "for-each-ref", "--format=%(objectname)")
+    if not _ok(every) or every.stderr.strip():
+        return None
+    kept = set(_out(every).split())
+    if names:
+        # reflog の無い Branch は、 git が何も出さずに終了コード 0 で返す。 読めなければ止まる
+        b = _git(path, "log", "-g", "--format=%H", "--stdin", stdin=b"".join(os.fsencode(n) + b"\n" for n in names))
+        if not _ok(b) or b.stderr.strip():
+            return None
+        kept |= set(_out(b).split())
+    # Branch の reflog と ref の祖先も除く（それらは作業ツリーを外しても残る）。 --not を使わず、 全部を標準入力で渡す
+    feed = "".join(f"{c}\n" for c in sorted(seen)) + "".join(f"^{c}\n" for c in sorted(kept))
+    r = _git(path, "rev-list", "--count", "--ignore-missing", "--stdin", stdin=feed.encode())
+    if not _ok(r) or r.stderr.strip() or not _out(r).strip().isdigit():
+        return None
+    return wrefs, ops, int(_out(r).strip())
 
 
 def nested_git(root: str) -> "bool | None":
@@ -519,14 +590,38 @@ def nested_git(root: str) -> "bool | None":
         try:
             with os.scandir(d) as entries:
                 for e in entries:
-                    if e.name == ".git":
-                        if d != root:
+                    if e.name.lower() == ".git":                       # core.ignorecase の下の .GIT なども（#442）
+                        if d != root or e.name != ".git":
                             return True
                         continue
                     if e.is_dir(follow_symlinks=False):
                         todo.append(e.path)
         except OSError:
             return None
+    return False
+
+
+def unreadable_in(root: str) -> bool:
+    """作業ツリーごとの git dir の中に、 読めない物（読めないファイル・入れない dir）か symlink があるか（#442）。
+    読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 ほかの確かめに出ない。 git は
+    この dir に symlink を作らず、 symlink の先の読めない物も同じく読み飛ばすので、 symlink があれば止まる。
+    中は開かず、 symlink はたどらない。"""
+    todo = [root]
+    while todo:
+        d = todo.pop()
+        if not os.access(d, os.R_OK | os.X_OK):
+            return True
+        try:
+            with os.scandir(d) as entries:
+                for e in entries:
+                    if e.is_symlink():
+                        return True
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    elif not os.access(e.path, os.R_OK):
+                        return True
+        except OSError:
+            return True
     return False
 
 

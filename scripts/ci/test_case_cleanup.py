@@ -543,6 +543,200 @@ class RemoveTest(Case):
         finally:
             git("rm", "-q", "--cached", "sm-dir-name", cwd=wt)
 
+    def _check(self, wt: Path) -> "K.Item":
+        it = K.Item(kind="wt", name="wt:tool-a-12", repo=K.Repo(probe=wt), branch="feature/12-done", path=str(wt))
+        K.check_tree(it, K.Tree(path=str(wt), head="", branch="feature/12-done"))
+        return it
+
+    def _detached_commit(self, wt: Path) -> str:
+        """detached HEAD で commit を作り、 Branch に戻る（その commit は作業ツリーの HEAD の reflog にだけ残る）。"""
+        git("checkout", "-q", "--detach", cwd=wt)
+        git("commit", "-q", "--allow-empty", "-m", "d", cwd=wt)
+        sha = git("rev-parse", "HEAD", cwd=wt)
+        git("checkout", "-q", "feature/12-done", cwd=wt)
+        return sha
+
+    def test_records_only_the_worktree_has_block(self) -> None:
+        """作業ツリーの reflog にだけある commit・作業ツリーだけの ref・途中で止まった操作は、 git worktree remove が
+        消し、 外すと辿れなくなるので、 消さない（#442）。 amend・reset の前の commit（Branch の reflog に残る）では止めない。"""
+        wt = self.w.case / "tool-a-12"
+        self.assertEqual(self._check(wt).code, "")
+        git("commit", "-q", "--allow-empty", "-m", "x", cwd=wt)
+        git("commit", "-q", "--allow-empty", "--amend", "-m", "y", cwd=wt)
+        git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+        sha = self._detached_commit(wt)
+        it = self._check(wt)
+        self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーの reflog にだけある commit 1"))
+        self.assertEqual(it.tracked, 1)                                         # 一覧の数にも入る
+        git("branch", "keep-d", sha, cwd=wt)                                   # Branch から辿れれば止めない
+        self.assertEqual(self._check(wt).code, "")
+        # 2 回の rebase: 1 回目の途中の pick は HEAD の reflog にだけ残るが、 Branch の reflog の項の祖先なので止めない
+        # （#443 の Reviewer A の MAJOR-1）
+        def put(n: str) -> None:
+            (wt / f"{n}.txt").write_text(f"{n}\n", encoding="utf-8")
+            git("add", f"{n}.txt", cwd=wt)
+            git("commit", "-q", "-m", n, cwd=wt)
+        for n in ("r1", "r2"):
+            put(n)
+        for n in ("m1", "m2"):
+            git("checkout", "-q", "--detach", "keep-d", cwd=wt)
+            put(n)
+            git("branch", "-f", "keep-d", "HEAD", cwd=wt)
+            git("checkout", "-q", "feature/12-done", cwd=wt)
+            git("rebase", "-q", "keep-d", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+        for ref in ("refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/x"):
+            git("update-ref", ref, "HEAD", cwd=wt)
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更が残る", "作業ツリーだけの ref 1"), ref)
+            git("update-ref", "-d", ref, cwd=wt)
+        self.assertEqual(K.IN_PROGRESS, ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH",
+                                         "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "BISECT_LOG", "sequencer",
+                                         "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF"))
+        head = git("rev-parse", "HEAD", cwd=wt)
+        for name in K.IN_PROGRESS:
+            p = Path(git("rev-parse", "--git-path", name, cwd=wt))
+            p = p if p.is_absolute() else wt / p
+            if name in ("rebase-apply", "rebase-merge", "sequencer", "NOTES_MERGE_PARTIAL"):
+                p.mkdir()
+            else:
+                p.write_text((head if name.endswith("_HEAD") else "feature/12-done") + "\n", encoding="utf-8")
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更が残る", "途中で止まった git の操作 1"), name)
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        self.assertEqual(self._check(wt).code, "")
+
+    def test_names_and_fsmonitor_are_read_like_git(self) -> None:
+        """core.ignorecase の下では git が .GIT なども読み飛ばすので、 名前は大文字小文字を問わずに見る。 fsmonitor は
+        git が切る値（大文字小文字を問わない false・no・off・0 と、 空の値）だけで止めず、 値の無い形（使う）では止める（#442）。"""
+        wt = self.w.case / "tool-a-12"
+        git("config", "core.ignorecase", "true", cwd=wt)
+        try:
+            (wt / "x-dir").mkdir()
+            (wt / "x-dir" / ".GIT").write_text("x\n", encoding="utf-8")
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
+            shutil.rmtree(wt / "x-dir")
+            (wt / ".Git").write_text("x\n", encoding="utf-8")                # 根でも、 その名のとおりの .git でなければ
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "入れ子の .git 1"))
+            (wt / ".Git").unlink()
+        finally:
+            git("config", "--unset", "core.ignorecase", cwd=wt)
+        for v in ("off", "0", "No", "FALSE", ""):
+            git("config", "core.fsmonitor", v, cwd=wt)
+            self.assertEqual(self._check(wt).code, "", v)
+        git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=wt))
+        with (common / "config").open("a", encoding="utf-8") as f:            # 値の無い形（git は真と読む）
+            f.write("[core]\n\tfsmonitor\n")
+        try:
+            self.assertEqual(self._check(wt).changes, "fsmonitor 1")
+        finally:
+            git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        git("config", "core.fsmonitor", "False ", cwd=wt)                      # 真偽で読めない値は hook の道（git は使う）
+        try:
+            self.assertEqual(self._check(wt).changes, "fsmonitor 1")
+        finally:
+            git("config", "--unset-all", "core.fsmonitor", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root は読めない物も読める")
+    def test_unreadable_git_dir_blocks(self) -> None:
+        """読めない reflog や ref の dir は、 git が終了コード 0 で黙って読み飛ばすので、 消さない（#442。
+        development-docs#1046 の Reviewer B の 2 回目の MINOR-2）。"""
+        wt = self.w.case / "tool-a-12"
+        gd = Path(git("rev-parse", "--absolute-git-dir", cwd=wt))
+        git("update-ref", "refs/worktree/keep", "HEAD", cwd=wt)
+        for p, mode in ((gd / "logs" / "HEAD", 0o644), (gd / "refs" / "worktree", 0o755)):
+            p.chmod(0)
+            try:
+                it = self._check(wt)
+                self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない所がある"), p.name)
+            finally:
+                p.chmod(mode)
+        git("update-ref", "-d", "refs/worktree/keep", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+
+    def test_link_in_the_git_dir_blocks(self) -> None:
+        """git は作業ツリーごとの git dir に symlink を作らず、 symlink の先の読めない物も黙って読み飛ばすので、 消さない
+        （中はたどらない。 #443 の Reviewer B の 3 回目の MINOR-1）。"""
+        wt = self.w.case / "tool-a-12"
+        gd = Path(git("rev-parse", "--absolute-git-dir", cwd=wt))
+        self.assertEqual(self._check(wt).code, "")
+        for target in (gd / "nowhere", gd / "logs"):                          # 壊れた symlink も、 在る dir への symlink も
+            (gd / "logs" / "link").symlink_to(target)
+            try:
+                it = self._check(wt)
+                self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない所がある"), target.name)
+            finally:
+                (gd / "logs" / "link").unlink()
+        self.assertEqual(self._check(wt).code, "")
+
+    def test_nested_git_reads_names_only_and_does_not_follow_links(self) -> None:
+        """名前だけをたどり、 symlink はたどらない（輪でも終わる）。 たどれない dir があれば None（#441 の Reviewer A の
+        A-3。 #443 の Reviewer A の 2 回目の MINOR-1）。"""
+        base = Path(tempfile.mkdtemp(dir=self.w.base))
+        root, out = base / "root", base / "outside"
+        (out / "inner" / ".git").mkdir(parents=True)
+        root.mkdir()
+        (root / ".git").write_text("gitdir: x\n", encoding="utf-8")
+        (root / "sub").mkdir()
+        (root / "link-out").symlink_to(out)                                  # 外の .git へは降りない
+        (root / "sub" / "loop").symlink_to(root)                             # 輪でも終わる
+        self.assertIs(K.nested_git(str(root)), False)
+        (root / "sub" / ".Git").write_text("x\n", encoding="utf-8")
+        self.assertIs(K.nested_git(str(root)), True)
+        (root / "sub" / ".Git").unlink()
+        if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+            (root / "sub" / "closed").mkdir()
+            (root / "sub" / "closed").chmod(0)
+            try:
+                self.assertIsNone(K.nested_git(str(root)))
+            finally:
+                (root / "sub" / "closed").chmod(0o700)
+
+    def test_failed_checks_block(self) -> None:
+        """確かめの命令が失敗したか標準エラーに何か出したら、 消さない（#441 の Reviewer A の A-3）。"""
+        wt = self.w.case / "tool-a-12"
+        git("update-ref", "refs/keep/d", self._detached_commit(wt), cwd=wt)  # rev-list まで届く形（ref から辿れる）
+        git("config", "core.fsmonitor", "false", cwd=wt)                       # 真偽で読み直す所まで届く形
+        self.addCleanup(git, "config", "--unset-all", "core.fsmonitor", cwd=wt)
+        self.assertEqual(self._check(wt).code, "")
+        real = K._git
+        keys = [("config", "--get", "--type=bool"), ("status",), ("ls-files", "-v"), ("ls-files", "-s"),
+                ("rev-parse", "--absolute-git-dir"), ("for-each-ref", "--format=%(refname)", "refs/worktree"),
+                ("for-each-ref", "--format=%(refname)", "refs/heads"), ("for-each-ref", "--format=%(objectname)"),
+                ("rev-parse", "--git-path"), ("log", "-g", "--format=%H", "HEAD"),
+                ("log", "-g", "--format=%H", "--stdin"), ("rev-list",)]
+        cases = [(("config", "--get", "core.fsmonitor"), 2, b"", None)]
+        cases += [(k, rc, err, None) for k in keys for rc, err in ((1, b""), (0, b"warning: x"))]
+        cases += [(("rev-parse", "--absolute-git-dir"), 0, b"", b""),        # git dir の道が出ない
+                  (("rev-parse", "--git-path"), 0, b"", b"short"),           # 印の道の数が合わない
+                  (("rev-list",), 0, b"", b"x\n")]                           # 数が出ない
+        for key, rc, err, out in cases:
+            def fake(where, *args, _key=key, _rc=rc, _err=err, _out=out, **kw):
+                r = real(where, *args, **kw)
+                if r is not None and tuple(args[:len(_key)]) == _key:
+                    if _out == b"short":
+                        return subprocess.CompletedProcess(r.args, 0, b"\n".join(r.stdout.splitlines()[1:]) + b"\n",
+                                                           r.stderr)
+                    return subprocess.CompletedProcess(r.args, _rc, r.stdout if _out is None else _out,
+                                                       _err or r.stderr)
+                return r
+            with self.subTest(key=key, rc=rc, err=err, out=out), mock.patch.object(K, "_git", fake):
+                it = self._check(wt)
+                want = ("読めない所がある" if (key, rc) == (("status",), 0) else      # status の警告は別の文
+                        "fsmonitor 1" if key == ("config", "--get", "--type=bool") else "読めない")   # 読めなければ使う側
+                self.assertEqual((it.code, it.changes), ("変更を読めない", want))
+        with mock.patch.object(K, "nested_git", lambda root: None):
+            it = self._check(wt)
+            self.assertEqual((it.code, it.changes), ("変更を読めない", "読めない"))
+
     def test_pushed_head_and_ancestor(self) -> None:
         w = self.w
         w.db["prs"][f"{SLUG}|feature/18-ahead"][0]["headRefOid"] = git("rev-parse", "HEAD", cwd=w.case / "tool-a-18")
@@ -632,7 +826,7 @@ class RemoveTest(Case):
             rc, out, err = self.w.run(self.w.case, "--remove", "wt:tool-a-12", "--remove", "br:tool-a:feature/12-done")
         self.assertEqual(rc, 0, err)
         reads = {("rev-parse",), ("config", "--get"), ("worktree", "list"), ("for-each-ref",), ("merge-base",),
-                 ("status",), ("ls-files",)}
+                 ("status",), ("ls-files",), ("log", "-g"), ("rev-list",)}
         writes = []
         for cmd in calls:
             self.assertEqual(cmd[1], "-C", cmd)

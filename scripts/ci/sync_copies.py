@@ -43,7 +43,10 @@ Reviewer A・B と人の判断を省く（development-docs#966 の利用者の�
 `cleanup` は、 merge された同期の Pull Request の作業ツリーとローカルの作業 Branch と、
 その同期の検査の作業の場所（検査の作業の置き場〔`--work-dir`〕の下に道具が作った dir）を片付ける（merge されていない・
 作業ツリーに commit していない変更がある・ローカルの Branch の先頭が merge された head と
-違う、 のどれかなら触らない。 リモートの Branch は GitHub が消すので触らない）。
+違う・作業ツリーに Git で外した物（`.gitignore` の物）がある、 のどれかなら触らない。 `git worktree remove` は
+`--force` が無くても Git で外した物を消すため。 Git で外した物は、 中を開かず、 表示も一覧もせずに人に知らせ、
+消すかは人が決める〔Agent は消さない。 #437〕。
+リモートの Branch は GitHub が消すので触らない）。
 Pull Request ができる前に止まった同期と、 merge されずに閉じた同期は、 検査の作業の置き場
 だけを片付ける（作業ツリーと作業 Branch は、 続きや見直しに使うので触らない）。
 同じ `--source` の `apply` と `cleanup` は、 同時に流せない（状態の置き場の錠。 流れている
@@ -1093,8 +1096,17 @@ def cleanup_one(ctx: Ctx, t: Target) -> str:
     head = pr.get("headRefOid") or ""
     wt = ctx.run_dir / "wt" / t.alias
     if wt.exists():
-        if run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]).out.strip():
+        # git worktree remove は、 --force が無くても .gitignore で外した物を作業ツリーごと黙って消すので、
+        # --ignored で Git で外した物も見て、 あれば外さない（片付けの道具 case_cleanup.py と同じ厳しさ。 #437）
+        # 有無と種類だけを見る。 名前（顧客の値が入りうる）は命令の記録に書かない（quiet）
+        status = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"], quiet=True).out
+        lines = [ln for ln in status.splitlines() if ln.strip()]
+        if any(not ln.startswith("!! ") for ln in lines):
             raise Stop(f"作業ツリー（{wt}）に commit していない変更があります（片付けません）")
+        if lines:
+            raise Stop(f"作業ツリー（{wt}）に Git で外した物（.gitignore の物）があります（片付けません。"
+                       " 中は開かず、 表示も一覧もしない。 人に知らせ、 消すかは人が決める〔Agent は消さない〕。"
+                       " 人が片付けたら流し直す）")
         if run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip() != head:
             raise Stop(f"作業ツリー（{wt}）の先頭が、 merge された head と違います（片付けません）")
         run(["git", "-C", t.clone, "worktree", "remove", wt], what="作業ツリーの片付け")

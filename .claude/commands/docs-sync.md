@@ -4,7 +4,7 @@ description: development-docs / .github の変更時に必要な整合確認を�
 
 GitHub 運用、`MirumeAI/.github`、`MirumeAI/development-docs` を変更したので、次を確認・実施してください。
 
-運用の現状（`00_management/current_github_operation.md`）・変更記録（`00_management/implementation_changelog.md`）・新しく参加する人向けの資料の素材は、Pull Request ごとには直さない。プラットフォームのセッションが毎週月曜日に、前の週の分をまとめて直す（development-docs の開発の手順〔`02_github_workflow/github_rules.md`〕の「決まりの文書を変えるとき」の「週 1 回のまとめ」。2026-12-11 の利用者の決定）。
+運用の現状（`00_management/current_github_operation.md`）・変更記録（`00_management/implementation_changelog.md`）・新しく参加する人向けの資料の素材は、下の 1 の守りの記述に当たる物のほかは、Pull Request ごとには直さない。プラットフォームのセッションが毎週月曜日に、前の週の分をまとめて直す（development-docs の開発の手順〔`02_github_workflow/github_rules.md`〕の「決まりの文書を変えるとき」の「週 1 回のまとめ」。2026-12-11 の利用者の決定）。
 
 ## 1. 守りの記述との整合
 
@@ -26,6 +26,10 @@ Pull Request ごとには書かない。週 1 回のまとめでは、developmen
 ```
 
 番号は Issue の番号を書く（別の Repository の Issue は `MirumeAI/<Repository>#<番号>` と書く）。
+
+- 変更記録に同じ番号で始まる行が既にある物には、道具が印を付ける。印の付いた行は同じ変更かを確かめ、同じなら重ねて足さない（別の Repository の番号と取り違えることがあるので、印だけで決めない）
+- PR に出ない変更（人が GitHub の設定を変えたなど）は下書きに出ない。変えた人かセッションがその時にプラットフォームのセッションに知らせた物を、まとめで足す
+- 正本は development-docs の開発の手順の「決まりの文書を変えるとき」の「週 1 回のまとめ」の 1
 
 ## 3. .github との矛盾確認
 

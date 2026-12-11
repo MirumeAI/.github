@@ -60,7 +60,7 @@ argument-hint: [顧客要求の内容]
 - 拡張の入口の不足（C）と責任の境の見直し（E）は、改善依頼の Issue を Architecture Review にして人に決定を頼む（問い・選べる形・おすすめを Issue の本文に、人の決定をコメントに書き、ファイルにしない）。C で決まった差し込みの口は、頼んだ案件のセッションが Core に足し、全部の Repository まで通す
 - 共通機能の不足（B）と、雛形・共通の開発環境・決まりへの改善（F）は、プラットフォームのセッションが汎用化の見直しで Core・`MirumeAI/.github`・development-docs へ移す。案件のセッションは待たずに、顧客 Repository の製品のパッケージで作って進める
 - 顧客固有（D）は顧客 Repository で作る
-- 守りの穴（ガード・守りの検査・秘密・混入の抜け）は改善依頼を待たず、すぐ人とプラットフォームのセッションに知らせる
+- 守りの穴（定義は development-docs の `01_getting_started/development_standard.md` の 5 章。並びはそこを読み、ここには写さない）は改善依頼を待たず、すぐ人とプラットフォームのセッションに知らせる
 
 写しの同期と各案件の受けの直しは、変えたセッションが全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ（development-docs の `CLAUDE.md` の「受け持ち」と、`01_getting_started/development_standard.md` の 5 章・7 章）。
 

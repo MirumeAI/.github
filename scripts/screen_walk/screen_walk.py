@@ -39,7 +39,9 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
   繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
   （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
-  閉じて止める）。Worker・SharedWorker・service worker は使えなくする（Worker の中の WebSocket は門に掛からないため）。
+  閉じて止める）。門を通らずに送る口（Worker・SharedWorker・WebSocketStream・RTCPeerConnection・WebTransport）は、
+  初めの script で使えなくし、画面が使おうとしたら記録して通らない扱いにする（service worker は文脈で止め、WebRTC の
+  UDP はブラウザの起動の引数でも止める）。
   止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
   合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
   門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
@@ -430,18 +432,47 @@ class Gate:
         except Exception:   # noqa: BLE001 - 読めなくても、要求は網の段で止まっている
             self.held.append({"why": "outside", "method": "?", "where": "?"})
 
+    def blocked(self, message) -> None:
+        """初めの script で使えなくした口を、画面が使おうとした（ctx.on("console") に渡す）。記録して通らない扱いにする。
+
+        知らせは、初めの script が画面の script より先に控えた console から来る。記録には、決めた口の名前だけを残す。
+        """
+        try:
+            text = message.text
+            if not isinstance(text, str) or not text.startswith(BLOCKED_MARK):
+                return
+        except Exception:   # noqa: BLE001 - 読めない知らせは、使えなくした口の知らせでない
+            return
+        name = text[len(BLOCKED_MARK):]
+        self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_APIS else "?"})
+
 
 #: 網の段で止まった要求の失敗の文（文脈の proxy に繋がらない）
 NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
-#: 画面の文脈の初めの script。Worker と SharedWorker を使えなくする（Worker の中は、門〔route_web_socket〕の
-#  WebSocket の差し替えが入らないため。service worker は文脈の service_workers="block" で止める）
-NO_WORKERS = """(() => {
-  for (const name of ["Worker", "SharedWorker"]) {
+#: 画面の文脈で使えなくする口。どれも門（route・route_web_socket）を通らずに送る:
+#  Worker・SharedWorker（中の WebSocket に門の差し替えが入らない。service worker は文脈の service_workers="block" で
+#  止める）・WebSocketStream（門の差し替えは WebSocket だけ）・RTCPeerConnection（UDP は門にも proxy にも掛からない。
+#  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport
+BLOCKED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
+                "WebTransport")
+#: 使えなくした口を画面が使おうとしたときの知らせ（console）の頭
+BLOCKED_MARK = "mirumeai-screen-walk-blocked:"
+#: 画面の文脈の初めの script。BLOCKED_APIS を、呼ぶと知らせて断る形に置き換え、置き換え直せなくする
+NO_OTHER_CHANNELS = """(() => {
+  const names = %s, mark = %s;
+  const tell = console.warn.bind(console);
+  for (const name of names) {
+    const blocked = function () {
+      try { tell(mark + name); } catch (e) {}
+      throw new TypeError(name + " is disabled while the screen walk runs");
+    };
     try {
-      Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false, enumerable: false});
+      Object.defineProperty(globalThis, name, {value: blocked, writable: false, configurable: false, enumerable: false});
     } catch (e) {}
   }
-})();"""
+})();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(BLOCKED_MARK))
+#: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）
+CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp",)
 
 
 class NoExit:
@@ -461,9 +492,13 @@ class NoExit:
         self.port = self.sock.getsockname()[1]
 
     def proxy(self, origins: "tuple[str, ...]") -> dict:
-        """組の口（`http://127.0.0.1:<番号>`）だけを proxy を通さずに送り、ほかはこの口へ送る形。"""
+        """組の口（`http://127.0.0.1:<番号>`）だけを proxy を通さずに送り、ほかはこの口へ送る形。
+
+        Chromium は、この機械の口（loopback）を既定で proxy を通さずに送るので、`<-loopback>` で外す（Playwright の版の
+        振る舞いに頼らず、自分で書く）。
+        """
         return {"server": f"http://127.0.0.1:{self.port}",
-                "bypass": ",".join(urlsplit(o).netloc for o in origins)}
+                "bypass": ",".join(["<-loopback>"] + [urlsplit(o).netloc for o in origins])}
 
     def close(self) -> None:
         try:
@@ -708,7 +743,7 @@ def auth_state(ctx, origin: str) -> dict:
     """
     hdr = {"Accept": "application/json"}
     try:
-        jar = "; ".join(f"{c['name']}={c['value']}" for c in ctx.cookies(origin)
+        jar = "; ".join(f"{c['name']}={c['value']}" for c in ctx.cookies(origin + "/auth/state")
                         if isinstance(c.get("name"), str) and isinstance(c.get("value"), str))
     except Exception:   # noqa: BLE001 - ブラウザが落ちている
         raise StepFailed("門番の状態を読めません（文脈の cookie を読めない）") from None
@@ -870,8 +905,8 @@ class Run:
     no_exit: "NoExit | None" = None
 
     def new_context(self):
-        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロード・service worker・
-        Worker は止める。組の口のほかへの網の要求は、proxy〔どこにも繋がらない口〕で止める）。
+        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロード・service worker と、
+        門を通らずに送る口〔BLOCKED_APIS〕は止める。組の口のほかへの網の要求は、proxy〔どこにも繋がらない口〕で止める）。
 
         門に WebSocket を通せない Playwright では、作った文脈を閉じて止める（StepFailed）。
         """
@@ -891,10 +926,11 @@ class Run:
                 raise StepFailed("この Playwright は門に WebSocket を通せません（route_web_socket が無い版）。"
                                  "新しい版の Playwright の venv で流してください")
             ctx.set_default_timeout(60000)
-            ctx.add_init_script(NO_WORKERS)
+            ctx.add_init_script(NO_OTHER_CHANNELS)
             ctx.route("**/*", lambda route: self.gate(route))
             ws_route(lambda _url: True, lambda ws: self.gate.websocket(ws))
             ctx.on("requestfailed", lambda request: self.gate.failed(request))
+            ctx.on("console", lambda message: self.gate.blocked(message))
             ctx.on("dialog", d)
         except BaseException:
             close(ctx)
@@ -912,7 +948,7 @@ class Run:
 
     def failing(self) -> list:
         return [h for h in self.gate.held
-                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside")]
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside", "blocked-api")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
@@ -1079,7 +1115,7 @@ def chromium(pw_dir: Path):
     from playwright.sync_api import sync_playwright   # 環境を入れ替えた後に読む
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, env=browser_env(dict(os.environ), pw_dir),
+        browser = p.chromium.launch(headless=True, args=list(CHROMIUM_ARGS), env=browser_env(dict(os.environ), pw_dir),
                                     handle_sigint=False, handle_sigterm=False, handle_sighup=False)
         try:
             yield browser

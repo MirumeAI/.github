@@ -297,6 +297,8 @@ class FakeCtx:
         self.ws_opened = []
         self.dialog_handlers = []
         self.failed_handlers = []
+        self.console_handlers = []
+        self.cookie_urls = []
         self.init_scripts = []
         self.closed = False
         self.pages = []
@@ -322,6 +324,8 @@ class FakeCtx:
             self.dialog_handlers.append(fn)
         if event == "requestfailed":
             self.failed_handlers.append(fn)
+        if event == "console":
+            self.console_handlers.append(fn)
 
     def new_page(self):
         p = FakePage(self)
@@ -330,6 +334,7 @@ class FakeCtx:
         return p
 
     def cookies(self, origin):
+        self.cookie_urls.append(origin)
         return [{"name": sw.SESSION_COOKIE, "value": self.token}] if self.token else []
 
     def clear_cookies(self):
@@ -361,6 +366,12 @@ class FakeCtx:
         req = type("Req", (), {"method": method, "url": url, "failure": failure})()
         for fn in self.failed_handlers:
             fn(req)
+
+    def fake_console(self, text):
+        """画面（初めの script を含む）が console に出した。"""
+        msg = type("Msg", (), {"text": text, "type": "warning"})()
+        for fn in self.console_handlers:
+            fn(msg)
 
     def fake_dialog(self, type_, message):
         d = FakeDialog(type_, message)
@@ -450,6 +461,8 @@ def case_tool(sw):
             ctx.fake_request("POST", run.group.login + "/auth/login")
         if mode == "websocket":
             ctx.fake_ws(run.group.login.replace("http://", "ws://") + "/ws/live?token=q-Secret-1")
+        if mode == "blocked":
+            ctx.fake_console(sw.BLOCKED_MARK + "WebSocketStream")
         if mode == "outside":
             ctx.fake_failed("GET", "http://u-Secret-1:p-Secret-1@127.0.0.1:1/leak?k=q-Secret-1",
                             "net::ERR_PROXY_CONNECTION_FAILED")
@@ -906,7 +919,7 @@ class PartsTest(unittest.TestCase):
         g.failed(Odd())                                  # 読めなくても、止まった扱いで残す
         self.assertEqual(held[-1]["why"], "outside")
 
-    def test_new_context_stops_network_outside_group_and_workers(self):
+    def test_new_context_stops_network_outside_group_and_other_channels(self):
         origins = ("http://127.0.0.1:8100", "http://127.0.0.1:8200")
         b = FakeBrowser(None)
         run = sw.Run(None, None, None, [], None, None, sw.Session(origins[0]), sw.Gate(origins, []), {}, ())
@@ -917,14 +930,20 @@ class PartsTest(unittest.TestCase):
             kw = ctx.kw
             port = run.no_exit.port
             self.assertEqual(kw["proxy"], {"server": f"http://127.0.0.1:{port}",
-                                           "bypass": "127.0.0.1:8100,127.0.0.1:8200"})
+                                           "bypass": "<-loopback>,127.0.0.1:8100,127.0.0.1:8200"})
             self.assertEqual(ctx2.kw["proxy"], kw["proxy"])          # 口は 1 つを使い回す
             self.assertEqual(kw["service_workers"], "block")
-            self.assertEqual(ctx.init_scripts, [sw.NO_WORKERS])
-            self.assertIn('"Worker", "SharedWorker"', sw.NO_WORKERS)
+            self.assertEqual(ctx.init_scripts, [sw.NO_OTHER_CHANNELS])
+            for name in ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection"):
+                self.assertIn(name, sw.BLOCKED_APIS)
+                self.assertIn(json.dumps(name), sw.NO_OTHER_CHANNELS)
+            self.assertIn(json.dumps(sw.BLOCKED_MARK), sw.NO_OTHER_CHANNELS)
             self.assertEqual(len(ctx.failed_handlers), 1)
+            self.assertEqual(len(ctx.console_handlers), 1)
+            ctx.fake_console(sw.BLOCKED_MARK + "RTCPeerConnection")
+            self.assertEqual([h["why"] for h in run.failing()], ["blocked-api"])
             ctx.fake_failed("GET", "http://127.0.0.1:9/x", "net::ERR_PROXY_CONNECTION_FAILED")
-            self.assertEqual([h["why"] for h in run.failing()], ["outside"])
+            self.assertEqual([h["why"] for h in run.failing()], ["blocked-api", "outside"])
             with self.assertRaises(ConnectionRefusedError):          # proxy の口は、どこにも繋がらない
                 socket.create_connection(("127.0.0.1", port), timeout=5).close()
         finally:
@@ -934,6 +953,57 @@ class PartsTest(unittest.TestCase):
             probe.bind(("127.0.0.1", port))                          # 返した後は、口を持っていない
         finally:
             probe.close()
+
+    def test_gate_records_only_blocked_api_notices(self):
+        held = []
+        g = sw.Gate(("http://127.0.0.1:8100",), held)
+        msg = lambda text: type("Msg", (), {"text": text})()   # noqa: E731
+        for text in ("hello", "WebSocketStream", None, 3, " " + sw.BLOCKED_MARK + "Worker"):
+            g.blocked(msg(text))
+        self.assertEqual(held, [])
+        g.blocked(msg(sw.BLOCKED_MARK + "WebSocketStream"))
+        g.blocked(msg(sw.BLOCKED_MARK + "q-Secret-1"))          # 決めた名前のほかは残さない
+        self.assertEqual(held, [{"why": "blocked-api", "method": "API", "where": "WebSocketStream"},
+                                {"why": "blocked-api", "method": "API", "where": "?"}])
+
+        class Odd:
+            @property
+            def text(self):
+                raise RuntimeError("closed")
+
+        g.blocked(Odd())
+        self.assertEqual(len(held), 2)
+
+    def test_chromium_launch_stops_webrtc_udp(self):
+        seen = {}
+
+        class FakeChromium:
+            def launch(self, **kw):
+                seen.update(kw)
+                return type("B", (), {"close": lambda self: None})()
+
+        @contextmanager
+        def fake_sync_playwright():
+            yield type("P", (), {"chromium": FakeChromium()})()
+
+        mod = type(sys)("playwright.sync_api")
+        mod.sync_playwright = fake_sync_playwright
+        pkg = type(sys)("playwright")
+        pkg.sync_api = mod
+        saved = {k: sys.modules.get(k) for k in ("playwright", "playwright.sync_api")}
+        sys.modules.update({"playwright": pkg, "playwright.sync_api": mod})
+        try:
+            with sw.chromium(Path("/pw")):
+                pass
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", seen["args"])
+        self.assertEqual(list(sw.CHROMIUM_ARGS), seen["args"])
+        self.assertTrue(seen["headless"])
 
     def test_run_step_records_failure_and_notice(self):
         w = sw.Walk(Path("/nonexistent"))
@@ -1130,6 +1200,7 @@ class LoginTest(unittest.TestCase):
                 sw.auth_state(FakeBrowser(self.gk).new_context(), origin)
         ctx = FakeBrowser(self.gk).new_context()
         self.assertIsNone(sw.auth_state(ctx, self.gk.origin).get("user"))
+        self.assertEqual(ctx.cookie_urls, [self.gk.origin + "/auth/state"])   # 読む道に当たる cookie だけ
         ctx.token = self.gk.try_login(USER, PASSWORD)    # 文脈の cookie を付けて読む
         self.assertEqual(sw.auth_state(ctx, self.gk.origin)["user"]["role"], sw.ROLE_ADMIN)
 
@@ -1329,6 +1400,13 @@ class MainTest(unittest.TestCase):
         held = c.walk_json()["held"]
         self.assertEqual(held, [{"why": "websocket", "method": "WEBSOCKET", "where": "/ws/live"}])
         self.assertNotIn("q-Secret-1", c.all_text())
+        self.assertEqual(c.walk_json()["logout"], "confirmed")
+
+    def test_blocked_api_use_fails(self):
+        c = self.case({"look": "blocked"})
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(c.walk_json()["held"], [{"why": "blocked-api", "method": "API", "where": "WebSocketStream"}])
         self.assertEqual(c.walk_json()["logout"], "confirmed")
 
     def test_network_stop_fails_and_keeps_no_secret(self):

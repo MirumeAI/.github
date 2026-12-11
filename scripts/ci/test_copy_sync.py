@@ -13,12 +13,16 @@
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -300,6 +304,134 @@ class ItFindsDriftTest(unittest.TestCase):
             r = subprocess.run([sys.executable, "-B", str(CHECKER)],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 2)
+
+
+#: #459 の前の正本（移りの扱いが名指しする前の中身の在りか）
+BEFORE = "377deae18dd0"
+
+#: #459 が中身を変えた照合の対象の道（移りの扱いが効くのは、 これだけ）
+CHANGED_BY_THE_PR = {
+    "scripts/ci/test_guard_main.sh", "scripts/ci/customer_data_check.py", "scripts/ci/test_customer_data.py",
+    "scripts/ci/mutation_engine.py", "scripts/ci/test_mutation_engine.py", "dev/make_venvs.py",
+    "dev/test_make_venvs.py",
+}
+
+
+def _history() -> bool:
+    """#459 の前の正本を読めるか（浅い clone では読めない）。"""
+    if shutil.which("git") is None:
+        return False
+    r = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{BEFORE}^{{commit}}"],
+                       capture_output=True)
+    return r.returncode == 0
+
+
+def _before(rel: str) -> bytes:
+    r = subprocess.run(["git", "-C", str(ROOT), "show", f"{BEFORE}:{rel}"], capture_output=True, check=True)
+    return r.stdout
+
+
+class TheTransitionTest(unittest.TestCase):
+    """**移りの扱い**（#406。 2026-12-12 の利用者の決定 a）。
+
+    #459 が中身を変えた道に限り、 写しが #459 の前の正本の中身と同じなら受ける。 段 2 の Pull Request が merge
+    するまで、 写しを持つ Repository の照合が落ちないため。 前の中身でも今の中身でもない写しと、 #459 が変えて
+    いない道には効かないこと。 .github の 2 本目（`SHARED` を縮める Pull Request）で、 この扱いとこの試験を外す。
+    """
+
+    def _main(self, target: Path, canonical: Path, previous: dict) -> tuple:
+        """表を差し替えて、 照合を同じ process で流す。"""
+        out, err = io.StringIO(), io.StringIO()
+        env = dict(os.environ, CI_ROOT=str(target), CANONICAL_ROOT=str(canonical))
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(C, "PREVIOUS", previous), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = C.main()
+        return code, out.getvalue() + err.getvalue()
+
+    def _trees(self, base: Path) -> tuple:
+        can, tgt = base / "can", base / "tgt"
+        _canonical_tree(can)
+        _canonical_tree(tgt)
+        return can, tgt
+
+    def test_a_copy_of_the_previous_canonical_passes(self) -> None:
+        """前の中身の写しを受けること（受けたことを出す）。"""
+        rel, old = "dev/make_venvs.py", b"# the previous canonical\n"
+        with tempfile.TemporaryDirectory() as td:
+            can, tgt = self._trees(Path(td))
+            (tgt / rel).write_bytes(old)
+            code, out = self._main(tgt, can, {rel: C.blob_hash(old)})
+            self.assertEqual(code, 0, out[-400:])
+            self.assertIn("移りの扱い: 前の正本（#459 の前）の中身の写し 1 件", out)
+            self.assertIn(f"  {rel}", out)
+            self.assertIn("移りの間だけ受ける前の正本の中身を含む", out)
+
+    def test_a_copy_that_is_neither_previous_nor_current_fails(self) -> None:
+        """前の中身でも今の中身でもない写しを断ること。"""
+        rel, old = "dev/make_venvs.py", b"# the previous canonical\n"
+        with tempfile.TemporaryDirectory() as td:
+            can, tgt = self._trees(Path(td))
+            for other in (old + b"# drift\n", (can / rel).read_bytes() + b"\n# drift\n"):
+                with self.subTest(other=other[-20:]):
+                    (tgt / rel).write_bytes(other)
+                    code, out = self._main(tgt, can, {rel: C.blob_hash(old)})
+                    self.assertEqual(code, 1, out[-400:])
+                    self.assertIn("NG: 正本とずれている複製 1 件", out)
+                    self.assertIn(f"  {rel}", out)
+                    self.assertNotIn("移りの扱い:", out)
+
+    def test_a_path_the_pr_did_not_change_gets_no_transition(self) -> None:
+        """#459 が変えていない道には効かないこと（ほかの道の前の中身と同じ写しでも断る）。"""
+        named, other, old = "dev/make_venvs.py", "scripts/ci/basic_checks.py", b"# the previous canonical\n"
+        with tempfile.TemporaryDirectory() as td:
+            can, tgt = self._trees(Path(td))
+            (tgt / other).write_bytes(old)
+            code, out = self._main(tgt, can, {named: C.blob_hash(old)})
+            self.assertEqual(code, 1, out[-400:])
+            self.assertIn(f"  {other}", out)
+            self.assertNotIn("移りの扱い:", out)
+        for rel in set(C.SHARED) - CHANGED_BY_THE_PR:
+            with self.subTest(file=rel):
+                self.assertNotIn(rel, C.PREVIOUS)
+
+    def test_the_table_names_only_the_paths_the_pr_changed(self) -> None:
+        """表は #459 が変えた照合の対象の道だけを、 blob の hash で名指しすること（広げない）。"""
+        self.assertEqual(set(C.PREVIOUS), CHANGED_BY_THE_PR)
+        for rel, digest in C.PREVIOUS.items():
+            with self.subTest(file=rel):
+                self.assertIn(rel, C.SHARED)
+                self.assertRegex(digest, r"\A[0-9a-f]{40}\Z")
+                # 今の正本の中身を前の中身として名指ししていない（名指しは、 正本が変えた道だけ）
+                self.assertNotEqual(C.blob_hash((ROOT / rel).read_bytes()), digest)
+
+    @unittest.skipIf(shutil.which("git") is None, "git が無い")
+    def test_the_hash_is_the_git_blob_hash(self) -> None:
+        for data in (b"", b"a\n", "日本語\r\n".encode("utf-8")):
+            with self.subTest(data=data):
+                r = subprocess.run(["git", "hash-object", "--stdin"], input=data, capture_output=True, check=True)
+                self.assertEqual(C.blob_hash(data), r.stdout.decode().strip())
+
+    @unittest.skipUnless(_history(), "#459 の前の正本を読めない（浅い clone）")
+    def test_the_real_previous_copies_pass_and_nowhere_else(self) -> None:
+        """表の hash が #459 の前の正本の中身と合い、 その写しを受けること。 同じ中身をほかの道に置けば断ること。"""
+        with tempfile.TemporaryDirectory() as td:
+            can, tgt = self._trees(Path(td))
+            for rel in sorted(C.PREVIOUS):
+                old = _before(rel)
+                self.assertEqual(C.blob_hash(old), C.PREVIOUS[rel], rel)
+                (tgt / rel).write_bytes(old)
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True, text=True,
+                               env=dict(os.environ, CI_ROOT=str(tgt), CANONICAL_ROOT=str(can)))
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out[-600:])
+            self.assertIn(f"中身の写し {len(C.PREVIOUS)} 件を受けました", out)
+            # 前の中身を、 #459 が変えていない道（ガード）に置けば断る
+            (tgt / ".claude/hooks/guard-main.sh").write_bytes(_before("scripts/ci/test_guard_main.sh"))
+            r = subprocess.run([sys.executable, "-B", str(CHECKER)], capture_output=True, text=True,
+                               env=dict(os.environ, CI_ROOT=str(tgt), CANONICAL_ROOT=str(can)))
+            self.assertEqual(r.returncode, 1, (r.stdout + r.stderr)[-600:])
+            self.assertIn(".claude/hooks/guard-main.sh", r.stderr)
 
 
 class ItIsWiredIntoTheReusableWorkflowTest(unittest.TestCase):

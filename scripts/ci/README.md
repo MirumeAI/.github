@@ -14,7 +14,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `import_check.py` | import しているのに宣言していない依存を見つける。 |
 | `customer_data_check.py` | 追跡しているファイルに、現場の値が混ざっていないかを見る（見る Repository は `CI_ROOT`。Core は再利用 workflow の入力 `run-customer-data-check` で正本を流す。#406）。 |
 | `customer_isolation_check.py` | 顧客リポジトリの設定に、別の案件の値が混ざっていないかを、その案件自身の宣言（リポジトリの根の `customer-profile.yaml`）と照らして確かめる。 |
-| `copy_sync_check.py` | 手元用の複製が、正本とずれていないことを確かめる。 |
+| `copy_sync_check.py` | 手元用の複製が、正本とずれていないことを確かめる（移りの間は、#459 が中身を変えた道に限り、#459 の前の正本の中身の写しも受ける〔`PREVIOUS`〕。.github の 2 本目で外す。#406）。 |
 | `sync_copies.py` | 写しを持つ Repository へ、正本（この Repository）の共通のファイルを合わせる Pull Request を、まとめて作る。 |
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。 |

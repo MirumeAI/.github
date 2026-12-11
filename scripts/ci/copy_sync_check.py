@@ -19,9 +19,14 @@ validator の正本は `MirumeAI/.github`。 CI は再利用 workflow 経由で�
 
 意図して違える場合は、 呼び出し側の `.ci-copy-allow` に理由つきで書く
 （`.ci-ignore` / `.ci-imports-allow` と同じ考え方）。
+
+移りの扱い（`PREVIOUS`。 #406）: 写しを各 Repository に置かず正本から流す形へ移る間、 #459 が中身を
+変えた道に限って、 #459 の前の正本の中身と同じ写しも受ける。 .github の 2 本目（`SHARED` を縮める
+Pull Request）で外す。
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -88,6 +93,27 @@ SHARED = (
 
 ALLOW_FILE = ".ci-copy-allow"
 
+#: 移りの扱い（#406。 2026-12-12 の利用者の決定 a）。 照合の対象のうち #459 が中身を変えた道に限り、 写しが今の
+#: 正本と同じ物のほかに、 #459 の前の正本（377deae）の中身と同じ物も受ける。 #459 の merge から、 各 Repository の
+#: 写しを消す・合わせる段 2 の Pull Request の merge までの間、 その Repository の照合が落ちないため。 前の中身は、
+#: 道ごとに blob の hash（`git hash-object` と同じ値）で名指しする。 **ここに無い道には効かない**（前の中身でも
+#: 今の中身でもない写しは、 どの道でも落ちる）。 道を足して広げない。
+#: **.github の 2 本目（`SHARED` を縮める Pull Request）で、 この表と使う所を外す**（#406 の計画）。
+PREVIOUS = {
+    "scripts/ci/test_guard_main.sh": "e4b1ea812e41f87364f130fdd06d4be90ffba544",
+    "scripts/ci/customer_data_check.py": "7f216492a21c29c6db6e2e8fc727022c7b6a0fa9",
+    "scripts/ci/test_customer_data.py": "a11705f313190bf96c7e2078d54e6148334c424f",
+    "scripts/ci/mutation_engine.py": "f5c891e66791a0975363e9405c8c0868570e57cc",
+    "scripts/ci/test_mutation_engine.py": "df4f7c9cdc650fb64d43bd04fee458cda68710a3",
+    "dev/make_venvs.py": "8498b970c235d263226e667a908d21f3d5a1f249",
+    "dev/test_make_venvs.py": "a5a2e8978d36fbaed5735d29539e8509c7bc64f2",
+}
+
+
+def blob_hash(data: bytes) -> str:
+    """git の blob の hash（`git hash-object` と同じ値）。"""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
 
 def _allowed(root: Path) -> set:
     """意図して違えるもの。 **理由を書かせる**（`#` 以降が理由）。"""
@@ -116,7 +142,7 @@ def main() -> int:
         return 0
 
     allow = _allowed(target)
-    checked, differ, missing = 0, [], []
+    checked, differ, missing, previous = 0, [], [], []
     for rel in SHARED:
         if rel in allow:
             continue
@@ -127,11 +153,21 @@ def main() -> int:
             missing.append(rel)
             continue
         checked += 1
-        if t.read_bytes() != c.read_bytes():
-            differ.append(rel)
+        data = t.read_bytes()
+        if data == c.read_bytes():
+            continue
+        if rel in PREVIOUS and blob_hash(data) == PREVIOUS[rel]:
+            previous.append(rel)         # 移りの扱い: #459 の前の正本の中身の写し
+            continue
+        differ.append(rel)
 
     print(f"照合: {checked} ファイル"
           + (f" / 対象外 {len(allow)}" if allow else ""))
+    if previous:
+        print(f"移りの扱い: 前の正本（#459 の前）の中身の写し {len(previous)} 件を受けました"
+              "（段 2 の Pull Request で消すか合わせる。 .github の 2 本目でこの扱いを外す。 #406）")
+        for rel in previous:
+            print(f"  {rel}")
     if missing:
         print(f"\n正本に無いファイルがあります: {', '.join(missing)}",
               file=sys.stderr)
@@ -146,7 +182,7 @@ def main() -> int:
         print(f"  意図して違える場合は、 理由を書いて {ALLOW_FILE} へ"
               " 追加してください。", file=sys.stderr)
         return 1
-    print("OK: 複製は正本と同じです")
+    print("OK: 複製は正本と同じです" + ("（移りの間だけ受ける前の正本の中身を含む）" if previous else ""))
     return 0
 
 

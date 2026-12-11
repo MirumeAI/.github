@@ -25,9 +25,9 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   権限が無いこと（ファイル 0600・置き場 0700。親の setgid は許す）を確かめてから読む。値は出さず、命令行・子の処理の
   環境・ログ・記録に載せない。ログインの段は画面の写しを撮らず、写しは認証の画面でないときと、合言葉の入力欄が
   どれも伏せ字のときだけ撮る。trace と HAR は取らない
-- ログイン: 1 度失敗したら試し直さずに止め、失敗の印（`<案件のフォルダ>/.cache/screen-walk/LOGIN_FAILED`）を残す。
-  印があるうちは流さない（人が確かめて消す）。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では
-  押さない
+- ログイン: 1 つの流れで 1 度だけ（2 度目は送らずに止める）。1 度失敗したら試し直さずに止め、失敗の印
+  （`<案件のフォルダ>/.cache/screen-walk/LOGIN_FAILED`）を残す。印があるうちは流さず、送る前にも印を照らす（人が
+  確かめて消す）。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
 - ログアウト: 終わりと、途中で落ちたとき・止められたとき（SIGTERM・SIGHUP・SIGINT）に、控えたセッションで、
   ブラウザに頼らず（urllib・proxy なし・この組の口だけ）ログアウトし、取り消されたかを確かめる。確かめられないと、
   人に知らせる文を出して終了コード 3 で止まる。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は
@@ -39,8 +39,9 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
   `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
 - 組: 画面の段が決めた組を、道具自身が照らし直す（口がこの機械の http の口〔`http://127.0.0.1:<番号>`〕で、
-  起動の記録が作業ルートの今の記録で、開発の機体のデモの組で、口の番号が記録の待ち受けの番号に入る）。外れたら
-  始める前に止める
+  起動の記録が作業ルートの今の記録で、開発の機体のデモの組で、口の番号が記録の待ち受けの番号に入り、記録の
+  どの役の処理も PID の印と合って組の印を持つ）。外れたら始める前に止める。照らした組は写し取って固め（変えられない
+  形）、門・直の要求・ログイン・記録はその写しを使う
 - 作業ルート・合言葉のファイル・起動の記録の設定の置き場所は、案件のフォルダ（画面の段のファイルがある Git の
   作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る。ブラウザの一時の置き場とログインの
   失敗の印は、案件のフォルダの `.cache/screen-walk/` に置く
@@ -69,7 +70,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlsplit
 
 #: 記録の形の版（walk.json の schema_version）
@@ -205,13 +207,14 @@ class Group:
     """画面を開く組。origins は役の名前 → 口（`http://127.0.0.1:<番号>`）。login はログインする口（どれかの役の口）。
 
     config_root は、流す前と後に照らす設定の置き場所（起動の記録にあれば）。info は画面の段が記録に残す値（commit など）。
+    画面の段の find_group は dict で渡す。道具が照らした後の組は、origins と info を変えられない形に写し取った物。
     """
     run_id: str
     record: Path
-    origins: "dict[str, str]"
+    origins: "Mapping[str, str]"
     login: str
     config_root: "Path | None" = None
-    info: "dict[str, Any]" = field(default_factory=dict)
+    info: "Mapping[str, Any]" = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -603,8 +606,12 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
     """ログイン画面の入力欄に入れて送る。写しを撮らず、失敗の文に値を入れない。
 
     押した後に通らなかったときは、理由によらず失敗の印を残す（人が確かめるまで流し直さない）。
-    `/auth/login` の POST は、送る間だけ門を開ける。
+    `/auth/login` の POST は、送る間だけ門を開ける。1 つのセッションで送るのは 1 度だけ。失敗の印があれば送らない。
     """
+    if sess.attempted or sess.logout is not None:
+        raise StepFailed("この流れのログインは、もう送ったか終えました。2 度目は送らずに止めます")
+    if sess.fail_mark is not None and os.path.lexists(sess.fail_mark):
+        raise StepFailed("前にログインが通らなかった印があります。送らずに止めます。人が確かめてください")
     st = auth_state(ctx, origin)
     lic = st.get("license") or {}
     if not isinstance(lic, dict) or not lic.get("usable") or st.get("needs_setup") or st.get("user"):
@@ -711,6 +718,7 @@ class Run:
     record: dict
     failing_held: "tuple[str, ...]"
     login_allowed: bool = True
+    login_called: bool = False
     browser: Any = None
     state: dict = field(default_factory=dict)
     dialogs: list = field(default_factory=list)
@@ -738,9 +746,13 @@ class Run:
         return ok and not self.troubled()
 
     def login(self, ctx, page) -> dict:
-        """ログインする（画面の段の needs_login が偽で始めた流れでは、送らずに止める）。"""
+        """ログインする。1 つの流れで 1 度だけ（2 度目は送らずに止める）。画面の段の needs_login が偽で始めた流れでは、
+        送らずに止める。"""
         if not self.login_allowed:
             raise StepFailed("この流れはログインしない形で始めました（画面の段の needs_login が偽）。送らずに止めます")
+        if self.login_called:
+            raise StepFailed("この流れのログインは 1 度だけです。2 度目は送らずに止めます")
+        self.login_called = True
         return login(ctx, page, self.group.login, self.secret_path, self.sess, self.gate)
 
     def close(self, ctx, *, logout: bool = False) -> None:
@@ -759,8 +771,10 @@ class CaseTool:
 
     - description: `--help` の説明
     - steps: 段の名前の並び（`--steps` で名指しできる。`login` は道具の名前なので使えない）
-    - find_group(work_root) -> Group: 起動の記録から組を決める（`read_run_record` で共通の照らしを流し、案件の照らしを足す）
-    - walk(run: Run): 画面を押す（`run.new_context`・`run.login`・`run.step`・`run.close` を使う）
+    - find_group(work_root) -> Group: 起動の記録から組を決める（`read_run_record` で共通の照らしを流し、案件の照らしを足す）。
+      道具が照らし直し、写し取って固めた組を、ほかの hook と `run.group` に渡す
+    - walk(run: Run): 画面を押す（`run.new_context`・`run.login`・`run.step`・`run.close` を使う。`run.login` は
+      1 つの流れで 1 度だけ）
     - not_in_all: `all` に入れない段（名指しのときだけ流す）
     - add_arguments(parser): 案件の引数を足す（`--case-steps`・`--work-root`・`--secret`・`--steps`・`--playwright-dir` は道具の物）
     - check_args(args): 案件の引数を照らす（外れたら Stop）
@@ -930,25 +944,35 @@ def _hook(name: str, fn, *args):
         raise Stop(f"画面の段の {name} で止まりました（{type(e).__name__}）") from None
 
 
-def check_group(work_root: Path, group: "Group") -> None:
-    """画面の段が決めた組を、道具自身が照らし直す（画面の段の find_group の誤りで、外の口や別の組へ行かないように）。
+#: 起動の記録の pids の役の名前の形（PID の印のファイルの名前に使う）
+ROLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
-    口がどれも `http://127.0.0.1:<番号>` の形・ログインする口が組の口・起動の記録が作業ルートの今の記録
-    （`app_run/runs/<app_run/state/run_id>.json`）・記録が「起動した」で終わっていない開発の機体のデモの組で、
-    作業ルートが同じ・待ち受けがこの機械の口・口の番号が記録の待ち受けの番号に入る。
+
+def check_group(work_root: Path, group: "Group", *, _alive=run_marked) -> "Group":
+    """画面の段が決めた組を、道具自身が照らし直し、照らした組を写し取って固めた物を返す。
+
+    画面の段の find_group の誤りで、外の口や別の組へ行かないように照らす: 口がどれも `http://127.0.0.1:<番号>` の形・
+    ログインする口が組の口・起動の記録が作業ルートの今の記録（`app_run/runs/<app_run/state/run_id>.json`）・記録が
+    「起動した」で終わっていない開発の機体のデモの組で、作業ルートが同じ・記録のどの役の処理も PID の印
+    （`app_run/state/<役>.pid`）と合い、組の印を持つ・待ち受けがこの機械の口・口の番号が記録の待ち受けの番号に入る。
+    返す組の origins と info は変えられない形（照らした後に画面の段の hook が変えても、門・直の要求・記録は変わらない）。
+    _alive は組の印の照らし（定義の時に決まる。画面の段が module の関数を差し替えても変わらない）。
     """
     if not isinstance(group, Group) or not isinstance(group.origins, dict) or not group.origins \
-            or not isinstance(group.info, dict):
-        raise Stop("画面の段の find_group が組（Group）を返しません")
+            or not isinstance(group.info, dict) or not isinstance(group.run_id, str) \
+            or not isinstance(group.login, str) or not isinstance(group.record, Path) \
+            or not (group.config_root is None or isinstance(group.config_root, Path)):
+        raise Stop("画面の段の find_group が組（Group。record と config_root は Path、origins と info は dict）を返しません")
+    origins = dict(group.origins)
     ports = []
-    for name, origin in group.origins.items():
+    for name, origin in origins.items():
         m = GROUP_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
         if m is None or not 0 < int(m.group(1)) < 65536:
             raise Stop(f"組の口 {name} が、この機械の http の口（http://127.0.0.1:<番号>）でない")
         ports.append(int(m.group(1)))
     if len(set(ports)) != len(ports):
         raise Stop("組の口が重なっています")
-    if group.login not in group.origins.values():
+    if group.login not in origins.values():
         raise Stop("ログインする口が、組の口でない")
     run = work_root / "app_run"
     try:
@@ -958,7 +982,7 @@ def check_group(work_root: Path, group: "Group") -> None:
     if not RUN_ID.fullmatch(run_id) or group.run_id != run_id:
         raise Stop("画面の段が決めた組が、作業ルートの今の起動の記録の組でない")
     record = run / "runs" / f"{run_id}.json"
-    if Path(group.record) != record:
+    if group.record != record:
         raise Stop("画面の段が決めた起動の記録が、作業ルートの今の起動の記録でない")
     try:
         rec = json.loads(record.read_text(encoding="utf-8"))
@@ -971,12 +995,37 @@ def check_group(work_root: Path, group: "Group") -> None:
     paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
     if paths.get("work_root") != str(work_root):
         raise Stop(f"起動の記録の作業ルートが違う: {record}")
+    pids = rec.get("pids")
+    if not isinstance(pids, dict) or not pids:
+        raise Stop(f"起動の記録に組の処理（pids）がありません: {record}")
+    for name, pid in pids.items():
+        if not isinstance(name, str) or not ROLE_NAME.fullmatch(name):
+            raise Stop("起動の記録の pids の役の名前が読めません")
+        try:
+            have = int((run / "state" / f"{name}.pid").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            raise Stop(f"組の {name} の PID の印が読めません（{run}/state/{name}.pid）") from None
+        if not _int(pid) or pid != have or not _alive(pid, run_id):
+            raise Stop(f"組の {name} が動いていません（起動の記録の PID と合わない・止まっている・組の印が無い）")
     listen = rec.get("listen") if isinstance(rec.get("listen"), dict) else {}
     if LOCAL_HOSTS.get(str(listen.get("host") or "")) is None:
         raise Stop("組の待ち受けがこの機械の口でない（127.0.0.1・localhost・0.0.0.0 だけを開く）")
     listened = {v for k, v in listen.items() if k != "host" and _int(v)}
     if not set(ports) <= listened:
         raise Stop("組の口の番号が、起動の記録の待ち受けの番号に無い")
+    return Group(run_id, record, MappingProxyType(origins), group.login, group.config_root,
+                 MappingProxyType(dict(group.info)))
+
+
+def _plain(v, depth: int = 0):
+    """記録に書ける形にする（辞書の鍵を文字にし、深すぎる所は切る。値は json.dumps の default=str に任せる）。"""
+    if depth > 40:
+        return "…"
+    if isinstance(v, Mapping):
+        return {str(k): _plain(x, depth + 1) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x, depth + 1) for x in v]
+    return v
 
 
 def main(argv: "list[str] | None" = None, *, launch=None) -> int:
@@ -985,7 +1034,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     first = argparse.ArgumentParser(add_help=False)
     first.add_argument("--case-steps", default=None)
     known, _ = first.parse_known_args(argv)
-    if not known.case_steps:
+    if known.case_steps is None:
         _parser(None).parse_args(argv)        # --help か、引数の誤りを出して終わる
         return 2
     try:
@@ -1013,8 +1062,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         if not cache.is_dir() or cache.is_symlink():
             raise Stop(f"捨ててよい物の置き場がありません（リンクを含む）: {cache}")
         fail_mark = cache / "screen-walk" / LOGIN_FAILED
-        group = _hook("find_group", tool.find_group, work_root)
-        check_group(work_root, group)
+        group = check_group(work_root, _hook("find_group", tool.find_group, work_root))   # 以後は照らした写し
         if group.config_root is not None:
             inside(group.config_root, case, "起動の記録の設定の置き場所")
         if tool.preflight is not None:
@@ -1029,7 +1077,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
             raise Stop("画面の段の watched か record_fields が辞書を返しません")
         try:
             before = snapshot(places)
-        except (OSError, TypeError, ValueError) as e:
+        except (OSError, TypeError, ValueError, AttributeError) as e:
             raise Stop(f"照らす置き場の形を読めません（{type(e).__name__}）。前と後の照らしができないので始めません") from None
     except Stop as e:
         print(f"[walk] 止めます: {e}", file=sys.stderr)
@@ -1064,6 +1112,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     print(f"[walk] 組 {group.run_id}（{'・'.join(origins)}）。写しと記録: {out}", flush=True)
     failed = False
     finish_msgs: list = []
+    record_error = None
     try:
         os.environ.clear()
         os.environ.update(clean_environ(start_env, pw_dir / "browsers", tmp))
@@ -1095,9 +1144,9 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         os.umask(mask)
         try:
             after = snapshot(places)
-            changes = {name: tree_changes(before[name], after[name]) for name in places}
+            changes = {name: tree_changes(before[name], after[name]) for name in before}
             changes = {name: c for name, c in changes.items() if c["added"] or c["removed"] or c["changed"]}
-        except OSError as e:
+        except Exception as e:   # noqa: BLE001 - 照らせないときは変わった扱い
             changes = {"error": type(e).__name__}
         unchanged = not changes
         record["unchanged"] = unchanged
@@ -1120,10 +1169,26 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         if sess.attempted and sess.logout not in ("confirmed", "no_session"):
             code = 3
         record["result"] = {0: "passed", 1: "failed", 3: "logout_unconfirmed"}[code]
+        try:
+            body = json.dumps(_plain(record), ensure_ascii=False, indent=2, default=str)
+        except Exception as e:   # noqa: BLE001 - 画面の段の値が書けない。決めた値だけを残し、通らない扱いにする
+            code = 3 if code == 3 else 1
+            record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
+            record_error = f"記録の値を書けません（{type(e).__name__}）"
+            body = json.dumps({"schema_version": RECORD_SCHEMA, "tool": TOOL_NAME, "run_id": str(group.run_id),
+                               "result": record["result"], "logout": str(sess.logout), "record_error": record_error,
+                               "steps": [{"step": str(s.get("step")), "ok": s.get("ok") is True}
+                                         for s in walk.steps if isinstance(s, dict)]},
+                              ensure_ascii=False, indent=2)
         walk_json = out / "walk.json"
-        fd = os.open(walk_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, indent=2, default=str) + "\n")
+        try:
+            fd = os.open(walk_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(body + "\n")
+        except OSError as e:
+            code = 3 if code == 3 else 1
+            record["result"] = {1: "failed", 3: "logout_unconfirmed"}[code]
+            record_error = f"記録（walk.json）を書けません（{type(e).__name__}）"
     if record["held"]:
         kinds = sorted({f"{h['why']} {h['method']} {h['where']}" for h in record["held"]})
         print(f"[walk] 止めた要求: {kinds}", flush=True)
@@ -1144,6 +1209,8 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
     if sess.fail_mark is not None and sess.attempted and os.path.lexists(sess.fail_mark):
         print(f"[walk] ログインが通らなかった印を残しました（{sess.fail_mark}）。人に知らせてください。"
               " 人が確かめて消すまで流しません", file=sys.stderr)
+    if record_error:
+        print(f"[walk] {record_error}。通らない扱いにします。人に知らせてください", file=sys.stderr)
     if code == 3:
         print(f"[walk] ログアウトを確かめられませんでした（{sess.logout}）。人に知らせてください。"
               " ログインしたままのセッションが残っているかもしれません", file=sys.stderr)

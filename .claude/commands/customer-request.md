@@ -62,7 +62,7 @@ argument-hint: [顧客要求の内容]
 - 顧客固有（D）は顧客 Repository で作る
 - 守りの穴（定義は development-docs の `01_getting_started/development_standard.md` の 5 章。並びはそこを読み、ここには写さない）は改善依頼を待たず、すぐ人とプラットフォームのセッションに知らせる
 
-写しの同期と各案件の受けの直しは、変えたセッションが全部の顧客 Repository まで通し、版を選び直す時期は同じ文書の 5 章の「更新の時期」のとおり各製品が選ぶ（development-docs の `CLAUDE.md` の「受け持ち」と、`01_getting_started/development_standard.md` の 5 章・7 章）。
+写しの同期と各案件の受けの直しは、変えたセッションが全部の顧客 Repository まで通し、版を選び直す時期は development-docs の `03_customer_development/platform_evolution.md` の 5 章の「更新の時期」のとおり各製品が選ぶ（development-docs の `CLAUDE.md` の「受け持ち」と、`01_getting_started/development_standard.md` の 5 章・7 章）。
 
 ## 出力
 

@@ -32,12 +32,26 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   画面の合言葉の欄を空にする。ログアウトを確かめて終われなかったときも印を残す。ログインの送り口への送りは、道具が
   送る間のほかは門が止める。パスワードの変更を求められたら、変えずに止める。管理者でない利用者では押さない
 - ログアウト: 終わりと、途中で落ちたとき・止められたとき（SIGTERM・SIGHUP・SIGINT）に、控えたセッションで、
-  ブラウザに頼らず（urllib・proxy なし・この組の口だけ）ログアウトし、取り消されたかを確かめる。確かめられないと、
+  ブラウザに頼らず（urllib・proxy なし・この組の口だけ・転送に付いていかない）ログアウトし、取り消されたかを確かめる。確かめられないと、
   人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
   確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
 - ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
-  渡せる。止めた要求は道だけを記録に残す（問い合わせの値は残さない）。画面の確かめ（confirm・alert・prompt）は受けない
-  （断って印を残し、通らない扱いにする）
+  渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
+  繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
+  （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
+  閉じて止める）。ブラウザの側から出て門（route）を通らない送りは、知っている口を断る形で追う: Worker・SharedWorker・
+  WebSocketStream・RTCPeerConnection・WebTransport・fetchLater・navigator.sendBeacon と、keepalive の fetch・Request は、
+  初めの script で使えなくする（service worker は文脈で止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも
+  止める）。画面が使おうとした送りは断られ、どこにも届かない。断りの記録は、できる限りのもの: 記録に残れば通らない
+  扱いにするが、離れる文書と同じ origin の文書が後に無いとき（組のもう 1 つの口へ移ったとき・最後の窓を閉じたときなど）
+  や、保存〔localStorage〕が使えない文書・画面が保存を消したときは、記録に残らないことがある。同じ種類の残り（ブラウザの
+  側から出て、門を通らずに組の口へ届く送り）は、組の口への送りも proxy で照らす二重の門（MirumeAI/.github#461）で
+  塞ぐ。#461 までは、画面の段の決め方とログインの送り口を閉じる守りが効かない送り（書き込みを含む）が残りうる（組の口
+  へは届く。組の口のほかへは網の段で止まる。先読み〔speculation rules〕とダウンロードのリンクの GET も、今は決め方に
+  当たらない）。
+  止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
+  合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
+  門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
 - Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
   `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
@@ -63,11 +77,13 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -330,6 +346,22 @@ def _origin(url: str) -> str:
     return f"{u.scheme}://{u.netloc}"
 
 
+def held_where(url: str, origins: "tuple[str, ...]") -> str:
+    """止めた要求の記録に残す場所: 組の口なら道だけ、ほかは scheme と host と port だけ（問い合わせの値・URL の
+    利用者名と合言葉の部分は残さない）。WebSocket（ws・wss）は http・https に読み替えて組の口と照らす。"""
+    u = urlsplit(url)
+    http_like = {"ws": "http", "wss": "https"}.get(u.scheme, u.scheme)
+    if f"{http_like}://{u.netloc}" in origins:
+        return u.path
+    try:
+        host, port = u.hostname or "", u.port
+    except ValueError:
+        host, port = u.hostname or "", None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def origin_verdict(method: str, url: str, origins: "tuple[str, ...]", login_open: bool) -> "str | None":
     """既定の決め方: この組の口（と data:・blob:・about:）だけを通す。通すなら None、止めるなら理由の種類。"""
     u = urlsplit(url)
@@ -356,6 +388,7 @@ class Gate:
         self.login_open = False
         self.held = held if held is not None else []
         self.verdict = verdict or origin_verdict
+        self.told: "set[str]" = set()          # 記録した断りの印（重なりを除く。印は記録に残さない）
 
     def why(self, method: str, url: str) -> "str | None":
         # 組の口の照らしは、この関数の中に持つ（module の関数の名前で引かない。画面の段が差し替えても外れない）
@@ -377,10 +410,193 @@ class Gate:
         if why is None:
             route.continue_()
             return
-        u = urlsplit(req.url)
-        where = u.path if _origin(req.url) in self.origins else f"{u.scheme}://{u.netloc}"
-        self.held.append({"why": why, "method": req.method, "where": where})
+        self.held.append({"why": why, "method": req.method, "where": held_where(req.url, self.origins)})
         route.abort()
+
+    def websocket(self, ws) -> None:
+        """WebSocket は、どの決め方でも通さない（ctx.route_web_socket に渡す）。記録だけにする。
+
+        `connect_to_server` を呼ばないので、組の口へもほかの口へも繋がらない（画面には、どこへも繋がらない WebSocket が
+        残る）。扱いの中では、Playwright の待つ形の API（`ws.close()` など）を呼ばない（同期の API では、扱いの中で
+        呼ぶと戻らず、流れが止まる）。
+        """
+        try:
+            url = str(ws.url)
+        except Exception:   # noqa: BLE001 - 読めなくても止める
+            url = ""
+        self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": held_where(url, self.origins)})
+
+    def failed(self, request) -> None:
+        """門を通らずに網へ出ようとして、網の段で止まった要求を記録する（ctx.on("requestfailed") に渡す）。
+
+        転送の先の要求は門（route）を通らない。組の口でない先は、文脈の proxy（どこにも繋がらない口）で止まる。
+        """
+        try:
+            failure = str(request.failure or "")
+            if NO_EXIT_FAILURE not in failure:
+                return
+            self.held.append({"why": "outside", "method": str(request.method),
+                              "where": held_where(str(request.url), self.origins)})
+        except Exception:   # noqa: BLE001 - 読めなくても、要求は網の段で止まっている
+            self.held.append({"why": "outside", "method": "?", "where": "?"})
+
+    def blocked(self, message) -> None:
+        """初めの script で使えなくした口を、画面が使おうとした（ctx.on("console") に渡す）。記録して通らない扱いにする。
+
+        知らせ（「頭 + 断りの印 + ":" + 口の名前」）は、初めの script が画面の script より先に控えた console から来る。
+        同じ断りの知らせが 2 度来ることがある（離れる途中の文書の分を、同じ origin のほかの文書が出す）ので、断りの印で
+        重なりを除く。記録には、決めた口の名前だけを残す（印は残さない）。
+        """
+        try:
+            text = message.text
+            if not isinstance(text, str) or not text.startswith(BLOCKED_MARK):
+                return
+        except Exception:   # noqa: BLE001 - 読めない知らせは、使えなくした口の知らせでない
+            return
+        ident, _, name = text[len(BLOCKED_MARK):].rpartition(":")
+        if ident:
+            if ident in self.told:                # 同じ断りの 2 度目の知らせ（離れる途中の文書の分を、ほかの文書が出した）
+                return
+            self.told.add(ident)
+        self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_NAMES else "?"})
+
+
+#: 網の段で止まった要求の失敗の文（文脈の proxy に繋がらない）
+NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
+#: 画面の文脈で使えなくする口。どれも門（route・route_web_socket）を通らずに送る:
+#  Worker・SharedWorker（中の WebSocket に門の差し替えが入らない。service worker は文脈の service_workers="block" で
+#  止める）・WebSocketStream（門の差し替えは WebSocket だけ）・RTCPeerConnection（UDP は門にも proxy にも掛からない。
+#  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport・fetchLater（ブラウザの側から送る。起動の引数でも止める）
+BLOCKED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
+                "WebTransport", "fetchLater")
+#: 画面の文脈で使えなくする navigator の口（Navigator.prototype の持ち物）。sendBeacon（門〔route〕を通らずに送る
+#  ことがある）
+BLOCKED_NAVIGATOR = ("sendBeacon",)
+#: keepalive の送り（fetch・Request の keepalive: true。門を通らずに送ることがある）を断ったときの知らせの名前（画面が
+#  どの時に使っても断る）
+KEEPALIVE = "keepalive"
+#: 知らせの名前として記録に残す物（ほかは "?"）
+BLOCKED_NAMES = BLOCKED_APIS + BLOCKED_NAVIGATOR + (KEEPALIVE,)
+#: 使えなくした口を画面が使おうとしたときの知らせ（console）の頭
+BLOCKED_MARK = "mirumeai-screen-walk-blocked:"
+#: 画面の文脈の初めの script。BLOCKED_APIS（窓の持ち物）と BLOCKED_NAVIGATOR（Navigator.prototype の持ち物）を、呼ぶと
+#  知らせて断る形に置き換える。fetch と Request は呼び出しの入口だけを包む: fetch は送る前に元の Request で要求を作って
+#  keepalive を照らし、立っていれば知らせて断る（ほかの送りは、作った要求を元の fetch に渡す）。Request は作った後に
+#  keepalive を照らし、立っていれば知らせて断る（Request.prototype.constructor も包んだ物にする）。どれも置き換え直せない
+#  形にし、使う元の口・照らしの getter・知らせの console と localStorage の口は、画面の script より先に控える。strict に
+#  して、画面の関数が `.caller` で中の関数を取れないようにする
+NO_OTHER_CHANNELS = """(() => {
+  "use strict";
+  const names = %s, navNames = %s, mark = %s, keepaliveName = %s;
+  const tell = console.warn.bind(console);
+  const call = Function.prototype.call.bind(Function.prototype.call);
+  // 知らせは「頭 + 断りの印 + ":" + 口の名前」。離れる途中の文書（移った・開いた側に閉じられた）の console は道具に
+  // 届かないので、断るたびに同じ origin の localStorage にも残し、同じ origin のほかの文書（移った先・開いた側）が、
+  // 出来たときと storage の知らせで console に出して消す。道具は断りの印で重なりを除く。記録はできる限りのもの: 同じ
+  // origin の文書が後に無いとき・localStorage が使えない文書・画面が localStorage を消したときは、記録に残らないことが
+  // ある（送りはどれも断る）
+  const store = (() => { try { return globalThis.localStorage; } catch (e) { return null; } })();
+  const SP = Storage.prototype, random = Math.random, floor = Math.floor, startsWith = String.prototype.startsWith;
+  const getItem = SP.getItem, setItem = SP.setItem, removeItem = SP.removeItem, keyAt = SP.key;
+  const lengthOf = Object.getOwnPropertyDescriptor(SP, "length").get;
+  let seq = 0;
+  const sweep = () => {
+    if (!store) return;
+    try {
+      const keys = [];
+      for (let i = call(lengthOf, store) - 1; i >= 0; i--) {
+        const key = call(keyAt, store, i);
+        if (key !== null && call(startsWith, key, mark)) keys.push(key);
+      }
+      for (const key of keys) {
+        const name = call(getItem, store, key);
+        call(removeItem, store, key);
+        if (name !== null) tell(key + ":" + name);
+      }
+    } catch (e) {}
+  };
+  sweep();
+  addEventListener("storage", sweep, true);
+  const refuse = (name) => {
+    const key = mark + (++seq) + "-" + floor(call(random, Math) * 1e12);
+    try { tell(key + ":" + name); } catch (e) {}
+    if (store) { try { call(setItem, store, key, name); } catch (e) {} }
+    return new TypeError(name + " is disabled while the screen walk runs");
+  };
+  const lock = (owner, name, value, enumerable) => {
+    try {
+      Object.defineProperty(owner, name, {value: value, writable: false, configurable: false, enumerable: enumerable});
+    } catch (e) {}
+  };
+  for (const name of names) {
+    lock(globalThis, name, function () { throw refuse(name); }, false);
+  }
+  for (const name of navNames) {
+    lock(Navigator.prototype, name, function () { throw refuse(name); }, true);
+  }
+  const nativeFetch = globalThis.fetch, NativeRequest = globalThis.Request, PromiseReject = Promise.reject.bind(Promise);
+  const keepaliveOf = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "keepalive").get;
+  const construct = Reflect.construct;
+  const Request = new Proxy(NativeRequest, {
+    construct(target, args, newTarget) {
+      const request = construct(target, args, newTarget);
+      if (call(keepaliveOf, request)) throw refuse(keepaliveName);
+      return request;
+    },
+  });
+  lock(globalThis, "Request", Request, false);
+  lock(NativeRequest.prototype, "constructor", Request, false);
+  lock(globalThis, "fetch", function fetch(input) {
+    if (arguments.length === 0) return call(nativeFetch, globalThis);   // 元のとおり、引数が足りないと断る
+    let request;
+    try {
+      request = new NativeRequest(input, arguments[1]);
+    } catch (e) {
+      return PromiseReject(e);
+    }
+    if (call(keepaliveOf, request)) {
+      return PromiseReject(refuse(keepaliveName));
+    }
+    return call(nativeFetch, globalThis, request);
+  }, true);
+})();""" % (json.dumps(list(BLOCKED_APIS)), json.dumps(list(BLOCKED_NAVIGATOR)), json.dumps(BLOCKED_MARK),
+             json.dumps(KEEPALIVE))
+#: ブラウザの起動の引数。WebRTC の UDP を proxy を通さずに送らない（proxy は UDP を運ばないので、UDP は送られない）。
+#  fetchLater を使えなくする（初めの script と重ねて守る）。`--disable-features` は使わない（Playwright が既定で渡す
+#  `--disable-features` の並びを置き換え、既定で止めている機能が戻るため）。`--enable-features` も同じ理由で使わない
+CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-blink-features=FetchLaterAPI")
+
+
+class NoExit:
+    """どこにも繋がらない口（この機械の口を 1 つ取って、待ち受けずに持つ）。画面の文脈の proxy に渡す。
+
+    組の口のほかへの要求（門を通らない転送の先など）は、この口に繋がらず止まる（中身は送られない）。口を持つ間は、
+    ほかの処理がこの口で待ち受けられない。
+    """
+
+    def __init__(self) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock.bind(("127.0.0.1", 0))
+        except OSError:
+            self.sock.close()
+            raise
+        self.port = self.sock.getsockname()[1]
+
+    def proxy(self, origins: "tuple[str, ...]") -> dict:
+        """組の口（`http://127.0.0.1:<番号>`）だけを proxy を通さずに送り、ほかはこの口へ送る形。
+
+        Chromium は、この機械の口（loopback）を既定で proxy を通さずに送るので、`<-loopback>` で外す（Playwright の版の
+        振る舞いに頼らず、自分で書く）。
+        """
+        return {"server": f"http://127.0.0.1:{self.port}",
+                "bypass": ",".join(["<-loopback>"] + [urlsplit(o).netloc for o in origins])}
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 class Dialogs:
@@ -496,15 +712,23 @@ def wait(page, js: str, timeout_s: float) -> None:
 
 # ------------------------------------------------------------------ 組への直の要求（ブラウザに頼らない）
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """転送に付いていかない（3xx は付いていかずに HTTPError にする。見出しを転送の先へ送らない）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):   # noqa: D102
+        return None
+
+
 def direct(method: str, url: str, headers: "dict[str, str]", *, origins, timeout: float = 15) -> bytes:
     """この組の口へ、proxy を通さずに送る（ログアウトと後片付け。ブラウザが落ちていても動く）。
 
-    送る先は、この機械の http の口で、origins（この組の口）のどれかに限る。
+    送る先は、この機械の http の口で、origins（この組の口）のどれかに限る。転送（3xx）には付いていかない
+    （urllib.error.HTTPError。OSError として、呼ぶ側では「確かめられない」扱い）。
     """
     u = urlsplit(url)
     if u.scheme != "http" or u.hostname not in LOCAL_HOSTS or _origin(url) not in tuple(origins):
         raise ValueError("この機械のこの組の口でない")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     req = urllib.request.Request(url, data=b"" if method == "POST" else None, headers=headers, method=method)
     with opener.open(req, timeout=timeout) as resp:   # noqa: S310 - この組の口だけ
         return resp.read()
@@ -605,10 +829,28 @@ def end_session(sess: Session, ctx=None) -> None:
 # ------------------------------------------------------------------ ログイン
 
 def auth_state(ctx, origin: str) -> dict:
-    r = ctx.request.get(origin + "/auth/state", headers={"Accept": "application/json"})
-    if not r.ok:
-        raise StepFailed(f"門番の状態を読めません（{r.status}）")
-    st = r.json()
+    """門番の状態を、この組の口へ直に読む（文脈の cookie を付ける。proxy を通さず、転送に付いていかない）。
+
+    `ctx.request` は使わない（門を通らず、転送に付いていく。画面の文脈では、網の段でも止まる）。
+    """
+    hdr = {"Accept": "application/json"}
+    try:
+        jar = "; ".join(f"{c['name']}={c['value']}" for c in ctx.cookies(origin + "/auth/state")
+                        if isinstance(c.get("name"), str) and isinstance(c.get("value"), str))
+    except Exception:   # noqa: BLE001 - ブラウザが落ちている
+        raise StepFailed("門番の状態を読めません（文脈の cookie を読めない）") from None
+    if jar:
+        hdr["Cookie"] = jar
+    try:
+        body = direct("GET", origin + "/auth/state", hdr, origins=(origin,))
+    except urllib.error.HTTPError as e:
+        raise StepFailed(f"門番の状態を読めません（{e.code}）") from None
+    except Exception as e:   # noqa: BLE001 - 届かない・この組の口でない・口の形の誤り
+        raise StepFailed(f"門番の状態を読めません（{type(e).__name__}）") from None
+    try:
+        st = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise StepFailed("門番の状態の形が読めません") from None
     if not isinstance(st, dict):
         raise StepFailed("門番の状態の形が読めません")
     return st
@@ -634,8 +876,8 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
     try:
         page.goto(origin + LOGIN_PATH)
         page.wait_for_selector("#go", state="visible", timeout=30000)
-        if urlsplit(page.url).path != LOGIN_PATH:
-            raise StepFailed("ログインの画面にいません。入れずに止めます")
+        if _origin(page.url) != origin or urlsplit(page.url).path != LOGIN_PATH:
+            raise StepFailed("ログインの画面（ログインする組の口の）にいません。入れずに止めます")
         if page.locator("#p").get_attribute("type") != "password":
             raise StepFailed("合言葉の入力欄が伏せ字でない。入れずに止めます")
         secret.fill(page)
@@ -665,6 +907,8 @@ def login(ctx, page, origin: str, secret_path: Path, sess: Session, gate: "Gate 
         _after_failed_login(page, sess, filled)
         raise
     try:
+        if _origin(page.url) != origin:
+            raise StepFailed("ログインの後の画面が、ログインした組の口の外です。試し直さずに止めます。人に知らせてください")
         path = urlsplit(page.url).path
         if path == LOGIN_PATH:
             raise StepFailed("ログインできませんでした。試し直さずに止めます。人に知らせてください")
@@ -750,17 +994,45 @@ class Run:
     browser: Any = None
     state: dict = field(default_factory=dict)
     dialogs: list = field(default_factory=list)
+    no_exit: "NoExit | None" = None
 
     def new_context(self):
-        """ブラウザの文脈（要求は門を通し、画面の確かめは受けない。ダウンロードと service worker は止める）。"""
+        """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロード・service worker と、
+        門を通らずに送る口〔BLOCKED_APIS〕は止める。組の口のほかへの網の要求は、proxy〔どこにも繋がらない口〕で止める）。
+
+        門に WebSocket を通せない Playwright では、作った文脈を閉じて止める（StepFailed）。
+        """
+        if self.no_exit is None:
+            try:
+                self.no_exit = NoExit()
+            except OSError as e:
+                raise StepFailed(f"網の段の止め（どこにも繋がらない口）を作れません（{type(e).__name__}）。"
+                                 "文脈を作らずに止めます") from None
         d = Dialogs()
         self.dialogs.append(d)
         ctx = self.browser.new_context(viewport=VIEWPORT, locale="ja-JP", accept_downloads=False,
-                                       service_workers="block")
-        ctx.set_default_timeout(60000)
-        ctx.route("**/*", lambda route: self.gate(route))
-        ctx.on("dialog", d)
+                                       service_workers="block", proxy=self.no_exit.proxy(self.gate.origins))
+        try:
+            ws_route = getattr(ctx, "route_web_socket", None)
+            if ws_route is None:
+                raise StepFailed("この Playwright は門に WebSocket を通せません（route_web_socket が無い版）。"
+                                 "新しい版の Playwright の venv で流してください")
+            ctx.set_default_timeout(60000)
+            ctx.add_init_script(NO_OTHER_CHANNELS)
+            ctx.route("**/*", lambda route: self.gate(route))
+            ws_route(lambda _url: True, lambda ws: self.gate.websocket(ws))
+            ctx.on("requestfailed", lambda request: self.gate.failed(request))
+            ctx.on("console", lambda message: self.gate.blocked(message))
+            ctx.on("dialog", d)
+        except BaseException:
+            close(ctx)
+            raise
         return ctx
+
+    def release(self) -> None:
+        """どこにも繋がらない口を返す（ブラウザを閉じた後に呼ぶ）。"""
+        if self.no_exit is not None:
+            self.no_exit.close()
 
     def troubled(self) -> bool:
         """画面の確かめを断った・通らない扱いの要求を止めた。"""
@@ -768,7 +1040,7 @@ class Run:
 
     def failing(self) -> list:
         return [h for h in self.gate.held
-                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed")]
+                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside", "blocked-api")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
@@ -935,7 +1207,7 @@ def chromium(pw_dir: Path):
     from playwright.sync_api import sync_playwright   # 環境を入れ替えた後に読む
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, env=browser_env(dict(os.environ), pw_dir),
+        browser = p.chromium.launch(headless=True, args=list(CHROMIUM_ARGS), env=browser_env(dict(os.environ), pw_dir),
                                     handle_sigint=False, handle_sigterm=False, handle_sighup=False)
         try:
             yield browser
@@ -1177,6 +1449,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
                 finish_msgs = [str(m) for m in (tool.finish(run) or [])]
             except Exception as e:   # noqa: BLE001
                 finish_msgs = [f"後片付けで止まりました（{type(e).__name__}）"]
+        run.release()                         # ブラウザを閉じた後に、どこにも繋がらない口を返す
         shutil.rmtree(tmp, ignore_errors=True)
         os.environ.clear()
         os.environ.update(start_env)

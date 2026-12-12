@@ -143,15 +143,19 @@ def _reusable_steps(test: unittest.TestCase) -> list:
     """再利用 workflow の段が流す検査（`(python|bash, scripts/ci/...)`）。 **一覧は workflow から読む。**
 
     1 行の `run:` と、 複数行の `run: |` の中の引数の無い呼び出し（Pull Request でない流し方。 基準の
-    commit を渡さない形。 #173）を拾う。 雛形の既定では流れない段（`run-isolation-check` の条件の段）は
-    拾わない（その段は、 有効にした後の照合として別に流す）。
+    commit を渡さない形。 #173）を拾う。 雛形の既定では流れない段（既定が false の入力の条件の段。
+    `run-isolation-check` は有効にした後の照合として別に流す。 `run-customer-data-check` は Core だけ。
+    `run-dev-venv-test` は Core の版を選んだ案件だけ。 #406）は拾わない。
     """
     _need_yaml(test)
     wf = yaml.safe_load((ROOT / ".github/workflows/basic-checks-reusable.yml").read_text(encoding="utf-8"))
+    inputs = (wf.get("on") or wf.get(True) or {})["workflow_call"]["inputs"]
+    off = [name for name, spec in inputs.items() if spec.get("default") is False]
+    test.assertIn("run-isolation-check", off)
     steps = []
     for job in wf["jobs"].values():
         for st in job.get("steps", []):
-            if "run-isolation-check" in str(st.get("if", "")):
+            if any(f"inputs.{name}" in str(st.get("if", "")) for name in off):
                 continue
             for line in str(st.get("run", "")).splitlines():
                 m = re.fullmatch(r"\s*(python|bash) validators/(scripts/ci/\S+)\s*", line)
@@ -464,6 +468,25 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
                          [".claude/hooks/guard-main.sh", N.SETTINGS])
 
+    def test_tools_that_are_not_copied_are_not_run_without_asking(self) -> None:
+        """**写さない検査の道具を、 確認なしに流す許可を持ち込まない**（#406）。 写さない道に後から物を置くと、 照合の対象から
+        外した後は、 何も照らさずに確認なしで流れる。 ガードの回帰テスト（写す）の許可は残る。"""
+        allow = json.loads(PLAN.tree[N.SETTINGS][1])["permissions"]["allow"]
+        canon = json.loads((ROOT / N.SETTINGS).read_text(encoding="utf-8"))["permissions"]["allow"]
+        dropped = [r for r in canon if r not in allow]
+        self.assertEqual(sorted(dropped), sorted(r for r in canon if N.unwritten_tool_rule(r)))
+        self.assertIn("Bash(python3 scripts/ci/basic_checks.py:*)", dropped)
+        self.assertIn("Bash(bash .claude/scripts/issue-form.sh:*)", dropped)
+        self.assertIn("Bash(bash scripts/ci/test_guard_main.sh:*)", allow)
+        for rule in allow:
+            m = N._RUN_RULE.fullmatch(rule)
+            if m and m.group(1).startswith((".claude/", "scripts/", "dev/", "deploy/")):
+                with self.subTest(rule=rule):
+                    self.assertIn(m.group(1), PLAN.tree, "確認なしに流す道具は、 作った中身にある物だけ")
+        self.assertFalse(N.unwritten_tool_rule("Bash(bash scripts/ci/test_guard_main.sh:*)"))
+        self.assertTrue(N.unwritten_tool_rule("Bash(python3 dev/make_venvs.py:*)"))
+        self.assertFalse(N.unwritten_tool_rule("Bash(python3 scripts/ci/basic_checks.py --x:*)"))
+
     def test_they_are_not_copied_into_the_template(self) -> None:
         """**雛形に複製を置かない。** 正本と雛形の 2 つにすると、 片方だけ直る。"""
         for rel in (*N.FROM_CANONICAL, N.SETTINGS):
@@ -557,7 +580,8 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertIn("`versions.yaml` で両 Core の `v0.10.0` からの版を選んでから", text)
 
     def test_settings_add_only_the_license_rule(self) -> None:
-        """`.claude/settings.json` は、 正本に `*.lic` の拒否を足しただけ。
+        """`.claude/settings.json` は、 正本に `*.lic` の拒否を足し、 写さない検査の道具を確認なしに流す許可の行を外した
+        だけ（#406）。
 
         期待値は script の定数から取らない（取ると、 定数を空にしても通る）。
         """
@@ -567,7 +591,12 @@ class TheFirstContentTest(unittest.TestCase):
                          canon["permissions"]["deny"]
                          + ["Read(**/*.lic)", "Edit(**/*.lic)"])
         made["permissions"]["deny"] = canon["permissions"]["deny"]
-        self.assertEqual(made, canon, "拒否の追加のほかにも違いがある")
+        unwritten = ("Bash(bash scripts/ci/basic_checks.py:*)", "Bash(python3 scripts/ci/basic_checks.py:*)",
+                     "Bash(python3 scripts/ci/import_check.py:*)", "Bash(bash .claude/scripts/issue-form.sh:*)")
+        self.assertEqual(made["permissions"]["allow"],
+                         [r for r in canon["permissions"]["allow"] if r not in unwritten])
+        made["permissions"]["allow"] = canon["permissions"]["allow"]
+        self.assertEqual(made, canon, "拒否の追加と許可の行を外したほかにも違いがある")
 
     def test_the_template_points_here(self) -> None:
         """雛形の README は、 作り方としてこの script を示す。"""

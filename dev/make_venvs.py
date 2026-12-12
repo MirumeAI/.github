@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """開発の機体で、 案件のフォルダの `.venvs/` に開発の venv を作る。
 
-案件に依らない共通の道具（正本は MirumeAI/.github の同じ道。 案件の Repository には写しを置き、 写しの照らしが正本と
-比べる。 MirumeAI/.github#237・MirumeAI/development-docs#549 の決定 A・D）。 **機体へは配らない**（開発の機体だけの道具。
+案件に依らない共通の道具（正本は MirumeAI/.github の同じ道。 MirumeAI/.github#237・MirumeAI/development-docs#549 の決定
+A・D）。 **案件の Repository へ写さず、 正本の clone から `--repo <案件の Repository>` を付けて流す**（道具の版は正本の
+`main` に合わせて動く。 MirumeAI/.github#406・MirumeAI/development-docs#966 の決定 4。 写しを消すまでは、 写しの根を
+案件の Repository として読む）。 **機体へは配らない**（開発の機体だけの道具。
 `deploy/`・`versions.yaml`・System Release から指さない。 据え付けた機体と顧客に見せる機体の venv は、 据え付けの道具
 `deploy/bundle/install_venvs.py` が束から入れる）。
 
@@ -11,7 +13,7 @@
 作業ツリーから editable で入れ、 製品のパッケージは依存を入れない形で入れる。 Core を名前で index から取らない。 入れた後に、
 各 venv が lock のままかを確かめる。
 
-案件に依る所は、 この道具を流した木（この Repository の clone か作業ツリー）の根の `pyproject.toml` から読む
+案件に依る所は、 案件の Repository（`--repo` の clone か作業ツリー。 無ければ、 この道具を置いた木）の根の `pyproject.toml` から読む
 （read_declaration。 決定 D）:
   [project].name                          製品のパッケージの配布物の名前。 `-` を `_` にした物が Python の名前（`python -I -m
                                           <Python の名前> doctor` で Core の版の範囲を照らす。 製品のパッケージに `__main__.py`
@@ -36,7 +38,7 @@
 development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の版 3 でない・前の鍵を書いた versions.yaml と、 前の鍵を
 書いた versions.dev.yaml は、 黙って読み飛ばさずに、 何も作る前に止める（versions_schema。 記録の検査と据え付けの道具と同じ扱い）。
 
-作る物（案件のフォルダ = この Repository の親。 この Repository の Git の dir〔作業ツリーなら元の clone の物〕がその中に
+作る物（案件のフォルダ = 案件の Repository の親。 案件の Repository の Git の dir〔作業ツリーなら元の clone の物〕がその中に
 あるときだけ使う）:
 
   .venvs/src/GDM-inspection-engine-<12 桁>/   撮像側の作業ツリー（.venv → ../../web、 .venv-ai → ../../ai のリンクを置く）
@@ -124,6 +126,8 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 
 使い方:
 
+  python3 <.github の clone>/dev/make_venvs.py --repo <案件の Repository の clone> ...   正本から流す（下の形の前に
+                                                                --repo を付ける。 #406）
   python3 dev/make_venvs.py --python <Python 3.10>             作る（もうあれば確かめるだけ。 製品のパッケージの記録の版か
                                                                 部品の登録が clone と合わなければ、 製品のパッケージだけを、
                                                                 流す venv のすべてで一緒に入れ直す）
@@ -1779,6 +1783,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
     ap = argparse.ArgumentParser(description="案件のフォルダの .venvs/ に開発の venv を作る（開発の機体だけ）")
     ap.add_argument("--python", default=shutil.which("python3.10") or "",
                     help="venv を作る Python 3.10（既定は PATH の python3.10）")
+    ap.add_argument("--repo", help="案件の Repository の clone か作業ツリー（既定は、 この道具を置いた木。 正本〔MirumeAI/.github〕"
+                    "の clone から流すときに渡す。 #406）")
     ap.add_argument("--only", choices=VENVS, help="片方だけ")
     ap.add_argument("--check", action="store_true",
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
@@ -1795,6 +1801,14 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             raise Stop("--python に Python 3.10 を渡してください（PATH に python3.10 がありません）")
         if opts.check and opts.rebuild:
             raise Stop("--check と --rebuild は一緒に使えません")
+        if opts.repo:
+            repo = Path(opts.repo).resolve()
+            if not repo.is_dir():
+                raise Stop(f"--repo の {repo} がフォルダではありません（案件の Repository の clone か作業ツリーを渡してください）")
+        elif not (repo / "pyproject.toml").is_file() and not (repo / "versions.yaml").is_file():
+            # 正本の clone から --repo なしで流した（正本の根を案件の Repository として読まない）
+            raise Stop("この道具を置いた木は案件の Repository ではありません（正本の clone から流すときは、 --repo に案件の"
+                       " Repository の clone か作業ツリーを渡してください）")
         case = repo.parent
         if core_set_of(repo) == MV_CORE_SET:
             return main_mv(opts, case, repo, make_runner, say)

@@ -347,14 +347,16 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                     "必須ステータスチェックが 0 件"
                     "（CI は動くが merge を止めない）")
 
-    # --- CLAUDE.md の文章と実装のずれ ---
+    # --- CLAUDE.md の件数の行 ---
+    # 件数は文書に書かない（#406）。 ガードの回帰テストは文書の件数と照らさず、 写しの同期の道具も直さないので、
+    # 書いた数は古びる。 前はずれだけを見ていた（実測で 5 Repository が 63 と書き、 実行すると 65）
     actual = local.get("guard_cases")
-    if actual is not None:
-        for name, documented in (local.get("documented_cases") or {}).items():
-            if documented is not None and documented != actual:
-                add(WARNING, "claude_md_stale", name,
-                    f"CLAUDE.md は hook 回帰テストを {documented} ケースと"
-                    f"書いているが、 実行すると {actual} ケース")
+    for name, documented in (local.get("documented_cases") or {}).items():
+        if documented is not None:
+            add(WARNING, "claude_md_count", name,
+                f"CLAUDE.md が hook 回帰テストの件数（{documented} ケース）を書いている"
+                + (f"（実行すると {actual} ケース）" if actual is not None and actual != documented else "")
+                + "。 件数は書かない（#406。 数は照らされず古びる）")
 
     # --- Issue Form の種別 ---
     # **Form に存在しない種別を書いたときの挙動は公式文書に無い。** 種別の

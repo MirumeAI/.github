@@ -298,8 +298,8 @@ class RowSecondsTest(_Repo, unittest.TestCase):
 #: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す。 正本では、
 #: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
-    "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cleanup.py", "scripts/ci/test_customer_data.py",
-    "scripts/ci/test_customer_isolation.py",
+    "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cleanup.py", "scripts/ci/test_copy_sync.py",
+    "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
     "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",
@@ -995,10 +995,21 @@ class WorkflowTest(unittest.TestCase):
 
 
 class EngineRowsTest(unittest.TestCase):
-    """仕組み自身を壊す行（`ENGINE_MUTATIONS`）。 正本には変異の job が無いので、 行が古びていないことをここで見る
-    （各 Core の変異の job が、 行で試験が落ちることを確かめる）。"""
+    """仕組み自身を壊す行（`ENGINE_MUTATIONS`）。 行が古びていないことをここで見る（行で試験が落ちることは、 正本の
+    CI の段 `python scripts/ci/mutation_engine.py self` が確かめる。 #406。 写しを消すまでは各 Core の変異の job も）。"""
 
     ROOT = HERE.parents[1]
+
+    def test_the_rows_run_on_this_repository(self) -> None:
+        """正本の写しに当てる表（`self`）は、 この Repository の根から、 仕組み自身を壊す行だけを流す。 正本の CI が流す。"""
+        table = E.self_table()
+        self.assertEqual(table.root.resolve(), self.ROOT.resolve())
+        self.assertEqual(table.rows, E.ENGINE_MUTATIONS)
+        wf = self.ROOT / ".github" / "workflows" / "basic-checks.yml"
+        if not (self.ROOT / ".github" / "workflows" / "basic-checks-reusable.yml").is_file():
+            self.skipTest("正本でない（写しを置いた Core）")
+        runs = [ln.strip() for ln in wf.read_text(encoding="utf-8").splitlines() if not ln.strip().startswith("#")]
+        self.assertIn("run: python scripts/ci/mutation_engine.py self", runs, "正本の CI が仕組み自身を壊す行を流す")
 
     def test_the_rows_point_at_this_engine_and_these_tests(self) -> None:
         self.assertEqual((self.ROOT / E.ENGINE_FILE).resolve(), ENGINE)

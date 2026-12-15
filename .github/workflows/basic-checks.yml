@@ -18,8 +18,10 @@ permissions:
   contents: read
 
 jobs:
-  # 段を 4 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
+  # 段を 5 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
   # 秒は手元の検査の直近の値で、 job の重さがそろうように分けた。 段を足すときは、 軽い job に足す。
+  # 顧客案件の Repository を作る道具の段は、 GitHub の直近の流れで 1 段 160〜490 秒かかり、 同じ job のほかの段と
+  # 合わせて上限の 10 分に届いて取り消されたので、 1 段だけの job にした（#483。 上限は変えていない）。
   # main の必須の検査は `checks` の名前で登録しているので、 `checks` は下のまとめの job にする。
   basics:
     name: 機械チェック・依存・ガード・監査・Issue Form・秘密の走査・記録の安全・変異の仕組み
@@ -93,7 +95,7 @@ jobs:
         run: python scripts/ci/mutation_engine.py self
 
   copies:
-    name: 写しと案件の Repository の道具
+    name: 写しの照合と同期・共通の command・作業の置き場・据え付け・開発の機体の venv の道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -118,13 +120,6 @@ jobs:
       # Repository で確かめる（gh は差し替え。 守りを 1 つずつ壊すと落ちることも確かめた）。
       - name: 写しの同期の道具
         run: python scripts/ci/test_sync_copies.py
-
-      # **顧客案件の Repository を作る道具が、 漏れなく作ること。**
-      # 手で作ると、 main を守る hook、 Team の権限、 Squash だけにする
-      # 設定、 Dependabot Alerts が漏れても気づけなかった。 作った中身が
-      # 新しい Repository の最初の CI を通ることまで確かめる（gh は差し替え）。
-      - name: 顧客案件の Repository を作る道具
-        run: python scripts/ci/test_new_customer_repo.py
 
       # **共通の command と Issue Form の道具を個人の設定に置く道具**（#405）。 各 Repository に写さず、 個人の
       # 設定に clone の正本へのリンク（`--copy` で写し）を置く。 clone が main で変更が無いときだけ置くこと・
@@ -153,6 +148,28 @@ jobs:
       # 道具と同じ形かも照らす。 案件の Repository の物を照らす試験は、 正本では飛ぶ
       - name: 開発の機体の venv の道具
         run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
+
+  # 段は 1 つだけ（上の注釈。 #483）。 前の段の結果と入れた物には頼らず、 PyYAML だけが要る
+  # （作った Repository に混入の検査を流す試験が使う。 CI で PyYAML が無ければ、 試験は飛ばさずに落ちる）。
+  new_repo:
+    name: 顧客案件の Repository を作る道具
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
+
+      # **顧客案件の Repository を作る道具が、 漏れなく作ること。**
+      # 手で作ると、 main を守る hook、 Team の権限、 Squash だけにする
+      # 設定、 Dependabot Alerts が漏れても気づけなかった。 作った中身が
+      # 新しい Repository の最初の CI を通ることまで確かめる（gh は差し替え）。
+      - name: 顧客案件の Repository を作る道具
+        run: python scripts/ci/test_new_customer_repo.py
 
   isolation:
     name: 混入の検査
@@ -266,16 +283,17 @@ jobs:
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
   checks:
-    needs: [basics, copies, isolation, tools]
+    needs: [basics, copies, new_repo, isolation, tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.copies.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
+        if: ${{ needs.basics.result != 'success' || needs.copies.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
         run: |
           echo "basics: ${{ needs.basics.result }}"
           echo "copies: ${{ needs.copies.result }}"
+          echo "new_repo: ${{ needs.new_repo.result }}"
           echo "isolation: ${{ needs.isolation.result }}"
           echo "tools: ${{ needs.tools.result }}"
           exit 1

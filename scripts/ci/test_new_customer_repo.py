@@ -1668,7 +1668,8 @@ PART_ENV = "NEW_REPO_TEST_PART"
 PARTS = ("heavy", "rest")
 #: 重い組。 時間の大半は、 中でガードの回帰テストを流す 5 件（手元で 1 件約 35 秒）で、 ここの 2 つの組がそのうち 2 件を
 #: 持つ。 残りの 3 件は `CheckTest`（監査まで通す `--check`）にあり、 2 つの job の重さがそろうよう rest に置く
-#: （`CheckTest` もここに足すと、 重い 5 件が全部 heavy に入り、 分けた意味が無くなる）。
+#: （`CheckTest` もここに足すと、 重い 5 件が全部 heavy に入り、 分けた意味が無くなる）。 秒は #486 の前の値で、 #486 から
+#: 5 件の中の回帰テストは一部の件だけを流す（上の GUARD_TEST_PART）ので、 どれも数秒以内になった（手元で heavy 全体 4 秒）。
 HEAVY = ("ItPassesTheFirstCITest", "TheIsolationPathTest")
 
 

@@ -49,6 +49,32 @@ def local_env(root: Path) -> dict:
     return env
 
 
+#: ここでガードの回帰テストを流すのは、 `CI_ROOT` の読み方と最後の行の扱いを確かめるため。 件の全部の合否は、 正本の
+#: 検査の最上段の段（「guard-main.sh の回帰テスト」）が確かめるので、 ここでは一部の件（件の組の 1 つと、 呼び手の設定を
+#: 照らす件）だけを流す（#486。 前は全部を 4 回流し直し、 この段だけで数分かかった）
+GUARD_PART = "1/40"
+
+
+def guard_env(root: Path) -> dict:
+    """ガードの回帰テストを、 呼び手の Repository `root` に一部だけ流す環境。"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GUARD_TEST_", "_GUARD_TEST_"))}
+    env.update(CI_ROOT=str(root), GUARD_TEST_PART=GUARD_PART)
+    return env
+
+
+def guard_root(td: str, hook: "str | None" = None) -> Path:
+    """呼び手の Repository（ガードの hook と .claude/settings.json だけ。 hook は既定で正本の物）。"""
+    root = Path(td)
+    hook_dir = root / ".claude" / "hooks"
+    hook_dir.mkdir(parents=True)
+    if hook is None:
+        hook = (HERE.parents[1] / ".claude" / "hooks" / "guard-main.sh").read_text(encoding="utf-8")
+    (hook_dir / "guard-main.sh").write_text(hook, encoding="utf-8")
+    # 回帰テストは、 呼び出し側の .claude/settings.json のフックも確かめる
+    shutil.copy(HERE.parents[1] / ".claude" / "settings.json", root / ".claude")
+    return root
+
+
 #: 検出されるべき見本。
 SAMPLES = {
     ".env": f"AWS_ACCESS_KEY_ID={_AWS}\n",
@@ -197,22 +223,24 @@ class TheValidatorsFollowCiRootTest(unittest.TestCase):
                 self.assertIn("CI_ROOT", src, f"{name} が CI_ROOT を見ていない")
 
     def test_the_hook_test_checks_the_caller(self) -> None:
-        """`CI_ROOT` を渡したとき、 そちらの hook を検証すること。"""
+        """`CI_ROOT` を渡したとき、 そちらの hook を検証すること（一部の件だけを流す。 #486）。"""
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            hook_dir = root / ".claude" / "hooks"
-            hook_dir.mkdir(parents=True)
-            src = (HERE.parents[1] / ".claude" / "hooks"
-                   / "guard-main.sh").read_text(encoding="utf-8")
-            (hook_dir / "guard-main.sh").write_text(src, encoding="utf-8")
-            # 回帰テストは、 呼び出し側の .claude/settings.json のフックも確かめる
-            shutil.copy(HERE.parents[1] / ".claude" / "settings.json", root / ".claude")
-            env = dict(os.environ, CI_ROOT=str(root))
+            root = guard_root(td)
             r = subprocess.run(["bash", str(HERE / "test_guard_main.sh")],
-                               capture_output=True, text=True, env=env)
-            self.assertIn(str(root), r.stdout,
+                               capture_output=True, text=True, env=guard_env(root))
+            self.assertIn(f"検証する hook: {root}/.claude/hooks/guard-main.sh", r.stdout,
                           "呼び出し側の hook を検証していない")
+            self.assertIn(f"（一部だけ: 件の組 {GUARD_PART} と呼び手の設定の件。", r.stdout)
             self.assertEqual(r.returncode, 0, r.stdout[-400:])
+
+    def test_the_caller_hook_decides(self) -> None:
+        """**名前を出すだけでなく、 呼び出し側の hook で判定すること。** 何でも通す hook を置くと落ちる（#486）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = guard_root(td, "#!/bin/sh\ncat >/dev/null\nexit 0\n")
+            r = subprocess.run(["bash", str(HERE / "test_guard_main.sh")],
+                               capture_output=True, text=True, env=guard_env(root))
+            self.assertEqual(r.returncode, 1, r.stdout[-400:])
+            self.assertIn("  NG  期待=DENY  実際=ALLOW", r.stdout)
 
 
 class NewFilesAreCheckedBeforeAddTest(unittest.TestCase):
@@ -280,20 +308,16 @@ class TheDocumentedCountIsNotComparedTest(unittest.TestCase):
     """
 
     def _run(self, claude_md: "str | None") -> tuple:
+        """一部の件だけを流す（#486。 照らすのは件数の行の扱いで、 流した件の数が文書の件数と違えば足りる）。"""
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            hooks = root / ".claude" / "hooks"
-            hooks.mkdir(parents=True)
-            src = (HERE.parents[1] / ".claude" / "hooks"
-                   / "guard-main.sh").read_text(encoding="utf-8")
-            (hooks / "guard-main.sh").write_text(src, encoding="utf-8")
-            shutil.copy(HERE.parents[1] / ".claude" / "settings.json", root / ".claude")
+            root = guard_root(td)
             if claude_md is not None:
                 (root / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
-            env = dict(os.environ, CI_ROOT=str(root))
             r = subprocess.run(["bash", str(HERE / "test_guard_main.sh")],
-                               capture_output=True, text=True, env=env)
-            return r.returncode, r.stdout + r.stderr
+                               capture_output=True, text=True, env=guard_env(root))
+            out = r.stdout + r.stderr
+            self.assertNotIn("合格 63 / ", out, "流した件の数が文書の件数と同じでは照らせない")
+            return r.returncode, out
 
     def test_a_stale_count_does_not_fail(self) -> None:
         code, out = self._run("`test_guard_main.sh` が 63 ケースで検証している。")

@@ -22,16 +22,19 @@
 差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
 機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
 残り・人の判断の後の head）は、 文を作る前に確かめ、 1 つでも外れたら文を作らずに
-止まる。 確かめられないもの（Reviewer の報告の中身・人が Reviewer を頼んだか・人の判断が要る変更かの読み・
+止まる。 確かめられないもの（Reviewer の報告の中身・Reviewer を立てたか〔人が頼んだか〕・人の判断が要る変更かの読み・
 follow-up の分け方）は、 渡されたとおりに書く。
 
 決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`
 （「Reviewer を頼む」の雛形と「Merge の門」）。 雛形が変わったら、 ここも合わせる。
 
 Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる（development-docs#1066 の
-2026-12-15 の利用者の決定。 #477）。 `gate` の `--record` は、 次の 2 つの形のどちらか。
+2026-12-15 の利用者の決定。 #477）。 `gate` の `--record` は、 Reviewer を立てたか（`reviews`）で、 次の 2 つの形のどちらか。
+Reviewer を立てて結果が出た Pull Request は、 人が頼んだかに関わらず（頼まれずに立てたとき・頼みを後から取り下げたときも）
+立てた Pull Request として扱う（`"not_requested"` を渡さない。 development-docs#1067 の「Reviewer を立てた Pull Request の扱い」）。
 
-Reviewer を頼まれていない Pull Request（既定）は、 `reviews` に `"not_requested"` を書き、 `rounds` を書かない:
+Reviewer を立てていない Pull Request（既定。 人が頼んでおらず、 頼まれずにも立てていない）は、 `reviews` に
+`"not_requested"` を書き、 `rounds` を書かない:
 
     {
       "reviews": "not_requested",
@@ -44,11 +47,12 @@ Reviewer を頼まれていない Pull Request（既定）は、 `reviews` に `
 
 このときの「人の判断が要る変更」の読みは作成者の読み（`readings.author`）だけで、 A・B の読みの欄は書かない（書けば
 止まる）。 作成者が当たると読んだのに `applies` が false なら止まり、 `applies` が true なら下の人の判断を今までどおり
-求める。 門の記録には「Reviewer: 立てていない（既定。人が頼んでいない）」と書く。 人が Reviewer を頼んでいないことは
-道具が確かめられない（Agent が確かめて `reviews` に書く。 門の記録の「道具が見ない条件」に入れる）。
+求める。 門の記録には「Reviewer: 立てていない（既定。人が頼んでいない）」と書く。 Reviewer を立てていないこと（人が
+頼んでいないことも）は道具が確かめられない（Agent が確かめて `reviews` に書く。 門の記録の「道具が見ない条件」に入れる）。
 
-人が Reviewer を頼んで立てた Pull Request は、 Reviewer A・B の結果の回を `rounds` に書く（`reviews` は書かないか
-`"requested"`）。 `reviews` が `"requested"` なのに `rounds` が無い・`"not_requested"` なのに `rounds` がある・どちらの項も
+Reviewer を立てた Pull Request（人が頼んだとき。 頼まれずに立てたとき・頼みを後から取り下げたときも）は、 立てた
+Reviewer A・B の結果の回を `rounds` に書く（`reviews` は書かないか `"requested"`。 立てた Reviewer の FAIL・BLOCKER・MAJOR・
+IN-PR は門に残る）。 `reviews` が `"requested"` なのに `rounds` が無い・`"not_requested"` なのに `rounds` がある・どちらの項も
 無い（書き漏れ）・知らない値は止まる:
 
     {
@@ -97,7 +101,7 @@ head の Required Verification の PASS は、 今までどおり記録の行で
 人が名指しした head・引き継いだ物を書き、 merge の命令は merge する head を固定する。 1 つでも外れたら止まり、 今の門
 （Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が 2 つ以上（取り込みを重ねた）の
 ときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
-Reviewer を頼まれていない記録（`reviews: "not_requested"`）は引き継ぐ Reviewer の結果が無いので、 人の判断の引き継ぎだけを
+Reviewer を立てていない記録（`reviews: "not_requested"`）は引き継ぐ Reviewer の結果が無いので、 人の判断の引き継ぎだけを
 同じ (1)〜(4) で照らす（#477）。
 引き継ぎか下の正本の進みの照らしを使うときは、 動いている門の道具が今の正本の main の物（`GATE_TOOL`）と同じことも
 照らし、 違えば止まる（`check_gate_tool`。 古い clone の道具の照らしで代えない。 clone を最新にして流し直す。 検査の
@@ -129,7 +133,9 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 （`CANONICAL_ROOT`）から読む（今の正本の main の commit が無ければ、 origin の main を fetch する）。 照らしの道具
 （この道具・`copy_sync_check.py`・`sync_copies.py`）が正本の main と違えば照らさずに止まる。 全部通ったときだけ、
 門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の照らし）」と書き、 head を固定した merge の命令を
-作る（Required Verification の PASS は今のまま要る）。 1 つでも外れたら文を作らずに止まり、 省かずに今の門
+作る（Required Verification の PASS は今のまま要る）。 Reviewer を立てた写しの同期の Pull Request は、 この形に当たらず、
+`--record` で立てた Reviewer の結果を照らす（development-docs#1067。 道具は見分けないので、 門の記録の「道具が見ない
+条件」に入れる）。 1 つでも外れたら文を作らずに止まり、 省かずに今の門
 （`--record`。 Reviewer A・B と、 その中身による人の判断）へ戻すと出す。 ガードの写し（`.claude/hooks/` とその
 回帰テスト）も決定 5 のとおり省くが、 門の記録に前と後の中身の hash（記録と同期の後の確かめのため）と、 merge の
 後に手元のガードの hash と回帰テストを確かめることを書き添える。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
@@ -256,11 +262,13 @@ FETCH_MAIN = ("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/mai
 
 RESULTS = ("PASS", "PASS WITH FOLLOW-UP", "FAIL")
 COUNTS = ("blocker", "major", "in_pr")
-#: `--record` の `reviews` の値（人が Reviewer A・B を頼んだか。 development-docs#1066 の 2026-12-15 の利用者の決定:
-#: 既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる。 #477）。 書かないときは、 `rounds` が
-#: あれば頼まれた物として読む（前の形）。 どちらも無い記録は止める（書き漏れを通さない）
+#: `--record` の `reviews` の値（Reviewer A・B を立てたか。 development-docs#1066 の 2026-12-15 の利用者の決定: 既定で
+#: 立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる。 #477）。 `requested` は立てた（人が頼んだとき。
+#: 頼まれずに立てたとき・頼みを後から取り下げたときも。 development-docs#1067 の「Reviewer を立てた Pull Request の扱い」）、
+#: `not_requested` は頼まれておらず、 立ててもいない。 書かないときは、 `rounds` があれば立てた物として読む（前の形）。
+#: どちらも無い記録は止める（書き漏れを通さない）
 REQUESTED, NOT_REQUESTED = "requested", "not_requested"
-#: Reviewer を頼まれていない記録の門の記録に書く行
+#: Reviewer を立てていない記録の門の記録に書く行
 NO_REVIEW = "Reviewer: 立てていない（既定。人が頼んでいない）"
 
 #: Reviewer の役割（雛形の 1 行目の名前と「見てほしいこと」）
@@ -842,20 +850,22 @@ def load_record(path: str, wt: Path) -> dict:
             or "human_required" not in rec:
         raise Fatal("--record は human_required と、reviews・rounds（と任意の summary・skipped_reason・follow_up）で"
                     "書いてください")
-    # Reviewer を人が頼んだか（#477）。 書かないときは、 rounds があれば頼まれた物（前の形）。 どちらも無ければ止める
+    # Reviewer を立てたか（#477。 人が頼んだか・頼みを取り下げたかに関わらず、 立てて結果が出たら立てた物。
+    # development-docs#1067）。 書かないときは、 rounds があれば立てた物（前の形）。 どちらも無ければ止める
     if "reviews" not in rec and "rounds" not in rec:
-        raise Fatal(f"--record に reviews も rounds もありません（書き漏れを通さない。Reviewer を頼まれていないなら "
-                    f"reviews: \"{NOT_REQUESTED}\"、人が頼んで立てたなら rounds に Reviewer A・B の結果を書く）")
+        raise Fatal(f"--record に reviews も rounds もありません（書き漏れを通さない。Reviewer を立てていないなら "
+                    f"reviews: \"{NOT_REQUESTED}\"、立てたなら〔人が頼んだか・頼みを取り下げたかに関わらず〕rounds に"
+                    "立てた Reviewer A・B の結果を書く）")
     reviews = rec.get("reviews", REQUESTED)
     if type(reviews) is not str or reviews not in (REQUESTED, NOT_REQUESTED):
-        raise Fatal(f"reviews は \"{REQUESTED}\"（人が頼んで Reviewer A・B を立てた）か \"{NOT_REQUESTED}\""
-                    "（頼まれていない）で書いてください")
+        raise Fatal(f"reviews は \"{REQUESTED}\"（Reviewer A・B を立てた。人が頼んだか・頼みを取り下げたかに関わらず）か "
+                    f"\"{NOT_REQUESTED}\"（頼まれておらず、立ててもいない）で書いてください")
     rec["reviews"] = reviews
     if reviews == NOT_REQUESTED and "rounds" in rec:
-        raise Fatal(f"reviews が \"{NOT_REQUESTED}\" なのに rounds があります（人が頼んで Reviewer を立てたなら、reviews を "
-                    f"\"{REQUESTED}\" にする）")
+        raise Fatal(f"reviews が \"{NOT_REQUESTED}\" なのに rounds があります（Reviewer を立てたなら、人が頼んだか・頼みを"
+                    f"取り下げたかに関わらず reviews を \"{REQUESTED}\" にし、立てた Reviewer の結果を rounds に書く）")
     if reviews == REQUESTED and "rounds" not in rec:
-        raise Fatal(f"reviews が \"{REQUESTED}\" なのに rounds がありません（Reviewer A・B の結果を rounds に書く）")
+        raise Fatal(f"reviews が \"{REQUESTED}\" なのに rounds がありません（立てた Reviewer A・B の結果を rounds に書く）")
     rounds = rec.get("rounds", [])
     if reviews == REQUESTED and (not isinstance(rounds, list) or not rounds):
         raise Fatal("rounds に Reviewer の結果を 1 回以上書いてください")
@@ -1229,7 +1239,8 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
                 "同期の Pull Request の merge の後に新しくなる）。"]
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・写しの同期の照らし〔(a)〜(d)〕）は満たす。"
             "道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
-            "Product Release の手順の間でないか・Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
+            "Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、`--record` で立てた Reviewer の"
+            "結果を照らす。development-docs#1067〕・Product Release の手順の間でないか・Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
             "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
             "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
     return "\n".join(out) + "\n"
@@ -1289,7 +1300,7 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str, asked: bool = True) -> d
           交わらない（NFC にそろえ、 大文字と小文字を区別しない）
       (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い
 
-    `asked` が偽（Reviewer を頼まれていない記録。 #477）なら、 引き継ぐのは人の判断だけで、 止める文も人の判断の取り直しだけを
+    `asked` が偽（Reviewer を立てていない記録。 #477）なら、 引き継ぐのは人の判断だけで、 止める文も人の判断の取り直しだけを
     頼む（照らす (1)〜(4) は同じ）。
     """
     def miss(why: str) -> "NoReturn":
@@ -1449,7 +1460,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if _run(["git", *FETCH_MAIN], ctx.wt).returncode != 0:
         raise Fatal("origin の main を fetch できません")
     main = _git(ctx.wt, "rev-parse", "origin/main")
-    asked = rec is None or rec["reviews"] == REQUESTED      # Reviewer を人が頼んで立てたか（#477。 --sync は前のまま）
+    # Reviewer を立てたか（#477。 人が頼んだか・頼みを取り下げたかに関わらず。 --sync は前のまま）
+    asked = rec is None or rec["reviews"] == REQUESTED
     if not main.startswith(m["base"]):
         raise Stop("main が検査の基準から進みました（main を取り込み、検査を流し直し"
                    + ("、Reviewer に確かめ直してもらってください）" if asked else "てください）"))
@@ -1467,7 +1479,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                              "確かめてください（門の記録の「ガードの写し」）")
         return ctx, sync_record(ctx, m, skipped, reason, canon, s), merge_command(ctx, main, canon)
 
-    # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること（人が頼んで立てたときだけ。 頼まれていない
+    # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること（Reviewer を立てたときだけ。 立てていない
     # 記録は rounds が無く、 照らす結果も無い。 #477）
     last = {}
     for r in rec.get("rounds", []):
@@ -1574,7 +1586,9 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                "In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕")
             + ("・取り込みだけの head の変化の引き継ぎ" if chk else "") + "）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
-            + ("" if asked else "人が Reviewer を頼んでいないか〔記録の reviews は Agent が書いた〕・") + "follow-up の判断の中身・"
+            + ("" if asked else "人が Reviewer を頼んでいないか・Reviewer を立てていないか〔頼まれずに立てた・頼みを取り下げた"
+               "ときも、立てて結果が出たら立てた Pull Request で、reviews を requested にして結果を渡す。記録の reviews は Agent が"
+               "書いた〕・") + "follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
@@ -1662,7 +1676,7 @@ def main(argv: "list | None" = None) -> int:
     p = sub.add_parser("gate", help="門の記録と、head を固定した merge の命令")
     common(p, True)
     way = p.add_mutually_exclusive_group(required=True)
-    way.add_argument("--record", help="Reviewer の結果（頼まれていなければ reviews: not_requested）と follow-up の JSON")
+    way.add_argument("--record", help="Reviewer の結果（立てていなければ reviews: not_requested）と follow-up の JSON")
     way.add_argument("--sync", action="store_true",
                      help="写しの同期の Pull Request を、Reviewer A・B と人の判断の代わりに道具の照らしで通す（development-docs#972）")
     p.add_argument("--skipped-reason", help="--sync のとき、検査で飛ばした試験の理由（1 行。Agent が確かめた物）")

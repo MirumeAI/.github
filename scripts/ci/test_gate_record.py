@@ -14,8 +14,8 @@
   ・取り込みだけで head が変わったときは、 照らし（main の取り込みの merge 1 つ・`--cc` が空で足された差が main の差と同じ・
     ファイルが交わらない・守りの境のファイルが無い・新しい head の検査が PASS）が全部通ったときだけ、 前の head の Reviewer の
     結果と人の判断を引き継ぐ。 検査の後に正本が進んでも、 変わったのが正本の検査が読まない物だけなら流し直さない（#455）
-  ・Reviewer を頼まれていない記録（`reviews: "not_requested"`）は、 Reviewer の回なしに門の記録を作り、 人の判断が要る変更かは
-    作成者の読みだけで受ける（当たるなら決まった形の人の判断を求める）。 頼まれた記録（`rounds`）は今までどおり Reviewer の
+  ・Reviewer を立てていない記録（`reviews: "not_requested"`）は、 Reviewer の回なしに門の記録を作り、 人の判断が要る変更かは
+    作成者の読みだけで受ける（当たるなら決まった形の人の判断を求める）。 立てた記録（`rounds`）は今までどおり Reviewer の
     結果を照らし、 どちらの項も無い・食い違う・知らない値の記録は止まる。 引き継ぎは人の判断だけを同じ照らしで（#477）
 
 GitHub は、 手元の bare repository と、 gh の代わりの小さな道具でまねる。
@@ -109,7 +109,7 @@ DROP = object()
 
 
 def author_only(applies: bool, author: bool, words: "str | None" = None) -> dict:
-    """Reviewer を頼まれていない記録の human_required（作成者の読みだけ。 #477）。 `words` を渡せば人の判断も書く。"""
+    """Reviewer を立てていない記録の human_required（作成者の読みだけ。 #477）。 `words` を渡せば人の判断も書く。"""
     hr = {"applies": applies, "reason": "門の道具を変える（守りの境）。" if author else "変えたのは試験だけ。",
           "readings": {"author": author}}
     if words is not None:
@@ -117,7 +117,7 @@ def author_only(applies: bool, author: bool, words: "str | None" = None) -> dict
     return hr
 
 
-#: Reviewer を頼まれていない記録の項（#477）
+#: Reviewer を立てていない記録の項（#477）
 NOT_ASKED = {"reviews": "not_requested", "rounds": DROP, "summary": "文書を直し、試験を足した。"}
 
 
@@ -1362,8 +1362,9 @@ class GateTest(Base):
 
 
 class NoReviewTest(Base):
-    """Reviewer A・B を頼まれていない Pull Request の門の記録（#477。 development-docs#1066 の 2026-12-15 の利用者の決定:
-    Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる）。 満たす形と外れる形。"""
+    """Reviewer A・B を立てていない Pull Request の門の記録（#477。 development-docs#1066 の 2026-12-15 の利用者の決定:
+    Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる。 立てて結果が出た Pull Request
+    は、 人が頼んだか・頼みを取り下げたかに関わらず立てた物〔development-docs#1067〕）。 満たす形と外れる形。"""
 
     def gate(self, **kw) -> "tuple[int, str, str]":
         return self.w.gate(**{**NOT_ASKED, "human_required": author_only(False, False), **kw})
@@ -1386,8 +1387,9 @@ class NoReviewTest(Base):
             "当たらない（作成者の読み。Reviewer は立てていない）。変えたのは試験だけ。", "",
             "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・In-PR の残り・"
             "人の判断が要る変更の読み〔作成者の読み〕）は満たす。道具が見ない条件（development-docs の "
-            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。人が Reviewer を頼んでいないか"
-            "〔記録の reviews は Agent が書いた〕・follow-up の判断の中身・"
+            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。人が Reviewer を頼んでいないか・"
+            "Reviewer を立てていないか〔頼まれずに立てた・頼みを取り下げたときも、立てて結果が出たら立てた Pull Request で、"
+            "reviews を requested にして結果を渡す。記録の reviews は Agent が書いた〕・follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
@@ -1440,19 +1442,26 @@ class NoReviewTest(Base):
 
     def test_the_reviews_field_must_be_written_and_known(self) -> None:
         hr = author_only(False, False)
-        # どちらの項も無い記録は止まる（書き漏れを通さない）
-        self.assertStops(self.w.gate(rounds=DROP), "--record に reviews も rounds もありません（書き漏れを通さない", 2)
+        # どちらの項も無い記録は止まる（書き漏れを通さない）。 意味は「立てたか」（人が頼んだか・頼みを取り下げたかに
+        # 関わらず、 立てて結果が出たら立てた物。 development-docs#1067）
+        self.assertStops(self.w.gate(rounds=DROP), "--record に reviews も rounds もありません（書き漏れを通さない。"
+                         "Reviewer を立てていないなら reviews: \"not_requested\"、立てたなら〔人が頼んだか・頼みを取り下げたか"
+                         "に関わらず〕rounds に立てた Reviewer A・B の結果を書く）", 2)
         self.assertStops(self.w.gate(rounds=DROP, human_required=hr), "reviews も rounds もありません", 2)
-        # 頼まれたのに rounds が無い・頼まれていないのに rounds がある
-        self.assertStops(self.w.gate(reviews="requested", rounds=DROP), "reviews が \"requested\" なのに rounds がありません", 2)
+        # 立てたのに rounds が無い・立てていないのに rounds がある
+        self.assertStops(self.w.gate(reviews="requested", rounds=DROP),
+                         "reviews が \"requested\" なのに rounds がありません（立てた Reviewer A・B の結果を rounds に書く）", 2)
         self.assertStops(self.w.gate(reviews="not_requested", human_required=hr),
-                         "reviews が \"not_requested\" なのに rounds があります", 2)
+                         "reviews が \"not_requested\" なのに rounds があります（Reviewer を立てたなら、人が頼んだか・頼みを"
+                         "取り下げたかに関わらず reviews を \"requested\" にし、立てた Reviewer の結果を rounds に書く）", 2)
         self.assertStops(self.w.gate(reviews="not_requested", rounds=[], human_required=hr), "rounds があります", 2)
         # 知らない値（大文字・空白・型の違いも）
         for value in ("none", "NOT_REQUESTED", "not requested", "not_requested ", "", "skip", True, False, None, 0,
                       ["not_requested"], {"not_requested": True}):
             with self.subTest(value=value):
-                self.assertStops(self.w.gate(reviews=value, rounds=DROP, human_required=hr), "reviews は \"requested\"", 2)
+                self.assertStops(self.w.gate(reviews=value, rounds=DROP, human_required=hr),
+                                 "reviews は \"requested\"（Reviewer A・B を立てた。人が頼んだか・頼みを取り下げたかに"
+                                 "関わらず）か \"not_requested\"（頼まれておらず、立ててもいない）で書いてください", 2)
                 self.assertStops(self.w.gate(reviews=value), "reviews は \"requested\"", 2)
         # ほかの項は今までどおり
         self.assertStops(self.gate(extra=1), "human_required と、reviews・rounds", 2)
@@ -1911,7 +1920,10 @@ class SyncGateTest(unittest.TestCase):
                      f"  - `{CMD}`: `MirumeAI/.github#12`（merge 済み。門の記録あり）\n",
                      "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。development-docs#966 の利用者の決定 5 により、"
                      "正本とバイトまで同じ写しは、正本の門で判断が済んだものとして扱う（development-docs#972）。\n",
-                     "Pull Request の題と本文と commit の文など）"):
+                     "Pull Request の題と本文と commit の文など）",
+                     # Reviewer を立てた同期の Pull Request は、 この形に当たらない（道具は見分けない。 development-docs#1067）
+                     "「Merge の門」の一覧。Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、"
+                     "`--record` で立てた Reviewer の結果を照らす。development-docs#1067〕・Product Release の手順の間でないか・"):
             self.assertIn(line, out)
         self.assertNotIn("ガードの写し", out)
         self.assertNotIn("| 回 |", out, "Reviewer の表は無い")
@@ -2545,7 +2557,7 @@ class InheritTest(Base):
 
 
 class NoReviewInheritTest(Base):
-    """Reviewer を頼まれていない記録の、 取り込みだけの head の変化の引き継ぎ（#477）。 引き継ぐ Reviewer の結果が無いので、
+    """Reviewer を立てていない記録の、 取り込みだけの head の変化の引き継ぎ（#477）。 引き継ぐ Reviewer の結果が無いので、
     人の判断の引き継ぎだけを、 #455 と同じ照らしで照らす。 満たす形と外れる形。"""
 
     def setUp(self) -> None:

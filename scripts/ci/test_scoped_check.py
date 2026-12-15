@@ -500,14 +500,20 @@ class VenvTest(Base):
         held: list = []
         self.addCleanup(lambda: [os.close(fd) for fd in held])
         env = rv._base_env(self.td / "cache")
+        def done() -> None:                                # 検査の終わり（錠を外す）
+            for fd in held:
+                os.close(fd)
+            held.clear()
+
         d1, s1, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
         self.assertEqual(s1, "作った")
         self.assertTrue((d1 / "bin" / "python").exists())
+        done()
         d2, s2, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
         self.assertEqual((d2, s2), (d1, "使い回した"))
-        for fd in held:
-            os.close(fd)
-        held.clear()
+        d2b, s2b, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertEqual((d2b, s2b), (d1, "使い回した"))      # 使っている間も、 ほかの検査が同時に使える
+        done()
         self.write("constraints-ci.txt", "pip\n")          # 行が読むファイルが変わると作り直し、 前の物を消す
         d3, s3, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
         self.assertEqual(s3, "作った")
@@ -525,6 +531,30 @@ class VenvTest(Base):
         d2, _, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
         self.assertNotEqual(d1, d2)
         self.assertTrue(d1.exists())                       # 錠を持っている（使っている）物は消さない
+
+    def test_a_venv_being_built_elsewhere_is_waited_for_and_shared(self) -> None:
+        held: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        env = rv._base_env(self.td / "cache")
+        self.write("constraints-ci.txt", "")
+        lines = ["python -m pip install --quiet --no-index -c constraints-ci.txt pip"]
+        d, _, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        for fd in held:
+            os.close(fd)
+        held.clear()
+        mark = d / S.VENV_MARK
+        saved = mark.read_bytes()
+        mark.unlink()                                      # ほかの検査が作っている途中（印が無く、 排他の錠を持つ）
+        other = os.open(str(d) + ".lock", os.O_RDWR)
+        self.addCleanup(os.close, other)
+        S.fcntl.flock(other, S.fcntl.LOCK_EX)
+        with self.assertRaises(S.Stop) as cm:              # 作り終わらなければ、 上限まで待って止まる
+            S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held, wait_limit=2)
+        self.assertIn("作り終えるのを", str(cm.exception))
+        mark.write_bytes(saved)                            # 作り終えて共有の錠に替えた
+        S.fcntl.flock(other, S.fcntl.LOCK_SH)
+        d2, s2, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held, wait_limit=10)
+        self.assertEqual((d2, s2), (d, "使い回した"))
 
     def test_a_failing_install_line_stops(self) -> None:
         held: list = []

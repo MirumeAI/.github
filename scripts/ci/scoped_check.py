@@ -132,6 +132,8 @@ TABLE_NAMES = {"mutation_check.py"}
 #: venv の印（中身が揃った後に書く）と、 置き場の形の版（変えたら作り直す）
 VENV_MARK = "scoped-check-ok.json"
 VENV_FORMAT = "1"
+#: ほかの検査が同じ venv を作り終えるのを待つ上限（秒）
+VENV_WAIT = 3600
 #: 中に書いた名前を探すファイルの大きさの上限（超える物は読まない）
 TEXT_MAX = 2 * 1024 * 1024
 #: 落ちた物の出力の、 出す終わりの行の数
@@ -796,7 +798,8 @@ def cache_root() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai" / "scoped-check"
 
 
-def ensure_venv(slug: str, ver: str, interp: str, lines: list, root: Path, env: dict, held: list) -> tuple:
+def ensure_venv(slug: str, ver: str, interp: str, lines: list, root: Path, env: dict, held: list,
+                wait_limit: float = VENV_WAIT) -> tuple:
     """使い回す venv（無ければ作る）。 (venv の道, 作った・使い回した, 秒)。 使う間は錠を共有で持つ（held に置く）。"""
     base = cache_root()
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -805,14 +808,27 @@ def ensure_venv(slug: str, ver: str, interp: str, lines: list, root: Path, env: 
     lock = os.open(str(d) + ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     held.append(lock)
     t0 = time.monotonic()
-    # 使う間は共有の錠。 作るときだけ、 外してから排他の錠を取り直す（共有から排他へ直に替えると、 同じ時に替える
-    # ほかの処理と待ち合う）。 作り終えたら共有に戻す。 できあがった venv は、 同じ Repository の別の検査と同時に使える
-    fcntl.flock(lock, fcntl.LOCK_SH)
-    status = "使い回した"
-    if not (d / VENV_MARK).is_file():
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        fcntl.flock(lock, fcntl.LOCK_EX)
-    if not (d / VENV_MARK).is_file():
+    # 使う間は共有の錠（できあがった venv は、 同じ Repository の別の検査と同時に使える）。 印が無ければ、 排他の錠を取って
+    # 作り、 作り終えたら共有に戻す。 錠はどちらも待たずに取り、 取れなければ 1 秒ずつ待って取り直す（ほかの検査が作って
+    # いれば、 作り終えて印が付いた後に共有で使う。 排他の錠を待つと、 作り終えて共有で使っている検査の終わりまで待つ
+    # ことになる）。 待つのは wait_limit 秒まで
+    status, build = "使い回した", False
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if (d / VENV_MARK).is_file():
+                break
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            build = not (d / VENV_MARK).is_file()
+            if not build:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+            break
+        except BlockingIOError:
+            if time.monotonic() - t0 > wait_limit:
+                raise Stop(f"ほかの検査が venv（Python {ver}）を作り終えるのを {wait_limit:.0f} 秒待ちましたが、 終わりません")
+            time.sleep(1)
+    if build:
         status = "作った"
         if d.exists():
             shutil.rmtree(d)

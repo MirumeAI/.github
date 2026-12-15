@@ -91,4 +91,4 @@ python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 2. Issue に、結論・成功条件を満たしたか・記録のファイル（Repository の中の道）をコメントする（数は記録と同じものだけ）。
 3. 記録の Pull Request を `/pr` の手順で作る（`Closes #<Issue 番号>`）。merge の門は、開発の手順と Pull Request・Review の文書のとおり。
 4. merge したら Issue を閉じ、作業ツリー・手元の Branch・`.cache/` の検査の記録を片付ける（標準の 4 章・開発の手順の「7. 片付ける」。取りやめたときは remote の Branch も）。作業ルートの `experiments/<Issue 番号>/` は残す（消すのは人）。
-5. 社内や顧客に見せるレポートが要るときは、標準の 3 章の「PoC 評価レポート・実験レポート」の形で作る。
+5. 社内や顧客に見せるレポートが要るときは、標準の 3 章の「クイック診断レポート・PoC 評価レポート・実験レポート」の形で作る（実験レポートは、作業ルートの `reports/` の、作った段の下に置く）。

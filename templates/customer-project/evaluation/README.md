@@ -31,6 +31,6 @@
 - 機体とその中の機器（カメラなど）の IP・製造番号（この案件の物も。機体は、配置と検証の記録と同じ中立の機体の記号で書く。記号と実物の対応は `deploy/README.md`）
 - ほかの案件の値
 
-上の顧客データなど・機体の IP と製造番号・ほかの案件の値は混入の検査が照らさないので、`evaluation/` を変える Pull Request で Reviewer B が見ます。
+上の顧客データなど・機体の IP と製造番号・ほかの案件の値は混入の検査が照らさないので、`evaluation/` を変える Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見ます。
 
 正本: `MirumeAI/development-docs` の `01_getting_started/development_standard.md` の 2 章、`03_customer_development/data_and_models.md` と `customer_specific_development.md` の「顧客 Repository での開発」

@@ -852,7 +852,7 @@ te ALLOW "$H" 'git -C ~/r_main status'
 te ALLOW "$H" 'cd ~/r_main && git log -1'
 te DENY  "$H" 'git gci -m x'                                         "$WORK/on_main"
 te ALLOW "$H" 'git gci -m x'                                         "$WORK/on_feature"
-# cd を重ねたとき・-C を cd の先から読むとき
+# 場所の読み方（その 1）
 t DENY  "cd $WORK && cd on_main && git commit -m x"
 t ALLOW "cd $WORK && cd on_feature && git commit -m x"              "$WORK/on_main"
 t DENY  "cd $WORK/on_feature && cd ../on_main && git commit -m x"
@@ -863,7 +863,7 @@ t DENY  "git -C $WORK -C on_main commit -m x"
 t DENY  "cd -P $WORK/on_main && git commit -m x"
 t DENY  "cd $WORK/on_main && cd $WORK/on_feature && cd - && git commit -m x"
 t ALLOW "cd $WORK/on_feature && cd $WORK/on_main && cd - && git commit -m x" "$WORK/on_main"
-# Repository の設定の別名・命令の文の別名
+# 別名の読み方（その 1）
 git -C "$WORK/on_main" config alias.ci commit
 git -C "$WORK/on_main" config alias.c2 ci
 git -C "$WORK/on_main" config alias.sh1 '!git commit -m x'
@@ -882,7 +882,80 @@ t DENY  "git -c alias.ZZ=commit zz -m x"                             "$WORK/on_m
 t ALLOW "git -c alias.zz=commit zz -m x"                             "$WORK/on_feature"
 t DENY  "git --config-env=alias.zz=V zz -m x"                        "$WORK/on_main"
 t ALLOW "git frobnicate"                                             "$WORK/on_main"
-# GitHub の上に Repository を作る・fork する・GitHub の上の Repository を同期する
+# 場所の読み方（その 2）
+mkdir -p "$WORK/on_main/sa" "$WORK/on_main/sb"
+t DENY  "(cd sa) && (cd sb) && git commit -m x"                      "$WORK/on_main"
+t DENY  "cd sa | cat; git commit -m x"                               "$WORK/on_main"
+t DENY  "(cd on_feature) && cd on_main && git commit -m x"           "$WORK"
+t DENY  "cd nowhere 2>/dev/null; cd on_main && git commit -m x"      "$WORK"
+t DENY  "echo \"x; cd $WORK/on_feature\" ; git commit -m x"          "$WORK/on_main"
+t DENY  'cd $OLDPWD && git commit -m x'                              "$WORK/on_feature"
+t DENY  'cd - && git commit -m x'                                    "$WORK/on_feature"
+t DENY  'cd "$X" && git commit -m x'                                 "$WORK/on_feature"
+t DENY  'cd "$X" && git branch -m newname'                           "$WORK/on_feature"
+t DENY  'cd "$X" && git branch -m feature/9-renamed'                 "$WORK/on_feature"
+t ALLOW 'cd "$X" && git status'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git log -1'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git branch'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git push origin feature/1-x'                     "$WORK/on_feature"
+te DENY  "$H" 'cd ${HOME}/r_main && git commit -m x'
+te ALLOW "$H" 'cd ${HOME}/r_feat && git commit -m x'                 "$WORK/home/r_main"
+te ALLOW "$H" 'git -C $HOME/r_feat commit -m x'                      "$WORK/home/r_main"
+te DENY  "$H" 'git -C ~nobody/x commit -m x'
+te DENY  "$H" 'cd ~/r_main && cd ../r_feat | cat; git commit -m x'
+# 場所の読み方（その 3）
+mkdir -p "$WORK/lit/~" "$WORK/lit/\$HOME"
+setup_repo "$WORK/lit/~/r" main
+setup_repo "$WORK/lit/\$HOME/r" main
+te DENY  "$H" "cd '~/r' && git commit -m x"                          "$WORK/lit"
+te DENY  "$H" "cd '\$HOME/r' && git commit -m x"                     "$WORK/lit"
+te DENY  "$H" "git -C '~/r' commit -m x"                             "$WORK/lit"
+# 区切りの読み方
+t DENY  "cd $WORK/on_main; @@EXTRA@@; git commit -m x"
+t DENY  "cd $WORK/on_main; /x/@@EXTRA@@ ; git commit -m x"
+t DENY  '@@EXTRA@@; cd "$X" && git commit -m x'
+t DENY  "/x/@@EXTRA@@; git status"
+# 別名の読み方（その 2）
+t DENY  "git --git-dir=$WORK/on_main/.git ci -m x"                   "$WORK/on_feature"
+t DENY  "git --git-dir=$WORK/on_main/.git zz"                        "$WORK/on_feature"
+t ALLOW "git --git-dir=$WORK/on_main/.git status"                    "$WORK/on_feature"
+# 別名の読み方（その 3）
+git config --file "$WORK/home/.gitconfig" alias.gp push
+git -C "$WORK/on_feature" config alias.l1 l2
+git -C "$WORK/on_feature" config alias.l2 l1
+t DENY  "git -c alias.zz=status -c alias.zz=commit zz -m x"          "$WORK/on_main"
+t DENY  "git -c alias.zz=commit ZZ -m x"                             "$WORK/on_main"
+t DENY  "git -c 'alias.zz=-p commit' zz -m x"                        "$WORK/on_feature"
+te DENY  "$H" "git -C $WORK/nowhere gp origin main"                  "$WORK/on_feature"
+t DENY  "git l1"                                                     "$WORK/on_feature"
+# 場所の読み方（その 4）
+t DENY  "pushd $WORK/on_main && git commit -m x"
+t DENY  "pushd $WORK/on_main >/dev/null; git commit -m x"
+t ALLOW "pushd $WORK/on_main >/dev/null; popd >/dev/null; git commit -m x"
+t DENY  "pushd +1 && git commit -m x"
+t DENY  "popd && git commit -m x"
+t ALLOW "pushd $WORK/on_main && git status"
+# 包みの読み方
+t DENY  "bash -c 'echo hi'; git push origin main"
+t DENY  "timeout 5 bash -c 'true' && git commit -m x"                "$WORK/on_main"
+t DENY  "sh -c 'true' x; git tag v9.9.9"
+t DENY  "bash -c true; gh api -X POST repos/x/y/issues"
+t DENY  "eval 'echo hi'; git push origin main"
+t DENY  "eval git push origin main"
+t DENY  "$(printf "bash -c 'true'\ngit push origin main")"
+t DENY  "$(printf "bash -c 'git push origin main'\necho hi")"
+t ALLOW "bash -c 'echo hi'; git push origin feature/1-x"
+t ALLOW "eval 'echo hi'; git status"
+# GitHub の上の設定の変更（その 1）
+t DENY  "gh repo deploy-key add k.pub"
+t DENY  "gh repo deploy-key delete 1"
+t ALLOW "gh repo deploy-key list"
+t DENY  "gh repo autolink create X- https://example.invalid/<num>"
+t DENY  "gh repo autolink delete 1"
+t ALLOW "gh repo autolink list"
+t DENY  "gh repo unarchive MirumeAI/x"
+
+# GitHub の上の設定の変更（その 2）
 t DENY  "gh repo create MirumeAI/x --private"
 t DENY  "gh repo new x"
 t DENY  "gh repo fork MirumeAI/x"

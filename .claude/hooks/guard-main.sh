@@ -86,7 +86,7 @@ RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変え�
 prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 
 # 書き方によらず、 どの Repository への操作かを読む（#472）。 bash が展開してから git に渡す
-# 家の道（`~`・`~/…`・`$HOME` で始まる道）は、 家の道に直して読む
+# 家の道（`~`・`~/…`・`$HOME`・`${HOME}` で始まる道）は、 家の道に直して読む
 home_path() {
   local p="$1" h="${HOME:-}"
   [ -n "$h" ] || { printf '%s' "$p"; return; }
@@ -95,6 +95,8 @@ home_path() {
     '~/'*) p="$h/${p#'~/'}" ;;
     '$HOME') p="$h" ;;
     '$HOME/'*) p="$h/${p#'$HOME/'}" ;;
+    '${HOME}') p="$h" ;;
+    '${HOME}/'*) p="$h/${p#'${HOME}/'}" ;;
   esac
   printf '%s' "$p"
 }
@@ -104,6 +106,11 @@ join_path() {
     /*|'$'*|'~'*) printf '%s' "$2" ;;
     *) printf '%s/%s' "${1:-.}" "$2" ;;
   esac
+}
+# $1 が git の組み込みの子命令か（git が別名より先に使う）
+is_git_builtin() {
+  case " $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac
+  return 1
 }
 # $1 が git の別名なら中身を出して 0。 別名でない・組み込みの子命令（git は組み込みを隠す別名を使わない）なら 1。
 # 別名は、 命令の文の `-c alias.<名前>=…`（後の物が勝つ）と、 その Repository・家・機械の設定から読む
@@ -122,7 +129,7 @@ git_alias() {
     fi
   fi
   [ -n "$v" ] || return 1
-  case " $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') " in *" $1 "*) return 1 ;; esac
+  is_git_builtin "$1" && return 1
   printf '%s' "$v"
 }
 
@@ -697,20 +704,41 @@ def clean(s):
         return keep                                # 思わぬ失敗では外さない（前と同じ読み方）
 
 # bash -c '...' / sh -c "..." / eval '...' の中身を取り出す (入れ子も追う)
+def _first_word(s):
+    """s の頭の 1 つの語（空白を飛ばした後）を、 引用を外した文と、 その後ろの文に分ける（読めなければ None）"""
+    i = len(s) - len(s.lstrip())
+    try:
+        end = _word(s, i)[0]
+        w = shlex.split(s[i:end])
+    except (Bail, ValueError):
+        return None, s
+    return (w[0] if w else ''), s[end:]
+
+
 def unwrap(text, depth=0):
+    """shell の `-c` の包みと eval の包みの中身を取り出す。 包みの前・包みの中・包みの後ろ（同じ行の、 包みの
+    引数の後ろと、 後ろの行）を、 どれも調べる文として返す（#472）"""
     if depth > 4:
         return [text]
     out = []
-    m = re.search(r'\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(.+)$|(?<![\w-])eval\s+(.+)$', text)
+    m = re.search(r'\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(.+)$|(?<![\w-])eval\s+(.+)$', text, re.M)
     if m:
-        inner = m.group(1) or m.group(2)
-        try:
-            parts = shlex.split(inner)
-            if parts:
-                out.extend(unwrap(parts[0], depth + 1))
-        except ValueError:
-            out.append(inner)
+        if m.group(1) is not None:
+            inner = m.group(1)
+            w, after = _first_word(inner)
+            if w is None:
+                out.append(inner)
+            else:
+                out.extend(unwrap(w, depth + 1))
+                out.extend(unwrap(after, depth + 1))
+        else:
+            inner = m.group(2)
+            out.extend(unwrap(inner, depth + 1))       # eval は引数をつないで命令の文として読む
+            w, after = _first_word(inner)
+            if w is not None:
+                out.extend(unwrap(w, depth + 1))       # 引用した 1 つ目の引数の中身
         out.append(text[:m.start()])
+        out.extend(unwrap(text[m.end():], depth + 1))
         return out
     return [text]
 
@@ -762,8 +790,9 @@ def _main_cds(t):
 
 
 def segments(t):
-    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）"""
-    t = re.sub(r'[(){}]', ' ', t)
+    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）。 家の変数の
+    括弧の形（`${HOME}`）は外さない（#472。 下で家の道に直して読む）"""
+    t = re.sub(r'\$\{HOME\}|[(){}]', lambda m: m.group(0) if m.group(0)[0] == '$' else ' ', t)
     out, pos = [], 0
     for m in SEP.finditer(t):
         out.append((pos, t[pos:m.start()]))
@@ -964,6 +993,8 @@ if len(seen) > CD_MAX:
     extra = [['@@CD_MAX@@']]
 for toks in chunks:
     if toks:
+        if toks[0].startswith('@@'):              # 印と同じ形で始まる区切りは、 下で止める（#472）
+            toks = ['@@BAD@@']
         print('\x1f'.join(toks))
 # 足した「cd と git の組」の前に印を置く（#472。 下で、 組の cd を文の頭から重ねた先と混ぜないため）
 if extra:
@@ -980,60 +1011,20 @@ case "$SEGMENTS" in
 esac
 
 # cd で移動した先を追う（`cd X && git push` に効かせる）
-CWD_OVERRIDE=""
-OLD_CWD=""                                   # 1 つ前の cd の前の場所（`cd -` の先）
+# git・gh の区切りは、 2 つの読み方の場所のどちらでも調べ、 どちらかで止まれば止める（#472）:
+#   - 生の読み: 前のガードと同じ。 最後の cd の先を、 そのまま（hook の場所から）読み、 `-C` もそのまま読む
+#   - 継いだ読み: 重ねた cd・pushd・popd を前の先から継ぎ、 家の道を直し、 `-C` も前の場所から読む。
+#     先を読めない場所（$ のある先・家の道に直せない先）での、 今の Branch を動かす書き込みは止める
+# 継いだ読みが当たらない形でも、 生の読みが前と同じ場所を調べるので、 前のガードが止めた形は止まる
+CWD_RAW=""
+CWD_JOIN=""
+OLD_JOIN=""                                  # 継いだ読みの、 1 つ前の cd の前の場所（`cd -` の先）
+JOIN_STACK=()                                # 継いだ読みの pushd の積み上げ
 EXTRA=0                                      # 1 なら、 下の区切りが足した「cd と git の組」を読んでいる
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  IFS=$'\x1f' read -r -a TOK <<< "$line"
-  prog="${TOK[0]:-}"
-
-  if [ "$prog" = "@@CD_MAX@@" ]; then
-    deny "cd の先を決められない git が多すぎる（調べる場所の数の上限を超えた）" "命令を分けてください。"
-  fi
-  # 足した組は、 前と同じく 1 つの cd の先だけを見る（文の頭から重ねた先は、 上の区切りの並びで見た）
-  if [ "$prog" = "@@EXTRA@@" ]; then
-    EXTRA=1; CWD_OVERRIDE=""; OLD_CWD=""
-    continue
-  fi
-  # ---- cd の追跡 ----
-  # 重ねた cd は前の先から読む。 家の道は直す（#472）。 引数の無い cd は家へ、 `cd -` は 1 つ前の場所へ移る。
-  # 先の前の旗（-L・-P など）と `--` は読み飛ばす
-  if [ "$prog" = "cd" ]; then
-    j=1
-    while :; do
-      case "${TOK[$j]:-}" in
-        --) j=$((j+1)); break ;;
-        -) break ;;
-        -[LPe@]*) j=$((j+1)) ;;
-        *) break ;;
-      esac
-    done
-    d="${TOK[$j]:-}"
-    if [ "$EXTRA" = "1" ]; then
-      [ -n "$d" ] && CWD_OVERRIDE="$(home_path "$d")"
-      continue
-    fi
-    if [ -z "$d" ]; then
-      nd="${HOME:-}"
-    elif [ "$d" = "-" ]; then
-      nd="${OLD_CWD:-\$OLDPWD}"              # この文の中で 1 つ前に居た場所
-    else
-      nd="$(join_path "$CWD_OVERRIDE" "$(home_path "$d")")"
-    fi
-    OLD_CWD="${CWD_OVERRIDE:-.}"
-    CWD_OVERRIDE="$nd"
-    continue
-  fi
-
-  case "$prog" in
-    git) ;;
-    gh)  ;;
-    *) continue ;;
-  esac
-
+check_seg() {
   # ---- 対象 Repository を決める ----
-  TARGET="${CWD_OVERRIDE:-.}"
+  TARGET="${1:-.}"
+  MODE="$2"
   ARGS=()
   CLI_AN=(); CLI_AV=()                       # 命令の文の `-c alias.<名前>=<中身>`（#472）
   OTHER_REPO=""                              # --git-dir・--work-tree を付けた（対象の Repository を確かに読めない）
@@ -1044,7 +1035,13 @@ while IFS= read -r line; do
     # -C・-c（`git branch -C`・`git commit -C` など）は子命令の旗なので、 ARGS に残す
     if [ "$prog" = "git" ] && [ ${#ARGS[@]} -eq 0 ]; then
       case "$t" in
-        -C) TARGET="$(join_path "$TARGET" "$(home_path "${TOK[$((i+1))]:-.}")")"; i=$((i+2)); continue ;;
+        -C)                                  # 生の読みは前と同じ。 継いだ読みは前の場所から読み、 家の道を直す
+          if [ "$MODE" != "raw" ]; then
+            TARGET="$(join_path "$TARGET" "$(home_path "${TOK[$((i+1))]:-.}")")"
+          else
+            TARGET="${TOK[$((i+1))]:-.}"
+          fi
+          i=$((i+2)); continue ;;
         -c)                                  # git -c key=val
           kv="$(printf '%s' "${TOK[$((i+1))]:-}" | tr '[:upper:]' '[:lower:]')"
           case "$kv" in
@@ -1083,13 +1080,6 @@ while IFS= read -r line; do
   done
   sub="${ARGS[0]:-}"
   rest=("${ARGS[@]:1}")
-  # --git-dir・--work-tree で別の Repository を指すと、 ガードは今の場所の Branch を見てしまう。 書き込みは止める
-  if [ "$prog" = "git" ] && [ -n "$OTHER_REPO" ]; then
-    case "$sub" in
-      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
-        deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
-    esac
-  fi
   # ---- git の別名を解く（#472）----
   # 別名で commit・push などを呼ぶ形も、 git と同じに中身へ置き換えてから下で調べる。 shell で流す別名
   # （! で始まる）・旗で始まる別名・中身を読めない別名は止める
@@ -1119,12 +1109,34 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
       sub="${ARGS[0]}"
       rest=("${ARGS[@]:1}")
     done
-    # 家の道に直せない -C・cd の先（~<名前> など）は、 その場所の Branch を読めない。 書き込みは止める
+  fi
+  # --git-dir・--work-tree で別の Repository を指すと、 ガードは今の場所の Branch を見てしまう。 書き込みは止める。
+  # 別名は今の場所の設定から読むので、 別名を解いた後に照らし、 組み込みでない子命令（別の Repository の別名かも
+  # しれない）も止める
+  if [ "$prog" = "git" ] && [ -n "$OTHER_REPO" ]; then
+    case "$sub" in
+      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
+        deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
+    esac
+    if [ -n "$sub" ] && ! is_git_builtin "$sub"; then
+      deny "git $OTHER_REPO を付けた組み込みでない子命令 ($sub)" "-C <道> で Repository を指してください。"
+    fi
+  fi
+  # 継いだ読みで場所を読めない（$ のある先・家の道に直せない先）なら、 今の Branch を動かす書き込みは止める
+  # （読むだけの操作と、 送り先を名指しした push は、 下の照らしのとおり）
+  if [ "$prog" = "git" ] && [ "$MODE" = "joined" ]; then
     case "$TARGET" in
-      '~'*)
+      '~'*|*'$'*)
         case "$sub" in
-          commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag)
-            deny "家の道に直せない場所（$TARGET）での $sub" "道を書き下してください。" ;;
+          commit|merge|rebase|cherry-pick|revert|am)
+            deny "場所を読めない（$TARGET）$sub" "道を書き下してください。" ;;
+          branch)
+            for a in "${rest[@]}"; do
+              case "$a" in
+                -m|-M|--move|-c|-C|--copy|--mov*|--cop*)
+                  deny "場所を読めない（$TARGET）branch の名前の変更・写し" "道を書き下してください。" ;;
+              esac
+            done ;;
         esac ;;
     esac
   fi
@@ -1420,6 +1432,16 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
           create|new|fork)
             deny "gh repo ${rest[0]} による Repository の作成" \
                  "Repository を作る・fork するのは人が行ってください。" ;;
+          unarchive)
+            deny "gh repo unarchive による Repository 設定の変更" \
+                 "Visibility やアーカイブの変更は人が行ってください。" ;;
+          # Repository の鍵（deploy-key）と自動のリンク（autolink）の変更も、 設定の変更と同じく人が行う
+          deploy-key|autolink)
+            case "${rest[1]:-}" in
+              list|ls|view|"") ;;
+              *) deny "gh repo ${rest[0]} ${rest[1]:-} による Repository 設定の変更" \
+                      "Repository の鍵と設定の変更は人が行ってください。" ;;
+            esac ;;
           # 引数で名指しした Repository の同期は、 GitHub の上の Branch を書き換える。 手元の clone の同期
           # （引数の無い形）は git pull と同じなので通す
           sync)
@@ -1464,6 +1486,88 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
         #   ここでは保護の迂回（--admin）だけを止める。
         ;;
     esac
+  fi
+}
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  IFS=$'\x1f' read -r -a TOK <<< "$line"
+  prog="${TOK[0]:-}"
+
+  if [ "$prog" = "@@CD_MAX@@" ]; then
+    deny "cd の先を決められない git が多すぎる（調べる場所の数の上限を超えた）" "命令を分けてください。"
+  fi
+  # 足した組は、 前と同じく 1 つの cd の先だけを見る（生の読みはそのまま、 継いだ読みは家の道だけを直す）
+  if [ "$prog" = "@@EXTRA@@" ]; then
+    EXTRA=1
+    continue
+  fi
+  # 印の形で始まる区切りは、 命令の文から来た物（上の区切りが、 印と同じ形の区切りを替えて渡す）
+  case "$prog" in
+    @@*) deny "命令の文を読めない（区切りの頭が印の形）" "命令を分けてください。" ;;
+  esac
+  # ---- cd の追跡 ----
+  if [ "$prog" = "cd" ]; then
+    [ -n "${TOK[1]:-}" ] && CWD_RAW="${TOK[1]}"
+    if [ "$EXTRA" = "1" ]; then
+      [ -n "${TOK[1]:-}" ] && CWD_JOIN="$(home_path "${TOK[1]}")"
+      continue
+    fi
+    # 継いだ読み: 先の前の旗（-L・-P など）と `--` を読み飛ばし、 引数の無い cd は家へ、 `cd -` は
+    # 1 つ前の場所へ移る
+    j=1
+    while :; do
+      case "${TOK[$j]:-}" in
+        --) j=$((j+1)); break ;;
+        -) break ;;
+        -[LPe@]*) j=$((j+1)) ;;
+        *) break ;;
+      esac
+    done
+    d="${TOK[$j]:-}"
+    if [ -z "$d" ]; then
+      nd="${HOME:-\$HOME}"
+    elif [ "$d" = "-" ]; then
+      nd="${OLD_JOIN:-\$OLDPWD}"
+    else
+      nd="$(join_path "$CWD_JOIN" "$(home_path "$d")")"
+    fi
+    OLD_JOIN="${CWD_JOIN:-.}"
+    CWD_JOIN="$nd"
+    continue
+  fi
+  # pushd・popd は継いだ読みで追う（生の読みは前と同じく追わない）
+  if [ "$prog" = "pushd" ]; then
+    JOIN_STACK+=("$CWD_JOIN")
+    d="${TOK[1]:-}"
+    case "$d" in
+      ""|[-+]*) nd="\$DIRSTACK" ;;          # 引数の無い形・旗と番号の形は、 移る先を読めない
+      *) nd="$(join_path "$CWD_JOIN" "$(home_path "$d")")" ;;
+    esac
+    OLD_JOIN="${CWD_JOIN:-.}"
+    CWD_JOIN="$nd"
+    continue
+  fi
+  if [ "$prog" = "popd" ]; then
+    if [ -z "${TOK[1]:-}" ] && [ "${#JOIN_STACK[@]}" -gt 0 ]; then
+      OLD_JOIN="${CWD_JOIN:-.}"
+      CWD_JOIN="${JOIN_STACK[-1]}"
+      unset 'JOIN_STACK[-1]'
+    else
+      CWD_JOIN="\$DIRSTACK"                  # この文の外で積んだ先と、 旗・番号の形は読めない
+    fi
+    continue
+  fi
+
+  case "$prog" in
+    git) ;;
+    gh)  ;;
+    *) continue ;;
+  esac
+  check_seg "$CWD_RAW" raw
+  if [ "$EXTRA" = "1" ]; then
+    check_seg "$CWD_JOIN" extra              # 足した組の先は、 読めない先でも止めない（前の読み方の名残の先がある）
+  else
+    check_seg "$CWD_JOIN" joined
   fi
 done <<< "$SEGMENTS"
 

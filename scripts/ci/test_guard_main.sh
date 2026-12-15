@@ -363,16 +363,16 @@ t ALLOW "git switch -c feature/3-z"
 
 echo "== 出力の向け先と heredoc の本文（#400。 bash が引数・命令として読まない物は外して読む） =="
 # 作業 Branch への向け先つきの push と、 向け先つきの一覧（Issue の 1）
-t ALLOW "git push -q origin feature/1-x 2>&1 | tail -2"
-t ALLOW "git -C $WORK/on_feature push -q origin feature/1-x 2>&1 | tail -2" "$WORK/on_main"
+t DENY  "git push -q origin feature/1-x 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "git -C $WORK/on_feature push -q origin feature/1-x 2>&1 | tail -2" "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "git push origin feature/1-x 2>/dev/null"
 t ALLOW "git push origin feature/1-x >push.log 2>&1"
 t ALLOW "git push origin feature/1-x > /dev/null 2>&1"
 t ALLOW "git push origin feature/1-x &>push.log"
 t ALLOW "git push 2>&1 origin feature/1-x"
-t ALLOW "git push -u origin HEAD 2>&1 | tail -2"
-t ALLOW "cd $WORK/on_feature && git push origin feature/1-x 2>&1 | tail -2 && echo done" "$WORK/on_main"
-t ALLOW "bash -c 'git push origin feature/1-x 2>&1'"
+t DENY  "git push -u origin HEAD 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "cd $WORK/on_feature && git push origin feature/1-x 2>&1 | tail -2 && echo done" "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "bash -c 'git push origin feature/1-x 2>&1'"   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "git tag 2>&1"
 t ALLOW "git branch -D feature/old >/dev/null 2>&1"
 # 向け先を付けても、 作業 Branch でない Branch への push・削除・付け替え・タグ・force は止める
@@ -421,7 +421,7 @@ t DENY  'git push 2>&1 -o "a;b" origin main'
 t DENY  'git push -o "a;b" origin main'
 t DENY  "git push -o 'a|b' origin main 2>&1 | tail -2"
 t ALLOW 'git push -o "a;b" origin feature/1-x'
-t ALLOW 'git commit -m "a; b" 2>&1 | tail -1'
+t DENY  'git commit -m "a; b" 2>&1 | tail -1'   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  'git commit -m "a; b" 2>&1 | tail -1'                 "$WORK/on_main"
 # 長い文（128KB に近い）でも、 判定は文の長さに比例する時間で終わる（つなぐ所が 2 乗で増えない）
 # 時間は、 判定にかかった CPU 時間（子の process の user + sys）で測る。 壁の時計では、 機械が混むと（ほかの検査と
@@ -447,7 +447,7 @@ t DENY  $'x=1 python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push 2>&1 origin main'
 t ALLOW 'git status 2>&1 | head -3; echo "$x"'
 t ALLOW '>/dev/null git push origin feature/1-x'
 t ALLOW 'cd "$R" && git push origin feature/1-x &>/dev/null'
-t ALLOW 'x=$(git rev-parse HEAD); git push origin feature/1-x &>/dev/null'
+t DENY  'x=$(git rev-parse HEAD); git push origin feature/1-x &>/dev/null'   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW 'git push -u origin feature/1-x &> out.log; echo $?'
 t ALLOW 'git branch -D feature/old &>/dev/null; echo $?'
 t DENY  'x=$(git rev-parse HEAD); git push origin main &>/dev/null'
@@ -464,15 +464,15 @@ t DENY  ">/dev/null cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_mai
 t DENY  "cd $WORK/on_feature | true; git commit -m x"              "$WORK/on_main"
 t DENY  "true | cd $WORK/on_feature; git commit -m x"              "$WORK/on_main"
 t DENY  "cd $WORK/on_feature & git commit -m x"                    "$WORK/on_main"
-t ALLOW "cd $WORK/on_feature && git commit -m x 2>&1 | tail -1"    "$WORK/on_main"
-t ALLOW "cd $WORK/on_feature || exit 1; git commit -m x"           "$WORK/on_main"
+t DENY  "cd $WORK/on_feature && git commit -m x 2>&1 | tail -1"    "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "cd $WORK/on_feature || exit 1; git commit -m x"           "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  "(>/dev/null cd $WORK/on_feature); git commit -m x"       "$WORK/on_main"
 t DENY  "python3 - <<'EOF'"$'\ncd '"$WORK/on_feature"$' | true\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
 t DENY  "true | cd $WORK/on_main; git commit -m x"                  "$WORK/on_feature"
 t DENY  "cd $WORK/on_main | true; git commit -m x"                  "$WORK/on_feature"
 t DENY  "cd $WORK/on_main & git push"                               "$WORK/on_feature"
 t DENY  "true | cd $WORK/on_main; cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_feature"
-t ALLOW "cd $WORK/on_main | true; cd $WORK/on_feature; git commit -m x"         "$WORK/on_main"
+t DENY  "cd $WORK/on_main | true; cd $WORK/on_feature; git commit -m x"         "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"
 t DENY  ">/dev/null cd $WORK/on_main && git commit -m \"\$m\""      "$WORK/on_feature"
 t DENY  "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"
@@ -494,7 +494,7 @@ t ALLOW "cd \"$WORK/m|y\" && cd $WORK/on_feature && git commit -m x"
 _LONG="$(printf 'a%.0s' $(seq 1 200))"
 t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"
 # Python の文字列の中の cd と、 本文の後ろの行の cd は、 その前・外の git の場所を変えない
-t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'
+t DENY  "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("git commit -am x")\ncd '"$WORK/on_main"$'\nEOF'
 t ALLOW "python3 - <<'EOF'"$'\ngit commit -am x\ncd '"$WORK/on_main"$'\nEOF'
 # 注釈・heredoc の本文の中の字は、 命令の頭にならない（その中の cd・引用は、 確かな cd の読み方を変えない）
@@ -502,8 +502,8 @@ t DENY  "# it's"$'\n'"cd $WORK/on_main; cd $WORK/on_feature | true"$'\n'"git pus
 t DENY  "# it's"$'\n'"cd $WORK/on_main; cd $WORK/on_feature | true"$'\n'"git commit -m x"
 t DENY  "cd $WORK/on_main"$'\n'"cat <<'E'"$'\n'"cd $WORK/on_feature"$'\nE\n'"git push -u origin HEAD 2>&1 | tail -1"
 t DENY  "cd $WORK/on_main"$'\n'"bash <<'E'"$'\n'"cd $WORK/on_feature"$'\nE\n'"git push -u origin HEAD 2>&1"
-t ALLOW "# it's"$'\n'"cd $WORK/on_feature && git commit -m x"   "$WORK/on_main"
-t ALLOW "cd $WORK/on_feature && cat <<'E'"$'\n'"it's"$'\nE\n'"git commit -m x"   "$WORK/on_main"
+t DENY  "# it's"$'\n'"cd $WORK/on_feature && git commit -m x"   "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "cd $WORK/on_feature && cat <<'E'"$'\n'"it's"$'\nE\n'"git commit -m x"   "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
 # 読めない形（逆引用符など）より後ろの区切りは読まない（その前の cd も、 後ろの区切りが分からなければ確かでない）
 t DENY  "cd $WORK/on_feature \`true\` | true; git commit -m x"   "$WORK/on_main"
 # 前の読み方の場所は、 包み（bash -c など）の間でも運ぶ。 cd の先の、 離れて書いた向け先も剥がす
@@ -514,7 +514,7 @@ _LOGS="$(for i in $(seq 1 64); do printf 'git log -1 a%s; ' "$i"; done)"
 t ALLOW "cd $WORK/on_feature | true; ${_LOGS}true"
 t DENY  "cd $WORK/on_feature | true; ${_LOGS}git log -1 a65"
 # heredoc の印（`<<'EOF'`）も引数として読まない
-t ALLOW $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'
+t DENY  $'git push origin feature/1-x 2>&1 <<\'EOF\'\nEOF'   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  $'git push origin main <<\'EOF\' 2>&1\nEOF'
 # 10 桁以上の数字の後の > は向け先と読まない（int に収まらないと、 bash は fd と読まず、 数字を引数として渡す）
 t DENY  "git push origin 99999999999>/dev/null"
@@ -529,7 +529,7 @@ t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"
 t ALLOW "python3 - <<EOF"$'\n'"${_PYB}EOF"
 t ALLOW "python3 <<'PY'"$'\n'"${_PYB}PY"
 t ALLOW "cd $WORK/on_feature && python3 - <<'EOF' 2>&1 | tail -5"$'\n'"${_PYB}EOF"
-t ALLOW "python3 - <<'EOF'"$'\n'"${_PYB}EOF"$'\n'"git push -q origin feature/1-x 2>&1 | tail -2"
+t DENY  "python3 - <<'EOF'"$'\n'"${_PYB}EOF"$'\n'"git push -q origin feature/1-x 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
 # 本文が shell として流れる形・本文を data として読む形・展開される本文は、 前と同じく本文の行を調べる
 t DENY  $'bash <<\'EOF\'\nenv git push origin main\nEOF'
 t DENY  $'sh -s <<EOF\nenv git push origin main\nEOF'
@@ -558,7 +558,7 @@ t DENY  $'cat <<\'EOF\' | python3 -\ngit("-c", "x=y", "status")\nEOF'
 t DENY  $'git push origin feature/1-x 2>&1; sh <<\'EOF\'\n`git push origin main`\nEOF'
 t DENY  $'git push origin feature/1-x 2>&1; bash <<\'EOF\'\necho $(git push origin main)\nEOF'
 t DENY  $'sh 2>&1 <<-\'PY\' || git -C . push origin feature/1-x <<E\n`git push origin main`\nPY\nE'
-t ALLOW $'cat > notes.txt <<\'EOF\'\nplain words\nEOF\ngit push -q origin feature/1-x 2>&1 | tail -2'
+t DENY  $'cat > notes.txt <<\'EOF\'\nplain words\nEOF\ngit push -q origin feature/1-x 2>&1 | tail -2'   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  $'python3 -c - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
 # 引用しない本文の展開（$(…) は本文を渡す前に流れる）があるときも、 何も外さない
 t DENY  $'git push origin feature/1-x 2>&1 <<EOF\n$(git push origin main)\nEOF'
@@ -574,7 +574,7 @@ t DENY  $'PATH=/nonexistent/bin:/usr/bin; python3 - <<\'EOF\'\ngit("-c", "x=y", 
 t DENY  $'export PATH=/nonexistent/bin:/usr/bin\npython3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
 t DENY  $'source ./env.sh; python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
 t DENY  $'. ./env.sh && python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
-t ALLOW "git -C . push origin feature/1-x 2>&1 | tail -2"
+t DENY  "git -C . push origin feature/1-x 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
 # 本文の後ろの命令は調べる。 注釈・引用の中の << と、 終わりの印でない行で、 本文の終わりを読み違えない
 t DENY  $'python3 - <<\'EOF\'\nprint(1)\nEOF\ngit push origin main'
 t DENY  $'python3 - <<-\'EOF\'\nprint(1)\n\tEOF\ngit push origin main'
@@ -593,7 +593,7 @@ t DENY  $'python3 - # <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF'
 t DENY  $'python3 - # <<\'EOF\'\nenv git push origin main\nEOF'
 t ALLOW $'python3 - <<\'EOF\' # it\'s\ngit("-c", "x=y", "status")\nEOF'
 # 終わりの印が無い本文は、 文の終わりまで（bash と同じ）
-t ALLOW $'python3 - <<\'EOF\'\nprint(1)\ngit("-c", "x=y", "status")'
+t DENY  $'python3 - <<\'EOF\'\nprint(1)\ngit("-c", "x=y", "status")'   # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'
 t DENY  $'python3 - <<E"O"F\nprint(1)\nEOF\ngit("-c", "x=y", "status")'
 t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\npython3 - <<\'Y\'\nEOF\ngit("-c", "x=y", "status")\nY'
@@ -647,10 +647,10 @@ t DENY  "cd $WORK/on_main && python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$W
 echo "== 改行を含む引用の後ろの向け先・cat などが data として読む heredoc の本文・gh api の mutation の語（#420） =="
 # 改行を含む commit の文（印の行つき）の後ろの命令の向け先は、 引数として読まない（Issue の 1）
 _MSG=$'ガードの直し（#1）\n\n- 1 行目\n\nCo-Authored-By: Example <noreply@example.invalid>\nClaude-Session: https://example.invalid/s'
-t ALLOW "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"
-t ALLOW "git -C $WORK/on_feature commit -qam \"$_MSG\" && git -C $WORK/on_feature push -u origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"
+t DENY  "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "git -C $WORK/on_feature commit -qam \"$_MSG\" && git -C $WORK/on_feature push -u origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "git commit -qam \"$_MSG\"; git push origin feature/1-x >/dev/null 2>&1"
-t ALLOW "git commit -qam '$_MSG' && git push -u origin HEAD 2>&1 | tail -2"
+t DENY  "git commit -qam '$_MSG' && git push -u origin HEAD 2>&1 | tail -2"   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "echo \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
 # 同じ形でも、 作業 Branch でない Branch への push・force・削除と、 保護 Branch の上の commit は止める
 t DENY  "git commit -qam \"$_MSG\" && git push -q origin main 2>&1 | tail -2"
@@ -670,7 +670,7 @@ t DENY  "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&
 t DENY  "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
 t DENY  "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
 # 行が別なら、 前と同じく外す
-t ALLOW "gh pr comment 1 --body \"a"$'\n'"b\""$'\n'"git push origin feature/1-x 2>&1"
+t DENY  "gh pr comment 1 --body \"a"$'\n'"b\""$'\n'"git push origin feature/1-x 2>&1"   # 読めない形の中の書き込み（#472 の 2-A）
 # cat などが data として読む本文（文書の中の命令の例）は、 命令として読まない（Issue の 2）
 _DOC=$'## 手順\n\n```bash\ngit switch -c <作業 Branch>\ngit push -u origin <作業 Branch> 2>&1 | tail -2\n```\n\n- `git push origin main` は止まる\n'
 t ALLOW "cat > notes.md <<'EOF'"$'\n'"${_DOC}EOF"
@@ -831,6 +831,387 @@ te DENY  "PYTHONPATH=$WORK/mods"               "git push origin main"
 t DENY  "@@FILE@@x; git push origin main"
 t DENY  $'@@FILE@@x\ngit push origin main'
 t DENY  "@@FILE@@x; git push --force origin feature/1-x"
+
+echo "== 書き方によらず、 守る Branch を見分ける（#472） =="
+# 試しの家（HOME を替えて流す）の下の Repository と、 家の設定の別名
+setup_repo "$WORK/home/r_main" main
+setup_repo "$WORK/home/r_feat" feature/9-h
+git config --file "$WORK/home/.gitconfig" alias.gci commit
+H="HOME=$WORK/home"
+te DENY  "$H" 'git -C ~/r_main commit -m x'
+te DENY  "$H" 'cd ~/r_main && git commit -m x'
+te DENY  "$H" 'cd ~ && cd r_main && git commit -m x'
+te DENY  "$H" 'git -C $HOME/r_main commit -m x'
+te DENY  "$H" 'cd "$HOME/r_main" && git commit -m x'
+te DENY  "$H" 'cd ~ && git -C r_main commit -m x'
+te DENY  "$H" 'cd && cd r_main && git commit -m x'
+te ALLOW "$H" 'git -C ~/r_feat commit -m x'                          "$WORK/home/r_main"
+te ALLOW "$H" 'cd ~/r_feat && git commit -m x'                       "$WORK/home/r_main"
+te ALLOW "$H" 'cd ~ && cd r_feat && git commit -m x'                 "$WORK/home/r_main"
+te ALLOW "$H" 'git -C ~/r_main status'
+te ALLOW "$H" 'cd ~/r_main && git log -1'
+te DENY  "$H" 'git gci -m x'                                         "$WORK/on_main"
+te ALLOW "$H" 'git gci -m x'                                         "$WORK/on_feature"
+# 場所の読み方（その 1）
+t DENY  "cd $WORK && cd on_main && git commit -m x"
+t ALLOW "cd $WORK && cd on_feature && git commit -m x"              "$WORK/on_main"
+t DENY  "cd $WORK/on_feature && cd ../on_main && git commit -m x"
+t ALLOW "cd $WORK/on_main && cd ../on_feature && git commit -m x"   "$WORK/on_main"
+t DENY  "cd $WORK && git -C on_main commit -m x"
+t ALLOW "cd $WORK && git -C on_feature commit -m x"                 "$WORK/on_main"
+t DENY  "git -C $WORK -C on_main commit -m x"
+t DENY  "cd -P $WORK/on_main && git commit -m x"
+t DENY  "cd $WORK/on_main && cd $WORK/on_feature && cd - && git commit -m x"
+t ALLOW "cd $WORK/on_feature && cd $WORK/on_main && cd - && git commit -m x" "$WORK/on_main"
+# 別名の読み方（その 1）
+git -C "$WORK/on_main" config alias.ci commit
+git -C "$WORK/on_main" config alias.c2 ci
+git -C "$WORK/on_main" config alias.sh1 '!git commit -m x'
+git -C "$WORK/on_main" config alias.status commit                   # 組み込みを隠す別名は git が使わない
+git -C "$WORK/on_feature" config alias.ci commit
+git -C "$WORK/on_feature" config alias.p push
+t DENY  "git ci -m x"                                                "$WORK/on_main"
+t DENY  "git c2 -m x"                                                "$WORK/on_main"
+t DENY  "git sh1"                                                    "$WORK/on_main"
+t ALLOW "git status"                                                 "$WORK/on_main"
+t ALLOW "git ci -m x"                                                "$WORK/on_feature"
+t DENY  "git p origin main"                                          "$WORK/on_feature"
+t ALLOW "git p origin feature/1-x"                                   "$WORK/on_feature"
+t DENY  "git -c alias.zz=commit zz -m x"                             "$WORK/on_main"
+t DENY  "git -c alias.ZZ=commit zz -m x"                             "$WORK/on_main"
+t ALLOW "git -c alias.zz=commit zz -m x"                             "$WORK/on_feature"
+t DENY  "git --config-env=alias.zz=V zz -m x"                        "$WORK/on_main"
+t ALLOW "git frobnicate"                                             "$WORK/on_main"
+# 場所の読み方（その 2）
+mkdir -p "$WORK/on_main/sa" "$WORK/on_main/sb"
+t DENY  "(cd sa) && (cd sb) && git commit -m x"                      "$WORK/on_main"
+t DENY  "cd sa | cat; git commit -m x"                               "$WORK/on_main"
+t DENY  "(cd on_feature) && cd on_main && git commit -m x"           "$WORK"
+t DENY  "cd nowhere 2>/dev/null; cd on_main && git commit -m x"      "$WORK"
+t DENY  "echo \"x; cd $WORK/on_feature\" ; git commit -m x"          "$WORK/on_main"
+t DENY  'cd $OLDPWD && git commit -m x'                              "$WORK/on_feature"
+t DENY  'cd - && git commit -m x'                                    "$WORK/on_feature"
+t DENY  'cd "$X" && git commit -m x'                                 "$WORK/on_feature"
+t DENY  'cd "$X" && git branch -m newname'                           "$WORK/on_feature"
+t DENY  'cd "$X" && git branch -m feature/9-renamed'                 "$WORK/on_feature"
+t ALLOW 'cd "$X" && git status'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git log -1'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git branch'                                      "$WORK/on_feature"
+t ALLOW 'cd "$X" && git push origin feature/1-x'                     "$WORK/on_feature"
+te DENY  "$H" 'cd ${HOME}/r_main && git commit -m x'
+te ALLOW "$H" 'cd ${HOME}/r_feat && git commit -m x'                 "$WORK/home/r_main"
+te ALLOW "$H" 'git -C $HOME/r_feat commit -m x'                      "$WORK/home/r_main"
+te DENY  "$H" 'git -C ~nobody/x commit -m x'
+te DENY  "$H" 'cd ~/r_main && cd ../r_feat | cat; git commit -m x'
+# 場所の読み方（その 3）
+mkdir -p "$WORK/lit/~" "$WORK/lit/\$HOME"
+setup_repo "$WORK/lit/~/r" main
+setup_repo "$WORK/lit/\$HOME/r" main
+te DENY  "$H" "cd '~/r' && git commit -m x"                          "$WORK/lit"
+te DENY  "$H" "cd '\$HOME/r' && git commit -m x"                     "$WORK/lit"
+te DENY  "$H" "git -C '~/r' commit -m x"                             "$WORK/lit"
+# 区切りの読み方
+t DENY  "cd $WORK/on_main; @@EXTRA@@; git commit -m x"
+t DENY  "cd $WORK/on_main; /x/@@EXTRA@@ ; git commit -m x"
+t DENY  '@@EXTRA@@; cd "$X" && git commit -m x'
+# 別名の読み方（その 2）
+t DENY  "git --git-dir=$WORK/on_main/.git ci -m x"                   "$WORK/on_feature"
+t DENY  "git --git-dir=$WORK/on_main/.git zz"                        "$WORK/on_feature"
+t ALLOW "git --git-dir=$WORK/on_main/.git status"                    "$WORK/on_feature"
+# 別名の読み方（その 3）
+git config --file "$WORK/home/.gitconfig" alias.gp push
+git -C "$WORK/on_feature" config alias.l1 l2
+git -C "$WORK/on_feature" config alias.l2 l1
+t DENY  "git -c alias.zz=status -c alias.zz=commit zz -m x"          "$WORK/on_main"
+t DENY  "git -c alias.zz=commit ZZ -m x"                             "$WORK/on_main"
+t DENY  "git -c 'alias.zz=-p commit' zz -m x"                        "$WORK/on_feature"
+te DENY  "$H" "git -C $WORK/nowhere gp origin main"                  "$WORK/on_feature"
+t DENY  "git l1"                                                     "$WORK/on_feature"
+# 場所の読み方（その 4）
+t DENY  "pushd $WORK/on_main && git commit -m x"
+t DENY  "pushd $WORK/on_main >/dev/null; git commit -m x"
+t ALLOW "pushd $WORK/on_main >/dev/null; popd >/dev/null; git commit -m x"
+t DENY  "pushd +1 && git commit -m x"
+t DENY  "popd && git commit -m x"
+t ALLOW "pushd $WORK/on_main && git status"
+# 包みの読み方
+t DENY  "bash -c 'echo hi'; git push origin main"
+t DENY  "timeout 5 bash -c 'true' && git commit -m x"                "$WORK/on_main"
+t DENY  "sh -c 'true' x; git tag v9.9.9"
+t DENY  "bash -c true; gh api -X POST repos/x/y/issues"
+t DENY  "eval 'echo hi'; git push origin main"
+t DENY  "eval git push origin main"
+t DENY  "$(printf "bash -c 'true'\ngit push origin main")"
+t DENY  "$(printf "bash -c 'git push origin main'\necho hi")"
+t DENY  "bash -c 'echo hi'; git push origin feature/1-x"   # 読めない形の中の書き込み（#472 の 2-A）
+t ALLOW "eval 'echo hi'; git status"
+# GitHub の上の設定の変更（その 1）
+t DENY  "gh repo deploy-key add k.pub"
+t DENY  "gh repo deploy-key delete 1"
+t ALLOW "gh repo deploy-key list"
+t DENY  "gh repo autolink create X- https://example.invalid/<num>"
+t DENY  "gh repo autolink delete 1"
+t ALLOW "gh repo autolink list"
+t DENY  "gh repo unarchive MirumeAI/x"
+
+# 読めない形の中の書き込み（#472 の 2-A）
+t DENY  "bash -c \"\$(printf 'git commit -m x')\""                      "$WORK/on_feature"
+t DENY  "bash -c \"\`echo git\` commit -m x\""                         "$WORK/on_feature"
+t DENY  "bash -c \"\$((1)); git commit -m x\""                         "$WORK/on_feature"
+t DENY  "bash -c \"\${X:-git} commit -m x\""                           "$WORK/on_feature"
+t DENY  "cd $WORK/on_main"$'\n'"bash -c 'true'"$'\n'"git commit -m x"
+t DENY  "cd $WORK/on_main"$'\n'"echo 'sh -c x'"$'\n'"git commit -m x"
+t DENY  "cd $WORK/on_main && bash -c 'git commit -m x'"
+t DENY  "cd $WORK/on_main && bash -c true && git push"
+t DENY  "pushd $WORK/on_main && bash -c true; git commit -m x"
+t DENY  "cd $WORK/on_main && (cd $WORK/on_feature) && git commit -m x"
+t DENY  "cd $WORK/on_main; x=\$(cd $WORK/on_feature); git commit -m x"
+t DENY  "cd $WORK/on_main && { cd $WORK/on_feature; } | cat; git commit -m x"
+t DENY  "bash -e -c 'git commit -m x'"                                   "$WORK/on_feature"
+t DENY  "bash -euo pipefail -c 'git push origin main'"                   "$WORK/on_feature"
+t DENY  "bash --norc -c 'git commit -m x'"                               "$WORK/on_feature"
+t DENY  "bash -O extglob -c 'git commit -m x'"                           "$WORK/on_feature"
+t DENY  "\$GIT commit -m x"                                              "$WORK/on_feature"
+t DENY  "find . -maxdepth 0 -exec git commit -m x \\;"                   "$WORK/on_feature"
+t DENY  "gh api -X POST repos/x/y/issues | cat"
+t DENY  "x=\$(true) && git -C $WORK/on_feature commit -m x"              "$WORK/on_main"
+t ALLOW "git log --oneline -1 | head -3"                                 "$WORK/on_main"
+t ALLOW "x=\$(git rev-parse HEAD) && echo \$x"                           "$WORK/on_main"
+t ALLOW "bash -c 'git status'"                                           "$WORK/on_main"
+t ALLOW "gh api repos/x/y --jq .sha | head -1"
+t ALLOW "cd $WORK/on_feature && git fetch -q origin +refs/heads/main:refs/remotes/origin/main && [ \"\$(git rev-parse HEAD)\" = x ] && [ \"\$(gh api repos/x/y/commits/main --jq .sha)\" = y ] && gh pr ready 1 && gh pr merge 1 --squash --match-head-commit abc"   "$WORK/on_main"
+t DENY  "git commit -m \$'a'"                                            "$WORK/on_feature"
+t DENY  "git commit -m x &"                                              "$WORK/on_feature"
+t DENY  "if true; then cd $WORK/on_main; fi; git commit -m x"            "$WORK/on_feature"
+t DENY  "x=\$(git commit -m x)"                                          "$WORK/on_feature"
+t DENY  $'bash <<\'EOF\'\ngit commit -m x\nEOF'                          "$WORK/on_feature"
+t DENY  "cat <<EOF"$'\n'"\$(git commit -m x)"$'\n'"EOF"                  "$WORK/on_feature"
+t DENY  "git ci -m x | cat"                                              "$WORK/on_feature"
+t ALLOW "git -c alias.zz=status zz | cat"                                "$WORK/on_main"
+t DENY  "find . -maxdepth 0 -exec gh api --method POST x \\;"
+t DENY  "find . -maxdepth 0 -exec gh pr merge 1 --admin \\;"
+t ALLOW "cd $WORK/nope && git commit -m x"                               "$WORK/on_main"
+# 移った先の読み方（条件の後の移動・場所を読めない移動）
+t DENY  "cd $WORK/on_main; test -d $WORK/nope && cd $WORK/on_feature; git commit -m x"
+t DENY  "[ -d $WORK/on_feature ] && cd $WORK/on_feature; git commit -m x"   "$WORK/on_main"
+t ALLOW "test -d $WORK/on_feature && cd $WORK/on_feature && git commit -m x"   "$WORK/on_main"
+t ALLOW "cd $WORK/nope; git commit -m x"                                 "$WORK/on_feature"
+t DENY  "cd $WORK/nope; git commit -m x"                                 "$WORK/on_main"
+# commit・gh の文を heredoc で渡すふだんの形
+t ALLOW "cd $WORK/on_feature && git commit -m \"\$(cat <<'EOF'"$'\n'"直し (x) | y"$'\n'"EOF"$'\n'")\""   "$WORK/on_main"
+t DENY  "cd $WORK/on_main && git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""         "$WORK/on_feature"
+t ALLOW "git commit -q -F - <<'EOF' && git push -q origin feature/1-x"$'\n'"直し (x) | y; z"$'\n'"EOF"
+t DENY  "git commit -q -F - <<'EOF' && git push -q origin feature/1-x"$'\n'"直し"$'\n'"EOF"   "$WORK/on_main"
+t ALLOW "gh pr create --title t --body \"\$(cat <<'EOF'"$'\n'"本文 \$(x)"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -q -F - <<EOF"$'\n'"\$(git push origin main)"$'\n'"EOF"   "$WORK/on_feature"
+# 別の Repository を指す前置きと旗・組み込みの一覧を取れない git
+git -C "$WORK/on_main" config alias.st commit
+git -C "$WORK/on_feature" config alias.st status
+t DENY  "git --git-dir=$WORK/on_main/.git st"                            "$WORK/on_feature"
+t DENY  "GIT_DIR=$WORK/on_main/.git git commit -m x"                     "$WORK/on_feature"
+t ALLOW "GIT_DIR=$WORK/on_main/.git git status"                          "$WORK/on_feature"
+mkdir -p "$WORK/oldgit"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "--list-cmds=builtins" ] && exit 1; done\nexec "%s" "$@"\n' "$(command -v git)" > "$WORK/oldgit/git"
+chmod +x "$WORK/oldgit/git"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git status"                          "$WORK/on_main"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git --git-dir=$WORK/on_feature/.git status"   "$WORK/on_feature"
+te ALLOW "PATH=$WORK/oldgit:$PATH" "git status"                          "$WORK/on_feature"
+# 組み込みの一覧を取れない git では、 別名を解く前の子命令でも調べる
+setup_repo "$WORK/al_main" main
+git -C "$WORK/al_main" config alias.commit log
+git -C "$WORK/al_main" config alias.push status
+te DENY  "PATH=$WORK/oldgit:$PATH" "git -c alias.commit=status commit -m x"   "$WORK/on_main"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git -c alias.push=status push origin main"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git commit -m x"                     "$WORK/al_main"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git push"                            "$WORK/al_main"
+t DENY  "git commit -m x"                                                "$WORK/al_main"
+te ALLOW "PATH=$WORK/oldgit:$PATH" "git -c alias.zz=commit zz -m x"
+# 文を heredoc で渡す形の本文は、 bash が heredoc と読む所だけを data として読む
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'"bash -x -c 'cd $WORK/on_main && git commit -m y'"$'\n'"EOF"$'\n'")\""
+t ALLOW "git commit -m \"\$(cat <<-'EOF'"$'\n\t'"直し"$'\n\t'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<-'EOF'"$'\n\t'"直し"$'\n\t'"EOF"$'\n'")\""   "$WORK/on_main"
+t DENY  "git commit -q -F - # <<'EOF'"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"
+t DENY  "git commit -q -F - \"<<'EOF'\""$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"
+t DENY  "git commit -q -F - ; bash <<'EOF'"$'\n'"bash -x -c 'git push origin main'"$'\n'"EOF"
+t DENY  "gh pr comment 1 --body-file - ; bash <<'EOF'"$'\n'"bash -x -c 'git push origin main'"$'\n'"EOF"
+t ALLOW "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"
+t ALLOW "git commit --file - <<'EOF'"$'\n'"直し"$'\n'"EOF"
+t ALLOW "git commit --file=- <<'EOF'"$'\n'"直し"$'\n'"EOF"
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"                    "$WORK/on_main"
+t DENY  "git commit -F - <<EOF"$'\n'"直し"$'\n'"EOF"$'\n'"git commit -m x"  "$WORK/on_main"
+t ALLOW "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"EOF"
+t DENY  "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'"cd $WORK/nope"$'\n'"git commit -m x"   "$WORK/on_main"
+t DENY  "gh issue create -t t -F - <<'EOF' && cd $WORK/nope"$'\n'"本文"$'\n'"EOF"$'\n'"git commit -m x"   "$WORK/on_main"
+t ALLOW "cat <<EOF"$'\n'"it's \$(date)"$'\n'"EOF"
+t DENY  "cat <<EOF"$'\n'"it's \$(git -C $WORK/on_main commit -m x)"$'\n'"EOF"
+t DENY  "git commit -F - <<'A' -m \"\$(cat <<'EOF'"$'\n'"x"$'\n'"EOF"$'\n'")\""$'\n'"本文"$'\n'"A"
+t DENY  "git -C \"\$(cat <<'EOF'"$'\n'"$WORK/on_main"$'\n'"EOF"$'\n'")\" commit -m x"
+t DENY  "xargs -t \"\$(cat <<'EOF'"$'\n'"sh"$'\n'"EOF"$'\n'")\" -c 'git -C $WORK/on_main commit -m y'"
+t ALLOW "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'" EOF"$'\n'")\""$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -q -F - <<'A' ; bash <<'B'"$'\n'"直し"$'\n'"A"$'\n'"bash -x -c 'git push origin main'"$'\n'"B"
+t DENY  "git commit -F - <<EOF"$'\n'"\$(bash -x -c 'git -C $WORK/on_main commit -m y')"$'\n'"EOF"
+t DENY  "git merge -q -F - feature/1-x <<'EOF'"$'\n'"取り込み"$'\n'"EOF"
+t DENY  "git commit -q -m x <<'EOF' && git push -q origin feature/1-x"$'\n'"本文"$'\n'"EOF"
+t ALLOW "gh pr comment 1 --body-file - <<'EOF' && git push -q origin feature/1-x"$'\n'"本文"$'\n'"EOF"
+t DENY  "cat <<EOF"$'\n'"\`bash -x -c 'git -C $WORK/on_main commit -m y'\`"$'\n'"EOF"
+t DENY  "cat <<EOF"$'\n'"it's \$(bash -x -c 'git -C $WORK/on_main commit -m y')"$'\n'"EOF"
+t ALLOW "cat <<EOF"$'\n'"\\\$(bash -x -c 'git -C $WORK/on_main commit -m y')"$'\n'"EOF"
+# 読めない文は、 書き込みがあると見る
+t DENY  "bash <<'EOF'"$'\n'"bash -x -c 'g\"\"it push origin main'"
+t DENY  "cat <<EOF"$'\n'"\$(bash -x -c 'g\"\"it push origin main'"$'\n'"EOF"
+# 管から shell に渡す文・逆引用符の置換・中で流す gh の Repository の作成
+t DENY  "echo 'git push origin main' | bash"
+t DENY  "echo \`git -C $WORK/on_main commit -m x\`"
+t DENY  "find . -maxdepth 0 -exec gh repo create x \\;"
+t DENY  "find . -maxdepth 0 -exec gh repo fork MirumeAI/x \\;"
+t DENY  "find . -maxdepth 0 -exec gh repo unarchive MirumeAI/x \\;"
+t DENY  "find . -maxdepth 0 -exec gh repo deploy-key add k.pub \\;"
+t DENY  "find . -maxdepth 0 -exec gh repo sync MirumeAI/x \\;"
+t DENY  "find . -maxdepth 0 -exec gh secret set X \\;"
+t DENY  "find . -maxdepth 0 -exec gh release create v9 \\;"
+t DENY  "find . -maxdepth 0 -exec gh workflow run x.yml \\;"
+t DENY  "find . -maxdepth 0 -exec gh api x --input f.json \\;"
+t DENY  "find . -maxdepth 0 -exec git branch -D main \\;"
+t DENY  "find . -maxdepth 0 -exec git tag v9 \\;"
+t ALLOW "find . -maxdepth 0 -exec gh repo view MirumeAI/x \\;"
+t ALLOW "find . -maxdepth 0 -exec git branch --list \\;"
+# 同じ文の前の命令が今の Branch を切り替えうるときの、 今の Branch を動かす書き込み
+t DENY  "git switch main && git commit -m x"
+t DENY  "git checkout main && git merge feature/1-x && git push"
+t DENY  "git checkout main; git cherry-pick abc"
+t DENY  "git checkout -q main && git commit --amend --no-edit"
+t DENY  "git checkout main && git push origin HEAD"
+t DENY  "gh pr checkout 1 && git commit -m x"
+t DENY  "gh co 1 && git commit -m x"
+t DENY  "git zz main && git commit -m x"
+t DENY  "git rebase main feature/1-x && git commit -m x"
+t DENY  "git rebase --abort; git commit -m x"
+t DENY  "git symbolic-ref HEAD refs/heads/main && git commit -m x"
+t DENY  "git stash branch main && git commit -m x"
+t DENY  "git bisect start && git commit -m x"
+t DENY  "git submodule update && git commit -m x"
+mkdir -p "$WORK/subgit"                       # submodule を組み込みの一覧に持つ git
+printf '#!/bin/sh\n"%s" "$@" || exit $?\nfor a in "$@"; do [ "$a" = "--list-cmds=builtins" ] && echo submodule; done\nexit 0\n' "$(command -v git)" > "$WORK/subgit/git"
+chmod +x "$WORK/subgit/git"
+te DENY  "PATH=$WORK/subgit:$PATH" "git submodule update && git commit -m x"
+te ALLOW "PATH=$WORK/subgit:$PATH" "git submodule update && git status"
+t DENY  "cd $WORK/nope && git checkout main; git commit -m x"
+t DENY  "git checkout main && git branch -m feature/9-z"
+t DENY  "git switch main && git push"
+t DENY  "git switch main && git push origin"
+t ALLOW "git checkout main && git push origin feature/1-x"
+t ALLOW "git checkout main && git status"
+t ALLOW "git commit -m x && git switch main"
+t ALLOW "git fetch -q origin && git rebase origin/main && git push"
+t ALLOW "git stash && git commit -m x && git push"
+t ALLOW "gh pr view 1 && git commit -m x"
+t DENY  "git checkout main && git push origin @"
+t DENY  "gh pr co 1 && git commit -m x"
+t DENY  "gh -R o/r pr checkout 1 && git commit -m x"
+t DENY  "gh --repo=o/r pr checkout 1 && git commit -m x"
+t DENY  "gh --version && git commit -m x"
+t DENY  "gh pr merge 1 --squash -d && git commit -m x"
+t DENY  "gh pr merge 1 --squash --delete-branch && git commit -m x"
+t DENY  "gh issue develop 1 -c && git commit -m x"
+t ALLOW "gh issue view 1 && git commit -m x"
+t ALLOW "gh -R o/r pr view 1 && git commit -m x"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git -c alias.co=checkout co main && git commit -m x"
+# 2 つの名前の rebase は、 2 つめの名前の Branch を書き換える
+t DENY  "git rebase feature/1-x main"
+t DENY  "git rebase -i feature/1-x main"
+t DENY  "git rebase -s ort feature/1-x main"
+for _f in --onto -s --strategy -X --strategy-option -x --exec -C; do
+  t DENY  "git rebase $_f feature/2-y feature/1-x main"
+done
+t DENY  "git rebase -x 'git status' feature/1-x main"
+t DENY  "git rebase --onto feature/1-x HEAD~1 main"
+t DENY  "git rebase --root main"
+t ALLOW "git rebase main feature/1-x"
+t ALLOW "git rebase main refs/heads/feature/1-x"
+t ALLOW "git rebase --root feature/1-x"
+t ALLOW "git rebase --onto origin/main HEAD~2"
+# 文を heredoc で渡す形は、 許しの一覧の命令・旗・終わりの印・本文の形のときだけ data として読む
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF )\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOFX)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<-'EOF'"$'\n'"直し"$'\n\t'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n\t'"EOF"$'\n'")\""
+t DENY  "gh pr comment 1 --body \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"EOFX"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -F - <<'EOF'"$'\n'"EOFX"$'\n'"EOF"
+t DENY  "git commit -F - <<'E'OF"$'\n'"直し"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"E"
+t DENY  "gh pr comment 1 --body-file - <<'E'OF"$'\n'"直し"$'\n'"EOF"$'\n'"bash -x -c 'git push origin main'"$'\n'"E"
+t DENY  "cat <<E\"O\"F"$'\n'"x"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"E"
+t DENY  "git commit -F - <<'EOF1'"$'\n'"直し"$'\n'"EOF1"
+t DENY  "git commit -m \"\$(cat <<'EOF1'"$'\n'"直し"$'\n'"EOF1"$'\n'")\""
+t ALLOW "git commit -F- <<'EOF'"$'\n'"直し"$'\n'"EOF"
+t DENY  "git commit -F- <<'EOF'"$'\n'"直し"$'\n'"EOF"                    "$WORK/on_main"
+t DENY  "gh pr merge 1 -m \"\$(cat <<'EOF'"$'\n'"--admin"$'\n'"EOF"$'\n'")\""
+t DENY  "gh pr merge 1 -m \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\""
+t DENY  "git branch -t \"\$(cat <<'EOF'"$'\n'"-f"$'\n'"EOF"$'\n'")\" main feature/1-x"
+t DENY  "git commit -t \"\$(cat <<'EOF'"$'\n'"x.txt"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"- 直し"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$X\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t DENY  "env git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t ALLOW "git commit --message=\"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t ALLOW "gh pr create --title=\"\$(cat <<'EOF'"$'\n'"題"$'\n'"EOF"$'\n'")\" --body=\"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+t ALLOW "gh pr edit 1 --body \"\$(cat <<'EOF'"$'\n'"本文 it's"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+t ALLOW "gh issue comment 1 --body \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+# heredoc の終わりの印は、 確かめた形（引用で囲んだ英字と _・頭を逃がした英字と _・引用の無い英字と _）だけを読む
+t DENY  "cat <<\$X"$'\n'"it's"$'\n'"\$X"
+t DENY  "cat <<\$'EOF'"$'\n'"x"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"\$EOF"
+t DENY  "cat <<\$\"EOF\""$'\n'"x"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"\$EOF"
+t DENY  "cat <<\"a\\\"b\" # \""$'\n'"x"$'\n'"a\"b"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"a\\b # "
+t DENY  "cat <<\$(x)"$'\n'"A"$'\n'"\$(x)"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"\$"
+t DENY  "cat <<E\$'O'F"$'\n'"x"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"E\$OF"
+t DENY  "cat <<'EOF1'"$'\n'"x"$'\n'"EOF1"
+t DENY  "cat <<\"EOF1\""$'\n'"x"$'\n'"EOF1"
+t DENY  "cat <<EOF1"$'\n'"x"$'\n'"EOF1"
+t DENY  "git commit -F - <<\\EOF"$'\n'"直し"$'\n'"EOF"
+t ALLOW "cat <<'EOF'"$'\n'"it's"$'\n'"EOF"
+t ALLOW "cat <<\"EOF\""$'\n'"it's"$'\n'"EOF"
+t ALLOW "cat <<EOF"$'\n'"it's"$'\n'"EOF"
+t ALLOW "cat <<\\EOF"$'\n'"it's"$'\n'"EOF"
+t ALLOW "cat <<-'EOF'"$'\n\t'"it's"$'\n\t'"EOF"
+# 許しの一覧は、 命令の文の頂の段だけで効く（置換・包み・eval の中の文では data にしない）
+t DENY  "x=\`gh pr create --title t --body \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EO\\"$'\n'"F)\" ; bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\"\`"
+t DENY  "bash -c \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EO\\"$'\n'"F)\\\" ; bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\\\"\""
+t DENY  "eval \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EO\\"$'\n'"F)\\\" ; bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\\\"\""
+t DENY  "bash -c \"git commit -m \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\\\"\""
+t DENY  "x=\$(git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")"
+# 読み方の中の失敗と、 場所の行の印の誤り（python3 の script の一部を置き換えて流す偽の python3）
+mkdir -p "$WORK/py_exc" "$WORK/py_jsw"
+cat > "$WORK/py_mod.py" <<'PYMOD'
+import subprocess, sys
+rule, args = sys.argv[1], sys.argv[2:]
+old, new = open(rule, 'rb').read().split(b'\0')
+src = sys.stdin.buffer.read()
+if old not in src:
+    sys.exit(1)
+open(rule + '.hit', 'w').close()
+sys.exit(subprocess.run([sys.executable] + args, input=src.replace(old, new, 1)).returncode)
+PYMOD
+for _d in py_exc py_jsw; do
+  printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exec "%s" "%s" "%s" "$@"; done\nexec "%s" "$@"\n' \
+    "$REAL_PY" "$WORK/py_mod.py" "$WORK/$_d/rule" "$REAL_PY" > "$WORK/$_d/python3"
+  chmod +x "$WORK/$_d/python3"
+done
+printf 'def _analyze(text, depth=0):\n\0def _analyze(text, depth=0):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
+printf "'1' if switched else '0'\0'2'" > "$WORK/py_jsw/rule"
+te DENY  "PATH=$WORK/py_exc:$PATH" "ls"
+te DENY  "PATH=$WORK/py_jsw:$PATH" "git status"
+for _d in py_exc py_jsw; do                   # 置き換えが当たった（試験が空振りしていない）
+  if [ -f "$WORK/$_d/rule.hit" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  NG  偽の python3 の置き換えが当たらない（%s）\n' "$_d"; fi
+done
+
+# GitHub の上の設定の変更（その 2）
+t DENY  "gh repo create MirumeAI/x --private"
+t DENY  "gh repo new x"
+t DENY  "gh repo fork MirumeAI/x"
+t DENY  "gh repo sync MirumeAI/x"
+t DENY  "gh repo sync --branch main MirumeAI/x"
+t ALLOW "gh repo sync"
+t ALLOW "gh repo sync --branch main"
+t ALLOW "gh repo view MirumeAI/x"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

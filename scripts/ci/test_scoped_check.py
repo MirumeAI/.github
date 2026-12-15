@@ -67,6 +67,7 @@ jobs:
           python -m unittest tests.test_fail
           python -m unittest tests.test_slow
           python -m unittest tests.test_tracked
+          python -m unittest tests.test_loader
           python scripts/check_tree.py
   mutation:
     runs-on: ubuntu-latest
@@ -111,6 +112,10 @@ FILES = {
                        "    return x\n",
     "src/pkg/app.py": "from . import core\n\n\ndef run():\n    return core.add(1, 2)\n",
     "src/pkg/other.py": "X = 1\n",
+    "src/pkg/loader.py": "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n\n\n"
+                         "def other():\n    return importlib.import_module(\"pkg.other\")\n",
+    "tests/test_loader.py": "import unittest\n\nfrom pkg.loader import other\n\n\nclass T(unittest.TestCase):\n"
+                            "    def test_x(self):\n        self.assertEqual(other().X, 1)\n",
     "src/pkg/pages/page.html": "<p>hello</p>\n",
     "tests/__init__.py": "import sys\nfrom pathlib import Path\n\n"
                          "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n",
@@ -310,11 +315,19 @@ class SelectTest(Base):
         (self.root / "src/pkg/other.py").unlink()
         code, text = self.run_tool("--list")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.picked(text), {"tests/test_other.py"}, text)   # import_module の名前で選ぶ
+        # test_other は名前を中に書き、 test_loader は製品のコード（loader）の import_module を通して読む
+        self.assertEqual(self.picked(text), {"tests/test_other.py", "tests/test_loader.py"}, text)
+        self.assertIn("src/pkg/loader.py を import（pkg.loader） ← src/pkg/other.py を import（pkg.other）", text)
         git(self.root, "checkout", "-q", "--", "src/pkg/other.py")
         self.write("src/pkg/__init__.py", "# パッケージの初め\n")
         code, text = self.run_tool("--list")
-        self.assertEqual(self.picked(text), {"tests/test_core.py", "tests/test_app.py", "tests/test_other.py"}, text)
+        self.assertEqual(self.picked(text), {"tests/test_core.py", "tests/test_app.py", "tests/test_other.py",
+                                             "tests/test_loader.py"}, text)
+        git(self.root, "checkout", "-q", "--", "src/pkg/__init__.py")
+        # 試験のパッケージの初めを変えると、 その下の試験の全部（`python -m unittest tests.x` は tests を読み込む）
+        self.write("tests/__init__.py", FILES["tests/__init__.py"] + "# 直した\n")
+        code, text = self.run_tool("--list")
+        self.assertEqual(self.picked(text), {f for f in FILES if f.startswith("tests/test_")}, text)
 
     def test_an_untracked_test_helper_is_followed(self) -> None:
         self.write("tests/test_other.py", FILES["tests/test_other.py"].replace(
@@ -361,7 +374,7 @@ class UnselectableTest(Base):
         code, text = self.run_tool("--all-tests", "--timeout", "5")
         self.assertEqual(code, 1, text)                     # test_fail が落ち、 test_slow が時間の上限で止まる
         self.assertIn("注意: 選べない変更が 1 あります", text)
-        self.assertEqual(len(self.picked(text)), 7, text)
+        self.assertEqual(len(self.picked(text)), 8, text)
         self.assertIn("NG", text)
         self.assertIn("わざと落ちる", text)
         self.assertNotIn("変異の行 ", text.split("流します:")[1].split("\n", 1)[1])

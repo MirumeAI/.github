@@ -46,5 +46,5 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ
 - `run-isolation-check` を `true` にするのは、状態が `VERIFIED` になり、`--report-only` を付けずに流して `結果: PASS` になった後だけ
 - 宣言と設定の値を、出力・Issue・Pull Request の本文・検査の記録に書かない
-- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・`dev/config/` の外の `dev/`・`evaluation/` は検査の範囲の外なので、Pull Request で Reviewer B が見る
+- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・`dev/config/` の外の `dev/`・`evaluation/` は検査の範囲の外なので、Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見る
 - 始め方は `README.md` の「顧客の間の混入の検査を始める」。正本は `03_customer_development/customer_isolation_check.md`

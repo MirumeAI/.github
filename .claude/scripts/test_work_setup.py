@@ -5,7 +5,9 @@
   ・worktree: clone の隣に `<clone の名前>-<Issue 番号>/` の作業ツリーと `<頭>/<Issue 番号>-<説明>` の Branch を、
     origin の main（取り直した物）から作る。 **clone の checkout（Branch・HEAD・作業中のファイル）と手元の main は
     動かさない**。 作業ツリーの中から流しても、 元の clone の隣に作る。 置き場に物がある・同じ Issue の Branch が
-    手元か origin にある・頭と説明と番号の形が違う・`.venvs/` の下では、 何も作らずに止まる
+    手元か origin にある・頭と説明と番号の形が違う・`.venvs/` の下では、 何も作らずに止まる。 remote が外観検査の
+    Core の clone は、 共通ルールの clone の隣（`~/MirumeAI/`）の直下にあるときだけ作り、 ほかの所（案件のフォルダなど）では
+    何も作らずに止まる（MirumeAI/development-docs#1064・MirumeAI/.github#468）
   ・experiment-dir: 案件のフォルダの作業ルート（`<名前>_data/`。 1 つだけ）に `experiments/<Issue 番号>/` を作る。
     既にあれば中に触らない。 作業ルートを決められない・リンク・案件のフォルダの直下でない所では止まる
   ・record: Experiment の作業ツリーの `evaluation/<日付>_<題>.md` に 6 つの見出しの骨組みを作る。 ほかの Branch・
@@ -82,9 +84,10 @@ class Base(unittest.TestCase):
         self.clone = self.case / "repo"
         git(self.dir, "clone", "-q", str(self.origin), str(self.clone))
 
-    def run_tool(self, *args: str, cwd: "Path | None" = None) -> subprocess.CompletedProcess:
+    def run_tool(self, *args: str, cwd: "Path | None" = None, home: "Path | None" = None) -> subprocess.CompletedProcess:
+        env = dict(ENV, HOME=str(home)) if home is not None else ENV
         return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True,
-                              cwd=str(cwd or self.clone), env=ENV)
+                              cwd=str(cwd or self.clone), env=env)
 
     def snapshot(self) -> "tuple[str, str, str, str]":
         """clone の checkout の様子（Branch・HEAD・手元の main・作業中の変更）。"""
@@ -209,6 +212,81 @@ class WorktreeTest(Base):
         r = self.run_tool("worktree", "14", "fix", "a", cwd=self.case)
         self.assertEqual(r.returncode, 1)
         self.assertIn("git の checkout の中ではありません", r.stderr)
+
+
+class CorePlaceTest(Base):
+    """外観検査の Core の作業ツリーは、 共通ルールの clone の隣（家の下の MirumeAI/）の直下の clone からだけ作る。 Core かは
+    remote の URL の最後の 2 つの名前で見る（origin は試験の手元の bare のままにし、 見分けの URL は別の remote に置く）。"""
+
+    CORE_URLS = ("https://github.com/MirumeAI/GDM-inspection-engine.git",
+                 "https://github.com/MirumeAI/GDM-inspection",
+                 "git@github.com:MirumeAI/GDM-inspection.git",
+                 "ssh://git@github.com/mirumeai/gdm-inspection-engine.git/",
+                 "https://github.com/MIRUMEAI/GDM-INSPECTION-ENGINE.GIT")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.dir / "home"
+        self.platform = self.home / "MirumeAI"
+        self.platform.mkdir(parents=True)
+
+    def core_clone(self, where: Path, name: str, url: str, push_only: bool = False) -> Path:
+        clone = where / name
+        git(self.dir, "clone", "-q", str(self.origin), str(clone))
+        if push_only:
+            git(clone, "remote", "set-url", "--push", "origin", url)
+        else:
+            git(clone, "remote", "add", "upstream", url)
+        return clone
+
+    def test_a_core_clone_in_the_case_folder_makes_nothing(self) -> None:
+        for n, url in enumerate(self.CORE_URLS):
+            with self.subTest(url=url):
+                core = self.core_clone(self.case, f"core{n}", url)
+                before = sorted(p.name for p in self.case.iterdir())
+                r = self.run_tool("worktree", "20", "fix", "a", cwd=core, home=self.home)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("案件のフォルダでは作りません", r.stderr)
+                self.assertEqual(sorted(p.name for p in self.case.iterdir()), before)
+                self.assertEqual(git(core, "branch", "--list", "fix/20-*"), "")
+
+    def test_a_push_url_alone_also_names_a_core(self) -> None:
+        core = self.core_clone(self.case, "core", self.CORE_URLS[0], push_only=True)
+        r = self.run_tool("worktree", "21", "fix", "a", cwd=core, home=self.home)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse((self.case / "core-21").exists())
+
+    def test_from_a_worktree_of_a_core_clone_in_the_case_folder_it_stops(self) -> None:
+        core = self.core_clone(self.case, "core", self.CORE_URLS[0])
+        side = self.dir / "side"
+        git(core, "worktree", "add", "-q", "--detach", str(side), "main")
+        r = self.run_tool("worktree", "22", "fix", "a", cwd=side, home=self.home)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse((self.case / "core-22").exists())
+
+    def test_a_core_clone_beside_the_common_clones_makes_the_worktree(self) -> None:
+        core = self.core_clone(self.platform, "GDM-inspection-engine", self.CORE_URLS[0])
+        r = self.run_tool("worktree", "23", "feature", "a", cwd=core, home=self.home)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.platform / "GDM-inspection-engine-23").is_dir())
+
+    def test_only_directly_beside_the_common_clones(self) -> None:
+        deeper = self.platform / "x"
+        deeper.mkdir()
+        core = self.core_clone(deeper, "core", self.CORE_URLS[2])
+        r = self.run_tool("worktree", "24", "fix", "a", cwd=core, home=self.home)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse((deeper / "core-24").exists())
+
+    def test_other_repositories_are_not_cores(self) -> None:
+        for n, url in enumerate(("https://github.com/MirumeAI/GDM-inspection-engine-docs.git",
+                                 "https://github.com/someone/GDM-inspection.git",
+                                 "https://github.com/MirumeAI/GDM-machine-vision.git")):
+            with self.subTest(url=url):
+                repo = self.core_clone(self.case, f"repo{n}", url)
+                r = self.run_tool("worktree", str(30 + n), "fix", "a", cwd=repo, home=self.home)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue((self.case / f"repo{n}-{30 + n}").is_dir())
 
 
 class ExperimentDirTest(Base):

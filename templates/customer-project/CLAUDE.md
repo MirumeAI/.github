@@ -16,7 +16,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 ## 守ること
 
 - `main` へ直接 commit / push しない（`.claude/hooks/guard-main.sh` が止める。挙動は `scripts/ci/test_guard_main.sh` が検証している。件数は書かない〔MirumeAI/.github#406〕）
-- Core の Source をこの Repository へ写さない。開発では Core の clone をこの Repository の隣に置く
+- Core の Source をこの Repository へ写さない。案件のフォルダに Core のソース（Core の clone・作業ツリー）を置かず、Core を変えない（Core の clone と作業ツリーを置いて Core を変えるのは、プラットフォームのセッションだけ。今ある案件のフォルダの Core の clone と `.venvs/src/` は組が読むので、案件ごとの移りまで変えず・動かさず・fetch もしない。正本は development-docs の `01_getting_started/development_standard.md` の 1 章。マシンビジョンの案件の実機 PC の例外も同じ所）
 - `pyproject.toml` に Core の名前を書かない。Core の内部を import しない（各 Core の `docs/public_api.md` の公開の面と差し込みの群だけを使う）。認証とライセンスの門番を外さず、迂回しない。入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要る
 - 製品のパッケージで判定の結果を扱うときは、良品は `Status.OK` のときだけにする（判定できない・エラー・食い違う値・壊れた形を良品にしない）。撮像側（GDM-inspection-engine）の検査の Web アプリに製品の API と画面を足すときは、どちらも Core が使っていない接頭辞の下に置き、API は `/api/` の下に置く。副作用のある入口は POST にして `/api/` の下に置く（GET・HEAD でない経路を `/api/` の外に置かない。認証は無く、別サイトからの要求を断る守りが効くのは `/api/` の下だけ）。正本は撮像側の `docs/public_api.md`（「起動の入口」と、`mirumeai_gdm_inspection_engine.control.inspection.result` の行）
 - 顧客データ・個人情報・機密契約資料・Credential・大容量 Dataset・Model Weight・出所か版の分からない Core の Binary・ライセンスファイル（`*.lic`）を置かない（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`）
@@ -24,9 +24,9 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 変更を加えるとき
 
-顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
+顧客要求は実装前に二段階で分類する（対象Component・実装分類）。Core は変えない。Core の不具合に当たったら、Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作る。足りない差し込みの口は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書き、その Issue を Architecture Review にして人に決定を頼む。どちらもプラットフォームのセッションに知らせ、直す・足すのはプラットフォームのセッション。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は改善依頼にする（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
-- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
+- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない。管理者の試しの venv だけで使い、Core はプラットフォームのセッションがその commit から作った配布物から入れる）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
 - 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
 - 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場は使わない（混入の検査が止める。`config/README.md`）

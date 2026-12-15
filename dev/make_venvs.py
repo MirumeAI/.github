@@ -47,7 +47,11 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
   .venvs/ai    PDM の配布物から <PDM の配布物>[web] を index なしで → PDM・撮像側を依存なしの editable で → 撮像側の配布物の
                門番の lock を index なしで → 製品のパッケージを依存なしの editable で
 
-管理者の試しの venv（--try）: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
+管理者の試しの venv（--try）: **今は作らない**（`--check` だけを流す）。 案件のフォルダに Core のソースを置かない決まり
+（2026-12-15 の利用者の決定。 MirumeAI/development-docs#1064）で、 試しの venv は、 プラットフォームのセッションが試す commit から
+作った配布物を `wheelhouse/try/<Core>-<12 桁>/` から editable でなく入れる形に替わった。 下の形は Core の作業ツリーを
+`.venvs/try/src/` に作るので、 配布物から入れる形に直すまで（MirumeAI/.github#468）、 `--try` は `--check` のほかは何も作る前に
+止まる（trial_stop。 マシンビジョンの組の `--try` は決定の外なので今のまま）。 前の形: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
 `.venvs/try/ai`。 作業ツリーのリンクも同じ相対の形で置き場の中を指す）に作る。 組の `.venvs/web`・`.venvs/ai` には触れない。
 試しは、 組の venv が製品のパッケージを読む木（組の印の `product`）と別の、 顧客 Repository の作業ツリー（Issue の作業ツリー）から
 流す（製品のパッケージは流した木から editable で入り、 その木の `src/*.egg-info` を書く。 組の木から流すと何も作る前に止める）。
@@ -1588,6 +1592,11 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
         raise Stop(f"{where(venv.parent)}/{name} の確かめが通りません（印を途中に戻しました。 直してから --rebuild で作り直す）")
 
 
+#: 試しの venv を作らない理由（--check のほかの --try。 案件のフォルダに Core のソースを置かない決まり。 #468）
+TRIAL_STOP = ("試しの venv（--try）は、 Core を配布物から入れる形に道具を直すまで新しく作りません（今の --try は Core の作業ツリーを"
+              "案件のフォルダの .venvs/try/src/ に作るため。 案件のフォルダに Core のソースを置かない決まり。"
+              " MirumeAI/development-docs#1064・MirumeAI/.github#468）。 --check は流せます")
+
 STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
               "torch": "torch を入れるのを待っている（マシンビジョンの組）",
               "former": "Core の鍵を替える前の印で作った（この道具は前の印を読めないので、 作り直しが要る）"}
@@ -1790,7 +1799,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
     ap.add_argument("--rebuild", action="store_true", help="版の違う・途中で止まった venv（この道具の印のある物）を作り直す")
     ap.add_argument("--try", dest="trial", action="store_true",
-                    help="管理者の試しの venv を .venvs/try/ に作る（組の .venvs/web・.venvs/ai には触れない）")
+                    help="管理者の試しの venv（.venvs/try/）。 今は --check だけを流せる（配布物から入れる形に直すまで作らない。 #468）")
     opts = ap.parse_args(argv)
     make_runner = make_runner or Runner
     say = lambda text: print(f"[venvs] {text}", flush=True)  # noqa: E731
@@ -1814,6 +1823,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             return main_mv(opts, case, repo, make_runner, say)
         only = (opts.only,) if opts.only else VENVS
         p = plan(case, repo, python_version(opts.python), only, trial=opts.trial)
+        if opts.trial and not opts.check:
+            raise Stop(TRIAL_STOP)
         label = where(p["venvs"])
         for key in CORES:
             say(f"{p['clones'][key].name}: {p['pins'][key][:12]}（{p['source'][key]}）→ {p['trees'][key]}")

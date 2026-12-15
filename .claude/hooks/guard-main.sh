@@ -99,12 +99,13 @@ prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 # （消すのは人が名指しして承認した物だけ。 決まりの文で守る）。
 # Core の Repository かは、 Repository の remote の URL（url と pushurl）で見分ける。 置き場は、 作業ツリーの
 # 根と共通の .git の**実の道**（リンクを辿った後）の両方が、 家の下の MirumeAI/ の下かで見分ける。
+# -C・cd の先と作る先の `~`・`~/…` は家の道として読む。 Core の前の名前（GitHub が今の Core へ転送する）も Core と読む。
 # -C や cd の先が読めない（$ のある道など）ときは、 Core の Repository かを決められないので、 ほかの項目と
 # 同じく決まりの文に任せる（commit の Branch の照らしと同じ扱い。 push は下の Branch の照らしが止める）。
 # Core と分かっていて、 作る先や動かす先が読めないときは止める。
 CORE_HINT="Core を変えるのはプラットフォームのセッションだけです（MirumeAI/development-docs#1064）。 Core の不具合は Core の Issue に、 足りない差し込みの口は development-docs の改善依頼に書き、 プラットフォームのセッションに知らせてください。 プラットフォームのセッションは、 共通ルールの clone の隣（家の下の MirumeAI/）で作業してください。"
 
-# $1 が外観検査の Core の Repository を指すか（URL・scp の形・gh の owner/repo の形）
+# $1 が外観検査の Core の Repository を指すか（URL・scp の形・gh の owner/repo の形。 前の名前も）
 core_url() {
   local u; u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
@@ -113,6 +114,9 @@ core_url() {
   case "$u" in
     mirumeai/gdm-inspection|*/mirumeai/gdm-inspection|*:mirumeai/gdm-inspection) return 0 ;;
     mirumeai/gdm-inspection-engine|*/mirumeai/gdm-inspection-engine|*:mirumeai/gdm-inspection-engine) return 0 ;;
+    # 前の名前（GitHub が今の Core へ転送する）も Core と読む
+    mirumeai/pdm|*/mirumeai/pdm|*:mirumeai/pdm) return 0 ;;
+    mirumeai/image-acquisition-pdm|*/mirumeai/image-acquisition-pdm|*:mirumeai/image-acquisition-pdm) return 0 ;;
   esac
   return 1
 }
@@ -155,6 +159,14 @@ place_of() {
   case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
   case "$base" in *'$'*|*'`'*) printf ''; return ;; esac
   case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$base" "$p" ;; esac
+}
+
+# -C・cd の先の道を、 Core の照らしに使う形にする（`~`・`~/…` を家の道として読む。 $・` があれば、 読めないのでそのまま）
+core_base() {
+  local p="$1"
+  case "$p" in *'$'*|*'`'*) printf '%s' "$p"; return ;; esac
+  case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
+  printf '%s' "$p"
 }
 
 # 作る clone の名前の既定（git clone・gh repo clone と同じく、 末尾の / と .git を外した最後の部分）
@@ -1091,7 +1103,7 @@ while IFS= read -r line; do
   # --git-dir・--work-tree で別の Repository を指すと、 ガードは今の場所の Branch を見てしまう。 書き込みは止める
   if [ "$prog" = "git" ] && [ -n "$OTHER_REPO" ]; then
     case "$sub" in
-      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
+      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch|remote|worktree)
         deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
     esac
   fi
@@ -1103,6 +1115,7 @@ while IFS= read -r line; do
 
   if [ "$prog" = "git" ]; then
     # ---- Core の置き場（development-docs#1064。 上の「Core の置き場」）----
+    CT="$(core_base "$TARGET")"   # Core の照らしに使う -C・cd の先（`~` を家の道として読む）
     case "$sub" in
       clone)
         # git clone [旗] <元> [<作る先>]。 値を取る旗は値を飛ばし、 読めない旗は、 元が Core なら止める
@@ -1133,7 +1146,7 @@ while IFS= read -r line; do
             sp="${src#file://}"
             case "$sp" in
               *://*|*@*:*) ;;
-              *) sp="$(place_of "$sp" "$TARGET")"
+              *) sp="$(place_of "$sp" "$CT")"
                  if [ -n "$sp" ] && [ -d "$sp" ] && repo_is_core "$sp"; then is_core=1; fi ;;
             esac
           fi
@@ -1141,15 +1154,15 @@ while IFS= read -r line; do
         if [ "$is_core" = "1" ]; then
           [ -z "$unk" ] || deny "読めない git clone の旗 ($unk) での Core の clone" "$CORE_HINT"
           [ -n "$dst" ] || dst="$(clone_default_dir "$src")"
-          core_dest_check "Core の clone を作る (git clone)" "$(place_of "$dst" "$TARGET")"
-          [ -z "$sep" ] || core_dest_check "Core の clone の .git を置く (git clone --separate-git-dir)" "$(place_of "$sep" "$TARGET")"
+          core_dest_check "Core の clone を作る (git clone)" "$(place_of "$dst" "$CT")"
+          [ -z "$sep" ] || core_dest_check "Core の clone の .git を置く (git clone --separate-git-dir)" "$(place_of "$sep" "$CT")"
         fi ;;
       worktree)
         wsub="${rest[0]:-}"
         case "$wsub" in
           add|move)
-            if [ -d "$TARGET" ] && repo_is_core "$TARGET"; then
-              repo_in_core_home "$TARGET" \
+            if [ -d "$CT" ] && repo_is_core "$CT"; then
+              repo_in_core_home "$CT" \
                 || deny "共通ルールの clone の隣の外にある Core の Repository での git worktree $wsub" "$CORE_HINT"
               # add: 1 つ目の位置の引数が作る先。 move: 2 つ目が動かす先
               pos=(); skip=0; unk=""
@@ -1167,18 +1180,22 @@ while IFS= read -r line; do
               done
               [ -z "$unk" ] || deny "読めない git worktree の旗 ($unk) での Core の作業ツリー" "$CORE_HINT"
               if [ "$wsub" = "add" ]; then wp="${pos[0]:-}"; else wp="${pos[1]:-}"; fi
-              core_dest_check "Core の作業ツリーを作る・動かす (git worktree $wsub)" "$(place_of "$wp" "$TARGET")"
+              core_dest_check "Core の作業ツリーを作る・動かす (git worktree $wsub)" "$(place_of "$wp" "$CT")"
             fi ;;
         esac ;;
       commit|merge|rebase|cherry-pick|revert|am|pull|push|fetch|remote)
-        if [ "$sub" != "remote" ] || [ "${rest[0]:-}" = "update" ]; then
-          if [ -d "$TARGET" ] && repo_is_core "$TARGET" && ! repo_in_core_home "$TARGET"; then
+        rsub=""
+        if [ "$sub" = "remote" ]; then
+          for a in "${rest[@]}"; do case "$a" in -*) ;; *) rsub="$a"; break ;; esac; done
+        fi
+        if [ "$sub" != "remote" ] || [ "$rsub" = "update" ]; then
+          if [ -d "$CT" ] && repo_is_core "$CT" && ! repo_in_core_home "$CT"; then
             deny "共通ルールの clone の隣の外にある Core の Repository での git $sub" "$CORE_HINT"
           fi
         fi
         if [ "$sub" = "push" ]; then
           for a in "${rest[@]}"; do
-            if core_url "$a" && ! { [ -d "$TARGET" ] && repo_in_core_home "$TARGET"; }; then
+            if core_url "$a" && ! { [ -d "$CT" ] && repo_in_core_home "$CT"; }; then
               deny "共通ルールの clone の隣の外から Core の Repository への push" "$CORE_HINT"
             fi
           done
@@ -1463,6 +1480,7 @@ while IFS= read -r line; do
       repo)
         # ---- Core の置き場（development-docs#1064）: gh repo clone <repo> [<作る先>] [-- <git の旗>] ----
         if [ "${rest[0]:-}" = "clone" ]; then
+          CT="$(core_base "$TARGET")"
           src=""; dst=""; skip=0
           for a in "${rest[@]:1}"; do
             if [ "$skip" = "1" ]; then skip=0; continue; fi
@@ -1475,7 +1493,7 @@ while IFS= read -r line; do
           done
           if [ -n "$src" ] && core_url "$src"; then
             [ -n "$dst" ] || dst="$(clone_default_dir "$src")"
-            core_dest_check "Core の clone を作る (gh repo clone)" "$(place_of "$dst" "$TARGET")"
+            core_dest_check "Core の clone を作る (gh repo clone)" "$(place_of "$dst" "$CT")"
           fi
         fi
         case "${rest[0]:-}" in

@@ -961,6 +961,26 @@ for c in "git commit -m x" "git fetch" "git push origin feature/1-x"; do
 done
 tc ALLOW "git clone https://github.com/MirumeAI/GDM-machine-vision"   "$H/case"
 tc ALLOW "git clone https://github.com/MirumeAI/customer-x"           "$H/case"
+# -C・cd の先と作る先の `~` は家の道として読む
+setup_with_origin "$H/case/PDM" feature/1-x https://github.com/MirumeAI/PDM.git
+tc DENY  "git -C ~/case/GDM-inspection fetch"                                     "$H"
+tc DENY  "cd ~/case/GDM-inspection && git commit -m x"                            "$H"
+tc DENY  "cd ~ && cd case/GDM-inspection-engine && git fetch"                     "$H"
+tc DENY  "git -C ~/MirumeAI/GDM-inspection worktree add ~/case/wt -b feature/17-s" "$H"
+tc DENY  "cd ~/case && git clone https://github.com/MirumeAI/GDM-inspection"      "$H/MirumeAI"
+tc DENY  "cd ~/case && gh repo clone MirumeAI/GDM-inspection-engine"              "$H/MirumeAI"
+tc ALLOW "git -C ~/MirumeAI/GDM-inspection fetch"                                 "$H/case"
+tc ALLOW "cd ~/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection"  "$H/case"
+# Core の前の名前（GitHub が今の Core へ転送する）も Core と読む
+tc DENY  "git clone https://github.com/MirumeAI/PDM"                              "$H/case"
+tc DENY  "git clone git@github.com:MirumeAI/Image-Acquisition-PDM.git"            "$H/case"
+tc DENY  "gh repo clone MirumeAI/Image-Acquisition-PDM"                           "$H/case"
+tc DENY  "git fetch"                                                              "$H/case/PDM"
+# remote の旗を飛ばして子命令を読む・--git-dir で別の Repository を指す remote と worktree は止める
+tc DENY  "git remote -v update"                                                   "$H/case/GDM-inspection"
+tc DENY  "git --git-dir=$H/case/GDM-inspection/.git remote update"                "$H"
+tc DENY  "git --git-dir=$H/case/GDM-inspection/.git worktree add $H/case/wt2"     "$H"
+tc ALLOW "git remote -v"                                                          "$H/case/GDM-inspection"
 # -C の先が読めない（$ のある道）ときは、 Core かを決められないので決まりの文に任せる（commit の Branch の照らしと同じ扱い）
 tc ALLOW "git -C \$X fetch"                                           "$H/case"
 

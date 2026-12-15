@@ -278,6 +278,25 @@ class CorePlaceTest(Base):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertFalse((deeper / "core-24").exists())
 
+    def test_the_core_names_include_the_former_ones(self) -> None:
+        """Core の見分けは、 今の名前のほかに前の名前も含む（GitHub が今の名前へ転送する remote を持つ古い clone）。"""
+        for n, url in enumerate(("https://github.com/MirumeAI/PDM.git", "git@github.com:MirumeAI/Image-Acquisition-PDM.git")):
+            with self.subTest(url=url):
+                core = self.core_clone(self.case, f"old{n}", url)
+                r = self.run_tool("worktree", str(40 + n), "fix", "a", cwd=core, home=self.home)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("案件のフォルダでは作りません", r.stderr)
+                self.assertFalse((self.case / f"old{n}-{40 + n}").exists())
+
+    def test_it_stops_before_asking_origin(self) -> None:
+        """置き場の照らしは、 origin の Branch を確かめる前と main を取る前に流れる（origin に届かなくても、 置き場の理由で止まる）。"""
+        core = self.core_clone(self.case, "core", self.CORE_URLS[0])
+        git(core, "remote", "set-url", "origin", str(self.dir / "無い.git"))
+        r = self.run_tool("worktree", "45", "fix", "a", cwd=core, home=self.home)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("案件のフォルダでは作りません", r.stderr)
+        self.assertNotIn("origin", r.stderr)
+
     def test_other_repositories_are_not_cores(self) -> None:
         for n, url in enumerate(("https://github.com/MirumeAI/GDM-inspection-engine-docs.git",
                                  "https://github.com/someone/GDM-inspection.git",

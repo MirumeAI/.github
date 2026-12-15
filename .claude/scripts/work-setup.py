@@ -30,7 +30,7 @@
 何もせずに止まる。
 
 **Core の作業ツリーは、 共通ルールの clone の隣（`~/MirumeAI/`）でだけ作る。** `worktree` は、 元の clone の remote が外観検査の
-2 つの Core（`MirumeAI/GDM-inspection`・`MirumeAI/GDM-inspection-engine`。 CORE_REPOS）なら、 その clone が `~/MirumeAI/` の
+2 つの Core（`MirumeAI/GDM-inspection`・`MirumeAI/GDM-inspection-engine` と、 その前の名前。 CORE_REPOS）なら、 その clone が `~/MirumeAI/` の
 直下に無いとき、 何も作らずに止まる（Core を変えるのはプラットフォームのセッションだけで、 案件のフォルダに Core のソースを
 置かない。 2026-12-15 の利用者の決定。 MirumeAI/development-docs#1064・MirumeAI/.github#468）。 Core かは remote の URL
 （`git remote get-url --all` と `--push --all`。 `insteadOf` を当てた後の物）の最後の 2 つの名前で見る。 手元の道を remote に
@@ -64,8 +64,9 @@ for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARA
     os.environ.pop(_name, None)
 
 KINDS = ("feature", "fix", "experiment")
-#: 作業ツリーを共通ルールの clone の隣（PLATFORM_DIR）でだけ作る Core の Repository（`<Organization>/<名前>` の小文字）
-CORE_REPOS = ("mirumeai/gdm-inspection", "mirumeai/gdm-inspection-engine")
+#: 作業ツリーを共通ルールの clone の隣（PLATFORM_DIR）でだけ作る Core の Repository（`<Organization>/<名前>` の小文字）。
+#: 前の名前（GDM の名前に替える前。 GitHub が今の名前へ転送する）の remote を持つ古い clone も Core として見る
+CORE_REPOS = ("mirumeai/gdm-inspection", "mirumeai/gdm-inspection-engine", "mirumeai/pdm", "mirumeai/image-acquisition-pdm")
 #: 共通ルールの clone の隣（家の下の名前）。 プラットフォームのセッションが Core の clone と作業ツリーを置く所
 PLATFORM_DIR = "MirumeAI"
 ISSUE_RE = re.compile(r"[1-9][0-9]{0,6}")

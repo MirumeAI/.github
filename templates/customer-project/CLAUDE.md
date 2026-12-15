@@ -26,7 +26,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 顧客要求は実装前に二段階で分類する（対象Component・実装分類）。Core は変えない。Core の不具合に当たったら、Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作る。足りない差し込みの口は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書き、その Issue を Architecture Review にして人に決定を頼む。どちらもプラットフォームのセッションに知らせ、直す・足すのはプラットフォームのセッション。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は改善依頼にする（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
-- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない。管理者の試しの venv だけで使い、Core はプラットフォームのセッションがその commit から作った配布物から入れる）
+- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない。目標の形では、管理者の試しの venv だけで使い、Core はプラットフォームのセッションがその commit から作った配布物から入れる。開発の venv の道具がその形になるまで、試しの venv は作らない）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
 - 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
 - 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場は使わない（混入の検査が止める。`config/README.md`）

@@ -731,12 +731,14 @@ class Releases(Tmp):
             MV.find_release([wh], commits[3], clone)
 
     def test_missing_tagged_or_equally_near_stop(self):
-        """clone に commit が無い（fetch の案内）・Release のタグの commit なのに配布物が無い・同じ近さの物が 2 つ、で止める。"""
+        """clone に commit が無い（取り直しを勧めず、 人に聞く案内）・Release のタグの commit なのに配布物が無い・同じ近さの物が
+        2 つ、で止める。"""
         clone, commits = self.clone("GDM-inspection", 3)
         wh = self.tmp / "wheelhouse" / "pdm"
         self.release("v0", commits[0], "0.0.0")
-        with self.assertRaisesRegex(MV.Stop, "fetch"):
+        with self.assertRaisesRegex(MV.Stop, "fetch もしない決まり.*人に聞く") as cm:
             MV.find_release([wh], _A, clone)
+        self.assertNotIn("fetch origin", str(cm.exception))
         git("tag", "v0.2.0", commits[2], cwd=clone)
         with self.assertRaisesRegex(MV.Stop, r"Release（v0\.2\.0）"):
             MV.find_release([wh], commits[2], clone)
@@ -1137,8 +1139,9 @@ class Places(Tmp):
         clone, (first, second) = self.clone("GDM-inspection", 2)
         dest = self.tmp / ".venvs" / "src" / "GDM-inspection-x"
         self.assertEqual(MV.worktree_state(clone, dest, first), "none")
-        with self.assertRaisesRegex(MV.Stop, "fetch"):
+        with self.assertRaisesRegex(MV.Stop, "fetch もしない決まり.*人に聞く") as cm:
             MV.worktree_state(clone, dest, _A)
+        self.assertNotIn("fetch origin", str(cm.exception))
         git("worktree", "add", "-q", "--detach", dest, first, cwd=clone)
         self.assertEqual(MV.worktree_state(clone, dest, first), "ok")
         with self.assertRaisesRegex(MV.Stop, "開発の版と違います"):
@@ -2420,6 +2423,29 @@ class TrialMain(CaseTmp):
                 self.assertEqual(made, [])
                 self.assertFalse((self.tmp / ".venvs").exists())                # Core の作業ツリーも venv も作らない
                 self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_try_stops_before_reading_the_core_clones(self):
+        """開発中の固定で、 案件のフォルダの Core の clone に無い commit（Release 前の commit）を選んだ試しでも、 Core の clone を
+        読む照らし（配布物の探し・lock の読み）より前に TRIAL_STOP で止まり、 clone を取り直す操作を勧めない。 --check は今までどおり
+        計画の照らしで止まる（その文も取り直しを勧めない）。"""
+        self.case()
+        missing = "c" * 40
+        self.write("repo/versions.dev.yaml", f"schema_version: 1\ngdm_inspection_engine: {missing}\ngdm_inspection: {missing}\n")
+        for extra in ((), ("--only", "ai"), ("--rebuild",)):
+            with self.subTest(extra=extra):
+                make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+                rc, out, err = self.trial(*extra, make=make)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("配布物から入れる形に道具を直すまで新しく作りません", err)
+                self.assertNotIn("fetch origin", out + err)
+                self.assertEqual(made, [])
+                self.assertFalse((self.tmp / ".venvs").exists())
+                self.assertFalse((self.tmp / ".cache").exists())
+        rc, out, err = self.trial("--check")
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("fetch origin", out + err)
+        self.assertIn("人に聞く", err)
+        self.assertFalse((self.tmp / ".venvs").exists())
 
     def test_group_marks_differ_from_trial_marks(self):
         self.case()

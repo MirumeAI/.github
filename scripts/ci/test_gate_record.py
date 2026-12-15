@@ -19,7 +19,9 @@ GitHub は、 手元の bare repository と、 gh の代わりの小さな道具
 """
 from __future__ import annotations
 
+import ast
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import inspect
@@ -2374,6 +2376,78 @@ class InheritTest(Base):
         self.assertNotIn(SECRET, err)
 
 
+#: 正本の再利用 workflow（Pull Request の workflow が正本から使う検査の並び）
+REUSABLE_WF = ".github/workflows/basic-checks-reusable.yml"
+#: 正本の検査が読まない物の一覧（`CANON_NOT_READ`）を照らす import の走査の範囲（#467）。 再利用 workflow が正本から流す
+#: 検査の置き場（`scripts/ci/` と、 試験を探し出す `dev/`）と、 それが正本の置き場から読む物の置き場（`deploy/bundle/`）。
+#: 前は `scripts/` の下だけで、 #459 で正本から流すようにした `dev/` の試験とその読む物に届いていなかった
+CANON_SCAN = ("scripts", "dev", "deploy/bundle")
+#: 正本の検査が読む物（`CANON_NOT_READ` に入れない）。 写しの照合の正本（`copy_sync_check.SHARED`）に頼らずに並べる
+#: （#406 の 2 本目で照合の対象を縮めると、 そこから外れた物を一覧に足しても、 照合の対象との照らしでは捉えなくなる。 #467）。
+#: 再利用 workflow が正本から名指しして流す物は、 全部ここにあることを試験が照らす（再利用 workflow に段を足したら、 ここにも
+#: 足す）。 Core の workflow が正本を checkout して流す物は、 その Repository の中にあるので、 ここに手で並べる
+CANON_READ = (
+    # 検査の道具と、 再利用 workflow
+    G.RV_TOOL, REUSABLE_WF,
+    # 再利用 workflow が正本から流す検査（`customer_data_check.py` と `dev/` の試験は #459 の入力
+    # `run-customer-data-check`・`run-dev-venv-test`）
+    "scripts/ci/copy_sync_check.py", "scripts/ci/basic_checks.py", "scripts/ci/import_check.py",
+    "scripts/ci/release_record_check.py", "scripts/ci/customer_isolation_check.py", "scripts/ci/customer_data_check.py",
+    "scripts/ci/test_guard_main.sh", "dev/test_make_venvs.py",
+    # それが正本の置き場から道で読む物（名前の import でないので、 import の走査では捉えない）: `dev/` の試験が読み込む
+    # 道具と据え付けの道具（同じ試験が読む版の記録の検査と再利用 workflow は上にある）・ガードの回帰テストが照らすガード
+    "dev/make_venvs.py", "deploy/bundle/install_venvs.py", ".claude/hooks/guard-main.sh",
+    # Core の workflow が正本を checkout して流す物: 版の記録の検査（撮像側の Core の `dev-pins-canonical`）は上にある。
+    # 変異の確かめの仕組み（#406 の段 2 で、 Core の変異の job が写しの代わりに正本から読む。 それまでは写しの照合の対象）
+    "scripts/ci/mutation_engine.py",
+)
+#: 再利用 workflow が試験を探し出す置き場（`unittest discover -s validators/<置き場>`）。 名前で名指しせずに下の物を全部流す
+DISCOVER = re.compile(r"discover\s+-s\s+['\"]?validators/([A-Za-z0-9_./-]+?)/?['\"]?(?:\s|$)", re.M)
+#: 再利用 workflow が正本の置き場（`validators`）から名指しする道
+VALIDATORS = re.compile(r"validators/([A-Za-z0-9_./-]+)")
+
+
+@functools.lru_cache(maxsize=None)
+def _imported(text: str) -> frozenset:
+    """Python の中身が import する名前の頭（`import a.b`・`from a.b import c` の `a`）。 同じ中身は読み直さない。"""
+    names = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    return frozenset(names)
+
+
+def canon_list_problems(not_read: dict, shared=(), root: Path = HERE.parents[1]) -> list:
+    """正本の検査が読まない物の一覧（`not_read`。 `CANON_NOT_READ` の形）が正本の検査と食い違う所（空なら合う）。
+
+    (1) 一覧の物が `root` にある (2) 一覧の外の `CANON_SCAN` の下の物が、 一覧の物を import しない (3) 再利用 workflow が
+    一覧の言葉を書かない (4) 再利用 workflow が試験を探し出す置き場の物と、 それを含む置き場が一覧に無い (5) 正本の検査が
+    読む物（`CANON_READ`）と、 写しの照合の正本（`shared`）が一覧に無い。 `shared` を渡さなくても、 一覧に正本の検査の
+    読む物を足す形を捉えることは、 試験が照らす（#467）。"""
+    def hit(p: str) -> bool:
+        return any(G._skipped(p, s) for s in not_read)
+
+    out = [f"一覧の物がありません: {p}" for p in not_read if not (root / p).exists()]
+    stems = {Path(p).stem for p in not_read if p.endswith(".py")}
+    for top in CANON_SCAN:
+        for py in sorted((root / top).rglob("*.py")):
+            rel = py.relative_to(root).as_posix()
+            if hit(rel):
+                continue
+            names = _imported(py.read_text(encoding="utf-8"))
+            out += [f"{rel} が一覧の物を import します: {n}" for n in sorted(names & stems)]
+    reusable = (root / REUSABLE_WF).read_text(encoding="utf-8")
+    out += [f"再利用 workflow が一覧の言葉を書きます: {w}（{p}）" for p, w in not_read.items()
+            if w.casefold() in reusable.casefold()]
+    for d in DISCOVER.findall(reusable):
+        out += [f"再利用 workflow が試験を探し出す置き場（{d}/）の物か、それを含む置き場が一覧にあります: {s}"
+                for s in not_read if s.startswith(f"{d}/") or G._skipped(f"{d}/", s)]
+    out += [f"正本の検査が読む物が一覧にあります: {p}" for p in (*CANON_READ, *shared) if hit(p)]
+    return out
+
+
 def canon_world(test: unittest.TestCase, workflow: str = "", gate: bytes = GATE_BYTES) -> World:
     """正本（`MirumeAI/.github`）を、 検査の道具・検査・道具・再利用 workflow・正本の自分の workflow（道具の試験を名指し
     する）を持つ一時の Repository でまねる World。 Pull Request の head の workflow は、 正本の再利用 workflow を使う。 検査の
@@ -2520,44 +2594,71 @@ class CanonicalAdvanceTest(unittest.TestCase):
         self.assertRedo(w.gate(rv=rv), "記録の行の正本の commit を、この道具の置き場の clone で 1 つに決められません")
 
     def test_the_lists_match_the_canonical_checks(self) -> None:
-        """正本の検査が読まない物（`CANON_NOT_READ`）は、 この Repository にあり、 ほかの物（検査とその import）から import
-        されず、 正本の workflow に名指しされない（名指しされたら、 照らしは読む物として扱い、 一覧が意味を持たない）。"""
+        """正本の検査が読まない物（`CANON_NOT_READ`）は、 この Repository にあり、 ほかの物（正本から流す検査とその import）
+        から import されず、 正本の workflow に名指しされず、 正本の検査が読む物を含まない（名指しされたら、 照らしは読む物
+        として扱い、 一覧が意味を持たない）。 正本の検査が読む物の並び（`CANON_READ`）は、 再利用 workflow が正本から名指し
+        する物を全部含む（#467）。"""
         root = HERE.parents[1]
-        skipped_stems = {Path(p).stem for p in G.CANON_NOT_READ if p.endswith(".py")}
-        for p in G.CANON_NOT_READ:
-            with self.subTest(path=p):
-                self.assertTrue((root / p).exists(), p)
-        for py in sorted((root / "scripts").rglob("*.py")):
-            rel = py.relative_to(root).as_posix()
-            if any(rel == s or (s.endswith("/") and rel.startswith(s)) for s in G.CANON_NOT_READ):
-                continue
-            tree = __import__("ast").parse(py.read_text(encoding="utf-8"))
-            names = set()
-            for node in __import__("ast").walk(tree):
-                if type(node).__name__ == "Import":
-                    names |= {a.name.split(".")[0] for a in node.names}
-                elif type(node).__name__ == "ImportFrom" and node.module:
-                    names.add(node.module.split(".")[0])
-            with self.subTest(file=rel):
-                self.assertFalse(names & skipped_stems, rel)
-        reusable = (root / ".github/workflows/basic-checks-reusable.yml").read_text(encoding="utf-8").casefold()
-        for p, word in G.CANON_NOT_READ.items():
-            with self.subTest(word=word):
-                self.assertNotIn(word.casefold(), reusable, p)
-        # 写しの照合（`copy_sync_check.SHARED`）が正本から読む写しの正本は、 読まない物に入れない（#460 の Reviewer A の MINOR-2）
+        # 写しの照合（`copy_sync_check.SHARED`）が正本から読む写しの正本も、 読まない物に入れない（#460 の Reviewer A の MINOR-2）
         _cspec = importlib.util.spec_from_file_location("copy_sync_check_for_gate", HERE / "copy_sync_check.py")
         C = importlib.util.module_from_spec(_cspec)
         _cspec.loader.exec_module(C)
         self.assertTrue(C.SHARED)
-        for p in C.SHARED:
-            with self.subTest(shared=p):
-                self.assertFalse(any(G._skipped(p, s) for s in G.CANON_NOT_READ), p)
-        # 検査の道具と、 再利用 workflow が流す検査は、 読まない物に入れない
-        for p in (G.RV_TOOL, "scripts/ci/copy_sync_check.py", "scripts/ci/basic_checks.py", "scripts/ci/import_check.py",
-                  "scripts/ci/release_record_check.py", "scripts/ci/customer_isolation_check.py",
-                  "scripts/ci/test_guard_main.sh", ".github/workflows/basic-checks-reusable.yml", ".claude/hooks/guard-main.sh"):
+        self.assertEqual(canon_list_problems(G.CANON_NOT_READ, C.SHARED), [])
+        # 読む物の並びは、 この Repository にあり、 再利用 workflow が正本から名指しする物を漏らさない
+        for p in CANON_READ:
             with self.subTest(read=p):
-                self.assertFalse(any(p == s or (s.endswith("/") and p.startswith(s)) for s in G.CANON_NOT_READ), p)
+                self.assertTrue((root / p).is_file(), p)
+        reusable = (root / REUSABLE_WF).read_text(encoding="utf-8")
+        found = set(DISCOVER.findall(reusable))
+        self.assertIn("dev", found)
+        named = set(VALIDATORS.findall(reusable))
+        self.assertIn("scripts/ci/customer_data_check.py", named)
+        self.assertEqual(sorted(named - set(CANON_READ) - found), [])
+        for d in found:
+            for t in sorted((root / d).glob("test_*.py")):
+                with self.subTest(discovered=t.name):
+                    self.assertIn(t.relative_to(root).as_posix(), CANON_READ)
+
+    def test_the_list_check_does_not_lean_on_the_copies(self) -> None:
+        """一覧に正本の検査の読む物を足す変異を、 写しの照合の正本（`copy_sync_check.SHARED`）との照らしに頼らずに捉える
+        （#406 の 2 本目で照合の対象を縮めた後も。 #467）。 言葉は、 どの workflow にも無い物にして、 workflow の言葉の
+        照らしにも頼らない。 #459 で正本から流すようにした検査とその読む物は、 名指しでも並べる（読む物の並びから落としても、
+        ここで捉える）。"""
+        word = "a-word-no-workflow-writes"
+        since_459 = ("scripts/ci/customer_data_check.py", "dev/test_make_venvs.py", "dev/make_venvs.py",
+                     "deploy/bundle/install_venvs.py", "scripts/ci/mutation_engine.py")
+        for p in (*since_459, *CANON_READ, "dev/", "deploy/bundle/", "scripts/ci/"):
+            with self.subTest(add=p):
+                self.assertNotEqual(canon_list_problems({**G.CANON_NOT_READ, p: word}), [], p)
+
+    def test_the_list_check_reaches_the_checks_outside_scripts(self) -> None:
+        """import の走査は、 `scripts/` の外の正本から流す検査とその読む物の置き場（`dev/`・`deploy/bundle/`）にも届き、
+        再利用 workflow が試験を探し出す置き場の物は、 何も名指ししなくても読む物として扱う（#467）。"""
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+
+        def tree(files: dict) -> None:
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+
+        tree({REUSABLE_WF: "run: python -I -B -m unittest discover -s validators/dev -p 'test_*.py' -v\n",
+              "scripts/ci/tool.py": "x = 1\n", "scripts/ci/check.py": "import os\n",
+              "dev/test_x.py": "import os\n", "deploy/bundle/install_x.py": "import os\n", "notes/a.md": "a\n"})
+        self.assertEqual(canon_list_problems({"scripts/ci/tool.py": "tool", "notes/": "notes"}, root=root), [])
+        for rel, text in (("dev/test_x.py", "import tool\n"), ("deploy/bundle/install_x.py", "from tool import x\n"),
+                          ("scripts/ci/check.py", "import tool.sub\n")):
+            with self.subTest(importer=rel):
+                tree({rel: text})
+                self.assertIn(f"{rel} が一覧の物を import します: tool",
+                              canon_list_problems({"scripts/ci/tool.py": "tool"}, root=root))
+                tree({rel: "import os\n"})
+        for entry in ("dev/test_x.py", "dev/"):
+            with self.subTest(discovered=entry):
+                self.assertIn("再利用 workflow が試験を探し出す置き場（dev/）の物か、それを含む置き場が一覧にあります: "
+                              f"{entry}", canon_list_problems({entry: "nothing-names-this"}, root=root))
 
     def test_a_sync_pull_request_after_an_advance(self) -> None:
         td = tempfile.TemporaryDirectory()

@@ -352,9 +352,14 @@ GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guar
 #: 正本の検査のファイルの中身が記録した時と同じとして、 検査を流し直さない。 **ここに無い物は全部、 検査が読む物として
 #: 扱う**（新しいファイルも）。 値は、 workflow（Pull Request の head の `.github/` の下と、 head が使う正本の再利用
 #: workflow の前と後）に書かれていたら、 その物を検査が読む物に戻す言葉（正本の自分の workflow は、 正本の Pull Request の
-#: 検査だけが流すので見ない）。 再利用 workflow の検査（`copy_sync_check.py`・`basic_checks.py`・`import_check.py`・
-#: `release_record_check.py`・`customer_isolation_check.py`・`test_guard_main.sh`）とその import が、 ここの物を読まない
-#: ことは試験が照らす（import と workflow の言葉）。 検査がここの物を読むように変える Pull Request は、 同じ時にここから外す
+#: 検査だけが流すので見ない）。 正本から流す検査（再利用 workflow の `copy_sync_check.py`・`basic_checks.py`・
+#: `import_check.py`・`release_record_check.py`・`customer_isolation_check.py`・`customer_data_check.py`・
+#: `test_guard_main.sh`・`dev/` の試験〔`dev/test_make_venvs.py`〕と、 Core の workflow が正本を checkout して流す
+#: `release_record_check.py`・`mutation_engine.py`〔#406 の段 2 から〕）と、 それが import か道で読む物
+#: （`dev/make_venvs.py`・`deploy/bundle/install_venvs.py` など）が、 ここに無く、 ここの物を読まないことは試験が照らす
+#: （`scripts/`・`dev/`・`deploy/bundle/` の import・workflow の言葉・`dev/` の試験の探し出し・読む物の並び。 写しの照合の
+#: 対象〔`copy_sync_check.SHARED`〕に頼らない。 #467）。 検査がここの物を読むように変える Pull Request は、 同じ時にここから
+#: 外す（正本から流す検査を足す Pull Request は、 試験の読む物の並びにも足す）
 CANON_NOT_READ = {
     "scripts/ci/gate_record.py": "gate_record", "scripts/ci/test_gate_record.py": "gate_record",
     "scripts/ci/case_cache.py": "case_cache", "scripts/ci/test_case_cache.py": "case_cache",

@@ -49,16 +49,34 @@ schema 4 なら、 その組（core_set）の Core の鍵だけを受ける（�
                       写しの道具の strict の読み方で読めない行がある（字下げした行も。 #306）
     release/          software.versions_ref が versions.yaml でない
 
-`versions.dev.yaml` の 1 ファイルだけを、 同じ決まりで確かめる入口もある（#166）。 顧客案件の
-起動の道具が、 決まりを写さずに呼ぶ（この script は顧客案件へ写し、 写しの照合が正本との
-ずれを止める）。 ほかの記録は見ない。
+`versions.dev.yaml` の 1 ファイルだけを、 同じ決まりで確かめる入口もある（#166）。 ほかの記録は
+見ない。 呼び手は次の 2 つ:
+
+  ・顧客案件の起動の道具は、 決まりを写さずに、 案件の中のこの script の写しをこの入口で呼ぶ
+    （決まりの文書の形。 写しの照合が正本とのずれを止める。 写しを消すまで。 #166・#406）
+  ・撮像側の Core（MirumeAI/GDM-inspection-engine）の検査の job `dev-pins-canonical` が、 正本の
+    main のこの入口を、 下の起動の土台の写しと比べるために呼ぶ（Core の中でこの入口を名指しして
+    流すのは、 今はこの job だけ）
+
+撮像側の Core の製品の起動の土台（`mirumeai_gdm_inspection_engine/launch_base/`）は、 この入口を
+呼ばず、 決まりを写して自分で読む（`cores.parse_dev_pins`。 製品の Repository の中のコードを
+流さないため。 MirumeAI/GDM-inspection-engine#1028。 #406 の利用者の決定 3）。 その写しは、
+`dev-pins-canonical` が、 同じファイルの並び（受ける形と断る形）で正本の main のこの入口と答えを
+比べ、 撮像側の試験に凍らせた答え（`tests/control/test_dev_pins.py` の `FROZEN`）とも比べる。
+正本と答えが違うのは、 隣の versions.yaml が schema 4 でマシンビジョンの組を宣言するときだけ
+（土台は隣を読まず、 外観検査の組の鍵だけを受ける。 撮像側の試験が並べる）。
+**この入口の決まり（`_check_versions_dev` の受ける鍵・形の版・行の形と字の扱い・値の形と、 下の
+終了コードと出力の形）を変えると、 撮像側の `dev-pins-canonical` が落ちる。** 変えるときは、
+撮像側の読み手と凍らせた答えを直す Pull Request を同じ時に出す（撮像側の main の検査が、 次の
+Pull Request まで落ちたままにならないように）。
 
     python3 release_record_check.py --dev-pin <versions.dev.yaml の道>
 
     0  形どおり。 標準出力に `<Core の鍵>=<40 桁の commit>`（鍵は `gdm_inspection_engine`・
        `gdm_inspection`。 #281 で前の鍵から替えた）を、 書いてある Core だけ
-       （撮像側・PDM の順に）1 行ずつ出す。 起動の道具はこの値を使い、 自分で読まない
-       （YAML の読み方の違いで、 確かめた値と使う値が分かれないように）
+       （撮像側・PDM の順に）1 行ずつ出す。 この入口を呼ぶ起動の道具はこの値を使い、 自分で
+       読まない（YAML の読み方の違いで、 確かめた値と使う値が分かれないように。 自分で読む
+       起動の土台は、 分かれないことを上の比べが照らす）
     1  形が違う・ファイルが無い（標準出力には何も出さない。 理由は標準エラー）
     2  使い方の違い・PyYAML が無い（確かめられなかった）
 
@@ -689,7 +707,8 @@ def _dev_cores(p: Path, yaml) -> dict:
 
 def _check_versions_dev(p: Path, errors: list, notes: list, yaml) -> "dict | None":
     """開発中の固定。 Core ごとの 40 桁の commit だけを持つ（#153）。 受ける Core の鍵は、 同じ dir の versions.yaml の組で
-    決める（_dev_cores。 #351）。 読んだ中身を返す（読めなければ None）。"""
+    決める（_dev_cores。 #351）。 読んだ中身を返す（読めなければ None）。 撮像側の Core の起動の土台が、 この決まりを写して
+    自分で読む（頭の説明の `--dev-pin` の段落。 変えるときは、 撮像側の読み手と凍らせた答えを直す Pull Request も出す）。"""
     cores_ok = _dev_cores(p, yaml)
     d = _load(p, errors, yaml)
     if d is None:

@@ -25,6 +25,9 @@
 
 混入の検査を流す試験には PyYAML が要る。 CI（環境変数 CI がある）で無ければ、
 飛ばさずに落とす。
+
+GitHub の検査では、 環境変数 `NEW_REPO_TEST_PART`（`heavy`・`rest`）で組を分けて 2 つの job で流す（#483。
+下の `load_tests`）。 無いときは全部を流す。
 """
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
 # `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
@@ -1647,6 +1651,121 @@ class ItIsWiredIntoCITest(unittest.TestCase):
         wf = (ROOT / ".github/workflows/basic-checks.yml").read_text(
             encoding="utf-8")
         self.assertIn("scripts/ci/test_new_customer_repo.py", wf)
+
+
+# ---------------------------------------------------------------- 組を分けて流す（#483）
+
+#: GitHub の検査で、 この試験を 2 つの job に分けて流すための環境変数（#483）。 値は `heavy`（下の名指しの組だけ）か
+#: `rest`（名指しの組のほか全部。 新しい組は既定でこちら）。 **無いときは全部を流す**（手元と、 ほかの道具が呼ぶとき）。
+#: ほかの値（空の値も）と、 名指しの組がこのファイルに無いときは、 流さずに落とす（組の名前を変えたときに、 heavy が
+#: 0 件で通らないように）。
+PART_ENV = "NEW_REPO_TEST_PART"
+PARTS = ("heavy", "rest")
+#: 重い組。 時間の大半は、 中でガードの回帰テストを流す 5 件（手元で 1 件約 35 秒）で、 ここの 2 つの組がそのうち 2 件を
+#: 持つ。 残りの 3 件は `CheckTest`（監査まで通す `--check`）にあり、 2 つの job の重さがそろうよう rest に置く
+#: （`CheckTest` もここに足すと、 重い 5 件が全部 heavy に入り、 分けた意味が無くなる）。
+HEAVY = ("ItPassesTheFirstCITest", "TheIsolationPathTest")
+
+
+def _flat(suite) -> list:
+    """入れ子の TestSuite を、 試験の並びにする（順は変えない）。"""
+    out = []
+    for t in suite:
+        out.extend(_flat(t) if isinstance(t, unittest.TestSuite) else [t])
+    return out
+
+
+def _test_classes(module) -> set:
+    """このファイルで定めた試験の組の名前。"""
+    return {n for n, c in vars(module).items()
+            if isinstance(c, type) and issubclass(c, unittest.TestCase) and c.__module__ == module.__name__}
+
+
+def _part_filter(classes: set, part: "str | None"):
+    """流す組を選ぶ関数（組の名前 → 流すか）。 part が None（環境変数が無い）なら None（全部）。 誤りは ValueError。"""
+    missing = [n for n in HEAVY if n not in classes]
+    if missing:
+        raise ValueError(f"{PART_ENV}: 重い組（HEAVY）がこのファイルにありません: {', '.join(missing)}")
+    if part is None:
+        return None
+    if part not in PARTS:
+        raise ValueError(f"{PART_ENV} の値は {' か '.join(PARTS)} です（無ければ全部を流す）: {part!r}")
+    return (lambda name: name in HEAVY) if part == "heavy" else (lambda name: name not in HEAVY)
+
+
+def load_tests(loader, tests, pattern):
+    """unittest の load_tests。 `NEW_REPO_TEST_PART` で組を選ぶ（#483）。 誤りは、 unittest が落ちる試験 1 つに変える
+    （ほかの試験は流さない）。"""
+    pick = _part_filter(_test_classes(sys.modules[__name__]), os.environ.get(PART_ENV))
+    if pick is None:
+        return tests
+    return loader.suiteClass(t for t in _flat(tests) if pick(type(t).__name__))
+
+
+class TheSplitForCITest(unittest.TestCase):
+    """**分けた 2 つの job で、 どの試験もちょうど 1 度ずつ流れること**（#483）。"""
+
+    MOD = sys.modules[__name__]
+
+    def _load(self, part: "str | None") -> tuple:
+        """この環境変数の値で、 unittest と同じ形にこのファイルを読む。 `(loader の誤り, 試験の id, 組)`。"""
+        env = {k: v for k, v in os.environ.items() if k != PART_ENV}
+        if part is not None:
+            env[PART_ENV] = part
+        loader = unittest.TestLoader()
+        with mock.patch.dict(os.environ, env, clear=True):
+            suite = loader.loadTestsFromModule(self.MOD)
+        return loader.errors, [t.id() for t in _flat(suite)], suite
+
+    def test_heavy_and_rest_make_the_whole_without_overlap(self) -> None:
+        errors, whole, _ = self._load(None)
+        self.assertEqual(errors, [])
+        parts = {}
+        for part in PARTS:
+            errors, ids, _ = self._load(part)
+            self.assertEqual(errors, [], part)
+            self.assertEqual(len(ids), len(set(ids)), part)
+            parts[part] = set(ids)
+        self.assertEqual(parts["heavy"] & parts["rest"], set())
+        self.assertEqual(parts["heavy"] | parts["rest"], set(whole))
+        self.assertEqual(len(parts["heavy"]) + len(parts["rest"]), len(whole))
+        # 名指しの組は、 どれも heavy で 1 件以上流れる。 名指しの無い組（この組など）は rest に入る
+        for name in HEAVY:
+            self.assertTrue(any(f".{name}." in i for i in parts["heavy"]), name)
+        self.assertTrue(all(i.split(".")[-2] in HEAVY for i in parts["heavy"]))
+        self.assertTrue(any(".TheSplitForCITest." in i for i in parts["rest"]))
+
+    def _fails_without_running(self, part: "str | None", words: str) -> None:
+        errors, ids, suite = self._load(part)
+        self.assertEqual(len(errors), 1, part)
+        self.assertIn(words, errors[0])
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertEqual((result.testsRun, len(result.errors)), (1, 1), part)   # 落ちる試験 1 つだけ
+        self.assertFalse(any(i.split(".")[-2] in _test_classes(self.MOD) for i in ids), ids)
+
+    def test_a_wrong_value_runs_nothing_and_fails(self) -> None:
+        for part in ("", "all", "Heavy", "heavy,rest", " rest"):
+            with self.subTest(part=part):
+                self._fails_without_running(part, f"{PART_ENV} の値は")
+
+    def test_a_heavy_name_not_in_this_file_fails(self) -> None:
+        for part in (None, *PARTS):
+            with self.subTest(part=part), mock.patch.object(self.MOD, "HEAVY", (*HEAVY, "NoSuchPartTest")):
+                self._fails_without_running(part, "NoSuchPartTest")
+
+    def test_the_workflow_runs_each_part_once_in_its_own_job(self) -> None:
+        """正本の検査が、 同じ命令を heavy と rest で 1 度ずつ、 別の job で流し、 どちらの job もまとめの job が見る。"""
+        _need_yaml(self)
+        jobs = yaml.safe_load((ROOT / ".github/workflows/basic-checks.yml").read_text(encoding="utf-8"))["jobs"]
+        me = "python scripts/ci/test_new_customer_repo.py"
+        hits = [(k, s) for k, j in jobs.items() for s in j.get("steps", []) if me in str(s.get("run", ""))]
+        self.assertEqual(sorted((s.get("env") or {}).get(PART_ENV) for _, s in hits), sorted(PARTS), hits)
+        self.assertEqual({s["run"].strip() for _, s in hits}, {me})
+        self.assertEqual(len({k for k, _ in hits}), len(hits), "1 つの job で 2 つを流すと分けた意味が無い")
+        needs = jobs["checks"]["needs"]
+        for k, _ in hits:
+            self.assertIn(k, [needs] if isinstance(needs, str) else needs)
 
 
 if __name__ == "__main__":

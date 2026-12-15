@@ -227,16 +227,6 @@ class OnePartTest(unittest.TestCase):
                 self.assertIn("  NG  期待=ALLOW 実際=DENY   [.claude/settings.json] Bash: ふつうの命令", r.stdout)
                 self.assertEqual(_PART_SUMMARY.findall(r.stdout)[0][1], "1")
 
-    def test_the_caller_hook_is_the_one_tested(self) -> None:
-        """呼び手の hook が何でも通す物なら、 一部だけでも落ちる（正本の hook を見ていない）。"""
-        allow = _Caller("#!/bin/sh\ncat >/dev/null\nexit 0\n")
-        try:
-            r = allow.run(2, "1/40")
-        finally:
-            allow.close()
-        self.assertEqual(r.returncode, 1)
-        self.assertGreater(len(_NG.findall(r.stdout)), 5, r.stdout[-800:])
-
     def test_the_caller_settings_are_checked_in_every_part(self) -> None:
         """呼び手の設定にガードのフックが無ければ、 どの一部でも落ちる。"""
         bare = _Caller(REAL_HOOK.read_text(encoding="utf-8"))

@@ -85,35 +85,14 @@ RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変え�
 # $1 が $2 の略（$3 文字以上の頭）か。 git は紛れの無い旗の略を受け付ける（--tag・--del など）
 prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 
-# 書き方によらず、 どの Repository への操作かを読む（#472）。 bash が展開してから git に渡す
-# 家の道（`~`・`~/…`・`$HOME`・`${HOME}` で始まる道）は、 家の道に直して読む
-home_path() {
-  local p="$1" h="${HOME:-}"
-  [ -n "$h" ] || { printf '%s' "$p"; return; }
-  case "$p" in
-    '~') p="$h" ;;
-    '~/'*) p="$h/${p#'~/'}" ;;
-    '$HOME') p="$h" ;;
-    '$HOME/'*) p="$h/${p#'$HOME/'}" ;;
-    '${HOME}') p="$h" ;;
-    '${HOME}/'*) p="$h/${p#'${HOME}/'}" ;;
-  esac
-  printf '%s' "$p"
-}
-# $1 の場所から見た $2 の道（$2 が相対の道なら $1 の下。 cd を重ねた先と、 cd の先からの -C に使う）
-join_path() {
-  case "$2" in
-    /*|'$'*|'~'*) printf '%s' "$2" ;;
-    *) printf '%s/%s' "${1:-.}" "$2" ;;
-  esac
-}
-# $1 が git の組み込みの子命令か（git が別名より先に使う）
+# $1 が git の組み込みの子命令か（git は別名より組み込みを先に使う）。 一覧を取れない git では偽（別名を解く側・
+# 止める側へ倒す。 #472）
 is_git_builtin() {
   case " $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac
   return 1
 }
-# $1 が git の別名なら中身を出して 0。 別名でない・組み込みの子命令（git は組み込みを隠す別名を使わない）なら 1。
-# 別名は、 命令の文の `-c alias.<名前>=…`（後の物が勝つ）と、 その Repository・家・機械の設定から読む
+# $1 が git の別名なら中身を出して 0。 別名でない・組み込みの子命令なら 1（#472）。 別名は、 命令の文の
+# `-c alias.<名前>=…`（後の物が勝つ）と、 その場所の Repository・家・機械の設定から読む
 git_alias() {
   local n v k
   n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -197,9 +176,7 @@ CMD="${CMD#@@CMD@@}"
 # ------------------------------------------------------------ 前処理
 # 飾りを剥がし、 1行1コマンドへ分解する。
 SEGMENTS="$(python3 -I -X utf8 - "$CMD" <<'PY'
-import bisect, re, shlex, sys
-
-print('@@SEG@@')
+import bisect, os, re, shlex, subprocess, sys
 
 raw = sys.argv[1]
 
@@ -704,41 +681,20 @@ def clean(s):
         return keep                                # 思わぬ失敗では外さない（前と同じ読み方）
 
 # bash -c '...' / sh -c "..." / eval '...' の中身を取り出す (入れ子も追う)
-def _first_word(s):
-    """s の頭の 1 つの語（空白を飛ばした後）を、 引用を外した文と、 その後ろの文に分ける（読めなければ None）"""
-    i = len(s) - len(s.lstrip())
-    try:
-        end = _word(s, i)[0]
-        w = shlex.split(s[i:end])
-    except (Bail, ValueError):
-        return None, s
-    return (w[0] if w else ''), s[end:]
-
-
 def unwrap(text, depth=0):
-    """shell の `-c` の包みと eval の包みの中身を取り出す。 包みの前・包みの中・包みの後ろ（同じ行の、 包みの
-    引数の後ろと、 後ろの行）を、 どれも調べる文として返す（#472）"""
     if depth > 4:
         return [text]
     out = []
-    m = re.search(r'\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(.+)$|(?<![\w-])eval\s+(.+)$', text, re.M)
+    m = re.search(r'\b(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(.+)$|(?<![\w-])eval\s+(.+)$', text)
     if m:
-        if m.group(1) is not None:
-            inner = m.group(1)
-            w, after = _first_word(inner)
-            if w is None:
-                out.append(inner)
-            else:
-                out.extend(unwrap(w, depth + 1))
-                out.extend(unwrap(after, depth + 1))
-        else:
-            inner = m.group(2)
-            out.extend(unwrap(inner, depth + 1))       # eval は引数をつないで命令の文として読む
-            w, after = _first_word(inner)
-            if w is not None:
-                out.extend(unwrap(w, depth + 1))       # 引用した 1 つ目の引数の中身
+        inner = m.group(1) or m.group(2)
+        try:
+            parts = shlex.split(inner)
+            if parts:
+                out.extend(unwrap(parts[0], depth + 1))
+        except ValueError:
+            out.append(inner)
         out.append(text[:m.start()])
-        out.extend(unwrap(text[m.end():], depth + 1))
         return out
     return [text]
 
@@ -790,9 +746,8 @@ def _main_cds(t):
 
 
 def segments(t):
-    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）。 家の変数の
-    括弧の形（`${HOME}`）は外さない（#472。 下で家の道に直して読む）"""
-    t = re.sub(r'\$\{HOME\}|[(){}]', lambda m: m.group(0) if m.group(0)[0] == '$' else ' ', t)
+    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）"""
+    t = re.sub(r'[(){}]', ' ', t)
     out, pos = [], 0
     for m in SEP.finditer(t):
         out.append((pos, t[pos:m.start()]))
@@ -991,36 +946,647 @@ for t in unwrap(raw):
 
 if len(seen) > CD_MAX:
     extra = [['@@CD_MAX@@']]
-for toks in chunks:
-    if toks:
-        if toks[0].startswith('@@'):              # 印と同じ形で始まる区切りは、 下で止める（#472）
-            toks = ['@@BAD@@']
-        print('\x1f'.join(toks))
-# 足した「cd と git の組」の前に印を置く（#472。 下で、 組の cd を文の頭から重ねた先と混ぜないため）
-if extra:
-    print('@@EXTRA@@')
-    for toks in extra:
-        if toks:
-            print('\x1f'.join(toks))
+
+
+# ---- 読めない形は止める（#472。 2026-12-15 の人の決定 2-A） ----
+# 上の区切り（前のガードと同じ読み方）とは別に、 命令の文の全体を bash に近く読み、 次を決める:
+#   - 読めない形か（包み〔shell の -c・eval・$'…'〕・括弧の中の命令・命令の置換・管・&・||・制御の語・
+#     複数の行・条件の後の移動・読めない命令の頭のどれかがある）
+#   - git の書き込み（下のガードが調べる子命令）か gh の書き込み（下のガードが止める類）が、 文のどこか
+#     （置換の中・包みの中・shell に渡す heredoc の中も）にあるか
+# 読めない形で書き込みがあれば、 下で場所を読み解かずに止める。 読める形（移動と `&&`・`;` の並び）だけは、
+# 移った先を実際の dir で追い、 git・gh ごとの場所を下に渡す
+GIT_WRITE = {'commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'push', 'update-ref'}
+GIT_GLOBAL_ARG = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--attr-source',
+                  '--config-env'}
+GIT_GLOBAL_NOARG = {'-p', '--paginate', '-P', '--no-pager', '--no-replace-objects', '--no-lazy-fetch',
+                    '--no-optional-locks', '--no-advice', '--bare', '--literal-pathspecs', '--glob-pathspecs',
+                    '--noglob-pathspecs', '--icase-pathspecs', '--exec-path', '--version', '-v', '--help', '-h',
+                    '--html-path', '--man-path', '--info-path'}
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh'}
+PREFIXES = {'env', 'command', 'builtin', 'sudo', 'nohup', 'time', 'xargs', 'stdbuf', 'nice', 'setsid', 'exec',
+            '!', 'timeout', 'flock', 'unbuffer', 'chronic', 'ionice'}
+DATA_HEADS = {'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'head', 'tail', 'wc', 'sort', 'uniq',
+              'cut', 'tr', 'ls', 'test', '[', 'true', 'false', ':', 'diff', 'cmp', 'jq', 'column', 'sleep',
+              'mkdir', 'touch', 'date', 'pwd', 'basename', 'dirname', 'realpath', 'readlink', 'stat', 'file',
+              'od', 'which', 'type', 'printenv', 'cd', 'pushd', 'popd', 'export', 'unset', 'local', 'read'}
+CONTROL = {'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'do', 'done', 'for', 'case', 'esac', 'select',
+           'function', '[[', ']]', '{', '}', 'coproc'}
+MOVES = {'cd', 'pushd', 'popd'}
+GIT_ENVS = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY'}
+GITGH = re.compile(r'(?<![\w.-])(?:git|gh)(?![\w.-])')
+HOME = os.environ.get('HOME', '')
+_BUILTINS = []
+
+
+def _builtins():
+    """git の組み込みの子命令の集まり（取れなければ None。 そのときは止める側へ倒す）"""
+    if not _BUILTINS:
+        try:
+            r = subprocess.run(['git', '--list-cmds=builtins'], capture_output=True, text=True, timeout=10)
+            b = set(r.stdout.split()) if r.returncode == 0 else set()
+        except Exception:
+            b = set()
+        _BUILTINS.append(b or None)
+    return _BUILTINS[0]
+
+
+class Unreadable(Exception):
+    """bash と同じに読めない（閉じない引用・括弧など）"""
+
+
+def _close(s, i, close):
+    """s[i] が開きの次の位置のとき、 対の閉じ（close は ')' か '}'）の位置（引用・逃がし・入れ子を見る）"""
+    opener = '(' if close == ')' else '{'
+    depth, st = 1, 0
+    while i < len(s):
+        c = s[i]
+        if st == 1:
+            if c == "'":
+                st = 0
+        elif st == 2:
+            if c == '\\':
+                i += 1
+            elif c == '"':
+                st = 0
+        elif c == '\\':
+            i += 1
+        elif c == "'":
+            st = 1
+        elif c == '"':
+            st = 2
+        elif c == opener:
+            depth += 1
+        elif c == close:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise Unreadable
+
+
+class _Lex:
+    """命令の文を bash に近く読む。 cmds: [(前の区切り, [(語, 読めるか)], 置換の中の文の並び)]・flags・
+    heredocs: [(命令の番号, 本文, 終わりの印を引用したか)]。 語は引用を外し、 家の道（引用の外の頭の `~`・
+    `~/`、 `$HOME`・`${HOME}`）を値に直す。 ほかの展開・置換を含む語は読めない語"""
+
+    def __init__(self, s):
+        self.s, self.n = s, len(s)
+        self.cmds, self.flags, self.heredocs = [], set(), []
+        self.words, self.subs, self.sep = [], [], ''
+        self.cur, self.rd, self.started, self.skip_target = [], True, False, False
+        self.pending = []
+        self.run()
+
+    def end_word(self):
+        if self.started:
+            if self.skip_target:
+                self.skip_target = False
+            else:
+                self.words.append((''.join(self.cur), self.rd))
+        self.cur, self.rd, self.started = [], True, False
+
+    def end_cmd(self, nsep):
+        self.end_word()
+        if self.words or self.subs:
+            self.cmds.append((self.sep, self.words, self.subs))
+            self.sep = nsep
+        elif nsep in ('\n', ';') and self.sep in ('', ';', '\n'):
+            pass
+        else:
+            self.sep = nsep if nsep else self.sep
+        self.words, self.subs = [], []
+
+    def dollar(self, i, quoted):
+        s, n = self.s, self.n
+        if s[i] == '`':
+            j = i + 1
+            while j < n and s[j] != '`':
+                j += 2 if s[j] == '\\' else 1
+            if j >= n:
+                raise Unreadable
+            self.subs.append(s[i + 1:j]); self.flags.add('subst'); self.rd = False
+            return j + 1
+        nx = s[i + 1:i + 2]
+        if nx == '(':
+            k = _close(s, i + 2, ')')
+            if not s.startswith('$((', i):
+                self.subs.append(s[i + 2:k])
+            self.flags.add('subst'); self.rd = False
+            return k + 1
+        if nx == '{':
+            k = _close(s, i + 2, '}')
+            if s[i + 2:k] == 'HOME' and HOME:
+                self.cur.append(HOME); return k + 1
+            self.flags.add('subst'); self.rd = False
+            return k + 1
+        if nx == "'" and not quoted:
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == '\\' else 1
+            if j >= n:
+                raise Unreadable
+            self.flags.add('ansi'); self.rd = False
+            return j + 1
+        if s.startswith('$HOME', i) and not re.match(r'[A-Za-z0-9_]', s[i + 5:i + 6]) and HOME:
+            self.cur.append(HOME); return i + 5
+        m = re.match(r'\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])', s[i:])
+        if m:
+            self.rd = False; return i + m.end()
+        self.cur.append('$'); return i + 1
+
+    def heredoc_bodies(self, i):
+        """改行の位置 i の次から、 待っている heredoc の本文を読む。 次の位置を返す"""
+        s = self.s
+        for idx, delim, quoted, strip in self.pending:
+            body = []
+            while True:
+                if i >= self.n:
+                    raise Unreadable
+                j = s.find('\n', i)
+                line = s[i:] if j < 0 else s[i:j]
+                i = self.n if j < 0 else j + 1
+                if (line.lstrip('\t') if strip else line) == delim:
+                    break
+                body.append(line)
+            self.heredocs.append((idx, '\n'.join(body), quoted))
+        self.pending = []
+        return i
+
+    def run(self):
+        s, n = self.s, self.n
+        i = 0
+        while i < n:
+            c = s[i]
+            if not self.started and c == '#':
+                j = s.find('\n', i)
+                i = n if j < 0 else j
+                continue
+            if c in ' \t':
+                self.end_word(); i += 1; continue
+            if c == '\\' and i + 1 < n and s[i + 1] == '\n':
+                self.flags.add('lines'); i += 2; continue
+            if c == '\n':
+                self.flags.add('lines'); self.end_cmd('\n'); i += 1
+                if self.pending:
+                    i = self.heredoc_bodies(i)
+                continue
+            if c == ';':
+                self.end_cmd(';'); i += 1
+                while i < n and s[i] in ';&':      # ;; ;& ;;&（case の区切り。 case は頭の語で見る）
+                    i += 1
+                continue
+            if c == '&':
+                if s.startswith('&&', i):
+                    self.end_cmd('&&'); i += 2; continue
+                if s.startswith('&>', i):
+                    self.end_word(); i += 3 if s.startswith('&>>', i) else 2
+                    self.skip_target = True; continue
+                self.flags.add('bg'); self.end_cmd('&'); i += 1; continue
+            if c == '|':
+                if s.startswith('||', i):
+                    self.flags.add('or'); self.end_cmd('||'); i += 2; continue
+                self.flags.add('pipe'); self.end_cmd('|'); i += 2 if s.startswith('|&', i) else 1; continue
+            if c in '()':
+                self.flags.add('group'); self.end_cmd(c); i += 1; continue
+            if c in '<>' or (c.isdigit() and not self.started and re.match(r'[0-9]+[<>]', s[i:])):
+                self.end_word()
+                m = re.match(r'[0-9]*(<<<|<<-|<<|<>|<&|>&|>>|>\||<|>)', s[i:])
+                op = m.group(1)
+                i += m.end()
+                if op in ('<&', '>&'):
+                    f = re.match(r'[0-9]+-?|-', s[i:])
+                    if f:
+                        i += f.end()
+                        continue
+                if op in ('<<', '<<-'):
+                    while i < n and s[i] in ' \t':
+                        i += 1
+                    d = re.match(r'''(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))''', s[i:])
+                    if not d:
+                        raise Unreadable
+                    delim = next(g for g in d.groups() if g is not None)
+                    self.pending.append((len(self.cmds), delim, d.group(3) is None or s[i] == '\\',
+                                         op == '<<-'))
+                    i += d.end()
+                    continue
+                if s.startswith('(', i):
+                    self.flags.add('group')
+                self.skip_target = True
+                continue
+            self.started = True
+            if c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    raise Unreadable
+                self.cur.append(s[i + 1:j]); i = j + 1; continue
+            if c == '"':
+                i += 1
+                while True:
+                    if i >= n:
+                        raise Unreadable
+                    d = s[i]
+                    if d == '"':
+                        i += 1; break
+                    if d == '\\' and i + 1 < n:
+                        self.cur.append(s[i + 1]); i += 2; continue
+                    if d in '`$':
+                        i = self.dollar(i, True); continue
+                    self.cur.append(d); i += 1
+                continue
+            if c == '\\':
+                if i + 1 < n:
+                    self.cur.append(s[i + 1])
+                i += 2; continue
+            if c in '`$':
+                i = self.dollar(i, False); continue
+            if c == '~' and not self.cur and self.rd:
+                if i + 1 == n or s[i + 1] in '/ \t;&|<>()\n':
+                    if HOME:
+                        self.cur.append(HOME); i += 1; continue
+                self.rd = False                    # ~<名前> の形・家の分からない ~ は読まない
+            if c == '{' and re.match(r'\{[^}\s]*(?:,|\.\.)[^}\s]*\}', s[i:]):
+                self.rd = False                    # {a,b}・{1..3} の展開
+            self.cur.append(c); i += 1
+        if self.pending:
+            raise Unreadable
+        self.end_cmd('')
+
+
+MSG_INLINE = re.compile(r'''(?P<pre>(?:^|[ \t])(?:-m|--message|--body|-b|--title|-t)(?:=|[ \t]+))"\$\(cat[ \t]+<<-?[ \t]*(?P<q>['"])(?P<d>[A-Za-z0-9_]+)(?P=q)[ \t]*\n(?:.*?\n)?[ \t]*(?P=d)[ \t]*\n[ \t]*\)"''', re.S)
+MSG_STDIN = re.compile(r'''<<(?P<strip>-?)[ \t]*(?P<q>['"])(?P<d>[A-Za-z0-9_]+)(?P=q)''')
+MSG_GIT = re.compile(r'(?<![\w.-])git(?![\w.-])[^;&|\n]*\scommit\s[^;&|\n]*?(?:\s-F[ \t]*-|\s--file(?:=|[ \t]+)-)(?=[ \t]|$)')
+MSG_GH = re.compile(r'(?<![\w.-])gh(?![\w.-])[^;&|\n]*?(?:\s--body-file(?:=|[ \t]+)-|\s-F[ \t]*-)(?=[ \t]|$)')
+
+
+def _drop_messages(s):
+    """commit・gh の文を heredoc で渡すふだんの形の本文を外す（終わりの印を引用した heredoc だけ）:
+    `-m "$(cat <<'EOF' … EOF\n)"` の形と、 `git commit -F -`・gh の `--body-file -`・`-F -` に渡す heredoc"""
+    s = MSG_INLINE.sub(lambda m: m.group('pre') + '"MSG"', s)
+    lines, out, i = s.split('\n'), [], 0
+    while i < len(lines):
+        ln = lines[i]
+        ms = list(MSG_STDIN.finditer(ln))
+        if len(ms) == 1 and (MSG_GIT.search(ln[:ms[0].start()]) or MSG_GH.search(ln[:ms[0].start()])):
+            m, d = ms[0], ms[0].group('d')
+            j = i + 1
+            while j < len(lines) and (lines[j].lstrip('\t') if m.group('strip') else lines[j]) != d:
+                j += 1
+            if j < len(lines):
+                out.append(ln[:m.start()] + ln[m.end():])
+                i = j + 1
+                continue
+        out.append(ln)
+        i += 1
+    return '\n'.join(out)
+
+
+def _strip_head(words):
+    """命令の頭の飾り（代入・前に付ける命令とその旗）を外した語と、 外した代入の名前"""
+    i, envs = 0, []
+    while i < len(words):
+        v, r = words[i]
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', v, re.S):
+            envs.append(v.split('=', 1)[0]); i += 1; continue
+        b = v.rsplit('/', 1)[-1] if r else v
+        if r and b in PREFIXES:
+            i += 1
+            while i < len(words) and words[i][1] and words[i][0].startswith('-'):
+                i += 2 if b == 'env' and words[i][0] == '-u' else 1
+            if b == 'timeout' and i < len(words) and re.fullmatch(r'[0-9.]+[smhd]?', words[i][0]):
+                i += 1
+            if b == 'flock' and i < len(words):
+                i += 1
+            continue
+        break
+    return words[i:], envs
+
+
+def _git_sub_write(sub, rest, aliases, depth=0):
+    if depth > 8:
+        return True
+    if sub in GIT_WRITE:
+        return True
+    if sub == 'branch':
+        for v, r in rest:
+            if not r:
+                return True
+            if v in ('-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force') \
+                    or v.startswith(('--del', '--mov', '--cop', '--forc')) \
+                    or (v.startswith('-') and not v.startswith('--') and re.search(r'[dDmMcCf]', v)):
+                return True
+        return False
+    if sub == 'tag':
+        listing, skip, named = False, False, False
+        for v, r in rest:
+            if skip:
+                skip = False; continue
+            if not r:
+                return True
+            if v in ('-l', '--list', '-v', '--verify') or re.fullmatch(r'-n[0-9]*', v) \
+                    or v.startswith(('--contains=', '--no-contains=', '--points-at=', '--merged=', '--no-merged=')):
+                listing = True
+            elif v in ('--contains', '--no-contains', '--points-at', '--merged', '--no-merged'):
+                listing, skip = True, True
+            elif v in ('--sort', '--format'):
+                skip = True
+            elif v.startswith(('--sort=', '--format=', '--column', '--no-column', '--color', '--no-color')) \
+                    or v in ('-i', '--ignore-case', '--omit-empty', '--'):
+                pass
+            elif v.startswith('-'):
+                return True
+            else:
+                named = True
+        return named and not listing
+    b = _builtins()
+    if b is not None and sub in b:
+        return False
+    a = aliases.get(sub.lower())
+    if a is not None:
+        if a.startswith('!'):
+            return True
+        try:
+            w = shlex.split(a)
+        except ValueError:
+            return True
+        if not w or w[0].startswith('-'):
+            return True
+        return _git_sub_write(w[0], [(x, True) for x in w[1:]] + rest, aliases, depth + 1)
+    return True                                   # 設定の別名か外の子命令かもしれない（場所を読まないので解けない）
+
+
+def _git_write(args):
+    """git の後ろの語の並びが、 下のガードが調べる書き込みか（読めない語があれば書き込みと見る）"""
+    aliases, i = {}, 0
+    while i < len(args):
+        v, r = args[i]
+        if not r:
+            return True
+        if v in GIT_GLOBAL_ARG:
+            if i + 1 >= len(args) or not args[i + 1][1]:
+                return True
+            kv = args[i + 1][0]
+            if v == '-c' and kv.lower().startswith('alias.') and '=' in kv:
+                k, val = kv.split('=', 1)
+                aliases[k[6:].lower()] = val
+            if v == '--config-env' and kv.lower().startswith('alias.'):
+                return True
+            i += 2; continue
+        if v.startswith(('--git-dir=', '--work-tree=', '--namespace=', '--super-prefix=', '--attr-source=',
+                         '--exec-path=')):
+            i += 1; continue
+        if v.startswith('--config-env='):
+            if v[13:].lower().startswith('alias.'):
+                return True
+            i += 1; continue
+        if v in GIT_GLOBAL_NOARG:
+            i += 1; continue
+        if v.startswith('-'):
+            return True
+        return _git_sub_write(v, args[i + 1:], aliases)
+    return False
+
+
+def _gh_write(args):
+    """gh の後ろの語の並びが、 下のガードが止める書き込みの類か（読めない引数は、 その類なら書き込みと見る）"""
+    if not args:
+        return False
+    sub, sr = args[0]
+    if not sr:
+        return True
+    rest = args[1:]
+    vals = [v for v, r in rest]
+    unread = any(not r for v, r in rest)
+    if sub == 'api':
+        if unread:
+            return True
+        for v in vals:
+            if v.startswith(('-X', '--method', '-f', '-F', '--field', '--raw-field', '--input')):
+                return True
+            if v.startswith('-') and not v.startswith('--') and re.search(r'[XfF]', re.sub(r'[^A-Za-z].*', '', v[1:])):
+                return True
+        return 'graphql' in vals and any('mutation' in v for v in vals)
+    if sub == 'repo':
+        if unread:
+            return True
+        r0 = vals[0] if vals else ''
+        if r0 in ('edit', 'delete', 'archive', 'rename', 'set-default', 'create', 'new', 'fork', 'unarchive'):
+            return True
+        if r0 in ('deploy-key', 'autolink'):
+            return (vals[1] if len(vals) > 1 else '') not in ('list', 'ls', 'view', '')
+        if r0 == 'sync':
+            skip = False
+            for v in vals[1:]:
+                if skip:
+                    skip = False; continue
+                if v in ('-b', '--branch', '-s', '--source'):
+                    skip = True
+                elif not v.startswith('-'):
+                    return True
+        return False
+    if sub in ('secret', 'variable', 'ruleset'):
+        return True
+    if sub == 'release':
+        skip = False
+        for v, r in rest:
+            if not r:
+                return True
+            if skip:
+                skip = False; continue
+            if v in ('-R', '--repo'):
+                skip = True; continue
+            if v.startswith('-'):
+                continue
+            return v in ('create', 'new', 'delete', 'delete-asset', 'edit', 'upload')
+        return False
+    if sub == 'workflow':
+        return unread or (bool(vals) and vals[0] in ('run', 'enable', 'disable'))
+    if sub == 'pr':
+        return '--admin' in vals or (unread and 'merge' in vals)
+    return False
+
+
+def _analyze(text, depth=0):
+    """(読めない形か, 書き込みがあるか, 命令の並び)。 置換・包み・shell に渡す heredoc の中も読む"""
+    if depth > 6:
+        return True, True, []
+    try:
+        lx = _Lex(text)
+    except Unreadable:
+        return True, bool(GITGH.search(text)), []
+    cmds, flags = lx.cmds, lx.flags
+    cx = bool(flags & {'lines', 'bg', 'pipe', 'or', 'group', 'subst', 'ansi'})
+    wr = False
+    for k, (sep, words, subs) in enumerate(cmds):
+        for sub_text in subs:
+            wr = _analyze(sub_text, depth + 1)[1] or wr
+        ws, envs = _strip_head(words)
+        if not ws:
+            continue
+        head, hr = ws[0]
+        if not hr:
+            cx, wr = True, True                   # 読めない命令の頭（中身が git かもしれない）
+            continue
+        h = head.rsplit('/', 1)[-1]
+        args = ws[1:]
+        if h in CONTROL:
+            cx = True
+        if h in MOVES:
+            continue
+        if h == 'git':
+            wr = _git_write(args) or wr
+        elif h == 'gh':
+            wr = _gh_write(args) or wr
+        elif h in SHELLS:
+            code, j = None, 0
+            while j < len(args):
+                v, r = args[j]
+                if not r:
+                    code = (v, False); break
+                if v.startswith(('-', '+')) and not v.startswith('--'):
+                    if 'c' in v[1:]:
+                        code = args[j + 1] if j + 1 < len(args) else ('', False)
+                        break
+                    j += 2 if v[-1] in 'oO' else 1; continue
+                if v.startswith('--'):
+                    j += 2 if v in ('--rcfile', '--init-file') else 1; continue
+                break
+            if code is not None:
+                cx = True
+                if not code[1]:
+                    wr = True
+                else:
+                    wr = _analyze(code[0], depth + 1)[1] or wr
+            elif j >= len(args) and sep == '|':
+                cx, wr = True, True               # 管から shell に渡す文（読めない）
+        elif h == 'eval':
+            cx = True
+            if any(not r for v, r in args):
+                wr = True
+            else:
+                wr = _analyze(' '.join(v for v, r in args), depth + 1)[1] or wr
+        elif h not in DATA_HEADS:
+            for j, (v, r) in enumerate(args):     # find -exec・parallel などに渡した git・gh
+                if r and v in ('git', 'gh'):
+                    cx = True                     # 命令が中で流す git・gh（包みと同じに扱う）
+                    rest = args[j + 1:]
+                    wr = (_git_write(rest) if v == 'git' else _gh_write(rest)) or wr
+    for idx, body, quoted in lx.heredocs:          # shell に渡す本文は命令の文として読む
+        if idx < len(cmds):
+            ws = _strip_head(cmds[idx][1])[0]
+            h = ws[0][0].rsplit('/', 1)[-1] if ws and ws[0][1] else ''
+            if h in SHELLS or h == 'eval' or not ws:
+                wr = _analyze(body, depth + 1)[1] or wr
+            elif not quoted and re.search(r'\$\(|`', body):
+                wr = _analyze(body, depth + 1)[1] or wr
+    return cx, wr, cmds
+
+
+def _move(h, args, cwd, old, stack):
+    """移動の後の (場所, 移れたか)。 場所が読めないときは None"""
+    if h == 'popd':
+        if stack and not args:
+            return stack.pop(), True
+        return None, True
+    a = [x for x in args if not (x[1] and x[0] in ('-L', '-P', '-e', '-@', '--'))]
+    if h == 'pushd' and (not a or (a[0][1] and a[0][0][:1] in '+-')):
+        return None, True
+    if not a:
+        return (HOME or None), True
+    t, tr = a[0]
+    if not tr:
+        return None, True
+    if t == '-' and h == 'cd':
+        return old, True
+    if cwd is None and not t.startswith('/'):
+        return None, True
+    p = os.path.normpath(os.path.join(cwd or '/', t))
+    if not os.path.isdir(p):
+        return cwd, False                         # 移れない（この先の && の並びは走らない）
+    if h == 'pushd':
+        stack.append(cwd)
+    return p, True
+
+
+def _place_lines(cmds):
+    """読める形の命令の並びで、 git・gh ごとに場所（絶対の道か、 読めないとき None）と語を出す"""
+    out = []
+    cwd, old, stack = os.getcwd(), None, []
+    dead, nonmove, cond_moved, uncertain = False, False, False, False
+    for sep, words, subs in cmds:
+        if sep in ('', ';'):
+            if cond_moved:
+                uncertain = True
+            dead, nonmove, cond_moved = False, False, False
+        if dead:
+            continue
+        ws, envs = _strip_head(words)
+        if not ws:
+            nonmove = True
+            continue
+        h = ws[0][0].rsplit('/', 1)[-1]
+        args = ws[1:]
+        if h in MOVES:
+            if nonmove:
+                cond_moved = True
+            new, ok = _move(h, args, cwd, old, stack)
+            if not ok:
+                dead = True
+                continue
+            if new is not None and uncertain and args and args[-1][1] and args[-1][0].startswith('/'):
+                uncertain = False                 # 絶対の道へ確かに移った
+            old, cwd = cwd, new
+            continue
+        nonmove = True
+        if h not in ('git', 'gh'):
+            continue
+        target = None if (cwd is None or uncertain) else cwd
+        toks, k = [h], 0
+        if h == 'git' and any(e in GIT_ENVS for e in envs):
+            toks.append('--git-dir=@env')
+        while h == 'git' and k < len(args):
+            v, r = args[k]
+            if r and v == '-C' and k + 1 < len(args):
+                t, tr = args[k + 1]
+                target = None if (not tr or target is None) else os.path.normpath(os.path.join(target, t))
+                k += 2; continue
+            if r and v in GIT_GLOBAL_ARG and k + 1 < len(args):
+                toks += [v, args[k + 1][0] if args[k + 1][1] else '$']; k += 2; continue
+            if r and v.startswith('-'):
+                toks.append(v); k += 1; continue
+            break
+        toks += [v if r else '$' + v for v, r in args[k:]]
+        out.append(['@@AT@@', target if target is not None else '@@UNREADABLE@@'])
+        out.append(toks)
+    return out
+
+
+LINES = ['\x1f'.join(toks) for toks in chunks + extra if toks]
+try:
+    SEG_CX, SEG_WR, CMDS = _analyze(_drop_messages(raw))
+except Exception:                                 # 読み方が落ちたら、 読めない形として扱う
+    SEG_CX, SEG_WR, CMDS = True, bool(GITGH.search(raw)), []
+PLACE = [] if SEG_CX else ['\x1f'.join(x.replace('\n', ' ').replace('\x1f', ' ') for x in toks)
+                           for toks in _place_lines(CMDS)]
+print('@@SEG@@' + '\x1f'.join((str(int(SEG_CX)), str(int(SEG_WR)), str(len(LINES)))))
+for ln in LINES + PLACE:
+    print(ln)
 PY
 )" || deny "python3 で命令を分けられない" "python3 -c 'print(1)' が動くかを確かめてください。"
 
 case "$SEGMENTS" in
-  "@@SEG@@"*) SEGMENTS="${SEGMENTS#@@SEG@@}" ;;
+  "@@SEG@@"*) ;;
   *) deny "python3 の出力を読めない（命令を分けられない）" "python3 -c 'print(1)' が動くかを確かめてください。" ;;
 esac
+# 頭の行: 読めない形か・書き込みがあるか・前と同じ読み方の行の数（#472）。 残りが行の並び
+SEG_HEAD="${SEGMENTS%%$'\n'*}"
+case "$SEGMENTS" in *$'\n'*) SEG_BODY="${SEGMENTS#*$'\n'}" ;; *) SEG_BODY="" ;; esac
+IFS=$'\x1f' read -r SEG_CX SEG_WR SEG_NRAW <<< "${SEG_HEAD#@@SEG@@}"
+case "$SEG_CX$SEG_WR" in [01][01]) ;; *) deny "python3 の出力を読めない（頭の行）" "" ;; esac
+case "$SEG_NRAW" in ''|*[!0-9]*) deny "python3 の出力を読めない（頭の行）" "" ;; esac
 
-# cd で移動した先を追う（`cd X && git push` に効かせる）
-# git・gh の区切りは、 2 つの読み方の場所のどちらでも調べ、 どちらかで止まれば止める（#472）:
-#   - 生の読み: 前のガードと同じ。 最後の cd の先を、 そのまま（hook の場所から）読み、 `-C` もそのまま読む
-#   - 継いだ読み: 重ねた cd・pushd・popd を前の先から継ぎ、 家の道を直し、 `-C` も前の場所から読む。
-#     先を読めない場所（$ のある先・家の道に直せない先）での、 今の Branch を動かす書き込みは止める
-# 継いだ読みが当たらない形でも、 生の読みが前と同じ場所を調べるので、 前のガードが止めた形は止まる
-CWD_RAW=""
-CWD_JOIN=""
-OLD_JOIN=""                                  # 継いだ読みの、 1 つ前の cd の前の場所（`cd -` の先）
-JOIN_STACK=()                                # 継いだ読みの pushd の積み上げ
-EXTRA=0                                      # 1 なら、 下の区切りが足した「cd と git の組」を読んでいる
+# 下の区切り（前のガードと同じ読み方）の git・gh を、 前のガードと同じ場所で調べる。 そのうえで、 読める形の
+# 命令の文では、 上の読み方（移った先を実際の dir で追った場所）でも調べる（どちらかで止まれば止める。 #472）
 check_seg() {
   # ---- 対象 Repository を決める ----
   TARGET="${1:-.}"
@@ -1035,13 +1601,7 @@ check_seg() {
     # -C・-c（`git branch -C`・`git commit -C` など）は子命令の旗なので、 ARGS に残す
     if [ "$prog" = "git" ] && [ ${#ARGS[@]} -eq 0 ]; then
       case "$t" in
-        -C)                                  # 生の読みは前と同じ。 継いだ読みは前の場所から読み、 家の道を直す
-          if [ "$MODE" != "raw" ]; then
-            TARGET="$(join_path "$TARGET" "$(home_path "${TOK[$((i+1))]:-.}")")"
-          else
-            TARGET="${TOK[$((i+1))]:-.}"
-          fi
-          i=$((i+2)); continue ;;
+        -C) TARGET="${TOK[$((i+1))]:-.}"; i=$((i+2)); continue ;;
         -c)                                  # git -c key=val
           kv="$(printf '%s' "${TOK[$((i+1))]:-}" | tr '[:upper:]' '[:lower:]')"
           case "$kv" in
@@ -1080,6 +1640,17 @@ check_seg() {
   done
   sub="${ARGS[0]:-}"
   rest=("${ARGS[@]:1}")
+  # --git-dir・--work-tree で別の Repository を指すと、 ガードは今の場所の Branch を見てしまう。 書き込みは止める。
+  # git は別名をその Repository の設定から読むので、 組み込みでない子命令も止める（#472）
+  if [ "$prog" = "git" ] && [ -n "$OTHER_REPO" ]; then
+    if [ -n "$sub" ] && ! is_git_builtin "$sub"; then
+      deny "git $OTHER_REPO を付けた組み込みでない子命令 ($sub)" "-C <道> で Repository を指してください。"
+    fi
+    case "$sub" in
+      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
+        deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
+    esac
+  fi
   # ---- git の別名を解く（#472）----
   # 別名で commit・push などを呼ぶ形も、 git と同じに中身へ置き換えてから下で調べる。 shell で流す別名
   # （! で始まる）・旗で始まる別名・中身を読めない別名は止める
@@ -1110,34 +1681,19 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
       rest=("${ARGS[@]:1}")
     done
   fi
-  # --git-dir・--work-tree で別の Repository を指すと、 ガードは今の場所の Branch を見てしまう。 書き込みは止める。
-  # 別名は今の場所の設定から読むので、 別名を解いた後に照らし、 組み込みでない子命令（別の Repository の別名かも
-  # しれない）も止める
-  if [ "$prog" = "git" ] && [ -n "$OTHER_REPO" ]; then
+  # 上の読み方で場所を読めない（$ のある先・家の道に直せない先・cd -・積んでいない popd・条件の後の移動の後）
+  # なら、 今の Branch を動かす書き込みは止める（読むだけの操作と、 送り先を名指しした push は下のとおり）
+  if [ "$prog" = "git" ] && [ "$MODE" = "joined" ] && [ "$TARGET" = "@@UNREADABLE@@" ]; then
     case "$sub" in
-      commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
-        deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
-    esac
-    if [ -n "$sub" ] && ! is_git_builtin "$sub"; then
-      deny "git $OTHER_REPO を付けた組み込みでない子命令 ($sub)" "-C <道> で Repository を指してください。"
-    fi
-  fi
-  # 継いだ読みで場所を読めない（$ のある先・家の道に直せない先）なら、 今の Branch を動かす書き込みは止める
-  # （読むだけの操作と、 送り先を名指しした push は、 下の照らしのとおり）
-  if [ "$prog" = "git" ] && [ "$MODE" = "joined" ]; then
-    case "$TARGET" in
-      '~'*|*'$'*)
-        case "$sub" in
-          commit|merge|rebase|cherry-pick|revert|am)
-            deny "場所を読めない（$TARGET）$sub" "道を書き下してください。" ;;
-          branch)
-            for a in "${rest[@]}"; do
-              case "$a" in
-                -m|-M|--move|-c|-C|--copy|--mov*|--cop*)
-                  deny "場所を読めない（$TARGET）branch の名前の変更・写し" "道を書き下してください。" ;;
-              esac
-            done ;;
-        esac ;;
+      commit|merge|rebase|cherry-pick|revert|am)
+        deny "場所を読めない $sub" "道を書き下してください。" ;;
+      branch)
+        for a in "${rest[@]}"; do
+          case "$a" in
+            -m|-M|--move|-c|-C|--copy|--mov*|--cop*)
+              deny "場所を読めない branch の名前の変更・写し" "道を書き下してください。" ;;
+          esac
+        done ;;
     esac
   fi
   joined=" ${rest[*]} "
@@ -1425,16 +1981,13 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
         esac ;;
       repo)
         case "${rest[0]:-}" in
-          edit|delete|archive|rename|set-default)
+          edit|delete|archive|rename|set-default|unarchive)
             deny "gh repo ${rest[0]} による Repository 設定の変更" \
                  "Visibility やアーカイブの変更は人が行ってください。" ;;
           # Repository を作る・fork するのは人（#472。 Public の境と Organization の外への写しを変えうる）
           create|new|fork)
             deny "gh repo ${rest[0]} による Repository の作成" \
                  "Repository を作る・fork するのは人が行ってください。" ;;
-          unarchive)
-            deny "gh repo unarchive による Repository 設定の変更" \
-                 "Visibility やアーカイブの変更は人が行ってください。" ;;
           # Repository の鍵（deploy-key）と自動のリンク（autolink）の変更も、 設定の変更と同じく人が行う
           deploy-key|autolink)
             case "${rest[1]:-}" in
@@ -1488,73 +2041,45 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
     esac
   fi
 }
+
+# 読めない形（包み・括弧の中の命令・命令の置換・管・&・||・制御の語・複数の行など）の中の書き込みは、 場所を
+# 読み解かずに止める（#472。 2026-12-15 の人の決定 2-A）
+if [ "$SEG_CX" = "1" ] && [ "$SEG_WR" = "1" ]; then
+  deny "読めない形の命令の中の git・gh の書き込み（包み・括弧・置換・管・複数の行などを含む）" \
+       "書き込みは、 包みや括弧を使わない単純な形（cd と && でつないだ並び）で、 別の命令に分けて流してください。"
+fi
+
+# cd で移動した先を追う（`cd X && git push` に効かせる）
+CWD_OVERRIDE=""
+k=0
+JT=""
 while IFS= read -r line; do
+  k=$((k+1))
   [ -n "$line" ] || continue
   IFS=$'\x1f' read -r -a TOK <<< "$line"
   prog="${TOK[0]:-}"
 
+  if [ "$k" -gt "$SEG_NRAW" ]; then
+    # 上の読み方の行: 場所の行（@@AT@@）の次に、 その場所の git・gh の行が来る
+    if [ "$prog" = "@@AT@@" ]; then
+      JT="${TOK[1]:-}"
+      continue
+    fi
+    case "$prog" in
+      git|gh) [ -n "$JT" ] || deny "命令を読めない（場所の無い行）" ""
+              check_seg "$JT" joined
+              JT="" ;;
+      *) deny "命令を読めない（知らない行）" "" ;;
+    esac
+    continue
+  fi
+
   if [ "$prog" = "@@CD_MAX@@" ]; then
     deny "cd の先を決められない git が多すぎる（調べる場所の数の上限を超えた）" "命令を分けてください。"
   fi
-  # 足した組は、 前と同じく 1 つの cd の先だけを見る（生の読みはそのまま、 継いだ読みは家の道だけを直す）
-  if [ "$prog" = "@@EXTRA@@" ]; then
-    EXTRA=1
-    continue
-  fi
-  # 印の形で始まる区切りは、 命令の文から来た物（上の区切りが、 印と同じ形の区切りを替えて渡す）
-  case "$prog" in
-    @@*) deny "命令の文を読めない（区切りの頭が印の形）" "命令を分けてください。" ;;
-  esac
   # ---- cd の追跡 ----
-  if [ "$prog" = "cd" ]; then
-    [ -n "${TOK[1]:-}" ] && CWD_RAW="${TOK[1]}"
-    if [ "$EXTRA" = "1" ]; then
-      [ -n "${TOK[1]:-}" ] && CWD_JOIN="$(home_path "${TOK[1]}")"
-      continue
-    fi
-    # 継いだ読み: 先の前の旗（-L・-P など）と `--` を読み飛ばし、 引数の無い cd は家へ、 `cd -` は
-    # 1 つ前の場所へ移る
-    j=1
-    while :; do
-      case "${TOK[$j]:-}" in
-        --) j=$((j+1)); break ;;
-        -) break ;;
-        -[LPe@]*) j=$((j+1)) ;;
-        *) break ;;
-      esac
-    done
-    d="${TOK[$j]:-}"
-    if [ -z "$d" ]; then
-      nd="${HOME:-\$HOME}"
-    elif [ "$d" = "-" ]; then
-      nd="${OLD_JOIN:-\$OLDPWD}"
-    else
-      nd="$(join_path "$CWD_JOIN" "$(home_path "$d")")"
-    fi
-    OLD_JOIN="${CWD_JOIN:-.}"
-    CWD_JOIN="$nd"
-    continue
-  fi
-  # pushd・popd は継いだ読みで追う（生の読みは前と同じく追わない）
-  if [ "$prog" = "pushd" ]; then
-    JOIN_STACK+=("$CWD_JOIN")
-    d="${TOK[1]:-}"
-    case "$d" in
-      ""|[-+]*) nd="\$DIRSTACK" ;;          # 引数の無い形・旗と番号の形は、 移る先を読めない
-      *) nd="$(join_path "$CWD_JOIN" "$(home_path "$d")")" ;;
-    esac
-    OLD_JOIN="${CWD_JOIN:-.}"
-    CWD_JOIN="$nd"
-    continue
-  fi
-  if [ "$prog" = "popd" ]; then
-    if [ -z "${TOK[1]:-}" ] && [ "${#JOIN_STACK[@]}" -gt 0 ]; then
-      OLD_JOIN="${CWD_JOIN:-.}"
-      CWD_JOIN="${JOIN_STACK[-1]}"
-      unset 'JOIN_STACK[-1]'
-    else
-      CWD_JOIN="\$DIRSTACK"                  # この文の外で積んだ先と、 旗・番号の形は読めない
-    fi
+  if [ "$prog" = "cd" ] && [ -n "${TOK[1]:-}" ]; then
+    CWD_OVERRIDE="${TOK[1]}"
     continue
   fi
 
@@ -1563,12 +2088,7 @@ while IFS= read -r line; do
     gh)  ;;
     *) continue ;;
   esac
-  check_seg "$CWD_RAW" raw
-  if [ "$EXTRA" = "1" ]; then
-    check_seg "$CWD_JOIN" extra              # 足した組の先は、 読めない先でも止めない（前の読み方の名残の先がある）
-  else
-    check_seg "$CWD_JOIN" joined
-  fi
-done <<< "$SEGMENTS"
+  check_seg "${CWD_OVERRIDE:-.}" raw
+done <<< "$SEG_BODY"
 
 exit 0

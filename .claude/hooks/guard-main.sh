@@ -1097,56 +1097,63 @@ class _Lex:
             self.rd = False; return i + m.end()
         self.cur.append('$'); return i + 1
 
-    def msg_inline(self, i):
-        """i が引用の中の `$(` で、 git・gh の文の旗（-m・--message・--body・-b・--title・-t）の値を
-        `"$(cat <<'EOF'` の形の heredoc で渡すとき、 置換の閉じの後ろの位置（違えば None）。 本文は、 bash と同じに
-        終わりの印とちょうど同じ行（<<- では頭のタブを外した行）で終わり、 その次の行が置換の閉じのときだけ。
-        終わりの印を引用した（本文が展開されない）heredoc だけ"""
+    def msg_inline(self, i, q0):
+        """許しの一覧の命令の、 文を値に取る旗の値を `"$(cat <<'EOF'` の heredoc で渡す形なら、 引用の閉じの後ろの
+        位置（違えば None）。 次をすべて満たすときだけ: 引用の頭が `$(`・旗は一覧の物（`--message=` の形も）・終わりの印は
+        全体を 1 つの引用で囲んだ英字と _ だけ・`<<` の行の後ろが空・本文のどの行も終わりの印で始まらない
+        （<<- では頭のタブを外して見る）・終わりの印の行の次の行が置換の閉じと引用の閉じ（`)"`）・本文が - で始まらない"""
         s = self.s
-        if self.pending:
+        if self.pending or i != q0 + 1:
             return None
         word = ''.join(self.cur)
         prev = self.words[-1] if self.words else ('', False)
-        if not ((not word and prev[1] and prev[0] in MSG_FLAGS) or word in MSG_FLAGS_EQ):
+        if not word and prev[1]:
+            flag = prev[0]
+        elif word.startswith('--') and word.endswith('='):
+            flag = word[:-1]
+        else:
             return None
-        ws = _strip_head(self.words)[0]
-        if not ws or not ws[0][1] or ws[0][0].rsplit('/', 1)[-1] not in ('git', 'gh'):
+        c = _msg_cmd(self.words)
+        if c is None or flag not in c[0]:
             return None
         m = MSG_HEAD.match(s, i)
         if not m:
             return None
-        d, strip, j = m.group('d'), m.group('strip'), m.end()
+        d, strip, j, first = m.group('d'), m.group('strip'), m.end(), True
         while True:
             k = s.find('\n', j)
             if k < 0:
                 return None
-            line = s[j:k]
+            line = s[j:k].lstrip('\t') if strip else s[j:k]
             j = k + 1
-            if (line.lstrip('\t') if strip else line) == d:
+            if line == d:
                 break
+            if line.startswith(d) or (first and line.startswith('-')):
+                return None
+            first = False
         e = MSG_CLOSE.match(s, j)
         return e.end() if e else None
 
-    def msg_heredoc(self, idx, quoted):
-        """heredoc が、 文を標準入力で受ける `git commit -F -`・`--file -`・`--file=-` か、 gh の `--body-file -`・
-        `-F -` の命令の物か（終わりの印を引用したときだけ。 本文は data）"""
-        if not quoted or idx >= len(self.cmds):
+    def msg_heredoc(self, p, body):
+        """待っていた heredoc p（本文 body）が、 許しの一覧の命令の、 標準入力から文を読む旗（`git commit -F -` など）
+        の物か。 終わりの印は全体を 1 つの引用で囲んだ英字と _ だけで、 本文のどの行も終わりの印で始まらないときだけ"""
+        idx, delim, quoted, strip, whole = p
+        if not whole or idx >= len(self.cmds):
             return False
-        ws = _strip_head(self.cmds[idx][1])[0]
-        if not ws or any(not r for v, r in ws) or ws[0][0].rsplit('/', 1)[-1] not in ('git', 'gh'):
+        c = _msg_cmd(self.cmds[idx][1])
+        if c is None:
             return False
-        vals = [v for v, r in ws[1:]]
-        pairs = list(zip(vals, vals[1:] + ['']))
-        if ws[0][0].rsplit('/', 1)[-1] == 'gh':
-            return any((a in ('--body-file', '-F') and b == '-') or a in ('--body-file=-', '-F-') for a, b in pairs)
-        if _git_split(vals)[0] != 'commit':
-            return False
-        return any((a in ('-F', '--file') and b == '-') or a in ('--file=-', '-F-') for a, b in pairs)
+        for line in body.split('\n'):
+            if (line.lstrip('\t') if strip else line).startswith(delim):
+                return False
+        vals = [v for v, r in self.cmds[idx][1]]
+        have = set(zip(vals, vals[1:])) | {(v,) for v in vals}
+        return any(f in have for f in c[1])
 
     def heredoc_bodies(self, i):
         """改行の位置 i の次から、 待っている heredoc の本文を読む。 次の位置を返す"""
         s = self.s
-        for idx, delim, quoted, strip in self.pending:
+        for idx, delim, quoted, strip, whole in self.pending:
             body = []
             while True:
                 if i >= self.n:
@@ -1176,9 +1183,10 @@ class _Lex:
                 self.flags.add('lines'); i += 2; continue
             if c == '\n':
                 self.end_cmd('\n'); i += 1
-                msg = bool(self.pending) and all(self.msg_heredoc(p[0], p[2]) for p in self.pending)
-                if self.pending:
+                pend, msg = self.pending, False
+                if pend:
                     i = self.heredoc_bodies(i)
+                    msg = all(self.msg_heredoc(p, b[1]) for p, b in zip(pend, self.heredocs[-len(pend):]))
                 if not (msg and not s[i:].strip()):
                     self.flags.add('lines')
                 continue
@@ -1213,13 +1221,26 @@ class _Lex:
                 if op in ('<<', '<<-'):
                     while i < n and s[i] in ' \t':
                         i += 1
-                    d = re.match(r'''(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))''', s[i:])
-                    if not d:
+                    # 終わりの印は、 区切りの字までの語の全体から引用と逃がしを外した物（bash と同じ。 どこかに引用・
+                    # 逃がしがあれば、 本文を展開しない）
+                    parts, quoted, segs = [], False, 0
+                    while i < n and s[i] not in ' \t\n;&|<>()':
+                        ch = s[i]
+                        if ch in '\'"':
+                            j = s.find(ch, i + 1)
+                            if j < 0:
+                                raise Unreadable
+                            parts.append(s[i + 1:j] if ch == "'" else re.sub(r'\\([$`"\\])', r'\1', s[i + 1:j]))
+                            quoted, segs, i = True, segs + 1, j + 1
+                        elif ch == '\\':
+                            parts.append(s[i + 1:i + 2]); quoted, segs, i = True, segs + 2, i + 2
+                        else:
+                            parts.append(ch); segs, i = segs + 2, i + 1
+                    delim = ''.join(parts)
+                    if not delim or '\n' in delim:
                         raise Unreadable
-                    delim = next(g for g in d.groups() if g is not None)
-                    self.pending.append((len(self.cmds), delim, d.group(3) is None or s[i] == '\\',
-                                         op == '<<-'))
-                    i += d.end()
+                    whole = segs == 1 and bool(MSG_DELIM.fullmatch(delim))   # 全体を 1 つの引用で囲んだ印
+                    self.pending.append((len(self.cmds), delim, quoted, op == '<<-', whole))
                     continue
                 if s.startswith('(', i):
                     self.flags.add('group')
@@ -1232,6 +1253,7 @@ class _Lex:
                     raise Unreadable
                 self.cur.append(s[i + 1:j]); i = j + 1; continue
             if c == '"':
+                q0 = i
                 i += 1
                 while True:
                     if i >= n:
@@ -1242,9 +1264,9 @@ class _Lex:
                     if d == '\\' and i + 1 < n:
                         self.cur.append(s[i + 1]); i += 2; continue
                     if d == '$':
-                        e = self.msg_inline(i)
-                        if e is not None:          # 文を heredoc で渡すふだんの形（本文は data）
-                            self.cur.append('MSG'); i = e; continue
+                        e = self.msg_inline(i, q0)
+                        if e is not None:          # 許しの一覧の形（本文は data。 引用の閉じまで読んだ）
+                            self.cur.append('MSG'); i = e; break
                     if d in '`$':
                         i = self.dollar(i, True); continue
                     self.cur.append(d); i += 1
@@ -1268,14 +1290,36 @@ class _Lex:
         self.end_cmd('')
 
 
-MSG_FLAGS = {'-m', '--message', '--body', '-b', '--title', '-t'}   # 文を値に取る git・gh の旗
-MSG_FLAGS_EQ = {'--message=', '--body=', '--title='}
-MSG_HEAD = re.compile(r'''\$\(cat[ \t]+<<(?P<strip>-?)[ \t]*(?P<q>['"])(?P<d>[A-Za-z0-9_]+)(?P=q)[ \t]*\n''')
-MSG_CLOSE = re.compile(r'[ \t]*\)')
+# commit・gh の文を heredoc で渡すふだんの形の許しの一覧（命令: (文を値に取る旗, 標準入力から文を読む旗の形)）。
+# ここに無い命令と旗の heredoc は data にしない（読めない形の照らしに回す）
+MSG_STDIN_GH = (('-F', '-'), ('--body-file', '-'), ('--body-file=-',))
+MSG_ALLOW = {
+    ('git', 'commit'): ({'-m', '--message'}, (('-F', '-'), ('--file', '-'), ('--file=-',))),
+    ('gh', 'pr', 'create'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
+    ('gh', 'pr', 'edit'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
+    ('gh', 'issue', 'create'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
+    ('gh', 'pr', 'comment'): ({'-b', '--body'}, MSG_STDIN_GH),
+    ('gh', 'issue', 'comment'): ({'-b', '--body'}, MSG_STDIN_GH),
+}
+MSG_DELIM = re.compile(r'[A-Za-z_]+')             # 終わりの印に許す字
+MSG_HEAD = re.compile(r'''\$\(cat[ \t]+<<(?P<strip>-?)[ \t]*(?P<q>['"])(?P<d>[A-Za-z_]+)(?P=q)[ \t]*\n''')
+MSG_CLOSE = re.compile(r'[ \t]*\)"')
 GH_TOP = {'agent-task', 'alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion',
-          'config', 'copilot', 'extension', 'gist', 'gpg-key', 'help', 'issue', 'label', 'org', 'pr', 'preview',
-          'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'ssh-key', 'status', 'variable',
-          'version', 'workflow'}                     # gh の組み込みの命令（ほかは別名か拡張）
+          'config', 'copilot', 'discussion', 'extension', 'gist', 'gpg-key', 'help', 'issue', 'label', 'licenses',
+          'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'skill',
+          'ssh-key', 'status', 'variable', 'version', 'workflow'}   # gh の組み込みの命令（ほかは別名か拡張）
+
+
+def _msg_cmd(words):
+    """命令の語の並びが許しの一覧の命令なら、 その (文を値に取る旗, 標準入力から文を読む旗の形)。 違えば None。
+    頭の飾り（代入・前に付ける命令）が無く、 語がすべて読めるときだけ"""
+    ws = _strip_head(words)[0]
+    if len(ws) != len(words) or not ws or any(not r for v, r in ws):
+        return None
+    vals = [v for v, r in ws]
+    if vals[0] == 'git':
+        return MSG_ALLOW.get(('git', _git_split(vals[1:])[0]))
+    return MSG_ALLOW.get(tuple(vals[:3]))
 
 
 def _git_split(vals):
@@ -1566,9 +1610,14 @@ def _may_switch(h, args):
         return True
     vals = [v for v, r in args]
     if h == 'gh':
-        if not vals or vals[0].startswith('-'):
+        k = 0
+        while k < len(vals) and (vals[k] in ('-R', '--repo') or vals[k].startswith('--repo=')):
+            k += 1 if '=' in vals[k] else 2
+        if k >= len(vals):
             return False
-        return vals[0] not in GH_TOP or (vals[0] == 'pr' and 'checkout' in vals[1:])
+        if vals[k].startswith('-'):
+            return True                           # 頭の旗の後ろの命令は読まない
+        return vals[k] not in GH_TOP or (vals[k] == 'pr' and any(v in ('checkout', 'co') for v in vals[k + 1:]))
     sub, rest = _git_split(vals)
     if not sub:
         return False
@@ -1830,6 +1879,23 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
         b="$(cur_branch)"
         if [ -n "$b" ] && [ "$b" != "HEAD" ] && ! is_work "$b"; then
           deny "作業 Branch でない '$b' の上での $sub" "対象: $TARGET"
+        fi
+        # `rebase <upstream> <branch>`（--root では `rebase --root <branch>`）は <branch> に切り替えて書き換える（#472）
+        if [ "$sub" = "rebase" ]; then
+          rb_pos=(); rb_skip=0; rb_root=0
+          for a in "${rest[@]}"; do
+            if [ "$rb_skip" = "1" ]; then rb_skip=0; continue; fi
+            case "$a" in
+              --onto|-s|--strategy|-X|--strategy-option|-x|--exec|-C) rb_skip=1 ;;
+              --root) rb_root=1 ;;
+              -*) ;;
+              *) rb_pos+=("$a") ;;
+            esac
+          done
+          if [ "$rb_root" = "1" ]; then rb_b="${rb_pos[0]:-}"; else rb_b="${rb_pos[1]:-}"; fi
+          if [ -n "$rb_b" ] && ! is_work "${rb_b#refs/heads/}"; then
+            deny "作業 Branch でない '$rb_b' を書き換える rebase" "対象: $TARGET"
+          fi
         fi ;;
       push)
         # force / 全体上書き / 削除 は refspec を問わず拒否

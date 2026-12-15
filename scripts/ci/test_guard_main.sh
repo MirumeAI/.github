@@ -1105,6 +1105,73 @@ t ALLOW "git commit -m x && git switch main"
 t ALLOW "git fetch -q origin && git rebase origin/main && git push"
 t ALLOW "git stash && git commit -m x && git push"
 t ALLOW "gh pr view 1 && git commit -m x"
+t DENY  "git checkout main && git push origin @"
+t DENY  "gh pr co 1 && git commit -m x"
+t DENY  "gh -R o/r pr checkout 1 && git commit -m x"
+t DENY  "gh --repo=o/r pr checkout 1 && git commit -m x"
+t DENY  "gh --version && git commit -m x"
+t ALLOW "gh -R o/r pr view 1 && git commit -m x"
+te DENY  "PATH=$WORK/oldgit:$PATH" "git -c alias.co=checkout co main && git commit -m x"
+# 2 つの名前の rebase は、 2 つめの名前の Branch を書き換える
+t DENY  "git rebase feature/1-x main"
+t DENY  "git rebase -i feature/1-x main"
+t DENY  "git rebase -s ort feature/1-x main"
+t DENY  "git rebase --onto feature/1-x HEAD~1 main"
+t DENY  "git rebase --root main"
+t ALLOW "git rebase main feature/1-x"
+t ALLOW "git rebase main refs/heads/feature/1-x"
+t ALLOW "git rebase --root feature/1-x"
+t ALLOW "git rebase --onto origin/main HEAD~2"
+# 文を heredoc で渡す形は、 許しの一覧の命令・旗・終わりの印・本文の形のときだけ data として読む
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF )\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOFX)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<-'EOF'"$'\n'"直し"$'\n\t'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n\t'"EOF"$'\n'")\""
+t DENY  "gh pr comment 1 --body \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF)\" ; bash -x -c 'git push origin main' ; echo \""$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"EOFX"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -F - <<'EOF'"$'\n'"EOFX"$'\n'"EOF"
+t DENY  "git commit -F - <<'E'OF"$'\n'"直し"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"E"
+t DENY  "gh pr comment 1 --body-file - <<'E'OF"$'\n'"直し"$'\n'"EOF"$'\n'"bash -x -c 'git push origin main'"$'\n'"E"
+t DENY  "cat <<E\"O\"F"$'\n'"x"$'\n'"EOF"$'\n'"bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"E"
+t DENY  "git commit -F - <<'EOF1'"$'\n'"直し"$'\n'"EOF1"
+t DENY  "git commit -m \"\$(cat <<'EOF1'"$'\n'"直し"$'\n'"EOF1"$'\n'")\""
+t DENY  "git commit -F- <<'EOF'"$'\n'"直し"$'\n'"EOF"
+t DENY  "gh pr merge 1 -m \"\$(cat <<'EOF'"$'\n'"--admin"$'\n'"EOF"$'\n'")\""
+t DENY  "gh pr merge 1 -m \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\""
+t DENY  "git branch -t \"\$(cat <<'EOF'"$'\n'"-f"$'\n'"EOF"$'\n'")\" main feature/1-x"
+t DENY  "git commit -t \"\$(cat <<'EOF'"$'\n'"x.txt"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$(cat <<'EOF'"$'\n'"- 直し"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m \"\$X\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t DENY  "env git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t ALLOW "git commit --message=\"\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\""
+t ALLOW "gh pr create --title=\"\$(cat <<'EOF'"$'\n'"題"$'\n'"EOF"$'\n'")\" --body=\"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+t ALLOW "gh pr edit 1 --body \"\$(cat <<'EOF'"$'\n'"本文 it's"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+t ALLOW "gh issue comment 1 --body \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"EOF"$'\n'")\" && git push -q origin feature/1-x"
+t ALLOW "cat <<\$X"$'\n'"it's"$'\n'"\$X"
+# 読み方の中の失敗と、 場所の行の印の誤り（python3 の script の一部を置き換えて流す偽の python3）
+mkdir -p "$WORK/py_exc" "$WORK/py_jsw"
+cat > "$WORK/py_mod.py" <<'PYMOD'
+import subprocess, sys
+rule, args = sys.argv[1], sys.argv[2:]
+old, new = open(rule, 'rb').read().split(b'\0')
+src = sys.stdin.buffer.read()
+if old not in src:
+    sys.exit(1)
+open(rule + '.hit', 'w').close()
+sys.exit(subprocess.run([sys.executable] + args, input=src.replace(old, new, 1)).returncode)
+PYMOD
+for _d in py_exc py_jsw; do
+  printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exec "%s" "%s" "%s" "$@"; done\nexec "%s" "$@"\n' \
+    "$REAL_PY" "$WORK/py_mod.py" "$WORK/$_d/rule" "$REAL_PY" > "$WORK/$_d/python3"
+  chmod +x "$WORK/$_d/python3"
+done
+printf 'def _analyze(text, depth=0):\n\0def _analyze(text, depth=0):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
+printf "'1' if switched else '0'\0'2'" > "$WORK/py_jsw/rule"
+te DENY  "PATH=$WORK/py_exc:$PATH" "ls"
+te DENY  "PATH=$WORK/py_jsw:$PATH" "git status"
+for _d in py_exc py_jsw; do                   # 置き換えが当たった（試験が空振りしていない）
+  if [ -f "$WORK/$_d/rule.hit" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  NG  偽の python3 の置き換えが当たらない（%s）\n' "$_d"; fi
+done
 
 # GitHub の上の設定の変更（その 2）
 t DENY  "gh repo create MirumeAI/x --private"

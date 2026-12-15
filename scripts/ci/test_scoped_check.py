@@ -179,6 +179,7 @@ FILES = {
                                    capture_output=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
         """),
+    "tests/test_extra.py": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
     "tests/test_slow.py": "import time\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_slow(self):\n"
                           "        time.sleep(60)\n",
 }
@@ -327,7 +328,8 @@ class SelectTest(Base):
         # 試験のパッケージの初めを変えると、 その下の試験の全部（`python -m unittest tests.x` は tests を読み込む）
         self.write("tests/__init__.py", FILES["tests/__init__.py"] + "# 直した\n")
         code, text = self.run_tool("--list")
-        self.assertEqual(self.picked(text), {f for f in FILES if f.startswith("tests/test_")}, text)
+        self.assertEqual(self.picked(text), {f for f in FILES if f.startswith("tests/test_")} - {"tests/test_extra.py"},
+                         text)                         # test_extra は workflow が流さない
 
     def test_an_untracked_test_helper_is_followed(self) -> None:
         self.write("tests/test_other.py", FILES["tests/test_other.py"].replace(
@@ -382,6 +384,16 @@ class UnselectableTest(Base):
 
 class WorkflowTest(Base):
     """workflow を変えたとき: 試験の行（と前からある install の行）だけなら選び、 ほかを変えたら選べない。"""
+
+    def test_registering_an_existing_test_selects_it(self) -> None:
+        self.write(".github/workflows/checks.yml", WORKFLOW.replace(
+            "          python scripts/check_tree.py\n", "          python scripts/check_tree.py\n"
+            "          python -m unittest tests.test_extra\n"))
+        self.commit()                                       # 試験の file は変えず、 workflow に流す行だけを足す
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_extra.py"}, text)
+        self.assertIn("workflow で流し方を足した・変えた試験", text)
 
     def test_registering_a_new_test_is_selectable(self) -> None:
         self.write("tests/test_new.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n"

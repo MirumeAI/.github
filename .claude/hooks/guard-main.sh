@@ -1030,10 +1030,11 @@ def _close(s, i, close):
 class _Lex:
     """命令の文を bash に近く読む。 cmds: [(前の区切り, [(語, 読めるか)], 置換の中の文の並び)]・flags・
     heredocs: [(命令の番号, 本文, 終わりの印を引用したか)]。 語は引用を外し、 家の道（引用の外の頭の `~`・
-    `~/`、 `$HOME`・`${HOME}`）を値に直す。 ほかの展開・置換を含む語は読めない語"""
+    `~/`、 `$HOME`・`${HOME}`）を値に直す。 ほかの展開・置換を含む語は読めない語。 top: 命令の文の頂の段か
+    （元の文をそのまま読む所。 置換・包み・eval などの中の文は、 bash と写しが同じとは限らない）"""
 
-    def __init__(self, s):
-        self.s, self.n = s, len(s)
+    def __init__(self, s, top=False):
+        self.s, self.n, self.top = s, len(s), top
         self.cmds, self.flags, self.heredocs = [], set(), []
         self.words, self.subs, self.sep = [], [], ''
         self.cur, self.rd, self.started, self.skip_target = [], True, False, False
@@ -1103,7 +1104,7 @@ class _Lex:
         全体を 1 つの引用で囲んだ英字と _ だけ・`<<` の行の後ろが空・本文のどの行も終わりの印で始まらない
         （<<- では頭のタブを外して見る）・終わりの印の行の次の行が置換の閉じと引用の閉じ（`)"`）・本文が - で始まらない"""
         s = self.s
-        if self.pending or i != q0 + 1:
+        if not self.top or self.pending or i != q0 + 1:
             return None
         word = ''.join(self.cur)
         prev = self.words[-1] if self.words else ('', False)
@@ -1138,7 +1139,7 @@ class _Lex:
         """待っていた heredoc p（本文 body）が、 許しの一覧の命令の、 標準入力から文を読む旗（`git commit -F -` など）
         の物か。 終わりの印は全体を 1 つの引用で囲んだ英字と _ だけで、 本文のどの行も終わりの印で始まらないときだけ"""
         idx, delim, quoted, strip, whole = p
-        if not whole or idx >= len(self.cmds):
+        if not self.top or not whole or idx >= len(self.cmds):
             return False
         c = _msg_cmd(self.cmds[idx][1])
         if c is None:
@@ -1221,26 +1222,15 @@ class _Lex:
                 if op in ('<<', '<<-'):
                     while i < n and s[i] in ' \t':
                         i += 1
-                    # 終わりの印は、 区切りの字までの語の全体から引用と逃がしを外した物（bash と同じ。 どこかに引用・
-                    # 逃がしがあれば、 本文を展開しない）
-                    parts, quoted, segs = [], False, 0
-                    while i < n and s[i] not in ' \t\n;&|<>()':
-                        ch = s[i]
-                        if ch in '\'"':
-                            j = s.find(ch, i + 1)
-                            if j < 0:
-                                raise Unreadable
-                            parts.append(s[i + 1:j] if ch == "'" else re.sub(r'\\([$`"\\])', r'\1', s[i + 1:j]))
-                            quoted, segs, i = True, segs + 1, j + 1
-                        elif ch == '\\':
-                            parts.append(s[i + 1:i + 2]); quoted, segs, i = True, segs + 2, i + 2
-                        else:
-                            parts.append(ch); segs, i = segs + 2, i + 1
-                    delim = ''.join(parts)
-                    if not delim or '\n' in delim:
+                    # 終わりの印は、 全体を 1 つの引用で囲んだ英字と _・頭を逃がした英字と _（`\EOF`）・引用の無い英字と _
+                    # だけを読む。 ほかの形は bash と読み方を合わせきれないので、 読めない文とする（止める側）
+                    d = HD_DELIM.match(s, i)
+                    if not d or (d.end() < n and s[d.end()] not in ' \t\n;&|<>()'):
                         raise Unreadable
-                    whole = segs == 1 and bool(MSG_DELIM.fullmatch(delim))   # 全体を 1 つの引用で囲んだ印
-                    self.pending.append((len(self.cmds), delim, quoted, op == '<<-', whole))
+                    quoted = d.group('u') is None
+                    self.pending.append((len(self.cmds), d.group('q') or d.group('dq') or d.group('b') or d.group('u'),
+                                         quoted, op == '<<-', bool(d.group('q') or d.group('dq'))))
+                    i = d.end()
                     continue
                 if s.startswith('(', i):
                     self.flags.add('group')
@@ -1294,14 +1284,14 @@ class _Lex:
 # ここに無い命令と旗の heredoc は data にしない（読めない形の照らしに回す）
 MSG_STDIN_GH = (('-F', '-'), ('--body-file', '-'), ('--body-file=-',))
 MSG_ALLOW = {
-    ('git', 'commit'): ({'-m', '--message'}, (('-F', '-'), ('--file', '-'), ('--file=-',))),
+    ('git', 'commit'): ({'-m', '--message'}, (('-F', '-'), ('--file', '-'), ('--file=-',), ('-F-',))),
     ('gh', 'pr', 'create'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
     ('gh', 'pr', 'edit'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
     ('gh', 'issue', 'create'): ({'-t', '--title', '-b', '--body'}, MSG_STDIN_GH),
     ('gh', 'pr', 'comment'): ({'-b', '--body'}, MSG_STDIN_GH),
     ('gh', 'issue', 'comment'): ({'-b', '--body'}, MSG_STDIN_GH),
 }
-MSG_DELIM = re.compile(r'[A-Za-z_]+')             # 終わりの印に許す字
+HD_DELIM = re.compile(r'''(?:'(?P<q>[A-Za-z_]+)'|"(?P<dq>[A-Za-z_]+)"|\\(?P<b>[A-Za-z_]+)|(?P<u>[A-Za-z_]+))''')   # 読む終わりの印
 MSG_HEAD = re.compile(r'''\$\(cat[ \t]+<<(?P<strip>-?)[ \t]*(?P<q>['"])(?P<d>[A-Za-z_]+)(?P=q)[ \t]*\n''')
 MSG_CLOSE = re.compile(r'[ \t]*\)"')
 GH_TOP = {'agent-task', 'alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion',
@@ -1528,7 +1518,7 @@ def _analyze(text, depth=0):
     if depth > 6:
         return True, True, []
     try:
-        lx = _Lex(text)
+        lx = _Lex(text, top=(depth == 0))
     except Unreadable:
         return True, True, []                     # 読めない文は、 書き込みがあると見る（止める側）
     cmds, flags = lx.cmds, lx.flags
@@ -1617,7 +1607,11 @@ def _may_switch(h, args):
             return False
         if vals[k].startswith('-'):
             return True                           # 頭の旗の後ろの命令は読まない
-        return vals[k] not in GH_TOP or (vals[k] == 'pr' and any(v in ('checkout', 'co') for v in vals[k + 1:]))
+        if vals[k] not in GH_TOP:
+            return True
+        if vals[k] == 'pr':                       # merge は Branch を消すときに既定の Branch へ切り替える
+            return any(v in ('checkout', 'co', 'merge') for v in vals[k + 1:])
+        return vals[k] == 'issue' and 'develop' in vals[k + 1:]
     sub, rest = _git_split(vals)
     if not sub:
         return False

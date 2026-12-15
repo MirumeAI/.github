@@ -47,6 +47,11 @@ from types import SimpleNamespace
 # ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
 for _name in [n for n in os.environ if n.startswith("GIT_")]:
     os.environ.pop(_name, None)
+# この試験の中で流すガードの回帰テスト（作った Repository の最初の CI の段と、 `--check` の監査が数える件数）は、 一部の
+# 件（件の組の 1 つと、 呼び手の設定を照らす件）だけを流す（MirumeAI/.github#486。 前は全部を 5 回流し直した）。 ここで
+# 確かめるのは、 作った Repository の配線（hook の置き場と .claude/settings.json のフック）と最初の CI が通ることで、
+# hook と回帰テストは正本と 1 バイトも違わない（TheFirstContentTest）。 全部の件の合否は、 正本の検査の最上段の段が確かめる
+os.environ["GUARD_TEST_PART"] = "1/40"
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]

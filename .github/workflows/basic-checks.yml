@@ -111,7 +111,7 @@ jobs:
         run: python scripts/ci/test_secret_scan.py
 
   copies:
-    name: 写しの照合と同期・共通の command・作業の置き場・据え付け・開発の機体の venv の道具
+    name: 写しの照合と同期・共通の command・作業の置き場・据え付け・開発の機体の venv・先に流す検査の道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -164,6 +164,14 @@ jobs:
       # 道具と同じ形かも照らす。 案件の Repository の物を照らす試験は、 正本では飛ぶ
       - name: 開発の機体の venv の道具
         run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
+
+      # **変えた所に関わる試験と変異の行だけを、 正本の検査の前に手元で先に流す道具**（MirumeAI/development-docs#1031）。
+      # 正本の検査の代わりにならず、 門の記録にも使わない（出力の終わりにそう出し、 正本の検査の記録の行を出さないことも
+      # 照らす）。 import・中に書いた名前・変えた試験で選ぶこと、 関わらない試験を流さないこと、 選べない変更で何も流さず
+      # 止まること、 選んだ試験が落ちる・変異が通ってしまう・時間の上限で落ちること、 作業ツリーを変えないことを、 一時の
+      # dir の架空の Repository で確かめる（守りを 1 つずつ外すと落ちることは、 道具を変える PR で確かめて本文に書く）
+      - name: 先に流す検査の道具
+        run: python scripts/ci/test_scoped_check.py
 
   # 下の 2 つの job は、 同じ試験を組で分けて流す（上の注釈。 #483）。 段の命令は同じで、 段の env の
   # `NEW_REPO_TEST_PART` で組を選ぶ（heavy は試験のファイルの `HEAVY` で名指しした組、 rest はそのほか全部。

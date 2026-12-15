@@ -9,6 +9,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | 道具 | 役目（冒頭の説明の初めの文） |
 |---|---|
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す。 |
+| `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（Required Verification ではなく、 門の記録にも使わない）。 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の記録の行を、Required Verification の記録と git・Pull Request の状態から作る。 |
 | `basic_checks.py` | Pull Request の機械チェック。 |
 | `import_check.py` | import しているのに宣言していない依存を見つける。 |
@@ -46,6 +47,24 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
 - clone・venv・仮の HOME は作業の場所に置きます。`--work` を渡さなければ、利用者の cache（`XDG_CACHE_HOME` か `~/.cache`）の下の `mirumeai/w/<番号>` に作ります（#415。片付けの道具 `case_cache.py` が扱う決まった置き場）。番号は空いているいちばん小さい数を mkdir で取り（同時に流した検査・案件の包みと取り合いません）、新しく作るので空でリンクでなく、700 にします。mkdir と 700 にするのは、道の名前でなく、symlink を辿らずに開いた置き場の fd から行い、作った後に本人の・リンクでない・700 の dir であることを確かめます。置き場（`mirumeai/`・`mirumeai/w/`）は、あれば symlink でない本人の dir で、others が書けて sticky でない物でないときだけ使います（無ければ 700 で作ります。権限は変えません）。グループが書ける置き場と、others が書けても sticky の置き場は使い、1 行で知らせます。使えない置き場のときと、作業の場所の道（リンクをたどった形も）が 44 バイトを超えるときは、ロックを待つ前に何も作らず何も流さずに終了コード 2 で止まります（44 は Unix ソケットの道の上限 107 バイトから、その下の job の一時の場所で試験が足すいちばん長い道の 63 バイトを引いた数。撮像側の試験が、長い道でソケットを作れずに落ちました）。そのときは短い道を `--work` に渡します。終わったら、既定でも `--work` でも、job の clone・venv・仮の HOME を消し（`--keep` なら残す）、段ごとの記録（`logs/`。終わりの行の `段ごとの記録:` が名指しする）を残します。既定の置き場の物は、片付けの道具が、検査の出力の記録が名指しし中の `logs/summary.json` の Repository と head が合う物を片付けます。強く止められた（SIGKILL など）検査の job の物は残ります（片付けの道具は知らせるだけです）
 - `--work` で渡した道が無ければ、足りない上のフォルダとともに本人だけが読める形（700）で作り、既にあれば、この利用者の、空の、グループと others の権限が無い dir のときだけ使います。使えないとき（読めずに空と確かめられないときも）は何も流さずに終了コード 2 で止まり、既にある物を空にしたり権限を変えたりしません。道具は既にある上のフォルダを照らさないので、置き場の条件（作業の場所と、道の上のどのフォルダの名前も、ほかの人が替えられない所。案件のフォルダの中は渡さない）を満たす所の、空の本人だけの dir か無い道を渡します。条件の正本は development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」です
 - **PR のコードを手元で動かします。** 中身を読んでから流してください。仮の HOME と環境変数の取り除きは、悪意のあるコードを閉じ込める箱ではありません
+
+## 先に流す検査（`scoped_check.py`）
+
+**Required Verification ではありません。** 正本の検査の代わりにならず、門の記録にも使いません。正本の検査の前に、変えた所に関わる試験と変異の行だけを手元で流して、落ちる所を早く見つけるための道具です（MirumeAI/development-docs#1031）。ここで全部が通っても、merge の前には上の正本の検査を流します。出力の終わりにもそう出し、正本の検査の記録の行は出しません。
+
+```bash
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --list   # 選ぶ物と理由を出すだけ
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー>          # 選んだ試験と変異の行を流す
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --all-tests   # workflow の試験の全部を、変異なしで
+```
+
+- 変えたファイルは、基準（`--base`。既定 origin/main）と HEAD の merge-base から作業ツリーまでの差です（commit していない変更と、追跡していないファイルも入ります）
+- 選ぶのは、Pull Request で動く workflow が流す試験のうち、変えた試験・変えたファイルを（間の module を通して）import する試験・変えたファイルの名前を中に書いている試験と、変異の表の、変えたファイルを壊す行・変えた試験が捉える行・表に足した行です。迷う形は多めに選び、選んだ理由（変えたファイルまでの鎖）を出します
+- 依存の固定・CI の除外の一覧・ガードと Claude Code の設定・変異の仕組み・混入の検査の宣言・Core の版の選びを変えたとき、workflow の試験の行のほかを変えたときは、選べないので何も流さずに止まります（終了コード 3。正本の検査を全部流します）
+- venv は、`--venv` で渡した物をそのまま使うか、workflow の Python の版と install の行で作り、利用者の cache の下（`mirumeai/scoped-check/`）に置いて使い回します。試験と変異は作業ツリーの写しの中で流し、作業ツリーでは何も動かしません
+- 同時に流す数は、ほかの正本の検査が使っている枠を除いた数です（正本の検査の枠は取りません）。`--fail-fast` で、落ちた物が出たら残りを始めません
+- 終了コードは 0 が選んだ物の全部が通った、1 が落ちた物がある、2 が流せない、3 が選べない変更です。引数の細部は道具の冒頭と `--help` にあります
+- **作業ツリーのコードを手元で動かします。** 中身を読んでから流してください
 
 ## 門の記録と頼みの文（`gate_record.py`）
 

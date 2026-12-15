@@ -22,8 +22,8 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 
 この道具が受け持つこと（画面の段では書かない）:
 
-- 画面の段のファイル: 読む前に、そのファイルとその置き場（親の dir）が本人の物で、本人のほかの人が書き込める形が
-  無いことを確かめる（形を読めないとき・扱いが分からないときも止める）
+- 画面の段のファイル: そのファイルとその置き場（親の dir）を開き、開いた物が本人の物で、本人のほかの人が書き込める
+  形が無いことを確かめてから、照らした中身をそのまま流す（形を読めないとき・扱いが分からないときも止める）
 - 合言葉: 受け取るのはファイルの道だけ（`--secret`。値は命令行・環境変数で受けない）。本人の持ち物で、群と others の
   権限が無いこと（ファイル 0600・置き場 0700。親の setgid は許す）を確かめてから読む。値は出さず、命令行・子の処理の
   環境・ログ・記録に載せない。ログインの段は画面の写しを撮らず、写しは認証の画面でないときと、合言葉の入力欄が
@@ -75,7 +75,6 @@ from __future__ import annotations
 import argparse
 import errno
 import grp
-import importlib.util
 import json
 import os
 import pwd
@@ -95,7 +94,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlsplit
 
@@ -1130,7 +1129,8 @@ def _repo_root(start: Path) -> "Path | None":
 
 @dataclass(frozen=True)
 class Lookup:
-    """書き手の照らし（`writable_by_others`）が読む口: 群の名簿・利用者の一覧・拡張属性（試験が差し替える）。"""
+    """書き手の照らし（`writable_by_others`）が読む口: 開いた物の stat・群の名簿・利用者の一覧・拡張属性（試験が差し替える）。"""
+    fstat: Callable = os.fstat
     getgrgid: Callable = grp.getgrgid
     getpwnam: Callable = pwd.getpwnam
     getpwuid: Callable = pwd.getpwuid
@@ -1179,12 +1179,16 @@ def _acl_lets_others_write(data: bytes, gid: int, look: Lookup) -> bool:
     return False
 
 
-def writable_by_others(path: Path, st: os.stat_result, look: "Lookup | None" = None) -> "str | None":
-    """path（st はその stat。dir は道の先の本物を見る）に、本人のほかの人が書き込める形があれば、その理由を返す。
+def writable_by_others(fd: int, look: "Lookup | None" = None) -> "str | None":
+    """開いた物（fd。ファイルか dir）に、本人のほかの人が書き込める形があれば、その理由を返す。
 
-    無ければ None。読めないとき・扱いが分からないときは、書き込める扱いにする。
+    無ければ None。読めないとき・扱いが分からないときは、書き込める扱いにする。道で読み直さず、開いた物の上で照らす。
     """
     look = look or Lookup()
+    try:
+        st = look.fstat(fd)
+    except OSError:
+        return "持ち主と権限を読めない"
     if st.st_uid != os.geteuid():
         return "持ち主が本人でない"
     if st.st_mode & stat.S_IWOTH:
@@ -1195,14 +1199,14 @@ def writable_by_others(path: Path, st: os.stat_result, look: "Lookup | None" = N
         return "ACL を読めない"
     is_dir = stat.S_ISDIR(st.st_mode)
     try:
-        listed = look.listxattr(str(path), follow_symlinks=is_dir)
+        listed = look.listxattr(fd)
     except OSError:
         return "ACL を読めない"
     if any(n.startswith("system.") and n not in (ACL_ACCESS, ACL_DEFAULT) for n in listed):
         return "扱いの分からない ACL がある"
     for name in (ACL_ACCESS, ACL_DEFAULT) if is_dir else (ACL_ACCESS,):
         try:
-            data = look.getxattr(str(path), name, follow_symlinks=is_dir)
+            data = look.getxattr(fd, name)
         except OSError as e:
             if e.errno == errno.ENODATA:
                 continue
@@ -1212,11 +1216,47 @@ def writable_by_others(path: Path, st: os.stat_result, look: "Lookup | None" = N
     return None
 
 
+def _read_checked(path: Path, look: "Lookup | None") -> bytes:
+    """置き場（親の dir。道の先の本物）と画面の段のファイルを開き、開いた物の上で書き手を照らしてから、同じ fd から
+    中身を読む（照らした中身をそのまま流すため。道で読み直さず、ほかの形の中身も読まない）。"""
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        raise Stop(f"画面の段のファイルの置き場を読めません: {path.parent}") from None
+    try:
+        why = writable_by_others(dfd, look)
+        if why:
+            raise Stop(f"画面の段のファイルの置き場（親の dir）が本人の物でないか、本人のほかの人が書き込める（{why}）: "
+                       f"{path.parent}")
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+        except OSError:
+            raise Stop(f"画面の段のファイルを開けません（リンクを含む）: {path}") from None
+    finally:
+        os.close(dfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Stop(f"画面の段のファイルが普通の .py のファイルでない（リンクを含む）: {path}")
+        why = writable_by_others(fd, look)
+        if why:
+            raise Stop(f"画面の段のファイルが本人の物でないか、本人のほかの人が書き込める（{why}）: {path}")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    except OSError:
+        raise Stop(f"画面の段のファイルを読めません: {path}") from None
+    finally:
+        os.close(fd)
+
+
 def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseTool, Path, Path, str]":
     """画面の段のファイルを読み、(CaseTool, 顧客 Repository の根, 案件のフォルダ, 根からの道) を返す。
 
-    読む前に、画面の段のファイルとその置き場（親の dir）に、本人のほかの人が書き込める形が無いことを確かめる
-    （`writable_by_others`。look は試験が差し替える）。
+    画面の段のファイルとその置き場（親の dir）に本人のほかの人が書き込める形が無いことを、開いた物の上で確かめて
+    から、照らした中身をそのまま流す（`_read_checked`・`writable_by_others`。look は試験が差し替える）。
     """
     path = Path(path_text)
     if not path.is_absolute():
@@ -1232,23 +1272,11 @@ def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseToo
         raise Stop(f"画面の段のファイルが Git の作業ツリーの中にありません: {path}")
     if repo.resolve() == Path(__file__).resolve().parents[2]:
         raise Stop("画面の段のファイルは顧客 Repository の物を渡してください（この Repository の物は流さない）")
-    why = writable_by_others(path, st, look)
-    if why:
-        raise Stop(f"画面の段のファイルが本人の物でないか、本人のほかの人が書き込める（{why}）: {path}")
+    source = _read_checked(path, look)
+    mod = ModuleType("mirumeai_case_screen_steps")
+    mod.__file__ = str(path)
     try:
-        dst = os.stat(path.parent)
-    except OSError:
-        raise Stop(f"画面の段のファイルの置き場を読めません: {path.parent}") from None
-    why = "dir でない" if not stat.S_ISDIR(dst.st_mode) else writable_by_others(path.parent, dst, look)
-    if why:
-        raise Stop(f"画面の段のファイルの置き場（親の dir）が本人の物でないか、本人のほかの人が書き込める（{why}）: "
-                   f"{path.parent}")
-    spec = importlib.util.spec_from_file_location("mirumeai_case_screen_steps", path)
-    if spec is None or spec.loader is None:
-        raise Stop(f"画面の段のファイルを読めません: {path}")
-    mod = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(mod)
+        exec(compile(source, str(path), "exec", dont_inherit=True), mod.__dict__)   # noqa: S102 - 照らした中身
         maker = getattr(mod, "case_tool", None)
         if not callable(maker):
             raise Stop(f"画面の段のファイルに case_tool(sw) がありません: {path}")

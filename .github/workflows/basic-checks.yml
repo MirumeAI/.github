@@ -88,7 +88,7 @@ jobs:
         run: python scripts/ci/mutation_engine.py self
 
   # 段は 1 つだけ（上の注釈。 #483）。 前の段の結果に頼らない。 入れる物は元の job（basics）と同じ。
-  secrets:
+  secret_scan:
     name: 秘密情報の走査と CI_ROOT
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -298,16 +298,16 @@ jobs:
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
   checks:
-    needs: [basics, secrets, copies, new_repo, isolation, tools]
+    needs: [basics, secret_scan, copies, new_repo, isolation, tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.secrets.result != 'success' || needs.copies.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
+        if: ${{ needs.basics.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
         run: |
           echo "basics: ${{ needs.basics.result }}"
-          echo "secrets: ${{ needs.secrets.result }}"
+          echo "secret_scan: ${{ needs.secret_scan.result }}"
           echo "copies: ${{ needs.copies.result }}"
           echo "new_repo: ${{ needs.new_repo.result }}"
           echo "isolation: ${{ needs.isolation.result }}"

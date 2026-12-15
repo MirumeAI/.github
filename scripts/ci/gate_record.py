@@ -22,15 +22,37 @@
 差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
 機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
 残り・人の判断の後の head）は、 文を作る前に確かめ、 1 つでも外れたら文を作らずに
-止まる。 確かめられないもの（Reviewer の報告の中身・人の判断が要る変更かの読み・
+止まる。 確かめられないもの（Reviewer の報告の中身・人が Reviewer を頼んだか・人の判断が要る変更かの読み・
 follow-up の分け方）は、 渡されたとおりに書く。
 
 決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`
 （「Reviewer を頼む」の雛形と「Merge の門」）。 雛形が変わったら、 ここも合わせる。
 
-`gate` の `--record` は、 Reviewer の結果と follow-up を書いた JSON:
+Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる（development-docs#1066 の
+2026-12-15 の利用者の決定。 #477）。 `gate` の `--record` は、 次の 2 つの形のどちらか。
+
+Reviewer を頼まれていない Pull Request（既定）は、 `reviews` に `"not_requested"` を書き、 `rounds` を書かない:
 
     {
+      "reviews": "not_requested",
+      "summary": "直したこと（任意）",
+      "skipped_reason": "（下と同じ）",
+      "follow_up": {"in_pr": [], "post_merge": [], "external": [], "backlog": []},
+      "human_required": {"applies": false, "reason": "当たらない理由（1 行）",
+                         "readings": {"author": false}}
+    }
+
+このときの「人の判断が要る変更」の読みは作成者の読み（`readings.author`）だけで、 A・B の読みの欄は書かない（書けば
+止まる）。 作成者が当たると読んだのに `applies` が false なら止まり、 `applies` が true なら下の人の判断を今までどおり
+求める。 門の記録には「Reviewer: 立てていない（既定。人が頼んでいない）」と書く。 人が Reviewer を頼んでいないことは
+道具が確かめられない（Agent が確かめて `reviews` に書く。 門の記録の「道具が見ない条件」に入れる）。
+
+人が Reviewer を頼んで立てた Pull Request は、 Reviewer A・B の結果の回を `rounds` に書く（`reviews` は書かないか
+`"requested"`）。 `reviews` が `"requested"` なのに `rounds` が無い・`"not_requested"` なのに `rounds` がある・どちらの項も
+無い（書き漏れ）・知らない値は止まる:
+
+    {
+      "reviews": "requested",
       "rounds": [
         {"name": "1 回目", "head": "<commit>",
          "a": {"result": "FAIL", "blocker": 0, "major": 1, "in_pr": 1},
@@ -75,6 +97,8 @@ head の Required Verification の PASS は、 今までどおり記録の行で
 人が名指しした head・引き継いだ物を書き、 merge の命令は merge する head を固定する。 1 つでも外れたら止まり、 今の門
 （Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が 2 つ以上（取り込みを重ねた）の
 ときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
+Reviewer を頼まれていない記録（`reviews: "not_requested"`）は引き継ぐ Reviewer の結果が無いので、 人の判断の引き継ぎだけを
+同じ (1)〜(4) で照らす（#477）。
 引き継ぎか下の正本の進みの照らしを使うときは、 動いている門の道具が今の正本の main の物（`GATE_TOOL`）と同じことも
 照らし、 違えば止まる（`check_gate_tool`。 古い clone の道具の照らしで代えない。 clone を最新にして流し直す。 検査の
 流し直しは要らない）。
@@ -232,6 +256,12 @@ FETCH_MAIN = ("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/mai
 
 RESULTS = ("PASS", "PASS WITH FOLLOW-UP", "FAIL")
 COUNTS = ("blocker", "major", "in_pr")
+#: `--record` の `reviews` の値（人が Reviewer A・B を頼んだか。 development-docs#1066 の 2026-12-15 の利用者の決定:
+#: 既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる。 #477）。 書かないときは、 `rounds` が
+#: あれば頼まれた物として読む（前の形）。 どちらも無い記録は止める（書き漏れを通さない）
+REQUESTED, NOT_REQUESTED = "requested", "not_requested"
+#: Reviewer を頼まれていない記録の門の記録に書く行
+NO_REVIEW = "Reviewer: 立てていない（既定。人が頼んでいない）"
 
 #: Reviewer の役割（雛形の 1 行目の名前と「見てほしいこと」）
 ROLES = {
@@ -807,12 +837,27 @@ def load_record(path: str, wt: Path) -> dict:
         rec = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         raise Fatal("--record の JSON を読めません") from None
-    if not isinstance(rec, dict) or not set(rec) <= {"rounds", "summary", "skipped_reason", "follow_up",
+    if not isinstance(rec, dict) or not set(rec) <= {"reviews", "rounds", "summary", "skipped_reason", "follow_up",
                                                      "human_required"} \
-            or not {"rounds", "human_required"} <= set(rec):
-        raise Fatal("--record は rounds・human_required（と任意の summary・skipped_reason・follow_up）で書いてください")
-    rounds = rec["rounds"]
-    if not isinstance(rounds, list) or not rounds:
+            or "human_required" not in rec:
+        raise Fatal("--record は human_required と、reviews・rounds（と任意の summary・skipped_reason・follow_up）で"
+                    "書いてください")
+    # Reviewer を人が頼んだか（#477）。 書かないときは、 rounds があれば頼まれた物（前の形）。 どちらも無ければ止める
+    if "reviews" not in rec and "rounds" not in rec:
+        raise Fatal(f"--record に reviews も rounds もありません（書き漏れを通さない。Reviewer を頼まれていないなら "
+                    f"reviews: \"{NOT_REQUESTED}\"、人が頼んで立てたなら rounds に Reviewer A・B の結果を書く）")
+    reviews = rec.get("reviews", REQUESTED)
+    if type(reviews) is not str or reviews not in (REQUESTED, NOT_REQUESTED):
+        raise Fatal(f"reviews は \"{REQUESTED}\"（人が頼んで Reviewer A・B を立てた）か \"{NOT_REQUESTED}\""
+                    "（頼まれていない）で書いてください")
+    rec["reviews"] = reviews
+    if reviews == NOT_REQUESTED and "rounds" in rec:
+        raise Fatal(f"reviews が \"{NOT_REQUESTED}\" なのに rounds があります（人が頼んで Reviewer を立てたなら、reviews を "
+                    f"\"{REQUESTED}\" にする）")
+    if reviews == REQUESTED and "rounds" not in rec:
+        raise Fatal(f"reviews が \"{REQUESTED}\" なのに rounds がありません（Reviewer A・B の結果を rounds に書く）")
+    rounds = rec.get("rounds", [])
+    if reviews == REQUESTED and (not isinstance(rounds, list) or not rounds):
         raise Fatal("rounds に Reviewer の結果を 1 回以上書いてください")
     for i, r in enumerate(rounds):
         where = f"rounds[{i}]"
@@ -845,7 +890,12 @@ def load_record(path: str, wt: Path) -> dict:
         raise Fatal("human_required は applies・reason・readings（当たるときは adjudication も）で書いてください")
     hr["reason"] = _one_line(hr["reason"], "human_required.reason")
     rd = hr["readings"]
-    if not isinstance(rd, dict) or set(rd) not in ({"a", "b"}, {"author", "a", "b"}) \
+    if reviews == NOT_REQUESTED:
+        # Reviewer を立てていないので、 読みは作成者の物だけ（A・B の読みの欄は無い。 #477）
+        if not isinstance(rd, dict) or set(rd) != {"author"} or type(rd["author"]) is not bool:
+            raise Fatal(f"Reviewer を立てていない記録（reviews: \"{NOT_REQUESTED}\"）の human_required.readings は、"
+                        "作成者の読み author だけを true か false で書いてください（A・B の読みの欄は書かない）")
+    elif not isinstance(rd, dict) or set(rd) not in ({"a", "b"}, {"author", "a", "b"}) \
             or any(type(v) is not bool for v in rd.values()):
         raise Fatal("human_required.readings は a・b（Reviewer の読み）と任意の author（作成者の読み）を、"
                     "true か false で書いてください")
@@ -1225,7 +1275,7 @@ def _ancestor(wt: Path, a: str, b: str) -> bool:
     return _git_out(wt, "merge-base", "--is-ancestor", a, b).returncode == 0
 
 
-def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
+def inherit_check(ctx: Ctx, prev: str, why_needed: str, asked: bool = True) -> dict:
     """取り込みだけの head の変化の照らし（#455。 development-docs#1053 の利用者の決定 a）。 前に確かめた head `prev`
     から merge する head までが、 main を取り込んだだけで、 次の (1)〜(4) をすべて満たすこと（(5) 新しい head の Required
     Verification の PASS は、 門の記録の行の照らしで済む）。 1 つでも外れたら Stop（引き継がず、 今の門のまま）。
@@ -1238,11 +1288,18 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str) -> dict:
       (3) 取り込んだ main の差のファイルが、 Pull Request の差のファイル（分かれ目から `prev` と、 2 つ目の親から head）と
           交わらない（NFC にそろえ、 大文字と小文字を区別しない）
       (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い
+
+    `asked` が偽（Reviewer を頼まれていない記録。 #477）なら、 引き継ぐのは人の判断だけで、 止める文も人の判断の取り直しだけを
+    頼む（照らす (1)〜(4) は同じ）。
     """
     def miss(why: str) -> "NoReturn":
+        if asked:
+            what, redo = ("結果と人の判断", "Reviewer に merge する head を確かめ直してもらい、人の判断が要るなら、merge する "
+                          "head を名指しした判断を取り直してください")
+        else:
+            what, redo = "人の判断", "merge する head を名指しした人の判断を取り直してください。Reviewer は立てていない"
         raise Stop(f"{why_needed}。取り込みだけの head の変化の照らしが通りません（#455）: {why}。前の head `{prev[:12]}` の"
-                   "結果と人の判断は引き継がず、今の門のままです（Reviewer に merge する head を確かめ直してもらい、人の判断が"
-                   "要るなら、merge する head を名指しした判断を取り直してください）")
+                   f"{what}は引き継がず、今の門のままです（{redo}）")
 
     h = ctx.head
     parents = _parents(ctx.wt, h)
@@ -1392,8 +1449,10 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if _run(["git", *FETCH_MAIN], ctx.wt).returncode != 0:
         raise Fatal("origin の main を fetch できません")
     main = _git(ctx.wt, "rev-parse", "origin/main")
+    asked = rec is None or rec["reviews"] == REQUESTED      # Reviewer を人が頼んで立てたか（#477。 --sync は前のまま）
     if not main.startswith(m["base"]):
-        raise Stop("main が検査の基準から進みました（main を取り込み、検査を流し直し、Reviewer に確かめ直してもらってください）")
+        raise Stop("main が検査の基準から進みました（main を取り込み、検査を流し直し"
+                   + ("、Reviewer に確かめ直してもらってください）" if asked else "てください）"))
     if _run(["git", "merge-base", "--is-ancestor", main, ctx.head], ctx.wt).returncode != 0:
         raise Stop("head が main を含みません")
     # 正本が検査の後に進んでいないか（進んでいたら、 正本の clone を最新にして流し直す。 #311）
@@ -1408,9 +1467,10 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                              "確かめてください（門の記録の「ガードの写し」）")
         return ctx, sync_record(ctx, m, skipped, reason, canon, s), merge_command(ctx, main, canon)
 
-    # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること
+    # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること（人が頼んで立てたときだけ。 頼まれていない
+    # 記録は rounds が無く、 照らす結果も無い。 #477）
     last = {}
-    for r in rec["rounds"]:
+    for r in rec.get("rounds", []):
         for role in ("a", "b"):
             if role in r:
                 last[role] = (r["head"], r[role])
@@ -1419,7 +1479,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     ps = _parents(ctx.wt, ctx.head)
     prev = ps[0] if len(ps) == 2 else None
     inherited = []
-    for role in ("a", "b"):
+    for role in (("a", "b") if asked else ()):
         letter = ROLES[role][0]
         if role not in last:
             raise Stop(f"Reviewer {letter} の結果がありません")
@@ -1437,30 +1497,35 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         raise Stop("In-PR の直しが残っています")
     hr = rec["human_required"]
     rd = hr["readings"]
-    seen = {"作成者": rd.get("author", hr["applies"]), "A": rd["a"], "B": rd["b"]}   # author が無い前の形は applies
+    if asked:
+        seen = {"作成者": rd.get("author", hr["applies"]), "A": rd["a"], "B": rd["b"]}   # author が無い前の形は applies
+    else:
+        seen = {"作成者": rd["author"]}         # Reviewer を立てていないので、 作成者の読みだけ（#477）
     split = len(set(seen.values())) > 1
     guessed = "" if "author" in rd else \
         "（作成者の読みは渡されず、人の判断に回すかを作成者の読みとして書いた。readings.author で渡す）"
     if any(seen.values()) and not hr["applies"]:
-        raise Stop("人の判断が要る変更かの読みに「当たる」があります（作成者・A・B のどれかが当たると読んだら、"
-                   "applies を true にして、人の判断に回してください）")
+        raise Stop("人の判断が要る変更かの読みに「当たる」があります（" + ("作成者・A・B のどれか" if asked else "作成者")
+                   + "が当たると読んだら、applies を true にして、人の判断に回してください）")
     named = named_head(ctx, hr["adjudication"]["words"], prev) if hr["applies"] else ""
     if named and not ctx.head.startswith(named):
         inherited.append("人の判断")
     chk = None
     if inherited:
         why = "・".join(inherited) + "が、merge する head の前の head の物です"
-        chk = inherit_check(ctx, prev, why)
+        chk = inherit_check(ctx, prev, why, asked)
         check_gate_tool(canon, why + "（取り込みだけの head の変化の引き継ぎ）")
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
-           "### Reviewer", "",
-           "| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |",
-           "|---|---|---|---|"]
-    out += [f"| {r['name']} | {r['head'][:12]} | {_cell(r.get('a'))} | {_cell(r.get('b'))} |" for r in rec["rounds"]]
+           "### Reviewer", ""]
+    if asked:
+        out += ["| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |", "|---|---|---|---|"]
+        out += [f"| {r['name']} | {r['head'][:12]} | {_cell(r.get('a'))} | {_cell(r.get('b'))} |" for r in rec["rounds"]]
+    else:
+        out += [NO_REVIEW]
     if rec.get("summary", "").strip():
         out += ["", rec["summary"].strip()]
     if chk:
@@ -1480,7 +1545,11 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     out += ["", "### 人の判断が要る変更か", ""]
     if hr["applies"]:
         adj = hr["adjudication"]
-        if split:
+        if not asked:
+            head_line = (f"当たる（作成者の読み。Reviewer は立てていない）。{hr['reason']}" if rd["author"] else
+                         f"当たるものとして扱う（作成者は当たらないと読んだが、人の判断に回した。Reviewer は立てていない）。"
+                         f"{hr['reason']}")
+        elif split:
             yn = {True: "当たる", False: "当たらない"}
             said = "・".join(f"{k} {yn[v]}" for k, v in seen.items())
             head_line = f"当たるものとして扱う（読みが分かれた: {said}。分かれたので人の判断に回した）。{hr['reason']}"
@@ -1496,11 +1565,16 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         out += [head_line + guessed, "",
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"
                 f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` {same}"]
-    else:
+    elif asked:
         out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}" + guessed]
-    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
-            "人の判断が要る変更の読み" + ("・取り込みだけの head の変化の引き継ぎ" if chk else "") + "）は満たす。道具が見ない条件（development-docs の "
-            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
+    else:
+        out += [f"当たらない（作成者の読み。Reviewer は立てていない）。{hr['reason']}"]
+    out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・"
+            + ("Reviewer A・B の最後の結果・In-PR の残り・人の判断が要る変更の読み" if asked else
+               "In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕")
+            + ("・取り込みだけの head の変化の引き継ぎ" if chk else "") + "）は満たす。道具が見ない条件（development-docs の "
+            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
+            + ("" if asked else "人が Reviewer を頼んでいないか〔記録の reviews は Agent が書いた〕・") + "follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
@@ -1588,7 +1662,7 @@ def main(argv: "list | None" = None) -> int:
     p = sub.add_parser("gate", help="門の記録と、head を固定した merge の命令")
     common(p, True)
     way = p.add_mutually_exclusive_group(required=True)
-    way.add_argument("--record", help="Reviewer の結果と follow-up の JSON")
+    way.add_argument("--record", help="Reviewer の結果（頼まれていなければ reviews: not_requested）と follow-up の JSON")
     way.add_argument("--sync", action="store_true",
                      help="写しの同期の Pull Request を、Reviewer A・B と人の判断の代わりに道具の照らしで通す（development-docs#972）")
     p.add_argument("--skipped-reason", help="--sync のとき、検査で飛ばした試験の理由（1 行。Agent が確かめた物）")

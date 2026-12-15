@@ -53,16 +53,17 @@ Reviewer への頼み・Merge の門の記録・merge の後の記録・PR の�
 
 ```bash
 G=<この Repository の clone>/scripts/ci/gate_record.py
-python3 $G review <作業ツリー> --pr 42 --issue 41 --role a --rv-log <検査の出力>   # 頼み（B は --role b と --human）
+python3 $G review <作業ツリー> --pr 42 --issue 41 --role a --rv-log <検査の出力>   # 人が Reviewer を頼んだ PR の頼み（B は --role b と --human）
 python3 $G body <作業ツリー> --pr 42 --rv-log <検査の出力> --out body.md           # 本文の記録の行の差し替え
-python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --record record.json --out gate.md
+python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --record record.json --out gate.md   # Reviewer を頼まれていない PR も（record.json に reviews: not_requested）
 python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --sync --out gate.md          # 写しの同期の PR（Reviewer と人の判断の代わりに道具が照らす）
 python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out merged.md
 ```
 
 - `review` の `--look`・`--fixed`・`--human` には、人の判断・人の確認の言葉に触れるだけの文を書けます。記録の形（印の言葉の後に `:` などの区切りや、`PASS`・`承認` などの結果の言葉が来る形）は止まります。止まったら `が完了したかを確かめる`・`の完了を待つか` のように言い直します
 - `gate` は、機械で確かめられる門の条件（head と検査の記録・main の進み・正本〔`MirumeAI/.github` の main〕の進み・Reviewer の結果・In-PR の残り・人の判断の言葉がこの PR と今の head を名指ししているか）が 1 つでも外れたら止まります。通れば、門の記録と head を固定した merge の命令を作ります。`--record` の形は道具の冒頭にあります
-- `gate` は、merge する head が main を取り込んだ merge commit で、Reviewer A・B の最後の結果か人の判断の言葉の head が、その 1 つ目の親（取り込む前の head）のとき、次がすべて通ったときだけ、それを引き継ぎます（#455。development-docs#1053 の利用者の決定 a）。(1) 足された commit が main の取り込みの merge 1 つだけで、PR 側の親が前に確かめた head。(2) `git show --cc` が空で、取り込みで足された差が取り込んだ main の差と同じ。(3) 取り込んだ main の差のファイルが PR の差のファイルと交わらない。(4) 取り込んだ main の差に守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`。守りの検査の対象外と許しの一覧 `.ci-*` と Core の `tests/ci/` も。dir の名前そのものの道〔symlink・submodule〕も当てる）が無い。(5) merge する head の検査の記録が PASS。門の記録に、照らした結果・前に確かめた head・人が名指しした head・引き継いだ物を書き、merge の命令は merge する head を固定します。1 つでも外れたら止まり、今の門（確かめ直しと、merge する head を名指しした人の判断）へ戻します。record.json に書くのは、今までどおり Reviewer が実際に見た head と人の言葉のままです
+- Reviewer A・B は既定で立てません（大きい修正が入る PR で人が頼んだときだけ。development-docs#1066 の 2026-12-15 の利用者の決定。#477）。頼まれていない PR は、record.json に `"reviews": "not_requested"` を書き、`rounds` を書きません。`gate` は Reviewer の回を求めずに門の記録を作り、「Reviewer: 立てていない（既定。人が頼んでいない）」と書きます。人の判断が要る変更かは作成者の読み（`readings.author`）だけで受け（A・B の読みの欄は書かない。書けば止まる）、当たるなら今までどおり決まった形の人の判断（`adjudication`）を求めます。人が頼んで立てた PR は、`rounds` に A・B の結果を書き（`reviews` は書かないか `"requested"`）、今までどおり照らします。`reviews` も `rounds` も無い記録（書き漏れ）・`"requested"` なのに `rounds` が無い・`"not_requested"` なのに `rounds` がある・知らない値の記録は止まります。人が Reviewer を頼んでいないことは道具が確かめられないので、Agent が確かめて書きます（門の記録の「道具が見ない条件」に入ります）
+- `gate` は、merge する head が main を取り込んだ merge commit で、Reviewer A・B の最後の結果か人の判断の言葉の head が、その 1 つ目の親（取り込む前の head）のとき、次がすべて通ったときだけ、それを引き継ぎます（#455。development-docs#1053 の利用者の決定 a）。(1) 足された commit が main の取り込みの merge 1 つだけで、PR 側の親が前に確かめた head。(2) `git show --cc` が空で、取り込みで足された差が取り込んだ main の差と同じ。(3) 取り込んだ main の差のファイルが PR の差のファイルと交わらない。(4) 取り込んだ main の差に守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`。守りの検査の対象外と許しの一覧 `.ci-*` と Core の `tests/ci/` も。dir の名前そのものの道〔symlink・submodule〕も当てる）が無い。(5) merge する head の検査の記録が PASS。門の記録に、照らした結果・前に確かめた head・人が名指しした head・引き継いだ物を書き、merge の命令は merge する head を固定します。1 つでも外れたら止まり、今の門（確かめ直しと、merge する head を名指しした人の判断）へ戻します。record.json に書くのは、今までどおり Reviewer が実際に見た head と人の言葉のままです。Reviewer を頼まれていない記録（`reviews: "not_requested"`）は、引き継ぐ Reviewer の結果が無いので、人の判断の引き継ぎだけを同じ (1)〜(5) で照らします（外れたら、merge する head を名指しした人の判断を取り直します。#477）
 - `gate` は、検査の後に正本の main が進んでいても、進みで変わったファイルがどれも正本の検査が読まない物（`gate_record.CANON_NOT_READ`。人と Agent の道具とその試験・人の読む文書。workflow に名指しされた物は除く）なら、検査を流し直さずに通し、門の記録に前と今の正本の commit と変わったファイルを書きます（#455）。ほかの物が変わったら、今までどおり同じ head で流し直すと出して止まります
 - 引き継ぎか正本の進みの照らしを使うときは、動いている `gate_record.py` が今の正本の main の物と同じことも照らし、違えば止まります（古い clone の門の道具の照らしで代えないため。clone を最新にして流し直します。検査の流し直しは要りません）
 - 道具が見ない門の条件と、人の確認（Human Verification）が要るかは、Agent が確かめてから merge します。base が main でない PR と、人の確認が要る PR は、この道具の外です

@@ -832,6 +832,66 @@ t DENY  "@@FILE@@x; git push origin main"
 t DENY  $'@@FILE@@x\ngit push origin main'
 t DENY  "@@FILE@@x; git push --force origin feature/1-x"
 
+echo "== 書き方によらず、 守る Branch を見分ける（#472） =="
+# 試しの家（HOME を替えて流す）の下の Repository と、 家の設定の別名
+setup_repo "$WORK/home/r_main" main
+setup_repo "$WORK/home/r_feat" feature/9-h
+git config --file "$WORK/home/.gitconfig" alias.gci commit
+H="HOME=$WORK/home"
+te DENY  "$H" 'git -C ~/r_main commit -m x'
+te DENY  "$H" 'cd ~/r_main && git commit -m x'
+te DENY  "$H" 'cd ~ && cd r_main && git commit -m x'
+te DENY  "$H" 'git -C $HOME/r_main commit -m x'
+te DENY  "$H" 'cd "$HOME/r_main" && git commit -m x'
+te DENY  "$H" 'cd ~ && git -C r_main commit -m x'
+te DENY  "$H" 'cd && cd r_main && git commit -m x'
+te ALLOW "$H" 'git -C ~/r_feat commit -m x'                          "$WORK/home/r_main"
+te ALLOW "$H" 'cd ~/r_feat && git commit -m x'                       "$WORK/home/r_main"
+te ALLOW "$H" 'cd ~ && cd r_feat && git commit -m x'                 "$WORK/home/r_main"
+te ALLOW "$H" 'git -C ~/r_main status'
+te ALLOW "$H" 'cd ~/r_main && git log -1'
+te DENY  "$H" 'git gci -m x'                                         "$WORK/on_main"
+te ALLOW "$H" 'git gci -m x'                                         "$WORK/on_feature"
+# cd を重ねたとき・-C を cd の先から読むとき
+t DENY  "cd $WORK && cd on_main && git commit -m x"
+t ALLOW "cd $WORK && cd on_feature && git commit -m x"              "$WORK/on_main"
+t DENY  "cd $WORK/on_feature && cd ../on_main && git commit -m x"
+t ALLOW "cd $WORK/on_main && cd ../on_feature && git commit -m x"   "$WORK/on_main"
+t DENY  "cd $WORK && git -C on_main commit -m x"
+t ALLOW "cd $WORK && git -C on_feature commit -m x"                 "$WORK/on_main"
+t DENY  "git -C $WORK -C on_main commit -m x"
+t DENY  "cd -P $WORK/on_main && git commit -m x"
+t DENY  "cd $WORK/on_main && cd $WORK/on_feature && cd - && git commit -m x"
+t ALLOW "cd $WORK/on_feature && cd $WORK/on_main && cd - && git commit -m x" "$WORK/on_main"
+# Repository の設定の別名・命令の文の別名
+git -C "$WORK/on_main" config alias.ci commit
+git -C "$WORK/on_main" config alias.c2 ci
+git -C "$WORK/on_main" config alias.sh1 '!git commit -m x'
+git -C "$WORK/on_main" config alias.status commit                   # 組み込みを隠す別名は git が使わない
+git -C "$WORK/on_feature" config alias.ci commit
+git -C "$WORK/on_feature" config alias.p push
+t DENY  "git ci -m x"                                                "$WORK/on_main"
+t DENY  "git c2 -m x"                                                "$WORK/on_main"
+t DENY  "git sh1"                                                    "$WORK/on_main"
+t ALLOW "git status"                                                 "$WORK/on_main"
+t ALLOW "git ci -m x"                                                "$WORK/on_feature"
+t DENY  "git p origin main"                                          "$WORK/on_feature"
+t ALLOW "git p origin feature/1-x"                                   "$WORK/on_feature"
+t DENY  "git -c alias.zz=commit zz -m x"                             "$WORK/on_main"
+t DENY  "git -c alias.ZZ=commit zz -m x"                             "$WORK/on_main"
+t ALLOW "git -c alias.zz=commit zz -m x"                             "$WORK/on_feature"
+t DENY  "git --config-env=alias.zz=V zz -m x"                        "$WORK/on_main"
+t ALLOW "git frobnicate"                                             "$WORK/on_main"
+# GitHub の上に Repository を作る・fork する・GitHub の上の Repository を同期する
+t DENY  "gh repo create MirumeAI/x --private"
+t DENY  "gh repo new x"
+t DENY  "gh repo fork MirumeAI/x"
+t DENY  "gh repo sync MirumeAI/x"
+t DENY  "gh repo sync --branch main MirumeAI/x"
+t ALLOW "gh repo sync"
+t ALLOW "gh repo sync --branch main"
+t ALLOW "gh repo view MirumeAI/x"
+
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は
 # 終了コード 2 だけを拒否として扱うので、 ガードのファイルが無い・bash が無いときも 2 で

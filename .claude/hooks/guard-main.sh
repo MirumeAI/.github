@@ -85,6 +85,47 @@ RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変え�
 # $1 が $2 の略（$3 文字以上の頭）か。 git は紛れの無い旗の略を受け付ける（--tag・--del など）
 prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 
+# 書き方によらず、 どの Repository への操作かを読む（#472）。 bash が展開してから git に渡す
+# 家の道（`~`・`~/…`・`$HOME` で始まる道）は、 家の道に直して読む
+home_path() {
+  local p="$1" h="${HOME:-}"
+  [ -n "$h" ] || { printf '%s' "$p"; return; }
+  case "$p" in
+    '~') p="$h" ;;
+    '~/'*) p="$h/${p#'~/'}" ;;
+    '$HOME') p="$h" ;;
+    '$HOME/'*) p="$h/${p#'$HOME/'}" ;;
+  esac
+  printf '%s' "$p"
+}
+# $1 の場所から見た $2 の道（$2 が相対の道なら $1 の下。 cd を重ねた先と、 cd の先からの -C に使う）
+join_path() {
+  case "$2" in
+    /*|'$'*|'~'*) printf '%s' "$2" ;;
+    *) printf '%s/%s' "${1:-.}" "$2" ;;
+  esac
+}
+# $1 が git の別名なら中身を出して 0。 別名でない・組み込みの子命令（git は組み込みを隠す別名を使わない）なら 1。
+# 別名は、 命令の文の `-c alias.<名前>=…`（後の物が勝つ）と、 その Repository・家・機械の設定から読む
+git_alias() {
+  local n v k
+  n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  v=""
+  for ((k=${#CLI_AN[@]}-1; k>=0; k--)); do
+    if [ "${CLI_AN[$k]}" = "alias.$n" ]; then v="${CLI_AV[$k]}"; break; fi
+  done
+  if [ -z "$v" ]; then
+    if [ -d "$TARGET" ]; then
+      v="$(git -C "$TARGET" config --get "alias.$n" 2>/dev/null || true)"
+    else
+      v="$(git -C / config --get "alias.$n" 2>/dev/null || true)"   # 場所を読めないときは家と機械の設定だけ
+    fi
+  fi
+  [ -n "$v" ] || return 1
+  case " $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') " in *" $1 "*) return 1 ;; esac
+  printf '%s' "$v"
+}
+
 # ---------------------------------------------------------------- 入力
 # python3 が無い環境では判定できない。 **素通しせず拒否する。**
 # 通してしまうと、 ガードが無いことに誰も気づかないまま進んでしまう。
@@ -921,9 +962,15 @@ for t in unwrap(raw):
 
 if len(seen) > CD_MAX:
     extra = [['@@CD_MAX@@']]
-for toks in chunks + extra:
+for toks in chunks:
     if toks:
         print('\x1f'.join(toks))
+# 足した「cd と git の組」の前に印を置く（#472。 下で、 組の cd を文の頭から重ねた先と混ぜないため）
+if extra:
+    print('@@EXTRA@@')
+    for toks in extra:
+        if toks:
+            print('\x1f'.join(toks))
 PY
 )" || deny "python3 で命令を分けられない" "python3 -c 'print(1)' が動くかを確かめてください。"
 
@@ -934,6 +981,8 @@ esac
 
 # cd で移動した先を追う（`cd X && git push` に効かせる）
 CWD_OVERRIDE=""
+OLD_CWD=""                                   # 1 つ前の cd の前の場所（`cd -` の先）
+EXTRA=0                                      # 1 なら、 下の区切りが足した「cd と git の組」を読んでいる
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   IFS=$'\x1f' read -r -a TOK <<< "$line"
@@ -942,9 +991,38 @@ while IFS= read -r line; do
   if [ "$prog" = "@@CD_MAX@@" ]; then
     deny "cd の先を決められない git が多すぎる（調べる場所の数の上限を超えた）" "命令を分けてください。"
   fi
+  # 足した組は、 前と同じく 1 つの cd の先だけを見る（文の頭から重ねた先は、 上の区切りの並びで見た）
+  if [ "$prog" = "@@EXTRA@@" ]; then
+    EXTRA=1; CWD_OVERRIDE=""; OLD_CWD=""
+    continue
+  fi
   # ---- cd の追跡 ----
-  if [ "$prog" = "cd" ] && [ -n "${TOK[1]:-}" ]; then
-    CWD_OVERRIDE="${TOK[1]}"
+  # 重ねた cd は前の先から読む。 家の道は直す（#472）。 引数の無い cd は家へ、 `cd -` は 1 つ前の場所へ移る。
+  # 先の前の旗（-L・-P など）と `--` は読み飛ばす
+  if [ "$prog" = "cd" ]; then
+    j=1
+    while :; do
+      case "${TOK[$j]:-}" in
+        --) j=$((j+1)); break ;;
+        -) break ;;
+        -[LPe@]*) j=$((j+1)) ;;
+        *) break ;;
+      esac
+    done
+    d="${TOK[$j]:-}"
+    if [ "$EXTRA" = "1" ]; then
+      [ -n "$d" ] && CWD_OVERRIDE="$(home_path "$d")"
+      continue
+    fi
+    if [ -z "$d" ]; then
+      nd="${HOME:-}"
+    elif [ "$d" = "-" ]; then
+      nd="${OLD_CWD:-\$OLDPWD}"              # この文の中で 1 つ前に居た場所
+    else
+      nd="$(join_path "$CWD_OVERRIDE" "$(home_path "$d")")"
+    fi
+    OLD_CWD="${CWD_OVERRIDE:-.}"
+    CWD_OVERRIDE="$nd"
     continue
   fi
 
@@ -957,6 +1035,7 @@ while IFS= read -r line; do
   # ---- 対象 Repository を決める ----
   TARGET="${CWD_OVERRIDE:-.}"
   ARGS=()
+  CLI_AN=(); CLI_AV=()                       # 命令の文の `-c alias.<名前>=<中身>`（#472）
   OTHER_REPO=""                              # --git-dir・--work-tree を付けた（対象の Repository を確かに読めない）
   i=1
   while [ $i -lt ${#TOK[@]} ]; do
@@ -965,7 +1044,7 @@ while IFS= read -r line; do
     # -C・-c（`git branch -C`・`git commit -C` など）は子命令の旗なので、 ARGS に残す
     if [ "$prog" = "git" ] && [ ${#ARGS[@]} -eq 0 ]; then
       case "$t" in
-        -C) TARGET="${TOK[$((i+1))]:-.}"; i=$((i+2)); continue ;;
+        -C) TARGET="$(join_path "$TARGET" "$(home_path "${TOK[$((i+1))]:-.}")")"; i=$((i+2)); continue ;;
         -c)                                  # git -c key=val
           kv="$(printf '%s' "${TOK[$((i+1))]:-}" | tr '[:upper:]' '[:lower:]')"
           case "$kv" in
@@ -973,6 +1052,7 @@ while IFS= read -r line; do
             push.default=simple|push.default=current|push.default=upstream) ;;
             push.default=*) deny "設定で送り先が決まる push (git -c $kv)" "対象: $TARGET" ;;
             remote.*.push=*) deny "設定で送り先が決まる push (git -c remote.<名前>.push)" "対象: $TARGET" ;;
+            alias.*=*) av="${TOK[$((i+1))]:-}"; CLI_AN+=("${kv%%=*}"); CLI_AV+=("${av#*=}") ;;
           esac
           i=$((i+2)); continue ;;
         # 値を取る全体の旗。 値を離した形（--git-dir <道>）も読み、 値を子命令と取り違えない
@@ -986,6 +1066,8 @@ while IFS= read -r line; do
           case "$kn" in
             push.followtags|push.default|remote.*.push|branch.*.merge)
               deny "設定を外から渡す push の設定 (git --config-env $kn)" "対象: $TARGET" ;;
+            alias.*)
+              deny "設定を外から渡す git の別名 (git --config-env $kn)" "対象: $TARGET" ;;
           esac
           continue ;;
         # 値を取らない全体の旗（git の説明書の一覧）
@@ -1006,6 +1088,44 @@ while IFS= read -r line; do
     case "$sub" in
       commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag|reset|switch|checkout|pull|fetch)
         deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。" ;;
+    esac
+  fi
+  # ---- git の別名を解く（#472）----
+  # 別名で commit・push などを呼ぶ形も、 git と同じに中身へ置き換えてから下で調べる。 shell で流す別名
+  # （! で始まる）・旗で始まる別名・中身を読めない別名は止める
+  if [ "$prog" = "git" ] && [ -n "$sub" ]; then
+    hops=0
+    while av="$(git_alias "$sub")"; do
+      hops=$((hops+1))
+      [ "$hops" -le 8 ] || deny "git の別名が深すぎる ($sub)" "対象: $TARGET"
+      case "$av" in
+        '!'*) deny "中身を読めない git の別名 ($sub は shell の命令)" "対象: $TARGET" ;;
+      esac
+      sw="$(printf '%s' "$av" | python3 -I -X utf8 -c 'import shlex,sys
+try:
+    w = shlex.split(sys.stdin.read())
+except ValueError:
+    sys.exit(3)
+print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない git の別名 ($sub)" "対象: $TARGET"
+      case "$sw" in
+        "@@W@@"?*) sw="${sw#@@W@@}" ;;
+        *) deny "中身を読めない git の別名 ($sub)" "対象: $TARGET" ;;
+      esac
+      IFS=$'\x1f' read -r -a AW <<< "$sw"
+      case "${AW[0]:-}" in
+        ""|-*) deny "中身を読めない git の別名 ($sub)" "対象: $TARGET" ;;
+      esac
+      ARGS=("${AW[@]}" "${rest[@]}")
+      sub="${ARGS[0]}"
+      rest=("${ARGS[@]:1}")
+    done
+    # 家の道に直せない -C・cd の先（~<名前> など）は、 その場所の Branch を読めない。 書き込みは止める
+    case "$TARGET" in
+      '~'*)
+        case "$sub" in
+          commit|merge|rebase|cherry-pick|revert|am|push|branch|update-ref|tag)
+            deny "家の道に直せない場所（$TARGET）での $sub" "道を書き下してください。" ;;
+        esac ;;
     esac
   fi
   joined=" ${rest[*]} "
@@ -1296,6 +1416,23 @@ while IFS= read -r line; do
           edit|delete|archive|rename|set-default)
             deny "gh repo ${rest[0]} による Repository 設定の変更" \
                  "Visibility やアーカイブの変更は人が行ってください。" ;;
+          # Repository を作る・fork するのは人（#472。 Public の境と Organization の外への写しを変えうる）
+          create|new|fork)
+            deny "gh repo ${rest[0]} による Repository の作成" \
+                 "Repository を作る・fork するのは人が行ってください。" ;;
+          # 引数で名指しした Repository の同期は、 GitHub の上の Branch を書き換える。 手元の clone の同期
+          # （引数の無い形）は git pull と同じなので通す
+          sync)
+            sskip=0
+            for a in "${rest[@]:1}"; do
+              if [ "$sskip" = "1" ]; then sskip=0; continue; fi
+              case "$a" in
+                -b|--branch|-s|--source) sskip=1 ;;
+                -*) ;;
+                *) deny "gh repo sync による GitHub の上の Repository の同期 ($a)" \
+                        "GitHub の上の Branch は Pull Request で変えてください。" ;;
+              esac
+            done ;;
         esac ;;
       secret|variable|ruleset)
         deny "gh $sub による設定の変更" "" ;;

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import pickle
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import screen_walk as sw
@@ -611,6 +614,7 @@ class Case:
         self.repo = self.case / "customer-repo"
         (self.repo / ".git").mkdir(parents=True)
         (self.repo / "dev").mkdir()
+        os.chmod(self.repo / "dev", 0o755)     # 置き場の照らしが、流す人の umask と群に依らないように
         self.steps = self.repo / "dev" / "screen_steps.py"
         self.steps.write_text(CASE_STEPS, encoding="utf-8")
         os.chmod(self.steps, 0o644)
@@ -1963,10 +1967,355 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("others）が書ける", err)
         os.chmod(c.steps, 0o644)
+        os.chmod(c.steps.parent, 0o757)
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 2)
+        self.assertIn("置き場（親の dir）", err)
+        os.chmod(c.steps.parent, 0o755)
         c.steps.write_text("def case_tool(sw):\n    return 1\n", encoding="utf-8")
         code, out, err, _ = run_main(c, self.gk)
         self.assertEqual(code, 2)
         self.assertIn("CaseTool", err)
+
+
+# ------------------------------------------------------------------ 画面の段のファイルの書き手の照らし
+
+ME = os.geteuid()
+OTHER = ME + 1000
+UNDEF = 0xFFFFFFFF
+A_USER_OBJ, A_USER, A_GROUP_OBJ, A_GROUP, A_MASK, A_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+
+
+def mini_steps(mark, step="look"):
+    """読み込まれたら印（mark）を残す、小さな画面の段のファイルの中身。"""
+    return (f"from pathlib import Path\n"
+            f"Path({str(mark)!r}).write_text('loaded', encoding='utf-8')\n"
+            f"def case_tool(sw):\n"
+            f"    return sw.CaseTool(description='t', steps=({step!r},), find_group=lambda w: None,\n"
+            f"                       walk=lambda run: None)\n")
+
+
+def acl_bytes(*entries, version=2):
+    """拡張属性の中身（版と、(種類, 権限, 番号) の並び。本物と同じく種類と番号の順に並べる）。"""
+    ordered = sorted(entries, key=lambda e: (e[0], e[2]))
+    return struct.pack("<I", version) + b"".join(struct.pack("<HHI", t, p, i) for t, p, i in ordered)
+
+
+#: 持ち主 rw・群 r・others r だけの形
+ACL_BASE = ((A_USER_OBJ, 6, UNDEF), (A_GROUP_OBJ, 4, UNDEF), (A_OTHER, 4, UNDEF))
+
+
+def user(name, uid, gid):
+    return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid)
+
+
+def eio(_fd):
+    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def inode(target):
+    """道か開いた fd の (dev, ino)。"""
+    st = os.fstat(target) if isinstance(target, int) else os.stat(target)
+    return st.st_dev, st.st_ino
+
+
+class FakeAccounts:
+    """群の名簿・利用者の一覧・拡張属性を差し替えた読み手（本物の群と ACL を試験の中で作らずに照らす）。
+
+    拡張属性の読み手は、開いた fd だけを受ける（道を渡すと落ちる）。中身は道の (dev, ino) で引く。
+    """
+
+    def __init__(self, gid, *, primary=None, members=(), others=(), groups=None, acls=None, listed=(),
+                 xattr_error=None, get_error=None, list_error=None, only=None, no_xattr=False, fstat=None):
+        self.groups = {gid: SimpleNamespace(gr_mem=list(members))} if groups is None else groups
+        self.users = [user("me-q", ME, gid if primary is None else primary), *others]
+        self.acls = {(inode(p), n): v for (p, n), v in (acls or {}).items()}   # (道, 名前) -> 中身
+        self.listed = list(listed)            # 拡張属性の一覧に足す名前
+        self.xattr_error = xattr_error        # 拡張属性を読むときの誤り（一覧と中身）
+        self.get_error = get_error            # 拡張属性の中身を読むときだけの誤り
+        self.list_error = list_error          # 拡張属性の一覧を読むときだけの誤り
+        self.only = None if only is None else inode(only)   # listed と誤りを効かせる道（None はどの道にも）
+        self.no_xattr = no_xattr
+        self.fstat = fstat
+
+    def _here(self, key):
+        return self.only is None or key == self.only
+
+    def _pwnam(self, name):
+        for u in self.users:
+            if u.pw_name == name:
+                return u
+        raise KeyError(name)
+
+    def _pwuid(self, uid):
+        for u in self.users:
+            if u.pw_uid == uid:
+                return u
+        raise KeyError(uid)
+
+    @staticmethod
+    def _fd(fd):
+        if not isinstance(fd, int):
+            raise TypeError(f"開いた fd でない: {fd!r}")
+        return inode(fd)
+
+    def _getxattr(self, fd, name):
+        key = self._fd(fd)
+        err = self.xattr_error if self.xattr_error is not None else self.get_error
+        if err is not None and self._here(key):
+            raise OSError(err, os.strerror(err))
+        if (key, name) not in self.acls:
+            raise OSError(errno.ENODATA, os.strerror(errno.ENODATA))
+        return self.acls[(key, name)]
+
+    def _listxattr(self, fd):
+        key = self._fd(fd)
+        err = self.xattr_error if self.xattr_error is not None else self.list_error
+        if err is not None and self._here(key):
+            raise OSError(err, os.strerror(err))
+        return [n for (k, n) in self.acls if k == key] + (self.listed if self._here(key) else [])
+
+    def lookup(self):
+        return sw.Lookup(fstat=self.fstat or os.fstat,
+                         getgrgid=lambda g: self.groups[g], getpwnam=self._pwnam, getpwuid=self._pwuid,
+                         getpwall=lambda: list(self.users),
+                         getxattr=None if self.no_xattr else self._getxattr,
+                         listxattr=None if self.no_xattr else self._listxattr)
+
+
+class CaseFileWritersTest(unittest.TestCase):
+    """画面の段のファイルとその置き場（親の dir）に本人のほかの人が書き込める形があれば、読み込む前に止める。
+
+    通るときは、照らした中身をそのまま流す。段のファイルは読み込まれたら印を残す形にし、止めたときに読み込んで
+    いないことも照らす。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.mark = root / "LOADED"
+        self.other_mark = root / "OTHER-LOADED"
+        self.repo = root / "case" / "customer-repo"
+        (self.repo / ".git").mkdir(parents=True)
+        self.dir = self.repo / "dev"
+        self.dir.mkdir()
+        os.chmod(self.dir, 0o755)
+        self.f = self.dir / "screen_steps.py"
+        self.f.write_text(mini_steps(self.mark), encoding="utf-8")
+        os.chmod(self.f, 0o644)
+        self.gid = os.stat(self.f).st_gid
+        self.dgid = os.stat(self.dir).st_gid
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def modes(self, fmode=0o644, dmode=0o755):
+        os.chmod(self.f, fmode)
+        os.chmod(self.dir, dmode)
+
+    def stops(self, look, place, path=None):
+        self.mark.unlink(missing_ok=True)
+        with self.assertRaises(sw.Stop) as cm:
+            sw.load_case(str(path or self.f), look=look)
+        msg = str(cm.exception)
+        if place == "dir":
+            self.assertIn("置き場（親の dir）", msg)
+        else:
+            self.assertNotIn("置き場", msg)
+        self.assertFalse(self.mark.exists(), "止める前に段のファイルを読み込んだ")
+        return msg
+
+    def passes(self, look):
+        tool, repo, case, rel = sw.load_case(str(self.f), look=look)
+        self.assertEqual((tool.steps, repo, rel), (("look",), self.repo, "dev/screen_steps.py"))
+        self.assertTrue(self.mark.exists())
+        self.assertFalse(self.other_mark.exists())
+        self.mark.unlink()
+
+    def test_only_self_can_write_passes(self):
+        f, d = self.f, self.dir
+        own = acl_bytes((A_USER_OBJ, 6, UNDEF), (A_USER, 6, ME), (A_GROUP_OBJ, 6, UNDEF), (A_MASK, 6, UNDEF),
+                        (A_OTHER, 4, UNDEF))
+        cases = {
+            "plain": (0o644, 0o755, {}),
+            "group-self": (0o664, 0o2775, {}),
+            "acl-self": (0o664, 0o2775, {"acls": {(f, sw.ACL_ACCESS): own, (d, sw.ACL_ACCESS): own,
+                                                  (d, sw.ACL_DEFAULT): own}}),
+            "other-attr": (0o644, 0o755, {"listed": ["security.selinux", "user.note"]}),
+        }
+        for name, (fm, dm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(fm, dm)
+                self.assertEqual(self.gid, self.dgid)
+                self.passes(FakeAccounts(self.gid, **kw).lookup())
+        with self.subTest("real-readers"):
+            self.modes()
+            self.passes(None)
+
+    def test_stops_when_someone_else_can_write(self):
+        f = self.f
+        g, og = self.gid, self.gid + 7
+        other = user("other-q", OTHER, og)
+        cases = {
+            "others-bit": (0o646, {}),
+            "group-member": (0o664, {"members": ["other-q"], "others": [other]}),
+            "group-primary-user": (0o664, {"others": [user("other-q", OTHER, g)]}),
+            "group-not-primary": (0o664, {"primary": og}),
+            "group-unknown": (0o664, {"groups": {}}),
+            "group-member-unknown": (0o664, {"members": ["ghost-q"]}),
+            "acl-user": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (A_USER, 6, OTHER),
+                                                                         (A_MASK, 4, UNDEF))}}),
+            "acl-group": (0o644, {"others": [other], "groups": {g: SimpleNamespace(gr_mem=[]),
+                                                                og: SimpleNamespace(gr_mem=[])},
+                                  "acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (A_GROUP, 6, og),
+                                                                         (A_MASK, 6, UNDEF))}}),
+            "acl-group-obj": (0o644, {"members": ["other-q"], "others": [other],
+                                      "acls": {(f, sw.ACL_ACCESS): acl_bytes((A_USER_OBJ, 6, UNDEF),
+                                                                             (A_GROUP_OBJ, 6, UNDEF),
+                                                                             (A_MASK, 4, UNDEF),
+                                                                             (A_OTHER, 4, UNDEF))}}),
+            "acl-other": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes((A_USER_OBJ, 6, UNDEF),
+                                                                          (A_GROUP_OBJ, 4, UNDEF),
+                                                                          (A_OTHER, 6, UNDEF))}}),
+            "acl-version": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, version=1)}}),
+            "acl-length": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE) + b"\0"}}),
+            "acl-empty": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes()}}),
+            "acl-tag": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (0x40, 4, UNDEF))}}),
+            "acl-denied": (0o644, {"xattr_error": errno.EACCES, "only": f}),
+            "acl-unsupported": (0o644, {"xattr_error": errno.EOPNOTSUPP, "only": f}),
+            "acl-content-denied": (0o644, {"get_error": errno.EACCES, "only": f}),
+            "acl-content-unsupported": (0o644, {"get_error": errno.EOPNOTSUPP, "only": f}),
+            "acl-list-denied": (0o644, {"list_error": errno.EACCES, "only": f}),
+            "acl-other-kind": (0o644, {"listed": ["system.nfs4_acl"], "only": f}),
+        }
+        for name, (fm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(fm)
+                self.stops(FakeAccounts(g, **kw).lookup(), "file")
+
+    def test_parent_dir_stops_when_someone_else_can_write(self):
+        d = self.dir
+        g = self.dgid
+        named = acl_bytes(*ACL_BASE, (A_USER, 7, OTHER), (A_MASK, 5, UNDEF))
+        cases = {
+            "others-bit": (0o757, {}),
+            "group-member": (0o2775, {"members": ["other-q"], "others": [user("other-q", OTHER, g + 7)]}),
+            "group-primary-user": (0o775, {"others": [user("other-q", OTHER, g)]}),
+            "acl-access": (0o755, {"acls": {(d, sw.ACL_ACCESS): named}}),
+            "acl-default": (0o755, {"acls": {(d, sw.ACL_DEFAULT): named}}),
+            "acl-denied": (0o755, {"xattr_error": errno.EACCES, "only": d}),
+            "acl-unsupported": (0o755, {"xattr_error": errno.EOPNOTSUPP, "only": d}),
+            "acl-content-unsupported": (0o755, {"get_error": errno.EOPNOTSUPP, "only": d}),
+            "acl-list-denied": (0o755, {"list_error": errno.EACCES, "only": d}),
+            "acl-other-kind": (0o755, {"listed": ["system.richacl"], "only": d}),
+            "acl-no-reader": (0o755, {"no_xattr": True}),       # 読み手が無ければ、先に照らす置き場で止まる
+            "stat-unreadable": (0o755, {"fstat": eio}),
+        }
+        for name, (dm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(0o644, dm)
+                self.stops(FakeAccounts(g, **kw).lookup(), "dir")
+        with self.subTest("through-link"):           # 道の先の本物の置き場を見る
+            self.modes()
+            shared = self.repo / "shared"
+            shared.mkdir()
+            (shared / "screen_steps.py").write_text(mini_steps(self.mark), encoding="utf-8")
+            os.chmod(shared / "screen_steps.py", 0o644)
+            os.chmod(shared, 0o757)
+            (self.repo / "link").symlink_to(shared)
+            self.stops(FakeAccounts(g).lookup(), "dir", self.repo / "link" / "screen_steps.py")
+
+    def test_owner_must_be_self(self):
+        for path, kind in ((self.f, stat.S_IFREG | 0o644), (self.dir, stat.S_IFDIR | 0o755)):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                for uid, bad in ((OTHER, True), (ME, False)):
+                    with self.subTest(path=path.name, uid=uid):
+                        st = os.stat_result((kind, 1, 1, 1, uid, self.gid, 0, 0, 0, 0))
+                        look = FakeAccounts(self.gid, fstat=lambda _fd, st=st: st).lookup()
+                        self.assertEqual(sw.writable_by_others(fd, look) is not None, bad)
+            finally:
+                os.close(fd)
+
+    def test_runs_the_checked_source_not_other_forms(self):
+        """置き場に段のファイルと別の中身の形があっても、照らした段のファイルの中身をそのまま流す。"""
+        import importlib.util
+        import py_compile
+        src = Path(self.tmp.name) / "other_steps.py"
+        src.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        cfile = importlib.util.cache_from_source(str(self.f))
+        py_compile.compile(str(src), cfile=cfile, doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        spec = importlib.util.spec_from_file_location("probe_steps", self.f)    # 前提: 置いた形が効く
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        self.assertTrue(self.other_mark.exists())
+        self.other_mark.unlink()
+        self.mark.unlink(missing_ok=True)
+        self.passes(FakeAccounts(self.gid).lookup())
+        self.passes(None)
+
+    def test_runs_what_was_checked_when_swapped_after_check(self):
+        """照らした後に道の先が入れ替わっても、照らした物の中身を流す（道で読み直さない）。"""
+        swap = self.dir / "swap.py"
+        swap.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        os.chmod(swap, 0o644)
+        done = []
+
+        def fstat(fd):
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and not done:
+                os.replace(swap, self.f)
+                done.append(fd)
+            return st
+
+        self.passes(FakeAccounts(self.gid, fstat=fstat).lookup())
+        self.assertEqual(len(done), 1)
+
+    def test_stops_when_replaced_during_check(self):
+        """照らしの間に段のファイルがリンクや普通でないファイルに替わったら、辿らず・読まずに止める。"""
+        target = Path(self.tmp.name) / "elsewhere.py"
+        target.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        os.chmod(target, 0o644)
+        kinds = {"link": (lambda: self.f.symlink_to(target), "リンク"),
+                 "fifo": (lambda: os.mkfifo(self.f, 0o644), "普通の .py のファイルでない")}
+        for name, (make, word) in kinds.items():
+            with self.subTest(name):
+                self.f.unlink(missing_ok=True)
+                self.f.write_text(mini_steps(self.mark), encoding="utf-8")
+                done = []
+
+                def fstat(fd, make=make, done=done):
+                    st = os.fstat(fd)
+                    if stat.S_ISDIR(st.st_mode) and not done:
+                        self.f.unlink()
+                        make()
+                        done.append(fd)
+                    return st
+
+                self.assertIn(word, self.stops(FakeAccounts(self.gid, fstat=fstat).lookup(), "file"))
+                self.assertEqual(len(done), 1)
+                self.assertFalse(self.other_mark.exists())
+
+    def test_real_acl_stops(self):
+        """本物の ACL（置ける所だけ）でも、本人のほかの人への書き込みを見て止める。"""
+        named = acl_bytes(*ACL_BASE, (A_USER, 6, OTHER), (A_MASK, 4, UNDEF))
+        try:
+            os.setxattr(str(self.f), sw.ACL_ACCESS, named)
+        except (OSError, AttributeError) as e:
+            self.skipTest(f"ACL を置けない: {e}")
+        self.assertEqual(stat.S_IMODE(os.stat(self.f).st_mode), 0o644)
+        msg = self.stops(None, "file")
+        self.assertIn("ACL", msg)
+        os.removexattr(str(self.f), sw.ACL_ACCESS)
+        self.passes(None)
+        dflt = acl_bytes((A_USER_OBJ, 7, UNDEF), (A_USER, 7, OTHER), (A_GROUP_OBJ, 5, UNDEF), (A_MASK, 5, UNDEF),
+                         (A_OTHER, 5, UNDEF))
+        try:
+            os.setxattr(str(self.dir), sw.ACL_DEFAULT, dflt)
+        except OSError as e:
+            self.skipTest(f"dir に ACL を置けない: {e}")
+        msg = self.stops(None, "dir")
+        self.assertIn("ACL", msg)
 
 
 if __name__ == "__main__":

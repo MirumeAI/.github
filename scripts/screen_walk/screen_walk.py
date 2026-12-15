@@ -22,6 +22,8 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 
 この道具が受け持つこと（画面の段では書かない）:
 
+- 画面の段のファイル: 読む前に、そのファイルとその置き場（親の dir）が本人の物で、本人のほかの人が書き込める形が
+  無いことを確かめる（形を読めないとき・扱いが分からないときも止める）
 - 合言葉: 受け取るのはファイルの道だけ（`--secret`。値は命令行・環境変数で受けない）。本人の持ち物で、群と others の
   権限が無いこと（ファイル 0600・置き場 0700。親の setgid は許す）を確かめてから読む。値は出さず、命令行・子の処理の
   環境・ログ・記録に載せない。ログインの段は画面の写しを撮らず、写しは認証の画面でないときと、合言葉の入力欄が
@@ -71,14 +73,18 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 from __future__ import annotations
 
 import argparse
+import errno
+import grp
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1122,8 +1128,96 @@ def _repo_root(start: Path) -> "Path | None":
     return None
 
 
-def load_case(path_text: str) -> "tuple[CaseTool, Path, Path, str]":
-    """画面の段のファイルを読み、(CaseTool, 顧客 Repository の根, 案件のフォルダ, 根からの道) を返す。"""
+@dataclass(frozen=True)
+class Lookup:
+    """書き手の照らし（`writable_by_others`）が読む口: 群の名簿・利用者の一覧・拡張属性（試験が差し替える）。"""
+    getgrgid: Callable = grp.getgrgid
+    getpwnam: Callable = pwd.getpwnam
+    getpwuid: Callable = pwd.getpwuid
+    getpwall: Callable = pwd.getpwall
+    getxattr: "Optional[Callable]" = getattr(os, "getxattr", None)
+    listxattr: "Optional[Callable]" = getattr(os, "listxattr", None)
+
+
+#: POSIX の ACL の拡張属性（Linux の形: 頭の 4 バイトが版〔2〕、その後に 8 バイトの項目〔種類・権限・番号〕が並ぶ）
+ACL_ACCESS = "system.posix_acl_access"
+ACL_DEFAULT = "system.posix_acl_default"
+_ACL_VERSION = 2
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+_ACL_WRITE = 0x02
+
+
+def _group_only_self(gid: int, look: Lookup) -> bool:
+    """群が本人の主の群で、本人のほかの利用者がいないか（名簿と利用者の一覧の両方で見る。読めないときは、いる扱い）。"""
+    me = os.geteuid()
+    try:
+        if look.getpwuid(me).pw_gid != gid:
+            return False
+        if any(look.getpwnam(name).pw_uid != me for name in look.getgrgid(gid).gr_mem):
+            return False
+        return not any(p.pw_gid == gid and p.pw_uid != me for p in look.getpwall())
+    except (KeyError, OSError):
+        return False
+
+
+def _acl_lets_others_write(data: bytes, gid: int, look: Lookup) -> bool:
+    """ACL の中身が、本人のほかの人に書き込みを許すか（読めない形・知らない項目は許す扱い。上限〔mask〕は見ない）。"""
+    if len(data) < 12 or (len(data) - 4) % 8 or struct.unpack_from("<I", data)[0] != _ACL_VERSION:
+        return True
+    me = os.geteuid()
+    for off in range(4, len(data), 8):
+        tag, perm, qid = struct.unpack_from("<HHI", data, off)
+        if tag not in (_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER):
+            return True
+        if tag in (_ACL_USER_OBJ, _ACL_MASK) or not perm & _ACL_WRITE:   # 持ち主（本人）と上限
+            continue
+        if tag == _ACL_USER and qid == me:
+            continue
+        if tag in (_ACL_GROUP_OBJ, _ACL_GROUP) and _group_only_self(gid if tag == _ACL_GROUP_OBJ else qid, look):
+            continue
+        return True
+    return False
+
+
+def writable_by_others(path: Path, st: os.stat_result, look: "Lookup | None" = None) -> "str | None":
+    """path（st はその stat。dir は道の先の本物を見る）に、本人のほかの人が書き込める形があれば、その理由を返す。
+
+    無ければ None。読めないとき・扱いが分からないときは、書き込める扱いにする。
+    """
+    look = look or Lookup()
+    if st.st_uid != os.geteuid():
+        return "持ち主が本人でない"
+    if st.st_mode & stat.S_IWOTH:
+        return "ほかの人（others）が書ける"
+    if st.st_mode & stat.S_IWGRP and not _group_only_self(st.st_gid, look):
+        return "本人のほかの利用者がいる群か、本人の主でない群が書ける"
+    if look.getxattr is None or look.listxattr is None:
+        return "ACL を読めない"
+    is_dir = stat.S_ISDIR(st.st_mode)
+    try:
+        listed = look.listxattr(str(path), follow_symlinks=is_dir)
+    except OSError:
+        return "ACL を読めない"
+    if any(n.startswith("system.") and n not in (ACL_ACCESS, ACL_DEFAULT) for n in listed):
+        return "扱いの分からない ACL がある"
+    for name in (ACL_ACCESS, ACL_DEFAULT) if is_dir else (ACL_ACCESS,):
+        try:
+            data = look.getxattr(str(path), name, follow_symlinks=is_dir)
+        except OSError as e:
+            if e.errno == errno.ENODATA:
+                continue
+            return "ACL を読めない"
+        if _acl_lets_others_write(bytes(data), st.st_gid, look):
+            return "ACL が本人のほかの人に書き込みを許す"
+    return None
+
+
+def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseTool, Path, Path, str]":
+    """画面の段のファイルを読み、(CaseTool, 顧客 Repository の根, 案件のフォルダ, 根からの道) を返す。
+
+    読む前に、画面の段のファイルとその置き場（親の dir）に、本人のほかの人が書き込める形が無いことを確かめる
+    （`writable_by_others`。look は試験が差し替える）。
+    """
     path = Path(path_text)
     if not path.is_absolute():
         raise Stop(f"--case-steps は絶対の道で渡してください: {path_text}")
@@ -1133,13 +1227,22 @@ def load_case(path_text: str) -> "tuple[CaseTool, Path, Path, str]":
         raise Stop(f"画面の段のファイルがありません: {path}") from None
     if not stat.S_ISREG(st.st_mode) or path.suffix != ".py":
         raise Stop(f"画面の段のファイルが普通の .py のファイルでない（リンクを含む）: {path}")
-    if st.st_uid != os.geteuid() or st.st_mode & 0o002:
-        raise Stop(f"画面の段のファイルが本人の物でないか、ほかの人（others）が書ける: {path}")
     repo = _repo_root(path.parent.resolve())
     if repo is None:
         raise Stop(f"画面の段のファイルが Git の作業ツリーの中にありません: {path}")
     if repo.resolve() == Path(__file__).resolve().parents[2]:
         raise Stop("画面の段のファイルは顧客 Repository の物を渡してください（この Repository の物は流さない）")
+    why = writable_by_others(path, st, look)
+    if why:
+        raise Stop(f"画面の段のファイルが本人の物でないか、本人のほかの人が書き込める（{why}）: {path}")
+    try:
+        dst = os.stat(path.parent)
+    except OSError:
+        raise Stop(f"画面の段のファイルの置き場を読めません: {path.parent}") from None
+    why = "dir でない" if not stat.S_ISDIR(dst.st_mode) else writable_by_others(path.parent, dst, look)
+    if why:
+        raise Stop(f"画面の段のファイルの置き場（親の dir）が本人の物でないか、本人のほかの人が書き込める（{why}）: "
+                   f"{path.parent}")
     spec = importlib.util.spec_from_file_location("mirumeai_case_screen_steps", path)
     if spec is None or spec.loader is None:
         raise Stop(f"画面の段のファイルを読めません: {path}")

@@ -18,11 +18,12 @@ permissions:
   contents: read
 
 jobs:
-  # 段を 6 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
+  # 段を 7 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
   # 秒は手元の検査の直近の値で、 job の重さがそろうように分けた。 段を足すときは、 軽い job に足す。
   # 秘密情報の走査と CI_ROOT の段と、 顧客案件の Repository を作る道具の段は、 中でガードの回帰テストを流すので、
   # 回帰テストが増えると延びる。 1 段で数分かかり、 同じ job のほかの段と合わせて上限の 10 分に届いて取り消された
-  # ので、 それぞれ 1 段だけの job にした（#483。 上限は変えていない）。
+  # ので、 それぞれ 1 段だけの job にした。 顧客案件の Repository を作る道具の試験は、 さらに組で 2 つの job に分けた
+  # （#483。 上限は変えていない）。
   # main の必須の検査は `checks` の名前で登録しているので、 `checks` は下のまとめの job にする。
   basics:
     name: 機械チェック・依存・ガード・監査・Issue Form・記録の安全・変異の仕組み
@@ -164,10 +165,33 @@ jobs:
       - name: 開発の機体の venv の道具
         run: python -I -B -m unittest discover -s dev -p 'test_*.py' -v
 
-  # 段は 1 つだけ（上の注釈。 #483）。 前の段の結果と入れた物には頼らず、 PyYAML だけが要る（入れる物は元の
-  # job〔copies〕と同じ。 作った Repository に混入の検査を流す試験が使い、 CI で無ければ飛ばさずに落ちる）。
+  # 下の 2 つの job は、 同じ試験を組で分けて流す（上の注釈。 #483）。 段の命令は同じで、 段の env の
+  # `NEW_REPO_TEST_PART` で組を選ぶ（heavy は試験のファイルの `HEAVY` で名指しした組、 rest はそのほか全部。
+  # 新しい組は rest に入る。 heavy と rest で全部をちょうど 1 度ずつ流すことと、 値の誤り・名指しの組が無いときに
+  # 落ちることは、 試験の `TheSplitForCITest` が照らす）。 前の段の結果と入れた物には頼らず、 PyYAML だけが要る
+  # （入れる物は元の job〔copies〕と同じ。 作った Repository に混入の検査を流す試験が使い、 CI で無ければ飛ばさずに落ちる）。
+  new_repo_ci:
+    name: 顧客案件の Repository を作る道具（作った中身で検査を流す組）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
+
+      # **顧客案件の Repository を作る道具が作った中身が、 新しい Repository の最初の CI を通り、
+      # 混入の検査を有効にする順どおりに通ること**（試験の heavy の組。 gh は差し替え）。
+      - name: 顧客案件の Repository を作る道具（heavy の組）
+        env:
+          NEW_REPO_TEST_PART: heavy
+        run: python scripts/ci/test_new_customer_repo.py
+
   new_repo:
-    name: 顧客案件の Repository を作る道具
+    name: 顧客案件の Repository を作る道具（ほかの組）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -181,9 +205,10 @@ jobs:
 
       # **顧客案件の Repository を作る道具が、 漏れなく作ること。**
       # 手で作ると、 main を守る hook、 Team の権限、 Squash だけにする
-      # 設定、 Dependabot Alerts が漏れても気づけなかった。 作った中身が
-      # 新しい Repository の最初の CI を通ることまで確かめる（gh は差し替え）。
-      - name: 顧客案件の Repository を作る道具
+      # 設定、 Dependabot Alerts が漏れても気づけなかった（試験の rest の組。 gh は差し替え）。
+      - name: 顧客案件の Repository を作る道具（rest の組）
+        env:
+          NEW_REPO_TEST_PART: rest
         run: python scripts/ci/test_new_customer_repo.py
 
   isolation:
@@ -298,17 +323,18 @@ jobs:
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
   checks:
-    needs: [basics, secret_scan, copies, new_repo, isolation, tools]
+    needs: [basics, secret_scan, copies, new_repo_ci, new_repo, isolation, tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
+        if: ${{ needs.basics.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo_ci.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
         run: |
           echo "basics: ${{ needs.basics.result }}"
           echo "secret_scan: ${{ needs.secret_scan.result }}"
           echo "copies: ${{ needs.copies.result }}"
+          echo "new_repo_ci: ${{ needs.new_repo_ci.result }}"
           echo "new_repo: ${{ needs.new_repo.result }}"
           echo "isolation: ${{ needs.isolation.result }}"
           echo "tools: ${{ needs.tools.result }}"

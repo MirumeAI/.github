@@ -85,6 +85,93 @@ RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変え�
 # $1 が $2 の略（$3 文字以上の頭）か。 git は紛れの無い旗の略を受け付ける（--tag・--del など）
 prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 
+# ------------------------------------------------- Core の置き場（development-docs#1064）
+# **外観検査の 2 つの Core（GDM-inspection・GDM-inspection-engine）を変えるのは、 プラットフォームの
+# セッションだけ。** その作業は共通ルールの clone の隣（家の下の MirumeAI/。 開発の標準の 1 章）で行う。
+# 案件のフォルダなど、 その外では次を止める:
+#   - Core の clone を作る（git clone・gh repo clone。 作る先がその外のとき）
+#   - Core の作業ツリーを作る・動かす（git worktree add・move）
+#   - Core の Repository の commit を作る・送る・取る（commit・merge・rebase・cherry-pick・revert・am・
+#     pull・push・fetch・remote update。 案件のフォルダの今ある Core の clone は、 組が読む作業ツリーの元
+#     なので fetch もしない）。 Core の Repository の URL へ、 その外から push するのも止める
+# 止めない物: 読むだけの操作（status・log・show・diff など）・Core の Issue と Pull Request の操作（gh issue・
+# gh pr）・マシンビジョンの Core（#1064 の決定の外）・案件の顧客 Repository・片付けの worktree remove と prune
+# （消すのは人が名指しして承認した物だけ。 決まりの文で守る）。
+# Core の Repository かは、 Repository の remote の URL（url と pushurl）で見分ける。 置き場は、 作業ツリーの
+# 根と共通の .git の**実の道**（リンクを辿った後）の両方が、 家の下の MirumeAI/ の下かで見分ける。
+# -C や cd の先が読めない（$ のある道など）ときは、 Core の Repository かを決められないので、 ほかの項目と
+# 同じく決まりの文に任せる（commit の Branch の照らしと同じ扱い。 push は下の Branch の照らしが止める）。
+# Core と分かっていて、 作る先や動かす先が読めないときは止める。
+CORE_HINT="Core を変えるのはプラットフォームのセッションだけです（MirumeAI/development-docs#1064）。 Core の不具合は Core の Issue に、 足りない差し込みの口は development-docs の改善依頼に書き、 プラットフォームのセッションに知らせてください。 プラットフォームのセッションは、 共通ルールの clone の隣（家の下の MirumeAI/）で作業してください。"
+
+# $1 が外観検査の Core の Repository を指すか（URL・scp の形・gh の owner/repo の形）
+core_url() {
+  local u; u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+  u="${u%.git}"
+  while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+  case "$u" in
+    mirumeai/gdm-inspection|*/mirumeai/gdm-inspection|*:mirumeai/gdm-inspection) return 0 ;;
+    mirumeai/gdm-inspection-engine|*/mirumeai/gdm-inspection-engine|*:mirumeai/gdm-inspection-engine) return 0 ;;
+  esac
+  return 1
+}
+
+# $1 の道の Repository が、 remote の URL で Core を指すか
+repo_is_core() {
+  local line
+  while IFS= read -r line; do
+    core_url "${line#* }" && return 0
+  done < <(git -C "$1" config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null)
+  return 1
+}
+
+# $1 の実の道（無い所もリンクを辿れる所まで辿る）。 読めなければ空
+real_of() { python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null || true; }
+
+# $1 の道が、 家の下の MirumeAI/ の下か（どちらも実の道で比べる。 MirumeAI/ そのものは含まない）
+under_core_home() {
+  local h p
+  [ -n "${HOME:-}" ] || return 1
+  h="$(real_of "$HOME/MirumeAI")"; p="$(real_of "$1")"
+  [ -n "$h" ] && [ -n "$p" ] || return 1
+  case "$p/" in "$h"/?*) return 0 ;; esac
+  return 1
+}
+
+# $1 の道の Repository の作業ツリーの根と共通の .git が、 どちらも家の下の MirumeAI/ の下か
+repo_in_core_home() {
+  local top common
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$top" ] && [ -n "$common" ] || return 1
+  under_core_home "$top" && under_core_home "$common"
+}
+
+# 命令の中の道を、 $2（-C か cd の先）から見た道にする。 読めない（$・` がある）ときは空
+place_of() {
+  local p="$1" base="$2"
+  case "$p" in *'$'*|*'`'*|"") printf ''; return ;; esac
+  case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
+  case "$base" in *'$'*|*'`'*) printf ''; return ;; esac
+  case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$base" "$p" ;; esac
+}
+
+# 作る clone の名前の既定（git clone・gh repo clone と同じく、 末尾の / と .git を外した最後の部分）
+clone_default_dir() {
+  local u="$1"
+  while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+  u="${u%.git}"; u="${u##*/}"; u="${u##*:}"
+  printf '%s' "$u"
+}
+
+# 作る先 $1（place_of の結果）が家の下の MirumeAI/ の下でなければ止める
+core_dest_check() {
+  local what="$1" dest="$2"
+  [ -n "$dest" ] || deny "$what（作る先の道を読めない）" "$CORE_HINT"
+  under_core_home "$dest" || deny "$what（共通ルールの clone の隣の外に作る）" "$CORE_HINT"
+}
+
 # ---------------------------------------------------------------- 入力
 # python3 が無い環境では判定できない。 **素通しせず拒否する。**
 # 通してしまうと、 ガードが無いことに誰も気づかないまま進んでしまう。
@@ -1015,6 +1102,88 @@ while IFS= read -r line; do
   upstream()   { git -C "$TARGET" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo ""; }
 
   if [ "$prog" = "git" ]; then
+    # ---- Core の置き場（development-docs#1064。 上の「Core の置き場」）----
+    case "$sub" in
+      clone)
+        # git clone [旗] <元> [<作る先>]。 値を取る旗は値を飛ばし、 読めない旗は、 元が Core なら止める
+        src=""; dst=""; sep=""; unk=""; skip=0
+        for a in "${rest[@]}"; do
+          if [ "$skip" = "1" ]; then skip=0; continue; fi
+          if [ "$skip" = "sep" ]; then sep="$a"; skip=0; continue; fi
+          case "$a" in
+            --separate-git-dir) skip=sep ;;
+            --separate-git-dir=*) sep="${a#--separate-git-dir=}" ;;
+            -o|--origin|-b|--branch|-u|--upload-pack|--reference|--reference-if-able|--depth|--shallow-since\
+              |--shallow-exclude|-c|--config|--template|-j|--jobs|--filter|--server-option|--bundle-uri|--ref-format|--revision)
+              skip=1 ;;
+            --*=*) ;;
+            -l|--local|--no-hardlinks|-s|--shared|--dissociate|-q|--quiet|-v|--verbose|--progress|-n|--no-checkout\
+              |--bare|--mirror|--sparse|--single-branch|--no-single-branch|--no-tags|--tags|--recurse-submodules\
+              |--shallow-submodules|--no-shallow-submodules|--remote-submodules|--no-remote-submodules\
+              |--also-filter-submodules|--reject-shallow|--no-reject-shallow) ;;
+            --) ;;
+            -*) unk="$a" ;;
+            *) if [ -z "$src" ]; then src="$a"; elif [ -z "$dst" ]; then dst="$a"; fi ;;
+          esac
+        done
+        is_core=0
+        if [ -n "$src" ]; then
+          if core_url "$src"; then is_core=1
+          else
+            sp="${src#file://}"
+            case "$sp" in
+              *://*|*@*:*) ;;
+              *) sp="$(place_of "$sp" "$TARGET")"
+                 if [ -n "$sp" ] && [ -d "$sp" ] && repo_is_core "$sp"; then is_core=1; fi ;;
+            esac
+          fi
+        fi
+        if [ "$is_core" = "1" ]; then
+          [ -z "$unk" ] || deny "読めない git clone の旗 ($unk) での Core の clone" "$CORE_HINT"
+          [ -n "$dst" ] || dst="$(clone_default_dir "$src")"
+          core_dest_check "Core の clone を作る (git clone)" "$(place_of "$dst" "$TARGET")"
+          [ -z "$sep" ] || core_dest_check "Core の clone の .git を置く (git clone --separate-git-dir)" "$(place_of "$sep" "$TARGET")"
+        fi ;;
+      worktree)
+        wsub="${rest[0]:-}"
+        case "$wsub" in
+          add|move)
+            if [ -d "$TARGET" ] && repo_is_core "$TARGET"; then
+              repo_in_core_home "$TARGET" \
+                || deny "共通ルールの clone の隣の外にある Core の Repository での git worktree $wsub" "$CORE_HINT"
+              # add: 1 つ目の位置の引数が作る先。 move: 2 つ目が動かす先
+              pos=(); skip=0; unk=""
+              for a in "${rest[@]:1}"; do
+                if [ "$skip" = "1" ]; then skip=0; continue; fi
+                case "$a" in
+                  -b|-B|--reason) skip=1 ;;
+                  --reason=*) ;;
+                  -f|--force|--detach|--checkout|--no-checkout|--lock|--orphan|--track|--no-track|--guess-remote\
+                    |--no-guess-remote|-q|--quiet|--relative-paths|--no-relative-paths) ;;
+                  --) ;;
+                  -*) unk="$a" ;;
+                  *) pos+=("$a") ;;
+                esac
+              done
+              [ -z "$unk" ] || deny "読めない git worktree の旗 ($unk) での Core の作業ツリー" "$CORE_HINT"
+              if [ "$wsub" = "add" ]; then wp="${pos[0]:-}"; else wp="${pos[1]:-}"; fi
+              core_dest_check "Core の作業ツリーを作る・動かす (git worktree $wsub)" "$(place_of "$wp" "$TARGET")"
+            fi ;;
+        esac ;;
+      commit|merge|rebase|cherry-pick|revert|am|pull|push|fetch|remote)
+        if [ "$sub" != "remote" ] || [ "${rest[0]:-}" = "update" ]; then
+          if [ -d "$TARGET" ] && repo_is_core "$TARGET" && ! repo_in_core_home "$TARGET"; then
+            deny "共通ルールの clone の隣の外にある Core の Repository での git $sub" "$CORE_HINT"
+          fi
+        fi
+        if [ "$sub" = "push" ]; then
+          for a in "${rest[@]}"; do
+            if core_url "$a" && ! { [ -d "$TARGET" ] && repo_in_core_home "$TARGET"; }; then
+              deny "共通ルールの clone の隣の外から Core の Repository への push" "$CORE_HINT"
+            fi
+          done
+        fi ;;
+    esac
     case "$sub" in
       commit|merge|rebase|cherry-pick|revert|am)
         # 枝の外（HEAD）と Repository の外は、 Branch を動かさないので通す（push の先で見る）
@@ -1292,6 +1461,23 @@ while IFS= read -r line; do
             esac ;;
         esac ;;
       repo)
+        # ---- Core の置き場（development-docs#1064）: gh repo clone <repo> [<作る先>] [-- <git の旗>] ----
+        if [ "${rest[0]:-}" = "clone" ]; then
+          src=""; dst=""; skip=0
+          for a in "${rest[@]:1}"; do
+            if [ "$skip" = "1" ]; then skip=0; continue; fi
+            case "$a" in
+              --) break ;;
+              -u|--upstream-remote-name) skip=1 ;;
+              -*) ;;
+              *) if [ -z "$src" ]; then src="$a"; elif [ -z "$dst" ]; then dst="$a"; fi ;;
+            esac
+          done
+          if [ -n "$src" ] && core_url "$src"; then
+            [ -n "$dst" ] || dst="$(clone_default_dir "$src")"
+            core_dest_check "Core の clone を作る (gh repo clone)" "$(place_of "$dst" "$TARGET")"
+          fi
+        fi
         case "${rest[0]:-}" in
           edit|delete|archive|rename|set-default)
             deny "gh repo ${rest[0]} による Repository 設定の変更" \

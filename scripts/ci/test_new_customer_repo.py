@@ -51,6 +51,11 @@ from unittest import mock
 # ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
 for _name in [n for n in os.environ if n.startswith("GIT_")]:
     os.environ.pop(_name, None)
+# この試験の中で流すガードの回帰テスト（作った Repository の最初の CI の段と、 `--check` の監査が数える件数）は、 一部の
+# 件（件の組の 1 つと、 呼び手の設定を照らす件）だけを流す（MirumeAI/.github#486。 前は全部を 5 回流し直した）。 ここで
+# 確かめるのは、 作った Repository の配線（hook の置き場と .claude/settings.json のフック）と最初の CI が通ることで、
+# hook と回帰テストは正本と 1 バイトも違わない（TheFirstContentTest）。 全部の件の合否は、 正本の検査の最上段の段が確かめる
+os.environ["GUARD_TEST_PART"] = "1/40"
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -1663,7 +1668,8 @@ PART_ENV = "NEW_REPO_TEST_PART"
 PARTS = ("heavy", "rest")
 #: 重い組。 時間の大半は、 中でガードの回帰テストを流す 5 件（手元で 1 件約 35 秒）で、 ここの 2 つの組がそのうち 2 件を
 #: 持つ。 残りの 3 件は `CheckTest`（監査まで通す `--check`）にあり、 2 つの job の重さがそろうよう rest に置く
-#: （`CheckTest` もここに足すと、 重い 5 件が全部 heavy に入り、 分けた意味が無くなる）。
+#: （`CheckTest` もここに足すと、 重い 5 件が全部 heavy に入り、 分けた意味が無くなる）。 秒は #486 の前の値で、 #486 から
+#: 5 件の中の回帰テストは一部の件だけを流す（上の GUARD_TEST_PART）ので、 どれも数秒以内になった（手元で heavy 全体 4 秒）。
 HEAVY = ("ItPassesTheFirstCITest", "TheIsolationPathTest")
 
 

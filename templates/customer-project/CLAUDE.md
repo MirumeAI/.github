@@ -24,7 +24,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 変更を加えるとき
 
-顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
+顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue には書かない。前の形の一覧の文書〔`docs/core_requests.md`〕は新しく書かず、あれば残りを、顧客の名前と値を除いて development-docs の改善依頼の Issue に移して消す）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
 - 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）

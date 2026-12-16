@@ -29,6 +29,14 @@
 `worktree`・`experiment-dir`・`record` は、 今いる checkout か元の clone が `.venvs/` の下（組の venv が読む物）なら、
 何もせずに止まる。
 
+**Core の作業ツリーは、 共通ルールの clone の隣（`~/MirumeAI/`）でだけ作る。** `worktree` は、 元の clone の remote が外観検査の
+2 つの Core（`MirumeAI/GDM-inspection`・`MirumeAI/GDM-inspection-engine` と、 その前の名前。 CORE_REPOS）なら、 その clone が `~/MirumeAI/` の
+直下に無いとき、 何も作らずに止まる（Core を変えるのはプラットフォームのセッションだけで、 案件のフォルダに Core のソースを
+置かない。 2026-12-15 の利用者の決定。 MirumeAI/development-docs#1064・MirumeAI/.github#468）。 Core かは remote の URL
+（`git remote get-url --all` と `--push --all`。 `insteadOf` を当てた後の物）の最後の 2 つの名前で見る。 手元の道を remote に
+した clone のように URL で見分けられない物は、 この照らしでは止まらない（ガードと決まりの文で止める）。 マシンビジョンの Core は
+決定の外なので、 扱いが決まるまで照らさない。
+
 **消さない・動かさない。** どの子の命令も、 既にある物を消す・動かす・上書きすることはしない。 あれば止まるか、
 そのまま使う。 作業ルートのデータには触らない（`experiments/` の下に Issue 番号のフォルダを作るだけ）。
 
@@ -56,6 +64,11 @@ for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARA
     os.environ.pop(_name, None)
 
 KINDS = ("feature", "fix", "experiment")
+#: 作業ツリーを共通ルールの clone の隣（PLATFORM_DIR）でだけ作る Core の Repository（`<Organization>/<名前>` の小文字）。
+#: 前の名前（GDM の名前に替える前。 GitHub が今の名前へ転送する）の remote を持つ古い clone も Core として見る
+CORE_REPOS = ("mirumeai/gdm-inspection", "mirumeai/gdm-inspection-engine", "mirumeai/pdm", "mirumeai/image-acquisition-pdm")
+#: 共通ルールの clone の隣（家の下の名前）。 プラットフォームのセッションが Core の clone と作業ツリーを置く所
+PLATFORM_DIR = "MirumeAI"
 ISSUE_RE = re.compile(r"[1-9][0-9]{0,6}")
 DESC_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DESC_MAX = 50
@@ -127,6 +140,42 @@ def check_not_venvs(cwd: Path, clone: Path) -> None:
         raise Stop("組の venv が読む checkout（`.venvs/` の下）では作りません。 人に聞く")
 
 
+def remote_repos(clone: Path) -> "set[str]":
+    """clone の remote の URL（取る側と送る側の全部）の、 最後の 2 つの名前（`<Organization>/<名前>` の小文字。 `.git` を外す）。"""
+    rc, names = _git(clone, "remote")
+    if rc != 0:
+        raise Stop("この clone の remote を読めません")
+    found: "set[str]" = set()
+    for name in names.splitlines():
+        for args in (("get-url", "--all", name), ("get-url", "--push", "--all", name)):
+            rc, urls = _git(clone, "remote", *args)
+            if rc != 0:
+                raise Stop("この clone の remote の URL を読めません")
+            for url in urls.splitlines():
+                u = url.strip().rstrip("/")
+                if u.lower().endswith(".git"):
+                    u = u[:-4]
+                parts = [x for x in re.split(r"[/:\\]", u) if x]
+                if len(parts) >= 2:
+                    found.add(f"{parts[-2]}/{parts[-1]}".lower())
+    return found
+
+
+def check_core_place(clone: Path) -> None:
+    """外観検査の Core の clone なら、 共通ルールの clone の隣（`~/MirumeAI/`）の直下にあるときだけ作業ツリーを作る。"""
+    if not remote_repos(clone) & set(CORE_REPOS):
+        return
+    try:
+        platform = (Path.home() / PLATFORM_DIR).resolve()
+        here = clone.resolve().parent
+    except (OSError, RuntimeError):
+        here, platform = None, None
+    if here is None or here != platform:
+        raise Stop("Core の作業ツリーは、 プラットフォームのセッションが共通ルールの clone の隣（~/MirumeAI/）の Core の clone から"
+                   "作ります。 案件のフォルダでは作りません（案件のセッションは Core の Issue で知らせる。"
+                   " MirumeAI/development-docs#1064）")
+
+
 def check_issue(issue: str) -> str:
     if not ISSUE_RE.fullmatch(issue):
         raise Stop(f"Issue 番号の形ではありません: {issue!r}")
@@ -145,6 +194,7 @@ def make_worktree(cwd: Path, issue: str, kind: str, desc: str) -> "tuple[Path, s
     branch = f"{kind}/{issue}-{desc}"
     clone = find_clone(cwd)
     check_not_venvs(cwd, clone)
+    check_core_place(clone)
     target = clone.parent / f"{clone.name}-{issue}"
     if target.exists() or target.is_symlink():
         raise Stop(f"作業ツリーの置き場に、 既に物があります: {target}（同じ Issue の作業ツリーなら、 それを使う。"

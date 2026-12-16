@@ -1730,6 +1730,80 @@ class ParallelJobsTest(E2E):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual((self.root / "a.threads").read_text().split()[0], "1")
 
+    def guard_jobs(self, wf_env: str = "", a_step_env: str = "", b_job_env: str = "") -> Path:
+        """job a・b・c が、 段で見た GUARD_TEST_JOBS と OMP_NUM_THREADS を `<job>.guard` に書く（#491）。"""
+        at = self.root
+        run = f"""run: echo "${{GUARD_TEST_JOBS:-none}} ${{OMP_NUM_THREADS:-none}}" > "{at}/$NAME.guard\""""
+        b_env = f"NAME: b, {b_job_env}" if b_job_env else "NAME: b"
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            {wf_env}
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                env: {{NAME: a}}
+                steps:
+                  - {run}
+                    {a_step_env}
+              b:
+                runs-on: ubuntu-latest
+                env: {{{b_env}}}
+                steps:
+                  - {run}
+              c:
+                runs-on: ubuntu-latest
+                env: {{NAME: c}}
+                steps:
+                  - {run}
+            """), {})
+
+    def test_guard_test_jobs_follow_the_job_limit(self):
+        """同時に流すときは、 job ごとの計算の枠を、 ガードの回帰テストの組の数（GUARD_TEST_JOBS）としても渡す。
+        回帰テストの既定の上限（8）を超えない（#491）。"""
+        p = self.run_it(self.guard_jobs(), "--jobs", "3")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        per_job = max(1, len(os.sched_getaffinity(0)) // 3)
+        want = [str(min(per_job, 8)), str(per_job)]
+        for job in "abc":
+            self.assertEqual((self.root / f"{job}.guard").read_text().split(), want, job)
+        self.assertIn(f"ガードの回帰テストの組の数 GUARD_TEST_JOBS も {want[0]}", p.stdout)
+
+    def test_guard_test_jobs_are_not_passed_one_at_a_time(self):
+        """1 つずつ流すときは渡さない（回帰テストは既定の CPU の数・8 まで。 手で流すときと同じ）。"""
+        p = self.run_it(self.guard_jobs(), "--jobs", "1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for job in "abc":
+            self.assertEqual((self.root / f"{job}.guard").read_text().split(), ["none", "none"], job)
+
+    def test_the_written_env_wins_over_guard_test_jobs(self):
+        """段・job・workflow の `env` に書いた GUARD_TEST_JOBS は上書きしない（ほかの絞りの変数はそのまま。 #491）。"""
+        t = self.guard_jobs(wf_env='env: {GUARD_TEST_JOBS: "7"}', a_step_env='env: {GUARD_TEST_JOBS: "3"}',
+                            b_job_env='GUARD_TEST_JOBS: "5"')
+        p = self.run_it(t, "--jobs", "3")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        per_job = str(max(1, len(os.sched_getaffinity(0)) // 3))
+        self.assertEqual((self.root / "a.guard").read_text().split(), ["3", per_job])
+        self.assertEqual((self.root / "b.guard").read_text().split(), ["5", per_job])
+        self.assertEqual((self.root / "c.guard").read_text().split(), ["7", per_job])
+
+    def test_job_limit_env_caps_guard_test_jobs(self):
+        """スレッドの数は job ごとの枠のまま、 回帰テストの組の数は既定の上限（GUARD_JOBS_MAX）まで（#491）。"""
+        for per_job, guard in ((1, "1"), (2, "2"), (8, "8"), (9, "8"), (100, "8")):
+            env = R._job_limit_env(per_job)
+            self.assertEqual(env[R.GUARD_JOBS_ENV], guard, per_job)
+            self.assertEqual({k: v for k, v in env.items() if k != R.GUARD_JOBS_ENV},
+                             {name: str(per_job) for name in R.THREAD_ENV}, per_job)
+
+    def test_guard_jobs_max_is_the_regression_test_default_cap(self):
+        """渡す数の上限が、 回帰テストの既定の上限（渡されないときの CPU の数の上限）と同じ。 回帰テストが受ける数
+        （1〜64）の中（#491）。"""
+        import re
+        script = (HERE / "test_guard_main.sh").read_text(encoding="utf-8")
+        caps = re.findall(r'\[ "\$_SN" -le ([0-9]+) \] \|\| _SN=([0-9]+)', script)
+        self.assertEqual(caps, [(str(R.GUARD_JOBS_MAX), str(R.GUARD_JOBS_MAX))])
+        self.assertIn(f'_SN=${R.GUARD_JOBS_ENV}', script)
+        self.assertTrue(1 <= R.GUARD_JOBS_MAX <= 64)
+
     def test_cpus_without_sched_getaffinity(self):
         """`sched_getaffinity` の無い OS（macOS など）でも、 CPU の数を読める。"""
         from unittest import mock
@@ -2770,7 +2844,7 @@ class SlotFollowupTest(E2E):
         os.environ[R.SLOTS_ENV] = "4"
         at = self.root
         body = (f"  j0:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"${{OMP_NUM_THREADS:-none}}\" > \"{at}/j0.threads\"; {_hold('j0', at)}\n"
-                f"  j1:\n    runs-on: ubuntu-latest\n    needs: [j0]\n    steps:\n      - run: echo \"${{OMP_NUM_THREADS:-none}}\" > \"{at}/j1.threads\"\n")
+                f"  j1:\n    runs-on: ubuntu-latest\n    needs: [j0]\n    steps:\n      - run: echo \"${{OMP_NUM_THREADS:-none}}\" > \"{at}/j1.threads\"; echo \"${{GUARD_TEST_JOBS:-none}}\" > \"{at}/j1.guard\"\n")
         proc, log = self.start_wf("threads", body, "--jobs", "2", origin="ExampleOrg/tool-a")
         self.wait_for(lambda: (at / "j0.started").exists(), "1 つ目の job の始まり", proc, log)
         self.hold_free_slots(2)                     # 後から来た検査が枠を 2 つ使う
@@ -2779,6 +2853,8 @@ class SlotFollowupTest(E2E):
         self.assertEqual((at / "j0.threads").read_text().strip(), str(cpus // 2))
         self.assertEqual((at / "j1.threads").read_text().strip(), str(max(1, (cpus - 2) // 2)),
                          log.read_text(encoding="utf-8"))
+        # ガードの回帰テストの組の数も、 同じ時に絞り直す（8 まで。 #491）
+        self.assertEqual((at / "j1.guard").read_text().strip(), str(min(max(1, (cpus - 2) // 2), R.GUARD_JOBS_MAX)))
         self.assertIn("job j1 から、 計算の部品のスレッドを job ごとに", log.read_text(encoding="utf-8"))
 
     def test_jobs_waiting_on_needs_do_not_keep_slots(self):

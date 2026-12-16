@@ -58,7 +58,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     結果は plan の順に出す。 `--jobs 1` は 1 つずつ。 job ごとの `concurrency` がある workflow も、 1 つずつ
     流す（GitHub は同じ組の job を同時に流さない。 組は照らさない）。 同時に流すときは、 計算の部品の
     スレッドの数を「CPU の数 ÷ 同時に流す数」に絞る（どの job も CPU の数だけスレッドを立てて取り合い、
-    job の時間が上限に近づいた。 workflow に同じ変数を書いてあれば、 そちらを使う）
+    job の時間が上限に近づいた。 workflow に同じ変数を書いてあれば、 そちらを使う）。 同じ数（8 まで）を、
+    ガードの回帰テストの組の数（`GUARD_TEST_JOBS`）としても渡す（#491。 workflow・job・段の `env` に書いて
+    あれば、 そちらを使う）
   ・**既定で、 低い優先度で流す**（#415）。 道具は始めに自分の nice の値を `--nice`（既定 10。 0 から 19）まで
     上げ、 job のスレッドと段の process はそれを受け継ぐ。 「この値にする」の形で、 今の値がそれ以上なら変えない
     （優先度は上げない。 `nice -n 10` の包みから流しても 10 のまま）。 `--nice 0` なら下げない。 0 から 19 の整数で
@@ -155,6 +157,14 @@ RECORD_PASS = "GitHub Actions unavailable — canonical verification PASS"
 #: job を同時に流すときに絞る、 計算の部品のスレッドの数の環境変数（#149）
 THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
               "OPENCV_FOR_THREADS_NUM")
+#: スレッドを絞るときに、 job ごとの数をガードの回帰テスト（`scripts/ci/test_guard_main.sh`）の組の数としても渡す
+#: 環境変数と、 渡す数の上限（#491）。 上限は、 回帰テストが渡されないときに使う既定の上限（CPU の数・8 まで）と同じで、
+#: 試験が回帰テストの既定と比べる。 回帰テストは、 渡されなければ `nproc` で組の数を決める。 GNU の `nproc` は
+#: `OMP_NUM_THREADS` を読むので、 この道具の中ではこれまでも組の数が絞られていた（#491 で確かめた）が、 `nproc` の無い・
+#: 読まない環境（`getconf` に落ちたとき）では CPU の数に分けて、 ほかの job と CPU を取り合う。 その実装に頼らずに渡す。
+#: workflow・job・段の `env` に同じ名前があれば、 そちらを使う（スレッドの数と同じ）
+GUARD_JOBS_ENV = "GUARD_TEST_JOBS"
+GUARD_JOBS_MAX = 8
 #: `--jobs` の既定で、 job に使わずに残す CPU の数（道具・ほかの処理の分。 #219）
 SPARE_CPUS = 2
 #: `--jobs` の既定で、 同時に流す job 1 つに見込むメモリ（job ごとに venv を作って試験を流す。 #219）。
@@ -1012,6 +1022,14 @@ def _cpus() -> int:
     if hasattr(os, "sched_getaffinity"):
         return len(os.sched_getaffinity(0))
     return os.cpu_count() or 1
+
+
+def _job_limit_env(per_job: int) -> dict:
+    """job ごとの計算の枠（per_job。 1 以上）を段に渡す環境変数。 計算の部品のスレッドの数（#149）と、 ガードの回帰
+    テストの組の数（回帰テストの既定の上限まで。 #491）。"""
+    env = {name: str(per_job) for name in THREAD_ENV}
+    env[GUARD_JOBS_ENV] = str(min(per_job, GUARD_JOBS_MAX))
+    return env
 
 
 def _available_memory(meminfo: Path = Path("/proc/meminfo")) -> int | None:
@@ -2085,14 +2103,15 @@ def _main(argv: list | None, state: dict) -> int:
         together = min(a.jobs, len(jobs), _slot_total())
         if together > 1 or others:
             per_job = max(1, (_cpus() - others) // together)
-            return {name: str(per_job) for name in THREAD_ENV}, together, per_job
+            return _job_limit_env(per_job), together, per_job
         return {}, together, None
 
     def decide_threads(others: int = 0) -> None:
         a.thread_others = others
         a.thread_env, together, per_job = thread_env_for(others)
         if per_job is not None:
-            print(f"job を同時に {together} つまで流すので、 計算の部品のスレッドを job ごとに {per_job} に絞ります")
+            print(f"job を同時に {together} つまで流すので、 計算の部品のスレッドを job ごとに {per_job} に絞ります"
+                  f"（ガードの回帰テストの組の数 {GUARD_JOBS_ENV} も {a.thread_env[GUARD_JOBS_ENV]}）")
 
     if not has_base:
         print(f"注意: head は {a.base} の先を含みません。 GitHub の pull_request は main と合わせた commit で流すので、"

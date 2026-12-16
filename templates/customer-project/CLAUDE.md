@@ -16,7 +16,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 ## 守ること
 
 - `main` へ直接 commit / push しない（`.claude/hooks/guard-main.sh` が止める。挙動は `scripts/ci/test_guard_main.sh` が検証している。件数は書かない〔MirumeAI/.github#406〕）
-- Core の Source をこの Repository へ写さない。開発では Core の clone をこの Repository の隣に置く
+- Core の Source をこの Repository へ写さない。案件のフォルダに Core のソース（Core の clone・作業ツリー）を置かず、Core を変えない（Core の clone と作業ツリーを置いて Core を変えるのは、プラットフォームのセッションだけ。今ある案件のフォルダの Core の clone と `.venvs/src/` は組が読むので、案件ごとの移りまで変えず・動かさず・fetch もしない。正本は development-docs の `01_getting_started/development_standard.md` の 1 章。マシンビジョンの案件の実機 PC の例外も同じ所）
 - `pyproject.toml` に Core の名前を書かない。Core の内部を import しない（各 Core の `docs/public_api.md` の公開の面と差し込みの群だけを使う）。認証とライセンスの門番を外さず、迂回しない。入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要る
 - 製品のパッケージで判定の結果を扱うときは、良品は `Status.OK` のときだけにする（判定できない・エラー・食い違う値・壊れた形を良品にしない）。撮像側（GDM-inspection-engine）の検査の Web アプリに製品の API と画面を足すときは、どちらも Core が使っていない接頭辞の下に置き、API は `/api/` の下に置く。副作用のある入口は POST にして `/api/` の下に置く（GET・HEAD でない経路を `/api/` の外に置かない。認証は無く、別サイトからの要求を断る守りが効くのは `/api/` の下だけ）。正本は撮像側の `docs/public_api.md`（「起動の入口」と、`mirumeai_gdm_inspection_engine.control.inspection.result` の行）
 - 顧客データ・個人情報・機密契約資料・Credential・大容量 Dataset・Model Weight・出所か版の分からない Core の Binary・ライセンスファイル（`*.lic`）を置かない（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`）
@@ -24,9 +24,9 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 変更を加えるとき
 
-顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
+顧客要求は実装前に二段階で分類する（対象Component・実装分類）。Core は変えない。Core の不具合に当たったら、Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作る。足りない差し込みの口は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書き、その Issue を Architecture Review にして人に決定を頼む。どちらもプラットフォームのセッションに知らせ、直す・足すのはプラットフォームのセッション。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は改善依頼にする（この Repository の Issue には書かない。前の形の一覧の文書〔`docs/core_requests.md`〕は新しく書かず、あれば残りを、顧客の名前と値を除いて development-docs の改善依頼の Issue に移して消す）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
-- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
+- 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない。目標の形では、管理者の試しの venv だけで使い、Core はプラットフォームのセッションがその commit から作った配布物から入れる。開発の venv の道具がその形になるまで、試しの venv は作らない）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
 - 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
 - 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場は使わない（混入の検査が止める。`config/README.md`）
@@ -37,7 +37,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 - 作業ツリー: Issue ごとに `/branch <Issue 番号>` で作る（案件のフォルダの `<Repository>-<Issue 番号>/`。`/branch` は、この clone の checkout と手元の `main` を動かさない。標準の 1 章）
 - 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない。消すのは人）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）。標準の 2 章
-- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。PoC 評価レポートと実験レポートは作業ルートの `reports/` に置き、Git に入れない（作業ルートの物を動かす・消すのは人）
+- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。クイック診断レポート・PoC 評価レポート・実験レポートは作業ルートの `reports/<段>/<年-月>_<名前>/` に置き、Git に入れない（`<段>` は `quick-diagnosis`・`poc`・`development`。実験レポートは作った段の下。作業ルートの物を動かす・消すのは人）
 - 片付け: 作ったセッションが、標準の 4 章と `/branch` の「片付け」のとおりに片付ける。Pull Request の無い Branch は、残す物が無いことを人が確かめてから消す。外す・消す前に、開発の手順（`02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめ（作業ツリーを外す前の確かめと、Branch を消す条件）をすべて行う。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
 
 ## 顧客の間の混入の検査（customer-profile.yaml）
@@ -46,5 +46,5 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ
 - `run-isolation-check` を `true` にするのは、状態が `VERIFIED` になり、`--report-only` を付けずに流して `結果: PASS` になった後だけ
 - 宣言と設定の値を、出力・Issue・Pull Request の本文・検査の記録に書かない
-- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・`dev/config/` の外の `dev/`・`evaluation/` は検査の範囲の外なので、Pull Request で Reviewer B が見る
+- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・`dev/config/` の外の `dev/`・`evaluation/` は検査の範囲の外なので、Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見る
 - 始め方は `README.md` の「顧客の間の混入の検査を始める」。正本は `03_customer_development/customer_isolation_check.md`

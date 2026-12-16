@@ -36,14 +36,20 @@ MirumeAI/.github#206）。 前は各 Core が `scripts/ci/mutation_check.py` に
     確かめていないので失敗にする（MirumeAI/.github#206 の 4-a）
   ・括弧の対応そのものを確かめる試験と組んだ行は、 わざと括弧を崩すので括弧を見ない。 外すのは、
     行の試験が**すべて**括弧の確かめの試験のときだけ（同じ #206 の 5-a）
+  ・行 1 つが時間の上限（`Table.row_timeout`。 既定は `ROW_TIMEOUT` 秒）を過ぎたら、 その行の検査の処理の組
+    （子の子も）を止めて「時間で止めた」と名指しし、 写しを作り直して残りの行を流す。 時間で止めた行は、 落ちた
+    （捉えた）とも通ってしまった（捉えなかった）とも数えず、 守りを確かめていないので合格にしない。 壊す前の
+    確かめも同じ。 終了コードは、 守りの不合格があれば 1、 時間で止めた行か検査だけなら 3（`STOPPED_EXIT`。 #475）
 
 リポジトリは変更しない。 一時フォルダへ写して壊す。 行ごとにかかった秒と、 終わりに合計と遅い順の
-上位 10 件を出す（出すだけで、 合否は変えない）。
+上位 10 件を出す（出すだけで、 合否は変えない）。 行ごとの結果と、 準備（写し・文法の確かめ・壊す前の確かめ）の
+秒は、 出したその場で書き出す（job が上限で止められても、 どこで時間を使ったかが記録に残る。 #475）。
 
 このリポジトリは **Public**。 顧客名・社内 URL・IP アドレスをここに書かない。
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import math
@@ -51,10 +57,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -70,6 +78,17 @@ ENGINE_FILE = "scripts/ci/mutation_engine.py"
 
 #: 仕組みの試験（共通の写し `scripts/ci/test_mutation_engine.py`）の名前。 `ENGINE_MUTATIONS` の行が照らす
 ENGINE_TESTS = "scripts.ci.test_mutation_engine"
+
+#: 行 1 つ（と、 壊す前の確かめで 1 つずつ流す検査 1 つ）の時間の上限の既定（秒。 #475）。 超えた行は、 子の処理の
+#: 組ごと止めて「時間で止めた」と名指しし、 残りの行を流す。 今の両 Core の表の行 1 つは、 長くて 30 秒ほど（混んだ
+#: 手元の機械で、 部分を並べて流したとき）、 秒の表の検査ごとの平均は長くて 20 秒ほど。 その 6 倍ほどにして、
+#: 変異の job の上限（15 分）の中に、 止めた行のほかの行を流す時間を残す。 Core は `Table.row_timeout` で変える
+ROW_TIMEOUT = 180.0
+
+#: 時間で止めた行（か、 壊す前の確かめで時間で止めた検査）があり、 守りの不合格が無いときの終了コード（#475）。
+#: 守りの不合格（通ってしまった・読み込めずに落ちた・壊す対象が無い・壊す前から落ちる・当てると読めない）は 1 で、
+#: 両方あるときも 1（出力には両方を分けて出す）。 引数と表の設定の誤りは 2
+STOPPED_EXIT = 3
 
 
 class Brackets(NamedTuple):
@@ -102,6 +121,8 @@ class Table(NamedTuple):
     brackets: "Brackets | None" = None
     #: git で一覧を読めないときに写さないもの（`shutil.ignore_patterns` の形）
     fallback_ignore: tuple = (".git", ".venv", "__pycache__", "*.pyc")
+    #: 行 1 つの時間の上限（秒。 既定は `ROW_TIMEOUT`。 #475）。 超えた行は時間で止め、 合格にしない
+    row_timeout: float = ROW_TIMEOUT
 
 
 # ---------------------------------------------------------------- 検査を流す
@@ -112,11 +133,16 @@ def git_free_env() -> "dict[str, str]":
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def run(tmp: Path, check: str) -> "tuple[bool, str]":
+def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT) -> "tuple[bool, str]":
     """`(その検査が通ったか, 出力の末尾)`。 tmp（写し）を作業の場所にして流す。
 
     **通ってしまったときに何が起きたのかを出す**ため、 出力の末尾を返す（手元で再現しない環境
     〔CI でだけ通る〕では、 これが無いと追いようがない）。
+
+    **limit 秒を過ぎたら、 検査の処理の組（子の子も）を止め、 通らなかったとして、 出力の末尾の先頭に `STOPPED` を
+    付ける**（#475。 止めた検査は、 守りを確かめていない）。 検査は自分の session（処理の組）で流し、 時間で止めたとき
+    だけでなく、 終わった後に後ろで動く子が残ったときも、 組ごと止める（次の行の検査に混ざらないように）。 setsid
+    などで自分の組から抜けた子は止められない。
     """
     # 検査ごとの一時のフォルダ。 流し手の結果のファイルと、 検査に渡す作業ルート（下の env）を置き、 終わったら消す
     scratch = Path(tempfile.mkdtemp(prefix="mirume_mut_run_"))
@@ -142,22 +168,79 @@ def run(tmp: Path, check: str) -> "tuple[bool, str]":
     # 中で入れると、 前の中身の .pyc を使って変異が効かず、 「通ってしまった」と出た（両 Core で実際に起きた）
     env = {**git_free_env(), "PYTHONDONTWRITEBYTECODE": "1"}
     env.update({WORK_MARK: str(work), "MIRUME_WORK_ROOT": str(work), "MIRUME_DATA_ROOT": str(work / "data")})
+    out_file, err_file = scratch / "stdout.txt", scratch / "stderr.txt"
+    proc, stopped = None, False
     try:
-        r = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, env=env)
+        # 出力は管でなくファイルに受ける（管だと、 組から抜けた子が口を持ったまま残ったとき、 読み終わらない）
+        with open(out_file, "wb") as out, open(err_file, "wb") as err:
+            try:
+                proc = subprocess.Popen(cmd, cwd=str(tmp), stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
+                                        start_new_session=True)
+                proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                stopped = True
+            finally:
+                if proc is not None:
+                    _stop_group(proc)
+        text = _text(out_file) + _text(err_file)
         result = _read_result(result_file) if result_file is not None else None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]
+    tail = text.strip().splitlines()[-6:]
+    if stopped:
+        return False, "\n".join([STOPPED] + tail)
     # **試験を読み込めずに落ちたのか**を、 先頭の印で知らせる。 そのときは守りを確かめたことにならない。 `script:` の
     # 行は試験の名前ごとの結果が無いので見分けない（script の中で読み込めずに落ちても「落ちた」と数える。 表に書く人と
     # Reviewer が確かめる）
-    if r.returncode != 0 and result_file is not None and _load_failed(result):
+    if proc.returncode != 0 and result_file is not None and _load_failed(result):
         tail = [LOAD_FAILED] + tail
-    return r.returncode == 0, "\n".join(tail)
+    return proc.returncode == 0, "\n".join(tail)
+
+
+def _text(path: Path) -> str:
+    """検査の出力（壊れた文字は置き換えて読む）。"""
+    return path.read_bytes().decode("utf-8", errors="replace")
+
+
+#: 検査の処理の組を止めるとき、 SIGTERM の後に SIGKILL を送るまで待つ秒と、 SIGKILL の後に組が消えるのを待つ秒
+STOP_GRACE = 2.0
+
+
+def _stop_group(proc: "subprocess.Popen") -> None:
+    """検査の処理の組（子の子も）を止める（#475）。 SIGTERM で消えなければ SIGKILL を送り、 組が消えるのを待つ。
+    組がもう無ければ（検査が子を残さずに終わった）、 何もしない。"""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not _signal_group(proc.pid, sig) or _gone(proc, STOP_GRACE):
+            break
+    proc.wait()
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """処理の組に sig を送る。 組がもう無い（送れない）ときは False。"""
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def _gone(proc: "subprocess.Popen", secs: float) -> bool:
+    """検査の処理の組が、 secs 秒のうちに消えたか。"""
+    end = time.monotonic() + secs
+    while True:
+        proc.poll()                      # 組の頭を刈り取る（ゾンビのままだと、 組が残って見える）
+        if not _signal_group(proc.pid, 0):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
 
 
 #: `run()` の出力の末尾の先頭に付ける、 試験を読み込めずに落ちた印
 LOAD_FAILED = "[試験を読み込めずに落ちた]"
+
+#: `run()` の出力の末尾の先頭に付ける、 時間で止めた印（#475。 守りを確かめていない）
+STOPPED = "[時間で止めた]"
 
 #: 検査に渡す一時の作業ルートの印（撮像側の試験のパッケージの入口 `tests/*/__init__.py` が読む）。 作業ルートと同じ値なら、
 #: 入口はそれを使う（同じでなければ、 自分で一時のフォルダを作る）。 使わない Core では、 ただの環境変数
@@ -546,33 +629,44 @@ def rows_of(table: Table, part: int, parts: int) -> list:
 
 
 # ---------------------------------------------------------------- 壊す前の確かめ
-def baseline(src: Path, rows) -> "list[str]":
-    """壊す前の写しで、 行が使う検査がすべて通るかを確かめる。 通らないものを返す。
+def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], list[str]]":
+    """壊す前の写しで、 行が使う検査がすべて通るかを確かめる。 `(通らないもの, 時間で止めたもの)` を返す。
 
     **変異の確かめは「落ちた」を、 守りが効いた印と数える。** 壊す前から落ちる検査（依存の入れ忘れで読み込め
     ない・写しに無いファイルを読む など）があると、 その検査を使う変異がすべて「守りが効いた」に数えられ、
     何も確かめないまま緑になる。 CI では別の job で回すので、 ほかの段で入れたものに頼れない。
 
-    まとめて 1 回回す（1 つずつ回すと CI で 2 分ほど延びる）。 落ちたときだけ 1 つずつ回して、 どれが落ちたかを示す。
+    まとめて 1 回回す（1 つずつ回すと CI で 2 分ほど延びる）。 落ちたか時間で止めたときだけ 1 つずつ回して、 どれが
+    落ちたか・止まったかを示す。 **検査 1 つ（`script:` の検査も）は limit 秒で、 まとめて流す 1 回は、 limit を検査の
+    数だけ足した秒で止める**（1 つずつ流すより厳しくしない。 #475）。 時間で止めた検査は、 通ることを確かめていない
+    ので、 壊す前から落ちる検査と分けて返す（どちらがあっても、 壊さずに止める）。
     """
     checks = sorted({check for *_, check in rows})
     units = [c for c in checks if not c.startswith("script:")]
     scripts = [c for c in checks if c.startswith("script:")]
     bad: "list[str]" = []
+    stopped: "list[str]" = []
+
+    def one(c: str) -> None:
+        ok, tail = run(src, c, limit)
+        if tail.startswith(STOPPED):
+            stopped.append(f"{c}: 壊す前の確かめで {limit:g} 秒を過ぎたので止めた\n" + "\n".join(tail.splitlines()[1:]))
+        elif not ok:
+            bad.append(f"{c}: 壊す前から落ちる\n" + tail)
+
     if units:
-        ok, _ = run(src, " ".join(units))
+        ok, tail = run(src, " ".join(units), limit * len(units))
         if not ok:
             for c in units:
-                ok1, tail = run(src, c)
-                if not ok1:
-                    bad.append(f"{c}: 壊す前から落ちる\n" + tail)
-            if not bad:
+                one(c)
+            if not bad and not stopped and tail.startswith(STOPPED):
+                stopped.append(f"まとめて回すと {limit * len(units):g} 秒を過ぎて止まった（1 つずつなら通る。 "
+                               "テスト同士の混ざり方を見てください）")
+            elif not bad and not stopped:
                 bad.append("まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）")
     for c in scripts:
-        ok, tail = run(src, c)
-        if not ok:
-            bad.append(f"{c}: 壊す前から落ちる\n" + tail)
-    return bad
+        one(c)
+    return bad, stopped
 
 
 #: 時間のかかった行を、 遅い順に何件まで出すか
@@ -597,42 +691,101 @@ def report_seconds(timed: "list[tuple[float, str, str]]", base_secs: float) -> N
 
 # ---------------------------------------------------------------- 入口
 def main(argv: "list[str] | None", table: Table) -> int:
+    """変異の確かめを流す（各 Core の `mutation_check.py` が呼ぶ）。 終了コードは 0（合格）・1（守りの不合格）・
+    2（引数と表の設定の誤り）・`STOPPED_EXIT`（時間で止めた行か検査があり、 守りの不合格は無い）。
+
+    外から止められた（SIGTERM・SIGHUP）ときも、 流している検査の処理の組を止め、 写しを元へ戻して一時のフォルダを
+    消してから終わる（終了コードは 128 + 合図の番号。 検査は自分の処理の組で流すので、 流す人〔job の段・正本の検査の
+    道具〕がこの道具の組を止めても、 検査の組には届かない。 #475）。
+    """
+    with _exit_on_signals():
+        return _main(argv, table)
+
+
+def _exit_on_signals():
+    """main の間だけ、 SIGTERM・SIGHUP を SystemExit にする（finally で検査の組を止めて片付ける）。 終われば元に戻す。"""
+    if threading.current_thread() is not threading.main_thread():
+        return contextlib.nullcontext()           # 合図の扱いを変えられるのは主の thread だけ
+    return _signal_handlers()
+
+
+@contextlib.contextmanager
+def _signal_handlers():
+    old = {s: signal.signal(s, _exit_on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _exit_on_signal(signum, _frame) -> None:
+    raise SystemExit(128 + signum)
+
+
+def _say(text: str = "") -> None:
+    """1 行出して、 その場で書き出す（#475。 溜めると、 job が上限で止められたときに、 どこで時間を使ったかが消える）。"""
+    print(text, flush=True)
+
+
+def _main(argv: "list[str] | None", table: Table) -> int:
     part, parts = parse_part(argv or [])
+    limit = table.row_timeout
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit < math.inf:
+        print("表の行の上限（Table.row_timeout）は、 0 より大きい有限の秒の数にしてください", file=sys.stderr)
+        return 2
     rows = rows_of(table, part, parts)
     failures: "list[str]" = []
+    stopped: "list[str]" = []
     timed: "list[tuple[float, str, str]]" = []
     base_secs = 0.0
     with tempfile.TemporaryDirectory(prefix="mirume_mut_") as td:
         src = Path(td) / "repo"
-        copy_repo(table, src)
-        # 当てると読めなくなる変異は、 試験が守りを確かめたことにならない（読み込みの失敗で落ちて「落ちた」と
-        # 数える）。 壊す前に、 表の誤りとして止める（表の全部を見る。 どの部分でも同じに止まる）
-        broken = syntax_errors(table, src)
-        if broken:
-            print(f"NG: 当てると読めなくなる変異があります（{len(broken)} 件）。 表の置き換える先を直してください")
-            for b in broken:
-                print("  " + b)
-            return 1
-        for note in syntax_notes(table, src):
-            print(f"文法の確かめ: {note}")
-
-        # 壊す前に、 行が使う検査が通ること。 通らなければ壊さずに止める
         t0 = time.monotonic()
-        bad = baseline(src, rows)
-        base_secs = time.monotonic() - t0
-        if bad:
-            print(f"NG: 壊す前から落ちる検査があります（{len(bad)} 件）。 依存の入れ忘れか、 テストの不具合です")
-            for b in bad:
-                print("  " + b.replace("\n", "\n      | "))
+        copy_repo(table, src)
+        _say(f"準備: 写しを作った（{time.monotonic() - t0:.1f} 秒）")
+        # 当てると読めなくなる変異は、 試験が守りを確かめたことにならない（読み込みの失敗で落ちて「落ちた」と
+        # 数える）。 壊す前に、 表の誤りとして止める。 見るのは、 この部分の行だけ（分けた部分を合わせると、 表の
+        # 行をちょうど 1 度ずつ見る。 前は部分ごとに表の全部を見て、 両 Core で 1 つの部分に 15 秒ほど使っていた。 #475）
+        mine = table._replace(rows=tuple(rows))
+        t0 = time.monotonic()
+        broken = syntax_errors(mine, src)
+        _say(f"準備: 文法の確かめ（{len(rows)} 行。 {time.monotonic() - t0:.1f} 秒）")
+        if broken:
+            _say(f"NG: 当てると読めなくなる変異があります（{len(broken)} 件）。 表の置き換える先を直してください")
+            for b in broken:
+                _say("  " + b)
             return 1
+        for note in syntax_notes(mine, src):
+            _say(f"文法の確かめ: {note}")
+
+        # 壊す前に、 行が使う検査が通ること。 通らないか時間で止めたら、 壊さずに止める
+        checks = len({c for *_, c in rows})
+        _say(f"準備: 壊す前の確かめ（{checks} 個の検査）を流します")
+        t0 = time.monotonic()
+        bad, halted = baseline(src, rows, limit)
+        base_secs = time.monotonic() - t0
+        _say(f"準備: 壊す前の確かめ（{base_secs:.1f} 秒）")
+        if halted:
+            _say(f"時間で止めた: 壊す前の確かめで {len(halted)} 件（通ることを確かめていない。 守りの不合格とは別に数える）")
+            for b in halted:
+                _say("  " + b.replace("\n", "\n      | "))
+        if bad:
+            _say(f"NG: 壊す前から落ちる検査があります（{len(bad)} 件）。 依存の入れ忘れか、 テストの不具合です")
+            for b in bad:
+                _say("  " + b.replace("\n", "\n      | "))
+            return 1
+        if halted:
+            _say("\n合格にしません: 壊す前の確かめを時間で止めたので、 守りを壊して確かめていない")
+            return STOPPED_EXIT
         if parts > 1:
-            print(f"表を {parts} に分けた {part} 番目の {len(rows)} 件（全部で {len(table.rows)} 件）を流します")
+            _say(f"表を {parts} に分けた {part} 番目の {len(rows)} 件（全部で {len(table.rows)} 件）を流します")
             missing = sorted({c for *_, c in rows} - set(load_seconds(table.seconds)))
             if missing:
                 # 分け方だけに効く（どの行も流す）。 増えたら秒の表を作り直す
-                print(f"秒の表に無い検査: {len(missing)} 個（ほかの検査の中央値で数えて分けた。 "
-                      "作り直しは python scripts/ci/mutation_engine.py seconds <記録>...）")
-        print(f"壊す前の確かめ: 表が使う {len({c for *_, c in rows})} 個の検査はすべて通った")
+                _say(f"秒の表に無い検査: {len(missing)} 個（ほかの検査の中央値で数えて分けた。 "
+                     "作り直しは python scripts/ci/mutation_engine.py seconds <記録>...）")
+        _say(f"壊す前の確かめ: 表が使う {checks} 個の検査はすべて通った")
 
         for label, rel, before, after, check in rows:
             target = src / rel
@@ -646,34 +799,55 @@ def main(argv: "list[str] | None", table: Table) -> int:
             target.write_text(original.replace(before, after, 1), encoding="utf-8")
             t0 = time.monotonic()
             try:
-                passed, tail = run(src, check)
+                passed, tail = run(src, check, limit)
             finally:
                 target.write_text(original, encoding="utf-8")
             secs = time.monotonic() - t0
             timed.append((secs, label, check))
+            if tail.startswith(STOPPED):
+                # **時間で止めた行は、 守りを確かめていない。** 落ちた（捉えた）とも通ってしまった（捉えなかった）とも
+                # 数えず、 分けて数えて、 合格にしない。 残りの行は流す
+                stopped.append(f"{label}: {check} は {limit:g} 秒を過ぎたので止めた（守りを確かめていない）")
+                _say(f"  TO  {label} → {check} は**時間で止めた**（{secs:.1f} 秒。 行 1 つの上限 {limit:g} 秒）")
+                for ln in tail.splitlines()[1:]:
+                    _say(f"        | {ln}")
+                # 止めた検査が後片付けをせずに残した物で、 次の行の検査が落ちて「捉えた」と数えないよう、 写しを作り直す
+                t0 = time.monotonic()
+                shutil.rmtree(src)
+                copy_repo(table, src)
+                _say(f"        （写しを作り直した: {time.monotonic() - t0:.1f} 秒）")
+                continue
             # 試験を読み込めずに落ちたもの（流し手が結果を書けずに止まったものも）は、 守りを確かめたことにならない
             loaded = not tail.startswith(LOAD_FAILED)
             mark = "OK " if (not passed and loaded) else "NG "
             said = "**通ってしまった**" if passed else "落ちた" if loaded else "**試験を読み込めずに落ちた**"
-            print(f"  {mark} {label} → {check} は{said}（{secs:.1f} 秒）")
+            _say(f"  {mark} {label} → {check} は{said}（{secs:.1f} 秒）")
             if not passed and not loaded:
                 failures.append(f"{label}: {check} は試験を読み込めずに落ちた（試験が始まる前か、 流し手が結果を"
                                 "書けずに止まったので、 この守りを検証していない。 置き換える先を、 読み込める形に"
                                 "してください）")
                 for ln in tail.splitlines():
-                    print(f"        | {ln}")
+                    _say(f"        | {ln}")
             if passed:
                 failures.append(f"{label}: {check} が落ちなかった（この守りを検証していない）")
                 # **何が起きたのかを出す。** 手元で再現しない（CI でだけ通る）ときに、 これが無いと追いようがない
                 for ln in tail.splitlines():
-                    print(f"        | {ln}")
+                    _say(f"        | {ln}")
 
     report_seconds(timed, base_secs)
+    if stopped:
+        print(f"\n時間で止めた: {len(stopped)} 件（行 1 つの上限 {limit:g} 秒。 守りを確かめていない。 守りの不合格とは"
+              "別に数える）")
+        for s in stopped:
+            print(f"  {s}")
     if failures:
         print(f"\nNG: {len(failures)} 件")
         for f in failures:
             print(f"  {f}")
         return 1
+    if stopped:
+        print(f"\n合格にしません: 時間で止めた行が {len(stopped)} 件あり、 その守りを確かめていない（守りの不合格は 0 件）")
+        return STOPPED_EXIT
     if parts > 1:
         # 分けて流したときは、 その部分だけと分かる言い方にする（ほかの部分は別の job が流す）
         print(f"\nOK: 表を {parts} に分けた {part} 番目（{len(rows)} 件）の守りについて、 壊すとテストが落ちます"
@@ -839,19 +1013,17 @@ ENGINE_MUTATIONS = (
      f"{_T}.WorkflowTest.test_other_ways_to_write_the_jobs_are_still_checked"),
     # ---- 壊す前の確かめと、 行ごとの秒
     ("変異の仕組み: 壊す前の確かめをしない（入れ忘れた依存で落ちる検査を、 守りが効いたと数える）",
-     ENGINE_FILE, "        bad = baseline(src, rows)\n", "        bad = []\n",
+     ENGINE_FILE, "        bad, halted = baseline(src, rows, limit)\n", "        bad, halted = [], []\n",
      f"{_T}.BaselineTest.test_a_check_that_fails_before_breaking_stops_the_run"),
     ("変異の仕組み: まとめて回して落ちたときに、 1 つずつ回して落ちた検査を言わない",
-     ENGINE_FILE, '                    bad.append(f"{c}: 壊す前から落ちる\\n" + tail)\n            if not bad:\n',
-     "                    pass\n            if not bad:\n",
+     ENGINE_FILE, '            bad.append(f"{c}: 壊す前から落ちる\\n" + tail)\n', "            pass\n",
      f"{_T}.BaselineTest.test_a_check_that_fails_before_breaking_stops_the_run"),
     ("変異の仕組み: script: の検査の、 壊す前の確かめをしない",
-     ENGINE_FILE, "    for c in scripts:\n        ok, tail = run(src, c)\n",
-     "    for c in ():\n        ok, tail = run(src, c)\n",
+     ENGINE_FILE, "    for c in scripts:\n        one(c)\n", "    for c in ():\n        one(c)\n",
      f"{_T}.BaselineTest.test_a_script_check_that_fails_before_breaking_stops_the_run"),
     ("変異の仕組み: 行ごとにかかった秒を出さない（重い行を見つけられない）",
-     ENGINE_FILE, '            print(f"  {mark} {label} → {check} は{said}（{secs:.1f} 秒）")\n',
-     '            print(f"  {mark} {label} → {check} は{said}")\n',
+     ENGINE_FILE, '            _say(f"  {mark} {label} → {check} は{said}（{secs:.1f} 秒）")\n',
+     '            _say(f"  {mark} {label} → {check} は{said}")\n',
      f"{_T}.RowSecondsTest.test_each_row_says_its_seconds_and_the_total"),
     ("変異の仕組み: 時間のかかった行を遅い順に並べない（速い行が上に出る）",
      ENGINE_FILE, "    for secs, label, check in sorted(timed, key=lambda t: t[0], reverse=True)[:SLOWEST]:\n",
@@ -896,6 +1068,91 @@ ENGINE_MUTATIONS = (
      ENGINE_FILE, '        cmd = ["bash", rel] if rel.endswith(".sh") else [sys.executable, rel]\n',
      "        cmd = [sys.executable, rel]\n",
      f"{_T}.BaselineTest.test_a_shell_script_check_runs_with_bash"),
+    # ---- 行ごとの時間の上限（#475）
+    ("変異の仕組み（#475）: 行の上限を過ぎても、 検査の処理を待ち続ける（止まった行で job が上限まで止まる）",
+     ENGINE_FILE, "                proc.wait(timeout=limit)\n", "                proc.wait()\n",
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めたことを印さない（流し手が結果を書けずに止まったと数える）",
+     ENGINE_FILE, '    if stopped:\n        return False, "\\n".join([STOPPED] + tail)\n',
+     '    if False:\n        return False, "\\n".join([STOPPED] + tail)\n',
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めた行を、 落ちた（守りが効いた）と数える",
+     ENGINE_FILE, "            if tail.startswith(STOPPED):\n                # **時間で止めた行は",
+     "            if False:\n                # **時間で止めた行は",
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めた行の後の行を流さない",
+     ENGINE_FILE, '                _say(f"        （写しを作り直した: {time.monotonic() - t0:.1f} 秒）")\n                continue\n',
+     '                _say(f"        （写しを作り直した: {time.monotonic() - t0:.1f} 秒）")\n                break\n',
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めた行があっても合格にする（守りを確かめていない行を、 確かめた扱いにする）",
+     ENGINE_FILE, '    if stopped:\n        print(f"\\n合格にしません: ', '    if False:\n        print(f"\\n合格にしません: ',
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めた行を、 終わりに守りの不合格と分けて並べない",
+     ENGINE_FILE, '    if stopped:\n        print(f"\\n時間で止めた: ', '    if False:\n        print(f"\\n時間で止めた: ',
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 検査を自分の処理の組で流さない（時間で止めるときに、 子の子まで止められない）",
+     ENGINE_FILE, "                                        start_new_session=True)\n",
+     "                                        start_new_session=False)\n",
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 処理の組でなく、 検査の処理だけを止める（子の子が残る）",
+     ENGINE_FILE, "        os.killpg(pgid, sig)\n", "        os.kill(pgid, sig)\n",
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: SIGTERM で止まらない検査に SIGKILL を送らない（止まらずに残る）",
+     ENGINE_FILE, "    for sig in (signal.SIGTERM, signal.SIGKILL):\n", "    for sig in (signal.SIGTERM,):\n",
+     f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    ("変異の仕組み（#475）: 時間で止めた行の後に写しを作り直さない（止めた検査が残した物で、 次の行が落ちる）",
+     ENGINE_FILE, "                shutil.rmtree(src)\n                copy_repo(table, src)\n", "                pass\n",
+     f"{_T}.StopTest.test_a_stopped_row_leaves_nothing_behind_for_the_next_row"),
+    ("変異の仕組み（#475）: 終わった検査が後ろに残した子を止めない（次の行の検査に混ざる）",
+     ENGINE_FILE, "                if proc is not None:\n                    _stop_group(proc)\n",
+     "                if stopped:\n                    _stop_group(proc)\n",
+     f"{_T}.StopTest.test_children_left_behind_by_a_check_are_stopped"),
+    ("変異の仕組み（#475）: 壊す前の確かめで時間で止めた検査を、 壊す前から落ちると数える（守りの不合格と見分けない）",
+     ENGINE_FILE, '        if tail.startswith(STOPPED):\n            stopped.append(f"{c}: 壊す前の確かめで',
+     '        if False:\n            stopped.append(f"{c}: 壊す前の確かめで',
+     f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
+    ("変異の仕組み（#475）: 壊す前の確かめで 1 つずつ流す検査に、 上限を渡さない",
+     ENGINE_FILE, "        ok, tail = run(src, c, limit)\n", "        ok, tail = run(src, c)\n",
+     f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
+    ("変異の仕組み（#475）: 壊す前の確かめで時間で止めた検査があっても、 壊して流す",
+     ENGINE_FILE, '        if halted:\n            _say("\\n合格にしません: ', '        if False:\n            _say("\\n合格にしません: ',
+     f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
+    ("変異の仕組み（#475）: まとめて流す壊す前の確かめに、 上限を渡さない",
+     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units))\n',
+     '        ok, tail = run(src, " ".join(units))\n',
+     f"{_T}.StopTest.test_checks_that_hang_only_together_are_stopped"),
+    ("変異の仕組み（#475）: まとめて流すと止まり 1 つずつなら通る検査を、 時間で止めたと分けない",
+     ENGINE_FILE, "            if not bad and not stopped and tail.startswith(STOPPED):\n",
+     "            if False:\n",
+     f"{_T}.StopTest.test_checks_that_hang_only_together_are_stopped"),
+    ("変異の仕組み（#475）: 行の上限の設定の誤り（0・負・NaN・無限・真偽）を断らない",
+     ENGINE_FILE,
+     "    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit < math.inf:\n",
+     "    if False:\n",
+     f"{_T}.StopTest.test_the_row_limit_must_be_a_positive_number"),
+    ("変異の仕組み（#475）: 外から止められたときに、 流している検査の処理の組を止めずに終わる",
+     ENGINE_FILE, "    old = {s: signal.signal(s, _exit_on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}\n",
+     "    old = {}\n",
+     f"{_T}.SignalTest.test_a_run_stopped_from_outside_stops_its_checks_and_cleans_up"),
+    # ---- その場の書き出しと準備の秒（#475。 MirumeAI/development-docs#982）
+    ("変異の仕組み（#475）: 行の結果と準備の秒を溜めて、 その場で書き出さない（job が止められると消える）",
+     ENGINE_FILE, "    print(text, flush=True)\n", "    print(text)\n",
+     f"{_T}.FlushTest.test_rows_and_the_preparation_are_written_out_at_once"),
+    ("変異の仕組み（#475）: 写しを作った秒を出さない",
+     ENGINE_FILE, '        _say(f"準備: 写しを作った（{time.monotonic() - t0:.1f} 秒）")\n', "",
+     f"{_T}.FlushTest.test_rows_and_the_preparation_are_written_out_at_once"),
+    ("変異の仕組み（#475）: 文法の確かめの秒を出さない",
+     ENGINE_FILE, '        _say(f"準備: 文法の確かめ（{len(rows)} 行。 {time.monotonic() - t0:.1f} 秒）")\n', "",
+     f"{_T}.FlushTest.test_rows_and_the_preparation_are_written_out_at_once"),
+    ("変異の仕組み（#475）: 壊す前の確かめを始めると言わない（止まったときに、 どこで止まったか分からない）",
+     ENGINE_FILE, '        _say(f"準備: 壊す前の確かめ（{checks} 個の検査）を流します")\n', "",
+     f"{_T}.FlushTest.test_rows_and_the_preparation_are_written_out_at_once"),
+    ("変異の仕組み（#475）: 壊す前の確かめの秒を、 その場で出さない",
+     ENGINE_FILE, '        _say(f"準備: 壊す前の確かめ（{base_secs:.1f} 秒）")\n', "",
+     f"{_T}.FlushTest.test_rows_and_the_preparation_are_written_out_at_once"),
+    ("変異の仕組み（#475）: 文法の確かめで、 ほかの部分の行も見る（部分ごとに表の全部を見て時間を使う）",
+     ENGINE_FILE, "        mine = table._replace(rows=tuple(rows))\n", "        mine = table\n",
+     f"{_T}.SyntaxTest.test_each_part_reads_only_its_rows"),
     # ---- 写し
     ("変異の仕組み: 写しを git にしない（git を使う検査が、 写しの中で壊す前から落ちる）",
      ENGINE_FILE, '    for cmd in (["git", "init", "-q"], ["git", "add", "-A"]):\n', "    for cmd in ():\n",
@@ -985,7 +1242,7 @@ ENGINE_MUTATIONS = (
      f"{_T}.SpreadTest.test_checks_of_zero_seconds_are_still_spread"),
     # ---- 当てると読めなくなる変異
     ("変異の仕組み: 当てると読めなくなる変異を止めない（読み込みの失敗で落ちて、 守りが効いたと数える）",
-     ENGINE_FILE, "        broken = syntax_errors(table, src)\n", "        broken = []\n",
+     ENGINE_FILE, "        broken = syntax_errors(mine, src)\n", "        broken = []\n",
      f"{_T}.SyntaxTest.test_a_mutation_that_breaks_the_syntax_stops_the_run"),
     ("変異の仕組み: 当てた後の Python の文法を見ない",
      ENGINE_FILE, '                    compile(new[1:] if new.startswith("\\ufeff") else new, rel, "exec")\n',
@@ -1032,7 +1289,7 @@ ENGINE_MUTATIONS = (
      ENGINE_FILE, "            line = _unit_bad_line(new)\n", "            line = None\n",
      f"{_T}.SyntaxTest.test_systemd_units_are_read"),
     ("変異の仕組み: 文法を見なかった種類を言わない（黙って見ないことにする）",
-     ENGINE_FILE, '        for note in syntax_notes(table, src):\n            print(f"文法の確かめ: {note}")\n', "",
+     ENGINE_FILE, '        for note in syntax_notes(mine, src):\n            _say(f"文法の確かめ: {note}")\n', "",
      f"{_T}.SyntaxTest.test_kinds_without_a_grammar_are_named"),
     ("変異の仕組み: 括弧の確かめが見つからないときに、 見ないと言わない",
      ENGINE_FILE, '        elif _bracket_module(root, b) is None:\n            notes.append(',
@@ -1044,7 +1301,7 @@ ENGINE_MUTATIONS = (
      "            if False:\n                failures.append(",
      f"{_T}.SyntaxTest.test_a_test_that_cannot_be_loaded_is_not_counted_as_caught"),
     ("変異の仕組み: 読み込みの失敗を見分けない",
-     ENGINE_FILE, "    if r.returncode != 0 and result_file is not None and _load_failed(result):\n", "    if False:\n",
+     ENGINE_FILE, "    if proc.returncode != 0 and result_file is not None and _load_failed(result):\n", "    if False:\n",
      f"{_T}.SyntaxTest.test_a_test_that_cannot_be_loaded_is_not_counted_as_caught"),
     ("変異の仕組み: 読み込むときの NameError など（試験を 1 つも流さずに止まる）を見分けない",
      ENGINE_FILE, "        traceback.print_exc()\n        load_failed.append(name)\n", "        traceback.print_exc()\n",

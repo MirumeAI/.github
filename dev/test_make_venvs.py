@@ -731,12 +731,14 @@ class Releases(Tmp):
             MV.find_release([wh], commits[3], clone)
 
     def test_missing_tagged_or_equally_near_stop(self):
-        """clone に commit が無い（fetch の案内）・Release のタグの commit なのに配布物が無い・同じ近さの物が 2 つ、で止める。"""
+        """clone に commit が無い（取り直しを勧めず、 人に聞く案内）・Release のタグの commit なのに配布物が無い・同じ近さの物が
+        2 つ、で止める。"""
         clone, commits = self.clone("GDM-inspection", 3)
         wh = self.tmp / "wheelhouse" / "pdm"
         self.release("v0", commits[0], "0.0.0")
-        with self.assertRaisesRegex(MV.Stop, "fetch"):
+        with self.assertRaisesRegex(MV.Stop, "fetch もしない決まり.*人に聞く") as cm:
             MV.find_release([wh], _A, clone)
+        self.assertNotIn("fetch origin", str(cm.exception))
         git("tag", "v0.2.0", commits[2], cwd=clone)
         with self.assertRaisesRegex(MV.Stop, r"Release（v0\.2\.0）"):
             MV.find_release([wh], commits[2], clone)
@@ -1137,8 +1139,9 @@ class Places(Tmp):
         clone, (first, second) = self.clone("GDM-inspection", 2)
         dest = self.tmp / ".venvs" / "src" / "GDM-inspection-x"
         self.assertEqual(MV.worktree_state(clone, dest, first), "none")
-        with self.assertRaisesRegex(MV.Stop, "fetch"):
+        with self.assertRaisesRegex(MV.Stop, "fetch もしない決まり.*人に聞く") as cm:
             MV.worktree_state(clone, dest, _A)
+        self.assertNotIn("fetch origin", str(cm.exception))
         git("worktree", "add", "-q", "--detach", dest, first, cwd=clone)
         self.assertEqual(MV.worktree_state(clone, dest, first), "ok")
         with self.assertRaisesRegex(MV.Stop, "開発の版と違います"):
@@ -2399,7 +2402,9 @@ class FormerNames(Tmp):
 
 
 class TrialMain(CaseTmp):
-    """管理者の試しの venv（--try）: .venvs/try/ に作り、 組の .venvs/web・.venvs/ai に触れない（development-docs#779。 #313）。"""
+    """管理者の試しの venv（--try）: 配布物から入れる形に直すまで（MirumeAI/.github#468）、 --check のほかは何も作る前に止まる
+    （案件のフォルダに Core のソースを置かない決まり。 MirumeAI/development-docs#1064）。 組の .venvs/web・.venvs/ai と組の作業
+    ツリーには触れない。 試しの置き場の照らし（組が読む木・リンク・読めない印）は、 止まる前に今までどおり効く（#313）。"""
 
     shape = "plain"
 
@@ -2407,23 +2412,40 @@ class TrialMain(CaseTmp):
         make = make or self.runner(place=self.tmp / ".venvs" / MV.TRY)[0]
         return self.main("--python", self.fake_python(), "--try", *args, run=make)
 
-    def test_try_makes_into_its_place_only(self):
-        ia, pdm = self.case()
-        make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
-        rc, out, err = self.trial(make=make)
-        self.assertEqual(rc, 0, out + err)
-        place = self.tmp / ".venvs" / MV.TRY
-        want = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS, trial=True)["want"]
-        for name in MV.VENVS:
-            self.assertEqual(MV.venv_state(place / name, want[name]), "same")
-            self.assertEqual(want[name]["place"], MV.TRY)
-            self.assertFalse((self.tmp / ".venvs" / name).exists())            # 組の venv は作らない
-        trees = place / "src"
-        self.assertEqual(os.readlink(trees / f"{NEW['ia_clone']}-{ia[:12]}" / ".venv"), "../../web")
-        self.assertEqual(os.readlink(trees / f"{NEW['pdm_clone']}-{pdm[:12]}" / ".venv"), "../../ai")
-        self.assertFalse((self.tmp / ".venvs" / "src").exists())                # 組の作業ツリーの置き場も作らない
-        self.assertEqual(made[-1].log.parent, self.tmp / ".cache" / "make_venvs" / MV.TRY)
-        self.assertIn(".venvs/try/web: 確かめが通りました", out)
+    def test_try_makes_nothing_until_it_installs_from_bundles(self):
+        self.case()
+        for extra in ((), ("--only", "web"), ("--rebuild",)):
+            with self.subTest(extra=extra):
+                make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+                rc, out, err = self.trial(*extra, make=make)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("配布物から入れる形に道具を直すまで新しく作りません", err)
+                self.assertEqual(made, [])
+                self.assertFalse((self.tmp / ".venvs").exists())                # Core の作業ツリーも venv も作らない
+                self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_try_stops_before_reading_the_core_clones(self):
+        """開発中の固定で、 案件のフォルダの Core の clone に無い commit（Release 前の commit）を選んだ試しでも、 Core の clone を
+        読む照らし（配布物の探し・lock の読み）より前に TRIAL_STOP で止まり、 clone を取り直す操作を勧めない。 --check は今までどおり
+        計画の照らしで止まる（その文も取り直しを勧めない）。"""
+        self.case()
+        missing = "c" * 40
+        self.write("repo/versions.dev.yaml", f"schema_version: 1\ngdm_inspection_engine: {missing}\ngdm_inspection: {missing}\n")
+        for extra in ((), ("--only", "ai"), ("--rebuild",)):
+            with self.subTest(extra=extra):
+                make, made = self.runner(place=self.tmp / ".venvs" / MV.TRY)
+                rc, out, err = self.trial(*extra, make=make)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("配布物から入れる形に道具を直すまで新しく作りません", err)
+                self.assertNotIn("fetch origin", out + err)
+                self.assertEqual(made, [])
+                self.assertFalse((self.tmp / ".venvs").exists())
+                self.assertFalse((self.tmp / ".cache").exists())
+        rc, out, err = self.trial("--check")
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("fetch origin", out + err)
+        self.assertIn("人に聞く", err)
+        self.assertFalse((self.tmp / ".venvs").exists())
 
     def test_group_marks_differ_from_trial_marks(self):
         self.case()
@@ -2435,20 +2457,18 @@ class TrialMain(CaseTmp):
 
     def test_try_does_not_touch_the_group(self):
         self.case()
-        rc, out, err = self.main("--python", self.fake_python())                # 組を作る
+        rc, out, err = self.main("--python", self.fake_python())                # 組を作る（組の今の形は今のまま）
         self.assertEqual(rc, 0, out + err)
         self.group_from_elsewhere()                                             # 組は別の木から入れた形にする
         before = {n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}
-        rc, out, err = self.trial()
-        self.assertEqual(rc, 0, out + err)
+        trees = sorted(p.name for p in (self.tmp / ".venvs" / "src").iterdir())
+        for extra in ((), ("--only", "web", "--rebuild")):
+            rc, out, err = self.trial(*extra)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("配布物から入れる形に道具を直すまで新しく作りません", err)
         self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
-        # 試しの置き場に別の版の印があっても、 --rebuild が消すのは試しの置き場の物だけ
-        MV.write_mark(self.tmp / ".venvs" / MV.TRY / "web", {"venv": "web", "old": True, "product_name": self.dist},
-                      complete=True)
-        rc, out, err = self.trial("--only", "web", "--rebuild")
-        self.assertEqual(rc, 0, out + err)
-        self.assertIn(".venvs/try/web を消しました", out)
-        self.assertEqual({n: (self.tmp / ".venvs" / n / MV.MARK).read_bytes() for n in MV.VENVS}, before)
+        self.assertEqual(sorted(p.name for p in (self.tmp / ".venvs" / "src").iterdir()), trees)
+        self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists())
 
     def group_from_elsewhere(self):
         for n in MV.VENVS:

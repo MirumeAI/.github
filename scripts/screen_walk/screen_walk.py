@@ -22,8 +22,18 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 
 この道具が受け持つこと（画面の段では書かない）:
 
-- 画面の段のファイル: そのファイルとその置き場（親の dir）を開き、開いた物が本人の物で、本人のほかの人が書き込める
-  形が無いことを確かめてから、照らした中身をそのまま流す（形を読めないとき・扱いが分からないときも止める）
+- 画面の段のファイル: そのファイルと置き場（親の dir）と上の置き場（根から親までの dir）を、根から 1 つずつ、前に開いた
+  dir を基点にリンクを辿らずに開き（道の途中のリンクは、中身を読んでその先を同じ形で開く。リンクを置いた dir も照らす。
+  sticky の dir の中のリンクは辿らない。道の終わりのリンクは断る）、開いた物の上で照らしてから、照らした中身をそのまま
+  流す（照らした後に道が入れ替わっても、照らした物を流す）。段のファイルとその置き場は本人の物で、本人のほかの人が書き
+  込める形が無いこと。上の置き場は本人か root の物で、本人のほかの人が書き込める形が無いこと（sticky の dir は書き込める
+  人を見ない）。形を読めないとき・扱いが分からないときも止める
+- 画面の段のファイルの読み込み（import）: 道具を読み込んだときの読み込みの道（`-I` で流すので Python と venv の
+  置き場）の外の物（段のファイルが `sys.path` に足した置き場の物）は、`.py` のファイルと `__init__.py` のある置き場
+  だけを、段のファイルと同じ照らしをしてから照らした中身で流す（バイトコードは読まない）。ほかの形（バイトコードだけ・
+  拡張のモジュール・zip・`__init__.py` の無い置き場）と、照らしで外れた物は止める。読み込む前に止めたら始めず、流れの
+  間に止めたら通らない扱いにする（段のファイルが誤りを受け止めても）。止まったときは、知らせの文の道のファイルを本人
+  だけが書ける形に置くか、画面の段のファイルにまとめる
 - 合言葉: 受け取るのはファイルの道だけ（`--secret`。値は命令行・環境変数で受けない）。本人の持ち物で、群と others の
   権限が無いこと（ファイル 0600・置き場 0700。親の setgid は許す）を確かめてから読む。値は出さず、命令行・子の処理の
   環境・ログ・記録に載せない。ログインの段は画面の写しを撮らず、写しは認証の画面でないときと、合言葉の入力欄が
@@ -65,6 +75,20 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る。ブラウザの一時の置き場とログインの
   失敗の印は、案件のフォルダの `.cache/screen-walk/` に置く
 
+道具が照らさない前提（流す人が守る。外れた機体では流さない）:
+
+- `-I` で流す（`-I` の無い流しは止める）。読み込みの道は、道具を読み込んだときの物（Python と venv の置き場）を
+  そのまま信じる
+- Python の置き場・Playwright の venv（site-packages の `.pth` と、そこから読み込む物は `-I` でも流れる）・この
+  Repository の clone（道具そのもの）は、本人と root のほかの人が書き込めない所に置く（道具は、自分と自分を流す Python を
+  照らせない）
+- 本人のほかの人の見つけ方は、利用者の名簿（`pwd`）と群の名簿（`grp`）の答えだけ。名簿が全部の利用者を出さない形
+  （一覧を切った名簿のサービスなど）と、群の合言葉で群に入れる形では、本人のほかの人を見落としうる
+- 画面の段のファイルは、ほかのファイルを import 文（と `importlib.import_module`）のほかの形（`exec`・`runpy`・
+  importlib の読み手を直に使う形など）で読み込んで流さない。段のファイルが開いて読む物（設定のファイルなど）は照らさない
+  （読むなら、段のファイルと同じ置き場の本人だけが書ける所に置く）
+- root は照らしの外（どこでも書ける）
+
 合言葉の扱いの正本は development-docs の `03_customer_development/customer_repository_structure.md` の
 「Agent のログインの合言葉（`.secrets/`）」。
 
@@ -75,6 +99,7 @@ from __future__ import annotations
 import argparse
 import errno
 import grp
+import importlib.machinery
 import json
 import os
 import pwd
@@ -1179,18 +1204,23 @@ def _acl_lets_others_write(data: bytes, gid: int, look: Lookup) -> bool:
     return False
 
 
-def writable_by_others(fd: int, look: "Lookup | None" = None) -> "str | None":
+def writable_by_others(fd: int, look: "Lookup | None" = None, *, upper: bool = False) -> "str | None":
     """開いた物（fd。ファイルか dir）に、本人のほかの人が書き込める形があれば、その理由を返す。
 
     無ければ None。読めないとき・扱いが分からないときは、書き込める扱いにする。道で読み直さず、開いた物の上で照らす。
+    upper は上の置き場（段のファイルの置き場より上の dir）の照らし: 持ち主は本人か root でよく、sticky の dir（中の物の
+    名前を替えられるのは、その物の持ち主と dir の持ち主と root だけ）は、書き込める人を見ない（中の次の dir の持ち主は、
+    その dir の照らしで見る）。
     """
     look = look or Lookup()
     try:
         st = look.fstat(fd)
     except OSError:
         return "持ち主と権限を読めない"
-    if st.st_uid != os.geteuid():
-        return "持ち主が本人でない"
+    if st.st_uid != os.geteuid() and not (upper and st.st_uid == 0):
+        return "持ち主が本人か root でない" if upper else "持ち主が本人でない"
+    if upper and stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX:
+        return None
     if st.st_mode & stat.S_IWOTH:
         return "ほかの人（others）が書ける"
     if st.st_mode & stat.S_IWGRP and not _group_only_self(st.st_gid, look):
@@ -1216,47 +1246,203 @@ def writable_by_others(fd: int, look: "Lookup | None" = None) -> "str | None":
     return None
 
 
-def _read_checked(path: Path, look: "Lookup | None") -> bytes:
-    """置き場（親の dir。道の先の本物）と画面の段のファイルを開き、開いた物の上で書き手を照らしてから、同じ fd から
-    中身を読む（照らした中身をそのまま流すため。道で読み直さず、ほかの形の中身も読まない）。"""
+#: 道を解くときに辿るリンクの数の上限（Linux の上限と同じ）
+MAX_LINKS = 40
+
+
+def _open_chain(where: str) -> "tuple[list[tuple[int, str]], tuple[int, str]]":
+    """dir の道 where を、根から 1 つずつ、前に開いた dir の fd を基点にリンクを辿らずに開く。
+
+    途中のリンクは、置いた dir の fd の上で中身を読み、その先を同じ形で開く（sticky の dir の中のリンクと、上限を超える
+    リンクは辿らずに止める）。通った dir を全部（`..` で戻った物・リンクを置いた dir も）(fd, 解いた道) で開いた順に返し、
+    where の本物を別に返す。照らしは呼ぶ側が、返した全部の fd の上で行う（どれも本人のほかの人が名前を替えられなければ、
+    照らした後に道の途中が入れ替わることも無い）。開けないときは OSError（開いた fd は閉じる）。
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    opened: "list[tuple[int, str]]" = []
     try:
-        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        opened.append((os.open("/", flags), "/"))
+        chain = [opened[0]]
+        todo = [p for p in where.split("/") if p]
+        links = 0
+        while todo:
+            name = todo.pop(0)
+            if name == ".":
+                continue
+            if name == "..":
+                if len(chain) > 1:
+                    chain.pop()
+                continue
+            dfd, dpath = chain[-1]
+            try:
+                fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=dfd)
+            except OSError as e:
+                if e.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                if not stat.S_ISLNK(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode):
+                    raise
+                links += 1
+                if links > MAX_LINKS or os.fstat(dfd).st_mode & stat.S_ISVTX:
+                    raise Stop(f"道の途中のリンクを辿りません（sticky の dir の中のリンクか、{MAX_LINKS} を超えるリンク）: "
+                               f"{os.path.join(dpath, name)}。リンクを解いた道で渡してください") from None
+                target = os.readlink(name, dir_fd=dfd)
+                if target.startswith("/"):
+                    del chain[1:]
+                todo[:0] = [p for p in target.split("/") if p]
+                continue
+            opened.append((fd, os.path.join(dpath, name)))
+            chain.append(opened[-1])
+        return opened, chain[-1]
+    except BaseException:
+        for fd, _ in opened:
+            os.close(fd)
+        raise
+
+
+def _read_checked(path: Path, look: "Lookup | None", what: str = "画面の段のファイル") -> bytes:
+    """置き場（親の dir。道の先の本物）とそれより上の置き場（根からの dir。`_open_chain`）とファイルを開き、開いた物の
+    上で書き手を照らしてから、同じ fd から中身を読む（照らした中身をそのまま流すため。道で読み直さず、ほかの形の中身も
+    読まない）。照らす順は、置き場・ファイル・上の置き場（近い物から）。what は止める文の名前。"""
+    try:
+        opened, (dfd, _real) = _open_chain(str(path.parent))
     except OSError:
-        raise Stop(f"画面の段のファイルの置き場を読めません: {path.parent}") from None
+        raise Stop(f"{what}の置き場を読めません: {path.parent}") from None
     try:
         why = writable_by_others(dfd, look)
         if why:
-            raise Stop(f"画面の段のファイルの置き場（親の dir）が本人の物でないか、本人のほかの人が書き込める（{why}）: "
-                       f"{path.parent}")
+            raise Stop(f"{what}の置き場（親の dir）が本人の物でないか、本人のほかの人が書き込める（{why}）: {path.parent}")
         try:
             fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
         except OSError:
-            raise Stop(f"画面の段のファイルを開けません（リンクを含む）: {path}") from None
+            raise Stop(f"{what}を開けません（リンクを含む）: {path}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Stop(f"{what}が普通の .py のファイルでない（リンクを含む）: {path}")
+            why = writable_by_others(fd, look)
+            if why:
+                raise Stop(f"{what}が本人の物でないか、本人のほかの人が書き込める（{why}）: {path}")
+            for ufd, upath in reversed(opened):
+                if ufd == dfd:
+                    continue
+                why = writable_by_others(ufd, look, upper=True)
+                if why:
+                    raise Stop(f"{what}の上の置き場が、本人か root の物でないか、本人のほかの人が書き込める（{why}）: "
+                               f"{upath}。上の dir がどれも本人か root の物で、本人のほかの人が書き込めない（名前を替え"
+                               "られない）所に置いてください")
+            chunks = []
+            while True:
+                chunk = os.read(fd, 1 << 16)
+                if not chunk:
+                    return b"".join(chunks)
+                chunks.append(chunk)
+        except OSError:
+            raise Stop(f"{what}を読めません: {path}") from None
+        finally:
+            os.close(fd)
     finally:
-        os.close(dfd)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise Stop(f"画面の段のファイルが普通の .py のファイルでない（リンクを含む）: {path}")
-        why = writable_by_others(fd, look)
-        if why:
-            raise Stop(f"画面の段のファイルが本人の物でないか、本人のほかの人が書き込める（{why}）: {path}")
-        chunks = []
-        while True:
-            chunk = os.read(fd, 1 << 16)
-            if not chunk:
-                return b"".join(chunks)
-            chunks.append(chunk)
-    except OSError:
-        raise Stop(f"画面の段のファイルを読めません: {path}") from None
-    finally:
-        os.close(fd)
+        for ofd, _ in opened:
+            os.close(ofd)
+
+
+class ImportRefused(Stop, ImportError):
+    """画面の段のファイルの読み込み（import）を止めた（`CaseImports`）。"""
+
+
+class _CheckedLoader:
+    """`CaseImports` が渡す読み手: 照らしてから、照らした中身を流す（バイトコードは読まない）。"""
+
+    def __init__(self, imports: "CaseImports", origin: str):
+        self.imports = imports
+        self.origin = origin
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module) -> None:
+        path = Path(self.origin)
+        try:
+            source = _read_checked(path, self.imports.look, "画面の段のファイルが読み込むファイル")
+        except Stop as e:
+            raise self.imports.refuse(f"{e}。読み込むファイルも、画面の段のファイルと同じく本人だけが書ける形に置くか、"
+                                      "画面の段のファイルにまとめてください") from None
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)   # noqa: S102 - 照らした中身
+
+
+#: この道具を読み込んだときの読み込みの道（画面の段のファイルが足す前の物。`CaseImports` が信じる置き場）
+START_PATH = tuple(os.path.normpath(p) for p in sys.path if isinstance(p, str) and os.path.isabs(p))
+
+
+class CaseImports:
+    """画面の段のファイルの読み込み（import）の道を絞る。`load_case` が `sys.meta_path` の先頭に置き、流れの間ずっと効く。
+
+    この道具を読み込んだときの読み込みの道（`START_PATH`。`-I` で流すので、Python と venv の置き場）の下の物は、
+    ふだんの読み手に任せる（前提: その置き場は本人と root だけが書ける）。その外の物（画面の段のファイルが読み込みの
+    道に足した置き場の物）は、`.py` のファイルと `__init__.py` のある置き場だけを、画面の段のファイルと同じ照らし
+    （`_read_checked`）をしてから、照らした中身で流す（バイトコードは読まない）。ほかの形（バイトコードだけ・拡張の
+    モジュール・zip・`__init__.py` の無い置き場）は止める。止めた読み込みは refused に残し、始める前なら止め、流れの
+    間なら通らない扱いにする。
+    """
+
+    #: 今効いている物（`install` が置く。流れの終わりに refused を読む）
+    current: "CaseImports | None" = None
+
+    def __init__(self, roots, look: "Lookup | None" = None):
+        self.roots = tuple(roots)
+        self.look = look
+        self.refused: "list[str]" = []
+
+    @classmethod
+    def install(cls, look: "Lookup | None" = None) -> "CaseImports":
+        sys.meta_path[:] = [f for f in sys.meta_path if not isinstance(f, cls)]
+        imports = cls(START_PATH, look)
+        sys.meta_path.insert(0, imports)
+        cls.current = imports
+        return imports
+
+    def trusted(self, place) -> bool:
+        """place が信じる置き場（roots。`install` では `START_PATH`）の下か（字の上で見る。`..` は先に畳む）。"""
+        p = os.path.normpath(os.fspath(place))
+        return os.path.isabs(p) and any(p == r or p.startswith(r.rstrip("/") + "/") for r in self.roots)
+
+    def refuse(self, msg: str) -> ImportRefused:
+        self.refused.append(msg)
+        return ImportRefused(msg)
+
+    def find_spec(self, fullname, path=None, target=None):
+        spec = None
+        for finder in list(sys.meta_path):
+            find = getattr(finder, "find_spec", None)
+            if isinstance(finder, CaseImports) or find is None:
+                continue
+            spec = find(fullname, path, target)
+            if spec is not None:
+                break
+        if spec is None or spec.loader in (importlib.machinery.BuiltinImporter, importlib.machinery.FrozenImporter):
+            return spec
+        origin = spec.origin if spec.has_location and isinstance(spec.origin, str) else None
+        places = ([origin] if origin else []) + list(spec.submodule_search_locations or [])
+        if places and all(self.trusted(p) for p in places):
+            return spec
+        package = spec.submodule_search_locations is not None
+        if (origin and type(spec.loader) is importlib.machinery.SourceFileLoader and origin.endswith(".py")
+                and (not package or os.path.basename(origin) == "__init__.py")):
+            checked = importlib.machinery.ModuleSpec(fullname, _CheckedLoader(self, origin), origin=origin,
+                                                     is_package=package)
+            if package:
+                checked.submodule_search_locations = [os.path.dirname(origin)]
+            checked.has_location = True
+            return checked
+        raise self.refuse(f"画面の段のファイルが、照らせない形の物を読み込もうとしました（{fullname}: {origin or places}）。"
+                          "読み込みの道の外から読み込めるのは、.py のファイルと __init__.py のある置き場だけです。"
+                          ".py のファイルにするか、画面の段のファイルにまとめてください")
 
 
 def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseTool, Path, Path, str]":
     """画面の段のファイルを読み、(CaseTool, 顧客 Repository の根, 案件のフォルダ, 根からの道) を返す。
 
-    画面の段のファイルとその置き場（親の dir）に本人のほかの人が書き込める形が無いことを、開いた物の上で確かめて
-    から、照らした中身をそのまま流す（`_read_checked`・`writable_by_others`。look は試験が差し替える）。
+    画面の段のファイルとその置き場（親の dir）と上の置き場に本人のほかの人が書き込める形が無いことを、開いた物の上で
+    確かめてから、照らした中身をそのまま流す（`_read_checked`・`writable_by_others`。look は試験が差し替える）。
+    流す前に、読み込み（import）の道を絞る（`CaseImports`）。読み込みを止めたら、段のファイルがその誤りを受け止めても止める。
     """
     path = Path(path_text)
     if not path.is_absolute():
@@ -1273,6 +1459,7 @@ def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseToo
     if repo.resolve() == Path(__file__).resolve().parents[2]:
         raise Stop("画面の段のファイルは顧客 Repository の物を渡してください（この Repository の物は流さない）")
     source = _read_checked(path, look)
+    imports = CaseImports.install(look)
     mod = ModuleType("mirumeai_case_screen_steps")
     mod.__file__ = str(path)
     try:
@@ -1281,10 +1468,14 @@ def load_case(path_text: str, *, look: "Lookup | None" = None) -> "tuple[CaseToo
         if not callable(maker):
             raise Stop(f"画面の段のファイルに case_tool(sw) がありません: {path}")
         tool = maker(sys.modules[__name__])
-    except Stop:
-        raise
     except Exception as e:   # noqa: BLE001 - 案件のファイルの誤り
+        if imports.refused:                   # 止めた読み込みを先に知らせる
+            raise Stop(imports.refused[0]) from None
+        if isinstance(e, Stop):
+            raise
         raise Stop(f"画面の段のファイルを読めません（{type(e).__name__}）: {path}") from None
+    if imports.refused:                       # 段のファイルが読み込みの誤りを受け止めて続けた
+        raise Stop(imports.refused[0])
     if not isinstance(tool, CaseTool):
         raise Stop(f"画面の段のファイルの case_tool(sw) が CaseTool を返しません: {path}")
     bad = [s for s in tool.steps if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", s) or s in ("login", "all")]
@@ -1514,6 +1705,8 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         extra = _hook("record_fields", tool.record_fields, args) if tool.record_fields is not None else {}
         if not isinstance(places, dict) or not isinstance(extra, dict):
             raise Stop("画面の段の watched か record_fields が辞書を返しません")
+        if CaseImports.current is not None and CaseImports.current.refused:   # hook が読み込みの誤りを受け止めて続けた
+            raise Stop(CaseImports.current.refused[0])
         try:
             before = snapshot(places)
         except Exception as e:   # noqa: BLE001 - 画面の段の置き場の形の誤り
@@ -1605,11 +1798,13 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
             if not unchanged:
                 record["changes"] = changes
             record["refused_dialogs"] = [r for d in run.dialogs for r in d.refused]
+            record["refused_imports"] = list(CaseImports.current.refused) if CaseImports.current is not None else []
             done = [s["step"] for s in walk.steps if s.get("ok")]
             wanted = (["login"] if needs_login else []) + steps
             failing = run.failing()
             if not (failed or not all(s.get("ok") for s in walk.steps) or [s for s in wanted if s not in done]
-                    or record["refused_dialogs"] or failing or not unchanged or finish_msgs):
+                    or record["refused_dialogs"] or record["refused_imports"] or failing or not unchanged
+                    or finish_msgs):
                 code = 0
         except Exception as e:   # noqa: BLE001 - 画面の段が流れの値を崩した。通らない扱いにする
             record_error = f"流れの結果を照らせません（{type(e).__name__}）"
@@ -1663,6 +1858,8 @@ def _report(record: dict, steps: list, failing: list, finish_msgs: list, unchang
               file=sys.stderr)
     if record["refused_dialogs"]:
         print(f"[walk] 画面の確かめを断りました（この道具はどの確かめも受けない）: {record['refused_dialogs']}", flush=True)
+    for m in record.get("refused_imports") or []:
+        print(f"[walk] 画面の段のファイルの読み込みを止めました（通らない扱い）: {m}", file=sys.stderr)
     for notice in dict.fromkeys(s["notice"] for s in steps if s.get("notice")):
         print(f"[walk] {notice}", file=sys.stderr)
     for m in finish_msgs:
@@ -1674,4 +1871,8 @@ def _report(record: dict, steps: list, failing: list, finish_msgs: list, unchang
               file=sys.stderr)
 
 if __name__ == "__main__":
+    if not sys.flags.isolated:                # 読み込みの道を Python と venv の置き場だけにする（CaseImports の前提）
+        print("[walk] 止めます: python に -I を付けて流してください（PYTHONPATH・利用者の site・今の dir を読み込みの道に"
+              "入れないため）", file=sys.stderr)
+        sys.exit(2)
     sys.exit(main())

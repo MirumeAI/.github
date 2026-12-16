@@ -6,7 +6,17 @@
 #
 #   bash scripts/ci/test_guard_main.sh
 #
-# 終了コード 0 で全件期待どおり、 1 で不一致あり。
+# 終了コード 0 で全件期待どおり、 1 で不一致あり、 2 で流せない（hook が無い・下の環境変数の値の誤り）。
+#
+# 件を組に分けて、 組を同時に流す（MirumeAI/.github#486。 1 件ずつ順に流すと、 900 件近くで 1 分を超え、 全部の
+# Repository の検査と、 ほかの試験の中で流し直す回が延びた）。 出す行（落ちた件の行・最後の合格と不合格の数）は、
+# 1 件ずつ順に流したときと同じ（件の順に並べ直して出す）。
+#   GUARD_TEST_JOBS=<数>        組の数（1〜64）。 無ければ CPU の数（8 を上限）。 1 なら 1 件ずつ順に流す
+#   GUARD_TEST_PART=<番>/<数>   一部だけ流す（ほかの試験の中で、 呼び手の Repository の配線だけを確かめるとき。 下の
+#                               「件の数え方」）。 最後の行の形が変わり、 全部の件数として数えられない（全部の件は、
+#                               正本の検査と再利用 workflow の段が、 これを渡さずに流す）
+# 件を足すときは、 今までどおり t・te・tt・ts の行を足す（どの組で流れても、 1 件ずつ順に流したときと同じ準備の後に、
+# 同じ入力で流れる）。 判定を自分で書く件は tcheck で書き、 前の件の結果を見る件は grp_begin と grp_end で囲む。
 set -uo pipefail
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
 # `git rebase -x` から流すと、 試しの Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
@@ -26,7 +36,148 @@ else
   HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claude/hooks/guard-main.sh"
 fi
 [ -f "$HOOK" ] || { echo "hook が見つかりません: $HOOK" >&2; exit 2; }
-echo "検証する hook: $HOOK"
+
+# ---- 組に分けて流す（#486）----
+# 組は、 この script を子の処理として流し直した物。 どの組も script の全部（試しの Repository・設定・偽の python3
+# などの準備）を自分の一時の dir で流し、 件は自分の番の物だけを流す。 なので、 どの件も、 1 件ずつ順に流したときと
+# 同じ準備の後に、 同じ入力で流れる。 親は組を待ち、 落ちた件の行を件の順に並べ直して出し（組 1 が、 見出しなどの件の
+# 外の行と件の位置を出す）、 合格と不合格の数を足して出す。 組が終わりまで流れなかった・組の数えた件の数が違う・流した
+# 件が重なった・欠けた・件の外で合格と不合格を数えた（組の数だけ重なる）ときは、 それを不合格の件として足して出す。
+_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+_SHARD="${_GUARD_TEST_SHARD:-}"; _REC="${_GUARD_TEST_REC:-}"   # 組として流すときだけ、 親が渡す
+_SI=0; _SN=1          # 組の番（0 から）と組の数
+_PK=0; _PN=1; _PART=""   # 一部だけ流すときの件の組の番（0 から）と数
+_bad() { echo "$1" >&2; exit 2; }
+if [ -n "${GUARD_TEST_PART+x}" ]; then
+  [[ "$GUARD_TEST_PART" =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] \
+    || _bad "GUARD_TEST_PART は <番>/<数>（1 ≤ 番 ≤ 数 ≤ 9999）にしてください: '$GUARD_TEST_PART'"
+  _PK=$((BASH_REMATCH[1] - 1)); _PN=${BASH_REMATCH[2]}; _PART=1
+fi
+if [ -n "$_SHARD$_REC" ]; then
+  # 組として流す。 組は最後の行を出さず、 終わりまで流れたら終了コード 3 で終わる（外から誤って渡しても、 一部だけを
+  # 流して 0 で終わる形にならない）
+  [[ "$_SHARD" =~ ^(0|[1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -lt "${BASH_REMATCH[2]}" ] && [ -d "$_REC" ] \
+    || _bad "組の印（_GUARD_TEST_SHARD・_GUARD_TEST_REC）が違います（この script の親の処理だけが渡す）"
+  _SI=${BASH_REMATCH[1]}; _SN=${BASH_REMATCH[2]}
+else
+  if [ -n "${GUARD_TEST_JOBS+x}" ]; then
+    [[ "$GUARD_TEST_JOBS" =~ ^[1-9][0-9]?$ ]] && [ "$GUARD_TEST_JOBS" -le 64 ] \
+      || _bad "GUARD_TEST_JOBS は 1〜64 の数にしてください: '$GUARD_TEST_JOBS'"
+    _SN=$GUARD_TEST_JOBS
+  else
+    _SN="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)"
+    [[ "$_SN" =~ ^[1-9][0-9]{0,5}$ ]] || _SN=1
+    [ "$_SN" -le 8 ] || _SN=8
+  fi
+  [ -f "$_SELF" ] || _SN=1          # 流し直せない（標準入力から流したなど）ときは 1 件ずつ
+  echo "検証する hook: $HOOK"
+  echo "組の数: $_SN（GUARD_TEST_JOBS。 1 なら 1 件ずつ順に流す）"
+  [ -z "$_PART" ] || echo "一部だけ流す: 件の組 $((_PK + 1))/$_PN と、 呼び手の設定を照らす件（GUARD_TEST_PART。 全部ではない）"
+fi
+
+# 最後の行（合格と不合格の数）。 一部だけ流したときは、 全部の件数として数えられない形にする（Required Verification の
+# 道具は、 この行の形だけを件数として読む）
+_summary() {
+  if [ -n "$_PART" ]; then echo "合格 $1 / 不合格 $2（一部だけ: 件の組 $((_PK + 1))/$_PN と呼び手の設定の件。 全部の件数ではない）"
+  else echo "合格 $1 / 不合格 $2"; fi
+}
+
+if [ -z "$_SHARD" ] && [ "$_SN" -gt 1 ]; then
+  _REC="$(mktemp -d)" || exit 2
+  _KIDS=""
+  trap 'for _p in $_KIDS; do kill "$_p" 2>/dev/null; done; rm -rf "$_REC"' EXIT
+  trap 'exit 130' INT; trap 'exit 143' TERM
+  for ((_i = 0; _i < _SN; _i++)); do
+    _GUARD_TEST_SHARD="$_i/$_SN" _GUARD_TEST_REC="$_REC" bash "$_SELF" < /dev/null > "$_REC/out.$_i" &
+    _KIDS="$_KIDS $!"
+  done
+  PASS=0; FAIL=0; _NGS=""; _i=0; _tot=""; _sel=""
+  for _p in $_KIDS; do
+    wait "$_p"; _st=$?
+    _sum="$(cat "$_REC/sum.$_i" 2>/dev/null)"
+    if [ "$_st" -ne 3 ] || ! [[ "$_sum" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+      _NGS="$_NGS"$'\n'"組 $((_i + 1))/$_SN が終わりまで流れなかった（終了コード $_st）"
+    else
+      PASS=$((PASS + BASH_REMATCH[3])); FAIL=$((FAIL + BASH_REMATCH[4]))
+      if [ -z "$_tot" ]; then _tot=${BASH_REMATCH[1]}; _sel=${BASH_REMATCH[2]}
+      elif [ "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" != "$_tot $_sel" ]; then
+        _NGS="$_NGS"$'\n'"組の数えた件の数が違う（前の組: $_tot 件のうち $_sel 件を流す・組 $((_i + 1)): ${BASH_REMATCH[1]} 件のうち ${BASH_REMATCH[2]} 件）"
+      fi
+      [ "${BASH_REMATCH[5]}" = 0 ] || _NGS="$_NGS"$'\n'"組 $((_i + 1))/$_SN で、 件の外で合格・不合格を ${BASH_REMATCH[5]} 回数えた（組の数だけ重なる。 tcheck か grp_begin・grp_end で件にする）"
+    fi
+    _i=$((_i + 1))
+  done
+  _KIDS=""
+  if [ -n "$_tot" ]; then
+    _dup="$(cat "$_REC"/ran.* 2>/dev/null | grep -v '^$' | sort -n | uniq -d | head -3 | tr '\n' ' ')"
+    _cnt=$(( $(cat "$_REC"/ran.* 2>/dev/null | grep -v '^$' | sort -nu | wc -l) ))
+    [ -z "$_dup" ] || _NGS="$_NGS"$'\n'"同じ件を 2 つの組で流した（件 ${_dup% }）"
+    [ "$_cnt" -eq "$_sel" ] || _NGS="$_NGS"$'\n'"流した件の数が違う（$_cnt 件。 流すのは $_sel 件）"
+  fi
+  # 組 1 の出した行を順に出し、 件の位置に、 その件の落ちた行を置く
+  _last=0
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    case "$_l" in
+      $'\037'*) _last=${_l#?}; [ ! -f "$_REC/ng.$_last" ] || cat "$_REC/ng.$_last" ;;
+      *) printf '%s\n' "$_l" ;;
+    esac
+  done < "$_REC/out.0"
+  # 組 1 が途中で終わっても、 ほかの組の落ちた件の行を落とさない（件の順に後ろに出す）
+  for _f in "$_REC"/ng.*; do [ ! -e "$_f" ] || echo "${_f##*.}"; done | sort -n | while read -r _n; do
+    [ "$_n" -le "$_last" ] || cat "$_REC/ng.$_n"
+  done
+  while IFS= read -r _m; do
+    [ -z "$_m" ] || { printf '  NG  %s\n' "$_m"; FAIL=$((FAIL + 1)); }
+  done <<< "$_NGS"
+  echo
+  _summary "$PASS" "$FAIL"
+  [ "$FAIL" -eq 0 ]; exit $?
+fi
+
+# ---- 件の数え方（#486）----
+# 件は t・te・tt・ts・tcheck の 1 回（grp_begin から grp_end までは、 まとめて 1 件）。 件の通し番号は、 どの組でも同じ
+# （どの組も script の全部を流すので）。 一部だけ流すとき（GUARD_TEST_PART=<番>/<数>）は、 通し番号を <数> で割った
+# 余りが <番>−1 の件と、 always_begin から always_end までの件（呼び手の Repository の設定を照らす件）を流す。 組には、
+# 流す件を順に配る。
+_U=0; _S=0; _UNIT=0; _MINE=0; _G=""; _ALW=""; _RAN=""; _BASE=0; _STRAY=0
+_close_unit() {   # 前の件の間に数えた合格・不合格が、 この組で流した件の物でなければ、 件の外で数えた物として数える
+  [ "$_MINE" = 1 ] || _STRAY=$((_STRAY + PASS + FAIL - _BASE))
+  _BASE=$((PASS + FAIL))
+}
+_start_unit() {
+  _close_unit
+  _U=$((_U + 1)); _UNIT=$_U; _MINE=0
+  if [ -n "$_ALW" ] || [ $(((_U - 1) % _PN)) -eq "$_PK" ]; then
+    _S=$((_S + 1))
+    if [ $(((_S - 1) % _SN)) -eq "$_SI" ]; then _MINE=1; _RAN="$_RAN $_U"; fi
+  fi
+  if [ -n "$_SHARD" ] && [ "$_SI" -eq 0 ]; then printf '\037%s\n' "$_U"; fi   # 件の位置（親が、 落ちた件の行を置く）
+}
+_mine() { [ -n "$_G" ] || _start_unit; [ "$_MINE" = 1 ]; }   # 件を始め（grp の中では始めない）、 この組で流すなら 0
+grp_begin() { _start_unit; _G=1; }    # grp_end までを 1 件として同じ組で流す（前の件の結果を後の件が見るとき）
+grp_end() { _G=""; }
+always_begin() { _ALW=1; }             # always_end までの件は、 一部だけ流すときも流す
+always_end() { _ALW=""; }
+_ng() {   # 落ちた件の行（printf の形）。 組では、 親が件の順に並べ直すので、 件の番号の置き場に書く
+  if [ -n "$_SHARD" ]; then printf "$@" >> "$_REC/ng.$_UNIT"; else printf "$@"; fi
+}
+# 判定を自分で書く件。 2 つめからの命令が 0 で終われば合格、 そうでなければ 1 つめの文を落ちた件の行に出す
+tcheck() {
+  _mine || return 0
+  local msg="$1"; shift
+  if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); _ng '  NG  %s\n' "$msg"; fi
+}
+_finish() {
+  _close_unit
+  if [ -n "$_SHARD" ]; then
+    printf '%s\n' $_RAN > "$_REC/ran.$_SI"
+    printf '%s %s %s %s %s\n' "$_U" "$_S" "$PASS" "$FAIL" "$_STRAY" > "$_REC/sum.$_SI"
+    exit 3
+  fi
+  echo
+  _summary "$PASS" "$FAIL"
+  [ "$FAIL" -eq 0 ]
+}
 
 PASS=0; FAIL=0
 WORK="$(mktemp -d)"
@@ -89,10 +240,11 @@ print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
 _m() { local s="$1"; printf '%s' "${s//"$WORK"/<WORK>}"; }
 
 t() {
+  _mine || return 0
   local exp="$1" cmd="$2" cwd="${3:-$WORK/on_feature}" tool="${4:-Bash}"
   local got; got="$(run_hook "$cmd" "$cwd" "$tool")"
   if [ "$got" = "$exp" ]; then PASS=$((PASS+1));
-  else FAIL=$((FAIL+1)); printf '  NG  期待=%-5s 実際=%-5s  %s\n' "$exp" "$got" "$(_m "$cmd")"; fi
+  else FAIL=$((FAIL+1)); _ng '  NG  期待=%-5s 実際=%-5s  %s\n' "$exp" "$got" "$(_m "$cmd")"; fi
 }
 
 echo "== 素直な書き方 =="
@@ -428,6 +580,7 @@ t DENY  'git commit -m "a; b" 2>&1 | tail -1'                 "$WORK/on_main"
 # 同時に流れるなど）延びて、 2 乗で増えていなくても上限を超える（#420。 混んだ機械で 2 秒余りの判定が 24 秒になった）。
 # `times` は fork せずに流す（command 置換や管の中では、 子の時間が数えられない）
 tt() {
+  _mine || return 0
   local exp="$1" cmd="$2" limit="$3" used got
   times > "$WORK/cpu0"
   got="$(run_hook "$cmd" "$WORK/on_feature")"
@@ -435,7 +588,7 @@ tt() {
   used="$(awk 'FNR == 2 { split($1, u, /[ms]/); split($2, s, /[ms]/); v[FILENAME] = u[1]*60 + u[2] + s[1]*60 + s[2] }
                END { printf "%.1f", v[ARGV[2]] - v[ARGV[1]] }' "$WORK/cpu0" "$WORK/cpu1")"
   if [ "$got" = "$exp" ] && awk -v u="$used" -v l="$limit" 'BEGIN { exit !(u <= l) }'; then PASS=$((PASS+1));
-  else FAIL=$((FAIL+1)); printf '  NG  長い文（%s 字）: 期待=%s 実際=%s・CPU %s 秒（上限 %s 秒）\n' "${#cmd}" "$exp" "$got" "$used" "$limit"; fi
+  else FAIL=$((FAIL+1)); _ng '  NG  長い文（%s 字）: 期待=%s 実際=%s・CPU %s 秒（上限 %s 秒）\n' "${#cmd}" "$exp" "$got" "$used" "$limit"; fi
 }
 tt DENY  "git commit -m '$(printf ';x%.0s' $(seq 1 63000))' && git push origin main" 10
 tt ALLOW "git commit -m '$(printf 'a;%.0s' $(seq 1 12000))'" 10
@@ -780,10 +933,11 @@ print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 te() {
+  _mine || return 0
   local exp="$1" envs="$2" cmd="$3" cwd="${4:-$WORK/on_feature}" tool="${5:-Bash}"
   local got; got="$(run_hook_env "$envs" "$cmd" "$cwd" "$tool")"
   if [ "$got" = "$exp" ]; then PASS=$((PASS+1));
-  else FAIL=$((FAIL+1)); printf '  NG  期待=%-5s 実際=%-5s  [%s] %s\n' "$exp" "$got" \
+  else FAIL=$((FAIL+1)); _ng '  NG  期待=%-5s 実際=%-5s  [%s] %s\n' "$exp" "$got" \
          "$(_m "$envs" | sed -E 's#^PATH=[^:]*/(py_[a-z0-9]+):.*#PATH=<\1>:...#')" "$(_m "$cmd")"; fi
 }
 REAL_PY="$(command -v python3)"
@@ -1197,11 +1351,13 @@ for _d in py_exc py_jsw; do
 done
 printf 'def _analyze(text, depth=0):\n\0def _analyze(text, depth=0):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
 printf "'1' if switched else '0'\0'2'" > "$WORK/py_jsw/rule"
+grp_begin                                     # 下の照らしは、 この 2 件が残した印を見る（同じ組で流す）
 te DENY  "PATH=$WORK/py_exc:$PATH" "ls"
 te DENY  "PATH=$WORK/py_jsw:$PATH" "git status"
 for _d in py_exc py_jsw; do                   # 置き換えが当たった（試験が空振りしていない）
-  if [ -f "$WORK/$_d/rule.hit" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  NG  偽の python3 の置き換えが当たらない（%s）\n' "$_d"; fi
+  tcheck "偽の python3 の置き換えが当たらない（$_d）" test -f "$WORK/$_d/rule.hit"
 done
+grp_end
 
 # GitHub の上の設定の変更（その 2）
 t DENY  "gh repo create MirumeAI/x --private"
@@ -1230,10 +1386,11 @@ print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$value")"
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 ts() {
+  _mine || return 0
   local exp="$1" label="$2"; shift 2
   local got; got="$(run_settings_hook "$@")"
   if [ "$got" = "$exp" ]; then PASS=$((PASS+1));
-  else FAIL=$((FAIL+1)); printf '  NG  期待=%-5s 実際=%-5s  [.claude/settings.json] %s\n' "$exp" "$got" "$label"; fi
+  else FAIL=$((FAIL+1)); _ng '  NG  期待=%-5s 実際=%-5s  [.claude/settings.json] %s\n' "$exp" "$got" "$label"; fi
 }
 _HOOKS="$(python3 -c '
 import json,sys
@@ -1247,6 +1404,7 @@ for e in ((d.get("hooks") or {}).get("PreToolUse") or []):
         if "guard-main.sh" in c:
             print(str(e.get("matcher") or "") + "\t" + c)' "$_ROOT/.claude/settings.json")"
 _NB=0; _NE=0
+always_begin                                  # 呼び手の Repository の設定を照らすので、 一部だけ流すときも流す
 while IFS=$'\t' read -r _mt _cmd; do
   [ -n "$_cmd" ] || continue
   case "$_mt" in
@@ -1263,14 +1421,12 @@ while IFS=$'\t' read -r _mt _cmd; do
   esac
 done <<< "$_HOOKS"
 # Bash と Edit のガードのフックが、 それぞれ 1 つずつある
-if [ "$_NB" = 1 ] && [ "$_NE" = 1 ]; then PASS=$((PASS+1));
-else FAIL=$((FAIL+1)); printf '  NG  .claude/settings.json のガードのフックの数（Bash %s・Edit %s。どちらも 1 のはず。ファイルが無いときも 0）\n' "$_NB" "$_NE"; fi
-
-echo
-echo "合格 $PASS / 不合格 $FAIL"
+tcheck ".claude/settings.json のガードのフックの数（Bash $_NB・Edit $_NE。どちらも 1 のはず。ファイルが無いときも 0）" \
+  test "$_NB" = 1 -a "$_NE" = 1
+always_end
 
 # 文書の件数とは照らさない（MirumeAI/.github#406）。 前は CI_ROOT の CLAUDE.md の「<数> ケース」と実測を
 # 照らしていたので、 ここにケースを 1 つ足すたびに、 再利用 workflow を呼ぶ全部の Repository の検査が、
 # 件数の行を直す写しの同期の Pull Request が merge するまで落ちていた。 件数は文書に書かず、 ここの出力を見る。
 
-[ "$FAIL" -eq 0 ]
+_finish

@@ -18,13 +18,18 @@ permissions:
   contents: read
 
 jobs:
-  # 段を 7 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357）。
+  # 段を 9 つの job に分けて同時に流す（1 本で約 10 分かかり、 手元の検査も同じだけ錠を持っていた。 #357・#483・#499）。
   # 秒は手元の検査の直近の値で、 job の重さがそろうように分けた。 段を足すときは、 軽い job に足す。
   # 秘密情報の走査と CI_ROOT の段と、 顧客案件の Repository を作る道具の段は、 中でガードの回帰テストを流すので、
   # 回帰テストが増えると延びる。 1 段で数分かかり、 同じ job のほかの段と合わせて上限の 10 分に届いて取り消された
   # ので、 それぞれ 1 段だけの job にした。 顧客案件の Repository を作る道具の試験は、 さらに組で 2 つの job に分けた
   # （#483。 上限は変えていない）。 #486 から、 この 2 つの段の中では回帰テストの一部の件だけを流す（全部の件は basics の
   # 回帰テストの段が流す）ので、 段はそれぞれ数十秒になった（job の分け方は変えていない）。
+  # 検査全体の秒は、 いちばん長い job で決まる。 #499 で、 いちばん長い 2 つの job（tools 約 320 秒・basics 約 250 秒。
+  # 手元の検査の 12-16 の空いているときの中央値）から、 それぞれいちばん長い段（手元の検査を流す道具 約 150 秒・変異の
+  # 仕組み自身を壊す行 約 140 秒）を 1 段だけの job（rv_tool・mutation_self）に分け、 tools に残った版と Release の 3 段
+  # （約 40 秒）を軽い isolation に移した。 段の中身と数は変えていない（どの試験の段も、 どれか 1 つの job でちょうど
+  # 1 度流れることは、 test_run_required_verification.py の OwnWorkflowRunsEachTestOnceTest が照らす）。
   # main の必須の検査は `checks` の名前で登録しているので、 `checks` は下のまとめの job にする。
   basics:
     name: 機械チェック・依存・ガード・監査・Issue Form・記録の安全・変異の仕組み
@@ -88,6 +93,20 @@ jobs:
       # ことを見る。
       - name: 変異の確かめの仕組み
         run: python scripts/ci/test_mutation_engine.py
+
+  # 段は 1 つだけ（上の注釈。 #499。 前は basics の終わりの段）。 前の段の結果に頼らない。 入れる物は元の job（basics）と同じ。
+  mutation_self:
+    name: 変異の仕組み自身を壊す行
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
 
       # **仕組み自身を壊す行で、 仕組みの試験が落ちること**（#406）。 Core は仕組みを写さず
       # 正本から読むので、 Core の変異の job では当てる先が無い。 この Repository の写しに当てて
@@ -226,8 +245,9 @@ jobs:
           NEW_REPO_TEST_PART: rest
         run: python scripts/ci/test_new_customer_repo.py
 
+  # 版と Release の 3 段は、 #499 で tools から移した（軽い job に足す。 上の注釈）。
   isolation:
-    name: 混入の検査
+    name: 混入の検査・版と Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -261,19 +281,6 @@ jobs:
       - name: 顧客の間の混入の検査そのもの
         run: python scripts/ci/test_customer_isolation.py
 
-  tools:
-    name: 版と Release・手元の検査・門の記録・cache・画面の確かめの道具
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
-
-      - name: PyYAML を入れる
-        run: python -m pip install --quiet pyyaml
-
       # **版と配置の記録の検査そのもの。**
       # 「deployed_release に書いた版が無い」「rollback が今の版と同じ」は
       # 必要になった瞬間まで気づけない。 見つける側が壊れたら意味が無い。
@@ -291,6 +298,20 @@ jobs:
       - name: VERSION の形
         run: python scripts/ci/test_version_format.py
 
+  # 段は 1 つだけ（上の注釈。 #499。 前は tools の段）。 前の段の結果に頼らない。 入れる物は元の job（tools）と同じ。
+  rv_tool:
+    name: 手元の検査を流す道具
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
+
       # **merge の前提の検査（Required Verification）を流す道具そのもの。**
       # Private の Repository は Actions を使わないので、 この道具の PASS が
       # merge の前提になる。 段を黙って飛ばす・落ちた段を通す・知らない書き方を
@@ -298,6 +319,19 @@ jobs:
       # 実際に流して確かめる（守りを 1 つずつ壊すと落ちることも確かめた）。
       - name: 手元の検査を流す道具
         run: python scripts/ci/test_run_required_verification.py
+
+  tools:
+    name: 門の記録・cache・作業ツリーの片付け・画面の確かめの道具
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
 
       # **Reviewer への頼み・門の記録・merge の後の記録の文を作る道具。** 40 桁の
       # head と検査の記録の行を手で写していて、 門の記録の前に main が進んだのに
@@ -338,20 +372,22 @@ jobs:
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
   checks:
-    needs: [basics, secret_scan, copies, new_repo_ci, new_repo, isolation, tools]
+    needs: [basics, mutation_self, secret_scan, copies, new_repo_ci, new_repo, isolation, rv_tool, tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo_ci.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.tools.result != 'success' }}
+        if: ${{ needs.basics.result != 'success' || needs.mutation_self.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo_ci.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.rv_tool.result != 'success' || needs.tools.result != 'success' }}
         run: |
           echo "basics: ${{ needs.basics.result }}"
+          echo "mutation_self: ${{ needs.mutation_self.result }}"
           echo "secret_scan: ${{ needs.secret_scan.result }}"
           echo "copies: ${{ needs.copies.result }}"
           echo "new_repo_ci: ${{ needs.new_repo_ci.result }}"
           echo "new_repo: ${{ needs.new_repo.result }}"
           echo "isolation: ${{ needs.isolation.result }}"
+          echo "rv_tool: ${{ needs.rv_tool.result }}"
           echo "tools: ${{ needs.tools.result }}"
           exit 1
       - name: すべて通った

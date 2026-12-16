@@ -84,6 +84,8 @@ IN-PR は門に残る）。 `reviews` が `"requested"` なのに `rounds` が�
 `"adjudication": {"words": "...", "at": "..."}` に書く。 **言葉そのものが、 この
 Pull Request（`#<番号>`・`PR <番号>` など）と今の head（12 桁以上）だけを名指ししていなければ止まる**
 （番号だけの答え・古い head・別の Pull Request・別の Repository の判断は引かない）。
+改名の前の名前のうち置き場の名前として残る物の、 置き場の道の形（`PDM/`。 `FOLDER`）は、 Repository の名指しと
+読まない（#384。 `PDM #7`・`MirumeAI/PDM`・`PDM/pull/7`・`PDM/ #7` などは今までどおり断る）。
 Agent が head を別の欄に書いて、 人が名指ししたことにする道は作らない。
 道具が別の head と見分ける短い並びは、 a〜f を含む 7〜11 桁だけ。 数字だけの並びと 6 桁以下の
 並びは、 Agent が言葉を読んで確かめる。
@@ -212,6 +214,10 @@ RECORD = re.compile(
 #: （clone の origin が前の URL のまま）Pull Request と違うとして止まり、 人の判断の言葉に書けば別の Repository の
 #: 名指しとして断る（前の名前の言葉を、 今の名前の Repository の判断として引かない）
 FORMER = ("PDM", "Image-Acquisition-PDM")
+#: 改名の前の名前のうち、 置き場の名前としても残る物（GDM-inspection の作業ルートの `PDM/`。 GDM-inspection の
+#: `docs/public_api.md` の「名前」の、 前の名前のまま変えない物）。 Core の Pull Request の人の判断の言葉に自然に入るので、
+#: 置き場の道の形（下の `FOLDER`）は Repository の名指しと読まない（#384）
+FOLDER_NAMES = ("PDM",)
 #: 名前を出してよい Repository（顧客の名前ではない）。 **ここに無いものは顧客 Repository として扱う**。
 #: マシンビジョンの 2 つの Core は 2026-12-09 に足した（利用者の選択 4-a。 #383。 写しの同期の道具 `sync_copies.py` と同じ）。
 #: 開発サーバの入口の Repository（dev-portal）は 2026-12-11 に足した（#422。 写しの同期の道具と同じ）
@@ -309,6 +315,15 @@ PR_WORDS = (r"(?:[#№]|PRs?(?![A-Za-z])|Pull[\s-]*Requests?(?![A-Za-z])|Pull(?=
 #: Repository がこの Pull Request の Repository でなければ止める
 SLUG_NUMBER = re.compile(r"(?<![\w.-])([A-Za-z0-9_.-]+)\s*/\s*([A-Za-z0-9_.-]+)\s*(?::\s*)?(?:[のでに]\s*)?" + PR_WORDS,
                          re.ASCII | re.I)
+#: 置き場の道の形（`FOLDER_NAMES` の名前のすぐ後ろに `/` が続く形。 `PDM/`・`~/PDM/models/`・`wheelhouse/pdm/<タグ>/`）。
+#: 人の判断の言葉の中のこの形は、 Repository の名指しに数えない（#384）。 次の形は置き場と読まず、 今までどおり名指しとして断る:
+#: 名前の前が英数字・`_`・`.`・`-` の形（`a-PDM/`・`Image-Acquisition-PDM/`。 名前の一部と読む）と、 `/` の後ろに（空白・`:`・
+#: `の`・`で`・`に` をはさんでも）番号の前置き（`PR_WORDS`）・番号を前に書いた形（`7 番の PR`）・GitHub の Repository の中の
+#: 道の言葉（`pull`・`issues`・`tree`・`blob`・`commit` など）が続く形（`PDM/ #7`・`PDM/pull/7`・`PDM/commit/<head>`）。
+#: `/` の前の owner の照らし（`MirumeAI/PDM/`）と URL の照らし（`…/PDM/pull/7`）は、 この形に関わらず今までどおり
+FOLDER = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, FOLDER_NAMES)) + r")/(?!\s*(?::\s*)?(?:[のでに]\s*)?(?:"
+                    + PR_WORDS + r"|[0-9]+\s*番|(?:pulls?|issues|tree|blob|commits?|compare|releases|tags|branches)"
+                    r"(?![A-Za-z0-9_.-])))", re.ASCII | re.I)
 #: owner の後に `の`・`:`・空白で続く言葉のうち、 名前として読まないもの（`MirumeAI の PR #7`・`MirumeAI の No.7` の
 #: `PR`・`No.7` と、 数字だけの言葉）。 `/` で続く形（`MirumeAI/PR-7`）には当てない（main と同じく止める）
 NOT_A_NAME = re.compile(r"(?:prs?|pull|no\.?|nums?\.?|numbers?)[0-9._-]*|[0-9._-]+", re.ASCII | re.I)
@@ -960,6 +975,14 @@ def _pull_slugs(text: str) -> "list[tuple[str, str]]":
     return out
 
 
+def _names_repository(text: str, name: str) -> bool:
+    """文が Repository の名前 `name` を名指ししているか。 区切りは ASCII で見る（Unicode の \\w だと、 名前のすぐ後に和文が
+    続くと見逃す）。 名前の前の `-` は境に数える（`a-PDM`。 #137 の Reviewer A・B）。 置き場の名前として残る前の名前の、
+    置き場の道の形（`FOLDER`。 `PDM/`）は名指しに数えない（#384）。 1 つの文の中のほかの所の名指しは、 今までどおり数える。"""
+    return any(not (name in FOLDER_NAMES and FOLDER.match(text, m.start()))
+               for m in re.finditer(rf"(?<![\w.]){re.escape(name)}(?![\w-])", text, re.ASCII | re.I))
+
+
 def named_head(ctx: Ctx, words: str, prev: "str | None" = None) -> str:
     """人の言葉が、 この Pull Request と今の head だけを名指ししていること。 名指しした head を返す。
 
@@ -1024,10 +1047,7 @@ def named_head(ctx: Ctx, words: str, prev: "str | None" = None) -> str:
     if nums != {ctx.number}:
         raise Stop("人の判断の言葉が、この Pull Request（#番号）だけを名指ししていません（番号だけの答え・別の Pull Request の判断は引かない。"
                    "Pull Request のコメントの形の人の判断は、この道具の外なので決まりの形で手で書く）")
-    # 区切りは ASCII で見る（Unicode の \w だと、 名前のすぐ後に和文が続くと見逃す）。 名前の前の `-` は境に数える
-    # （`a-PDM`。 #137 の Reviewer A・B）
-    if any(re.search(rf"(?<![\w.]){re.escape(n)}(?![\w-])", t, re.ASCII | re.I)
-           for n in KNOWN - {repo} for t in texts):
+    if any(_names_repository(t, n) for n in KNOWN - {repo} for t in texts):
         raise Stop("人の判断の言葉が、別の Repository を名指ししています")
     heads = sorted({h for t in texts for h in HEX_TOKEN.findall(t.lower())})
     if not heads:

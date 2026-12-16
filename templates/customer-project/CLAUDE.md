@@ -24,7 +24,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 変更を加えるとき
 
-顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue と `docs/core_requests.md` には書かない）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
+顧客要求は実装前に二段階で分類する（対象Component・実装分類）。案件から Core に直に入れるのは、Core の不具合の直しと、差し込みの口を足すこと（Architecture Review の後）だけ。ほかはこの Repository の製品のパッケージで作り、2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（この Repository の Issue には書かない。前の形の一覧の文書〔`docs/core_requests.md`〕は新しく書かず、あれば残りを、顧客の名前と値を除いて development-docs の改善依頼の Issue に移して消す）。判断できなければ Architecture Review にする（Issue の本文と人の決定のコメントで行い、ファイルにしない。差し込みの口を足すときは改善依頼の Issue で頼む。正本: `01_getting_started/development_standard.md` の 5 章と `03_customer_development/customer_specific_development.md`）。
 
 - 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、組み立て器と一緒に決めるまで置かない（正本は `03_customer_development/recipes_and_machines.md`）
@@ -37,7 +37,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 - 作業ツリー: Issue ごとに `/branch <Issue 番号>` で作る（案件のフォルダの `<Repository>-<Issue 番号>/`。`/branch` は、この clone の checkout と手元の `main` を動かさない。標準の 1 章）
 - 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない。消すのは人）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）。標準の 2 章
-- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。PoC 評価レポートと実験レポートは作業ルートの `reports/` に置き、Git に入れない（作業ルートの物を動かす・消すのは人）
+- 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。クイック診断レポート・PoC 評価レポート・実験レポートは作業ルートの `reports/<段>/<年-月>_<名前>/` に置き、Git に入れない（`<段>` は `quick-diagnosis`・`poc`・`development`。実験レポートは作った段の下。作業ルートの物を動かす・消すのは人）
 - 片付け: 作ったセッションが、標準の 4 章と `/branch` の「片付け」のとおりに片付ける。Pull Request の無い Branch は、残す物が無いことを人が確かめてから消す。外す・消す前に、開発の手順（`02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめ（作業ツリーを外す前の確かめと、Branch を消す条件）をすべて行う。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
 
 ## 顧客の間の混入の検査（customer-profile.yaml）

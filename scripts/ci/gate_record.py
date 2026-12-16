@@ -18,7 +18,8 @@
 頼みと記録へ手で写していた。 head が変わるたびに書き直し、 門の記録の前に main が
 進んでいたのに気づかず merge したこともある（development-docs #254 の振り返り。 #105）。
 
-**文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view`〔`--sync` では正本の Pull Request も〕と、 正本の main を読む決まった `api` の GET だけ）。 投稿・本文の
+**文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view`〔`--sync` では正本の Pull Request も。 取り込みだけの head の変化の
+引き継ぎで守りの境のファイルを取り込んだときは、 取り込んだこの Repository の Pull Request も〕と、 正本の main を読む決まった `api` の GET だけ）。 投稿・本文の
 差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
 機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
 残り・人の判断の後の head）は、 文を作る前に確かめ、 1 つでも外れたら文を作らずに
@@ -98,13 +99,36 @@ main を取り込んだ merge commit のとき、 その 1 つ目の親（取り
 最後の結果と、 前に確かめた head を名指しした人の判断を、 `inherit_check` の (1)〜(4) がすべて通ったときだけ引き継ぐ
 （(1) 足された commit が main の取り込みの merge 1 つだけで、 Pull Request 側の親が前に確かめた head・(2) `git show --cc`
 が空で、 取り込みで足された差が取り込んだ main の差と同じ・(3) 取り込んだ main の差のファイルが Pull Request の差の
-ファイルと交わらない・(4) 取り込んだ main の差に守りの境のファイル〔`GUARD_DIRS`・`GUARD_NAMES`〕が無い。 (5) merge する
-head の Required Verification の PASS は、 今までどおり記録の行で照らす）。 門の記録に、 照らした結果・前に確かめた head・
-人が名指しした head・引き継いだ物を書き、 merge の命令は merge する head を固定する。 1 つでも外れたら止まり、 今の門
+ファイルと交わらない・(4) 取り込んだ main の差に守りの境のファイル〔`GUARD_DIRS`・`GUARD_NAMES`〕が無いか、 あっても、
+Pull Request の正味の差が取り込みの前と後で同じで、 取り込んだ main の commit がどれも親 1 つで、 守りの境のファイルを変えた
+物がどれも門を通った Pull Request の Squash and merge の commit〔下〕。 (5) merge する head の Required Verification の PASS は、
+今までどおり記録の行で照らす）。 門の記録に、 照らした結果・前に確かめた head・人が名指しした head・引き継いだ物（守りの境の
+ファイルを取り込んだときは、 そのことと取り込んだ Pull Request の番号も）を書き、 merge の命令は merge する head を固定する。
+1 つでも外れたら止まり、 今の門
 （Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が 2 つ以上（取り込みを重ねた）の
 ときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
 Reviewer を立てていない記録（`reviews: "not_requested"`）は引き継ぐ Reviewer の結果が無いので、 人の判断の引き継ぎだけを
 同じ (1)〜(4) で照らす（#477）。
+
+守りの境のファイルを取り込んだときの引き継ぎ（#496。 development-docs#1074 の 2026-12-16 の利用者の決定 1-B。 前は、 守りの
+境のファイルがあれば引き継がなかった）: 取り込んだ守りの境の変更が、 それぞれの Pull Request の門（人の判断・Reviewer・
+Required Verification。 写しの同期は `gate --sync`）を通って main に入った物だけで、 取り込みで Pull Request の正味の差が
+変わらないときに限る。 次をすべて照らす（`_guard_imports`）:
+
+  (4a) Pull Request の正味の差（分かれ目から前に確かめた head までの差と、 main 側の親から merge する head までの差）が、
+       道・mode・中身まで同じ
+  (4b) 分かれ目から main 側の親までの commit が、 どれも親が 1 つ（main に merge commit・根の commit があれば、 Squash and
+       merge だけの取り込みと辿れないので引き継がない）
+  (4c) そのうち守りの境のファイルを変えた commit（1 つの親との差で見る）が、 どれも、 題の終わりの番号（`(#番号)`）の
+       この Repository の Pull Request の merge commit（gh の `pr view` で読むだけ。 merge 済みで、 merge commit がその commit）
+  (4d) その Pull Request に、 門の記録のコメント（`GATE_HEADING` で始まる物。 書いた人が owner・member・collaborator で、
+       隠されていない物）があり、 記録の merge する head の行（`GATE_HEAD`。 1 つだけ）が、 GitHub のその Pull Request の
+       merge した head（`headRefOid`）と同じ。 `gate --sync` の門の記録（`SYNC_GATE_TITLE`）も同じに受け、 門の記録には
+       写しの同期と書く
+
+照らせない（GitHub を読めない・題に番号が無い・merge commit でない直 push・記録が無い・形が違う）ときは、 引き継がずに今の
+門のまま（Stop）。 照らしの git は置き換えの ref を効かせない。
+
 引き継ぎか下の正本の進みの照らしを使うときは、 動いている門の道具が今の正本の main の物（`GATE_TOOL`）と同じことも
 照らし、 違えば止まる（`check_gate_tool`。 古い clone の道具の照らしで代えない。 clone を最新にして流し直す。 検査の
 流し直しは要らない）。
@@ -384,6 +408,12 @@ GUARD_KINDS = ("ガード", "ガードの回帰テスト")
 REGULAR = ("100644", "100755")
 #: 正本の Pull Request の門の記録のコメントの見出し（下の `cmd_gate` が作る記録の頭）
 GATE_HEADING = "## Merge の門の記録"
+#: 写しの同期の門の記録の見出し（`sync_record` が作る記録の頭）
+SYNC_GATE_TITLE = f"{GATE_HEADING}（AUTO MERGE Gate・写しの同期）"
+#: 門の記録の、 merge する head の行（`cmd_gate`・`sync_record` が作る形。 取り込んだ Pull Request の門を辿るときに読む。 #496）
+GATE_HEAD = re.compile(r"^- merge する head: `([0-9a-f]{40})`", re.M)
+#: Squash and merge の commit の題の終わりの Pull Request の番号（`sync_copies.PR_SUFFIX` と同じ形）
+SQUASH_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
 
 #: 守りの境のファイル（development-docs の `02_github_workflow/pull_request_review.md` の「人の判断が要る変更」の表の
 #: 守りの境の行が並べる物: ガード `.claude/hooks/` とその回帰テスト・`.claude/settings*.json`・ガードを入れる道具
@@ -392,9 +422,12 @@ GATE_HEADING = "## Merge の門の記録"
 #: 一覧（`.ci-` で始まる名前の物: `.ci-copy-allow`〔写しの照合〕・`.ci-ignore`〔機械チェックと秘密の走査〕・
 #: `.ci-leak-allow`〔顧客の値の混入〕・`.ci-imports-allow`〔依存の宣言〕。 これから足す物も）と、 `scripts/ci/` の外に置いた
 #: 守りの検査の試験（Core の `tests/ci/`）も入れる（#460 の Reviewer A の MAJOR-1・B の B-2）。 取り込みだけの head の変化の
-#: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば引き継がない。 **決まりの文はこの一覧を指す。** 表の行を
+#: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば、 それを変えた main の commit がどれも門を通った Pull Request の
+#: Squash and merge の commit で、 Pull Request の正味の差が変わらないときだけ引き継ぐ（#496。 前は引き継がなかった）。
+#: **決まりの文はこの一覧を指す。** 表の行を
 #: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/`・`tests/ci/` は下の物を全部。
-#: 人の確認が要る宣言 `customer-profile.yaml` も）。 広く取っても、 引き継がずに今の門へ戻るだけ。 道のどの段の下でも当て
+#: 人の確認が要る宣言 `customer-profile.yaml` も）。 広く取っても、 取り込んだ Pull Request の門を GitHub で辿るか、 引き継がずに
+#: 今の門へ戻るだけ。 道のどの段の下でも当て
 #: （雛形の下の物も。 dir の名前そのものの道〔そこに置く symlink や submodule〕も）、 NFC にそろえ、 大文字と小文字を
 #: 区別しない。 名前は glob の形（`*`）でも書ける。 名前の変更は、 消すと足すに分けて前と後の両方の道で見る
 GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "tests/ci/", "dev/", "deploy/bundle/")
@@ -1233,7 +1266,7 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
 def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict) -> str:
     """照らしが通った写しの同期の Pull Request の門の記録。"""
     held = "・".join(f"`{p}`" for p, *_ in s["copies"])
-    out = ["## Merge の門の記録（AUTO MERGE Gate・写しの同期）", "",
+    out = [SYNC_GATE_TITLE, "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
@@ -1311,6 +1344,72 @@ def _ancestor(wt: Path, a: str, b: str) -> bool:
     return _git_out(wt, "merge-base", "--is-ancestor", a, b).returncode == 0
 
 
+def _main_commits(wt: Path, base: str, side: str) -> list:
+    """分かれ目 `base` から main 側の親 `side` までの commit（`(commit, 親の並び, 題)`。 古い順）。"""
+    r = _git_out(wt, "log", "--no-show-signature", "--reverse", "--format=%H%x00%P%x00%s", f"{base}..{side}")
+    if r.returncode != 0:
+        raise Fatal("git log が失敗しました")
+    out = []
+    for ln in r.stdout.decode("utf-8", "surrogateescape").splitlines():
+        parts = ln.split("\0", 2)
+        if len(parts) != 3 or not FULL.match(parts[0]):
+            raise Fatal("git log の出力を読めません")
+        out.append((parts[0], parts[1].split(), parts[2]))
+    return out
+
+
+def _guard_imports(ctx: Ctx, base: str, side: str, miss) -> list:
+    """(4b)〜(4d) 取り込んだ main の差に守りの境のファイルがあるとき（#496。 development-docs#1074 の利用者の決定 1-B）、
+    分かれ目から main 側の親までの commit がどれも親 1 つで、 そのうち守りの境のファイルを変えた物が、 どれも門を通った
+    この Repository の Pull Request の Squash and merge の commit であること（題の終わりの番号の Pull Request が merge 済みで、
+    merge commit がその commit で、 merge した head を名指しした門の記録のコメント〔owner・member・collaborator が書いた、
+    隠されていない物〕がある）。 gh は `pr view` で読むだけ。 外れたら・照らせなければ `miss`（引き継がない）。 返すのは
+    `(番号, commit, 写しの同期か)` の並び（古い順）。"""
+    commits = _main_commits(ctx.wt, base, side)
+    odd = [c for c, parents, _ in commits if len(parents) != 1]
+    if odd:
+        miss(f"取り込んだ main の commit に、親が 1 つでない commit（merge commit か根の commit）`{odd[0][:12]}` があり、"
+             "Squash and merge だけの取り込みと辿れません")
+    found, cache = [], {}
+    for commit, parents, subject in commits:
+        if not any(guard_boundary(e[0]) for e in _diff_entries(ctx.wt, parents[0], commit)):
+            continue
+        at = f"守りの境のファイルを変えた main の commit `{commit[:12]}`"
+        m = SQUASH_SUFFIX.search(subject)
+        if not m:
+            miss(f"{at} の題に Pull Request の番号が無く、門を通ったかを辿れません（merge commit でない直 push など）")
+        number = int(m[1])
+        if number not in cache:
+            r = _run(["gh", "pr", "view", str(number), "-R", ctx.slug, "--json",
+                      "state,mergeCommit,headRefOid,comments"], ctx.wt)
+            try:
+                info = json.loads(r.stdout) if r.returncode == 0 else None
+            except ValueError:
+                info = None
+            if not isinstance(info, dict):
+                miss(f"{at} の題の Pull Request #{number} を GitHub で読めず、門を通ったかを照らせません")
+            cache[number] = info
+        info = cache[number]
+        if info.get("state") != "MERGED" or (info.get("mergeCommit") or {}).get("oid") != commit:
+            miss(f"{at} の題の Pull Request #{number} が、その commit で merge された Pull Request ではありません"
+                 "（直 push か、題の番号が違う）")
+        head = str(info.get("headRefOid") or "")
+        comments = info.get("comments") if isinstance(info.get("comments"), list) else []
+        gates = [c for c in comments if isinstance(c, dict) and str(c.get("body") or "").startswith(GATE_HEADING)]
+        trusted = [c for c in gates if c.get("authorAssociation") in TRUSTED and not c.get("isMinimized")]
+        named = [c for c in trusted if GATE_HEAD.findall(str(c.get("body"))) == [head]]     # 行は 40 桁だけを取る
+        if not gates:
+            miss(f"{at} の題の Pull Request #{number} に、門の記録のコメントがありません")
+        if not trusted:
+            miss(f"{at} の題の Pull Request #{number} の門の記録のコメントは、owner・member・collaborator が書いた物でないか、"
+                 "隠された物だけです")
+        if not named:
+            miss(f"{at} の題の Pull Request #{number} の門の記録の merge する head が、GitHub のその Pull Request の merge した "
+                 "head と同じではないか、形が違います")
+        found.append((number, commit, any(str(c.get("body")).startswith(SYNC_GATE_TITLE) for c in named)))
+    return found
+
+
 def inherit_check(ctx: Ctx, prev: str, why_needed: str, asked: bool = True) -> dict:
     """取り込みだけの head の変化の照らし（#455。 development-docs#1053 の利用者の決定 a）。 前に確かめた head `prev`
     から merge する head までが、 main を取り込んだだけで、 次の (1)〜(4) をすべて満たすこと（(5) 新しい head の Required
@@ -1323,7 +1422,10 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str, asked: bool = True) -> d
           `--cc` には出ないので、 ここで外す）
       (3) 取り込んだ main の差のファイルが、 Pull Request の差のファイル（分かれ目から `prev` と、 2 つ目の親から head）と
           交わらない（NFC にそろえ、 大文字と小文字を区別しない）
-      (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い
+      (4) 取り込んだ main の差に、 守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）が無い。 あるときは、 次をすべて満たす
+          ときだけ引き継ぐ（#496。 development-docs#1074 の利用者の決定 1-B）: (4a) Pull Request の正味の差（分かれ目から
+          `prev` と、 2 つ目の親から head）が、 道・mode・中身まで同じ・(4b)〜(4d) 取り込んだ main の commit がどれも親 1 つで、
+          守りの境のファイルを変えた物が、 どれも門を通った Pull Request の Squash and merge の commit（`_guard_imports`）
 
     `asked` が偽（Reviewer を立てていない記録。 #477）なら、 引き継ぐのは人の判断だけで、 止める文も人の判断の取り直しだけを
     頼む（照らす (1)〜(4) は同じ）。
@@ -1359,18 +1461,39 @@ def inherit_check(ctx: Ctx, prev: str, why_needed: str, asked: bool = True) -> d
         miss("(2) `git show --cc` が空ではありません（解いた衝突か、取り込みのほかの直しがあります）")
     taken = _diff_entries(ctx.wt, base, side)
     main_files = {e[0] for e in taken}
-    pr_files = {e[0] for e in _diff_entries(ctx.wt, base, prev)} | {e[0] for e in _diff_entries(ctx.wt, side, h)}
+    pr_before, pr_after = _diff_entries(ctx.wt, base, prev), _diff_entries(ctx.wt, side, h)
+    pr_files = {e[0] for e in pr_before} | {e[0] for e in pr_after}
     folded = {_fold(p) for p in pr_files}
     both = [p for p in main_files if _fold(p) in folded]
     if both:
         miss(f"(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと {len(both)} 個交わります"
              + _shown(both, ctx.masked))
-    guards = [p for p in main_files if guard_boundary(p)]
-    if guards:
-        miss(f"(4) 取り込んだ main の差に、守りの境のファイルが {len(guards)} 個あります" + _shown(guards, ctx.masked))
+    guards = sorted(p for p in main_files if guard_boundary(p))
+    said = f"(4) 取り込んだ main の差に、守りの境のファイルが {len(guards)} 個あります" + _shown(guards, ctx.masked)
+    if guards and pr_before != pr_after:
+        miss(f"{said}。そのときに引き継ぐには、Pull Request の正味の差（分かれ目から前に確かめた head までと、main 側の親から "
+             "merge する head まで）が、道・mode・中身まで同じことが要りますが、違います（#496）")
     if _diff_entries(ctx.wt, prev, h) != taken:
         miss("(2) 取り込みで足された差が、取り込んだ main の差と同じではありません（取り込みのほかの直しがあります）")
-    return {"prev": prev, "side": side, "base": base, "main_files": len(main_files), "pr_files": len(pr_files)}
+    merged = _guard_imports(ctx, base, side, lambda why: miss(
+        f"{said}。そのときに引き継ぐには、守りの境のファイルを変えた main の commit が、どれも門を通った Pull Request の "
+        f"Squash and merge の commit であることが要りますが、{why}（#496）")) if guards else []
+    return {"prev": prev, "side": side, "base": base, "main_files": len(main_files), "pr_files": len(pr_files),
+            "guards": guards, "merged": merged}
+
+
+def guard_line(chk: dict, masked: bool) -> str:
+    """門の記録の、 取り込みだけの head の変化の引き継ぎの (4) の行。 守りの境のファイルを取り込んで引き継いだときは、 そのことと
+    取り込んだ Pull Request の番号を書く（#496）。"""
+    if not chk["guards"]:
+        return "- (4) 取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い"
+    prs = "・".join(f"#{n}（{'写しの同期。' if sync else ''}commit `{c[:12]}`）" for n, c, sync in chk["merged"])
+    return (f"- (4) **守りの境のファイルを取り込んで引き継いだ**（#496。development-docs#1074 の利用者の決定 1-B）: 取り込んだ main "
+            f"の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が {len(chk['guards'])} 個ある"
+            f"{_shown(chk['guards'], masked)}。Pull Request の正味の差（分かれ目から前に確かめた head までと、main 側の親から merge "
+            "する head まで）は、道・mode・中身まで同じ。取り込んだ main の commit はどれも親が 1 つで、守りの境のファイルを変えた"
+            "物は、どれも門の記録（owner・member・collaborator が書いた物）の merge する head が GitHub の merge した head と同じ "
+            f"Pull Request の Squash and merge の commit（GitHub を読むだけで辿った）。取り込んだ Pull Request: {prs}")
 
 
 def check_gate_tool(canon: str, why: str) -> None:
@@ -1574,7 +1697,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                 "- (2) `git show --cc` は空（解いた衝突は 0）。取り込みで足された差は、取り込んだ main の差と同じ",
                 f"- (3) 取り込んだ main の差のファイル（{chk['main_files']} 個）は、Pull Request の差のファイル"
                 f"（{chk['pr_files']} 個）と交わらない",
-                "- (4) 取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い",
+                guard_line(chk, ctx.masked),
                 "- (5) merge する head で Required Verification が PASS（上の記録の行）",
                 f"- 門の記録の道具（`{GATE_TOOL}`）は、今の正本の main の物と同じ"]
     out += ["", "### follow-up", ""]

@@ -14,6 +14,11 @@
   ・取り込みだけで head が変わったときは、 照らし（main の取り込みの merge 1 つ・`--cc` が空で足された差が main の差と同じ・
     ファイルが交わらない・守りの境のファイルが無い・新しい head の検査が PASS）が全部通ったときだけ、 前の head の Reviewer の
     結果と人の判断を引き継ぐ。 検査の後に正本が進んでも、 変わったのが正本の検査が読まない物だけなら流し直さない（#455）
+  ・取り込んだ main の差に守りの境のファイルがあっても、 Pull Request の正味の差が変わらず、 取り込んだ main の commit がどれも
+    親 1 つで、 守りの境のファイルを変えた物がどれも、 門の記録（owner・member・collaborator が書いた、 隠されていない物）の
+    head が merge した head と同じ Pull Request の Squash and merge の commit なら引き継ぐ。 辿れない（直 push・題の番号だけ・
+    merge されていない・記録が無い・外の人の記録・head が違う・形が違う・GitHub で読めない・main に merge commit）・正味の差が
+    変わったときは引き継がない（#496）
   ・Reviewer を立てていない記録（`reviews: "not_requested"`）は、 Reviewer の回なしに門の記録を作り、 人の判断が要る変更かは
     作成者の読みだけで受ける（当たるなら決まった形の人の判断を求める）。 立てた記録（`rounds`）は今までどおり Reviewer の
     結果を照らし、 どちらの項も無い・食い違う・知らない値の記録は止まる。 引き継ぎは人の判断だけを同じ照らしで（#477）
@@ -78,8 +83,10 @@ elif a[:2] == ["pr", "view"] and len(a) == 5 and a[3] == "--json":
         sys.stderr.write("no pull requests found\n")
         sys.exit(1)
     print(json.dumps({k: pr.get(k) for k in a[4].split(",")}))
-elif a[:2] == ["pr", "view"] and len(a) == 7 and a[3:6] == ["-R", "MirumeAI/.github", "--json"]:
-    pr = db.get("canon_prs", {}).get(a[2])
+elif a[:2] == ["pr", "view"] and len(a) == 7 and a[3] == "-R" and a[5] == "--json":
+    # 正本の Pull Request（写しの出どころ）と、 この Repository の取り込んだ Pull Request（守りの境の取り込みの引き継ぎ。 #496）
+    prs = db.get("canon_prs", {}) if a[4] == "MirumeAI/.github" else db.get("repo_prs", {}).get(a[4], {})
+    pr = prs.get(a[2])
     if pr is None:
         sys.stderr.write("no pull requests found\n")
         sys.exit(1)
@@ -2231,12 +2238,13 @@ class SyncGateTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- 取り込みだけの head の変化と正本の進み（#455）
-def take_main(w: World, files: dict, name: str, merge: bool = True) -> "tuple[str, str]":
-    """別の clone から origin の main に `files` を足して進め（値が None なら消す）、 作業 Branch に main を merge で取り込む
-    （`merge` が False なら取り込まない）。 Pull Request の head・基準を新しくし、 (前の head, 新しい head) を返す。"""
+def take_main(w: World, files: dict, name: str, merge: bool = True, message: "str | None" = None) -> "tuple[str, str]":
+    """別の clone から origin の main に `files` を足して進め（値が None なら消す。 commit の題は `message`。 既定は番号の無い
+    題で、 直 push の形）、 作業 Branch に main を merge で取り込む（`merge` が False なら取り込まない）。 Pull Request の head・
+    基準を新しくし、 (前の head, 新しい head) を返す。"""
     other = w.base / name
     git("clone", "-q", "-b", "main", w.origin, other)
-    put(other, files, f"main {name}")
+    put(other, files, message or f"main {name}")
     git("push", "-q", "origin", "HEAD:main", cwd=other)
     git("fetch", "-q", "origin", cwd=w.wt)
     w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
@@ -2270,6 +2278,46 @@ def approve(words: str, author: bool = True) -> dict:
     return {"applies": True, "reason": "門の道具を変える（守りの境）。",
             "readings": {"author": author, "a": True, "b": True},
             "adjudication": {"words": words, "at": "2026-12-11 23:30（チャット）"}}
+
+
+def gate_comment(head: str, sync: bool = False, who: str = "MEMBER", minimized: bool = False) -> dict:
+    """門の記録のコメント（`cmd_gate`・`sync_record` が作る頭の形。 gh の `pr view --json comments` の項の形）。"""
+    title = G.SYNC_GATE_TITLE if sync else f"{G.GATE_HEADING}（AUTO MERGE Gate）"
+    return {"body": f"{title}\n\n- merge する head: `{head}`（基準 origin/main `{'1' * 12}` を含む）\n- Required Verification: 略\n",
+            "authorAssociation": who, "isMinimized": minimized}
+
+
+def merged_head(number: int) -> str:
+    """取り込んだ Pull Request の merge した head（試験の中の決まった値）。"""
+    return hashlib.sha1(f"head-{number}".encode()).hexdigest()
+
+
+def landed(w: World, number: int, commit: str, sync: bool = False, **over) -> dict:
+    """main の `commit` を、 この Repository の Pull Request `number` の Squash and merge の commit として gh の代わりに置く
+    （merge した head を名指しした門の記録のコメントつき。 `over` で項を差し替える）。"""
+    head = merged_head(number)
+    pr = {"state": "MERGED", "mergeCommit": {"oid": commit}, "headRefOid": head,
+          "comments": [{"body": "引き継ぎ（Agent の記録）", "authorAssociation": "MEMBER", "isMinimized": False},
+                       gate_comment(head, sync)], **over}
+    w.db.setdefault("repo_prs", {}).setdefault(w.slug, {})[str(number)] = pr
+    return pr
+
+
+def land(w: World, files: dict, number: int, name: str, sync: bool = False, **over) -> str:
+    """main に、 Pull Request `number` の Squash and merge の commit（題の終わりに `(#番号)`）で `files` を入れ（取り込まない）、
+    門を通った Pull Request として gh の代わりに置く。 main の commit を返す。"""
+    take_main(w, files, name, merge=False, message=f"守りを直す {name} (#{number})")
+    landed(w, number, w.base_sha, sync, **over)
+    return w.base_sha
+
+
+def merge_main(w: World) -> "tuple[str, str]":
+    """作業 Branch に main を merge で取り込む。 (前の head, 新しい head) を返す。"""
+    prev = w.head
+    git("merge", "-q", "--no-edit", "origin/main", cwd=w.wt)
+    w.head = git("rev-parse", "HEAD", cwd=w.wt)
+    w.pr()["headRefOid"] = w.head
+    return prev, w.head
 
 
 class InheritTest(Base):
@@ -2444,9 +2492,14 @@ class InheritTest(Base):
         self.assertInheritMiss(self.gate_for(prev), "(3) 取り込んだ main の差のファイルが、Pull Request の差のファイルと 1 個交わります")
 
     def test_4_guard_boundary_files_in_main(self) -> None:
+        # 守りの境のファイルを、 門を通った Pull Request の Squash and merge でない commit（題に番号の無い直 push）で取り込んだ。
+        # 門を通った Pull Request から取り込んだときは引き継ぐ（#496。 GuardImportTest）
         prev, _ = take_main(self.w, {".claude/hooks/guard-main.sh": "g\n", "m.txt": "x\n"}, "main1")
-        self.assertInheritMiss(self.gate_for(prev), "(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります"
-                                                    "（`.claude/hooks/guard-main.sh`）")
+        got = self.gate_for(prev)
+        self.assertInheritMiss(got, "(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります"
+                                    "（`.claude/hooks/guard-main.sh`）。そのときに引き継ぐには、守りの境のファイルを変えた main の"
+                                    " commit が、どれも門を通った Pull Request の Squash and merge の commit であることが要りますが、")
+        self.assertIn("の題に Pull Request の番号が無く、門を通ったかを辿れません（merge commit でない直 push など）（#496）", got[2])
 
     def test_4_the_boundary_list(self) -> None:
         for path in (".claude/hooks/guard-main.sh", ".claude/settings.json", ".claude/settings.local.json",
@@ -2709,6 +2762,191 @@ class NoReviewInheritTest(Base):
         self.assertStops(got, "門の記録の道具（`scripts/ci/gate_record.py`）が今の正本（MirumeAI/.github の main）と同じことを"
                               "求めますが、違うか、照らせません")
         self.assertEqual(self.gate(f"PR #7（head {h[:12]}）の merge を承認します")[0], 0)
+
+
+class GuardImportTest(Base):
+    """取り込んだ main の差に守りの境のファイルがあっても、 Pull Request の正味の差が変わらず、 取り込んだ main の commit が
+    どれも親 1 つで、 守りの境のファイルを変えた物がどれも門を通った Pull Request の Squash and merge の commit のときだけ
+    引き継ぐ（#496。 development-docs#1074 の 2026-12-16 の利用者の決定 1-B）。 満たす形と、 守りを 1 つずつ外した形。"""
+
+    GUARD = ".claude/hooks/guard-main.sh"
+
+    def setUp(self) -> None:
+        super().setUp()
+        real_canon(self.w)
+        self.worlds = [self.w]
+
+    def tearDown(self) -> None:
+        # gh は読むだけ（pr view と、 正本の main を読む決まった api のほかを呼ばない）。 subTest の World も見る
+        for w in self.worlds:
+            for call in w.db["calls"]:
+                self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
+
+    def fresh(self, name: str, **kw) -> World:
+        w = World(self.w.base / f"w-{name}", **kw)
+        real_canon(w)
+        self.worlds.append(w)
+        return w
+
+    def gate_for(self, w: World, prev: str, **kw) -> "tuple[int, str, str]":
+        return w.gate(rounds=seen(prev), human_required=approve(f"PR #7（head {prev[:12]}）の merge を承認します"), **kw)
+
+    def assertGuardMiss(self, got, word: str) -> None:
+        rc, out, err = got
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("取り込みだけの head の変化の照らしが通りません（#455）: (4) 取り込んだ main の差に、守りの境のファイルが", err)
+        self.assertIn(word, err)
+        self.assertIn("引き継がず、今の門のままです", err)
+        self.assertNotIn("gh pr merge", err)
+
+    def test_guard_files_from_pull_requests_that_passed_the_gate_are_carried_over(self) -> None:
+        w = self.w
+        c20 = land(w, {self.GUARD: "g\n"}, 20, "main1")
+        take_main(w, {"m.txt": "x\n"}, "main2", merge=False)          # 守りの境に触れない commit は辿らない（直 push でも）
+        c21 = land(w, {"scripts/ci/basic_checks.py": "s\n", ".ci-ignore": "i\n"}, 21, "main3", sync=True)
+        prev, h = merge_main(w)
+        rc, out, err = self.gate_for(w, prev)
+        self.assertEqual(rc, 0, err)
+        for line in ("- 引き継いだもの: Reviewer A の結果・Reviewer B の結果・人の判断（前に確かめた head の物）\n",
+                     "- (3) 取り込んだ main の差のファイル（4 個）は、Pull Request の差のファイル（1 個）と交わらない\n",
+                     "- (4) **守りの境のファイルを取り込んで引き継いだ**（#496。development-docs#1074 の利用者の決定 1-B）: "
+                     "取り込んだ main の差に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が 3 個ある"
+                     "（`.ci-ignore`・`.claude/hooks/guard-main.sh`・`scripts/ci/basic_checks.py`）。Pull Request の正味の差",
+                     f"取り込んだ Pull Request: #20（commit `{c20[:12]}`）・#21（写しの同期。commit `{c21[:12]}`）\n",
+                     "人の判断を引き継ぐ。\n"):
+            self.assertIn(line, out)
+        self.assertNotIn("守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い", out)
+        self.assertTrue(err.strip().splitlines()[-1].endswith(f"gh pr merge 7 --squash --match-head-commit {h}"), err)
+        # gh は、 守りの境のファイルを変えた commit の Pull Request だけを、 この Repository から読む
+        reads = sorted(c[2] for c in w.db["calls"] if c[3:5] == ["-R", w.slug])
+        self.assertEqual(reads, ["20", "21"])
+
+    def test_reviewers_not_asked_carry_over_only_the_human_judgment(self) -> None:
+        w = self.w
+        c20 = land(w, {".github/workflows/basic-checks.yml": "on: push\n"}, 20, "main1")
+        prev, h = merge_main(w)
+        hr = author_only(True, True, f"PR #7（head {prev[:12]}）の merge を承認します")
+        rc, out, err = w.gate(**{**NOT_ASKED, "human_required": hr})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 引き継いだもの: 人の判断（前に確かめた head の物）\n", out)
+        self.assertIn(f"取り込んだ Pull Request: #20（commit `{c20[:12]}`）\n", out)
+        # 外れたら、 人の判断の取り直しだけを頼む
+        w = self.fresh("not-asked-miss")
+        take_main(w, {self.GUARD: "g\n"}, "main1")
+        prev = git("rev-parse", "HEAD^1", cwd=w.wt)
+        hr = author_only(True, True, f"PR #7（head {prev[:12]}）の merge を承認します")
+        rc, out, err = w.gate(**{**NOT_ASKED, "human_required": hr})
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("の題に Pull Request の番号が無く", err)
+        self.assertIn("merge する head を名指しした人の判断を取り直してください。Reviewer は立てていない", err)
+
+    def test_commits_that_cannot_be_traced_to_a_gate_are_not_carried_over(self) -> None:
+        head20 = merged_head(20)
+        body = f"{G.GATE_HEADING}（AUTO MERGE Gate）\n\n- merge する head: `{{}}`（略）\n"
+        no_number = "の題に Pull Request の番号が無く、門を通ったかを辿れません（merge commit でない直 push など）"
+        not_merged = "の題の Pull Request #20 が、その commit で merge された Pull Request ではありません"
+        no_record = "の題の Pull Request #20 に、門の記録のコメントがありません"
+        outsider = ("の題の Pull Request #20 の門の記録のコメントは、owner・member・collaborator が書いた物でないか、"
+                    "隠された物だけです")
+        other_head = ("の題の Pull Request #20 の門の記録の merge する head が、GitHub のその Pull Request の merge した head と"
+                      "同じではないか、形が違います")
+
+        def forged(w: World) -> None:                     # 題に番号を書いた直 push（番号の Pull Request は別の commit）
+            take_main(w, {self.GUARD: "g\n"}, "main1", merge=False, message="守りを直す (#20)")
+            landed(w, 20, "f" * 40)
+
+        def unread(w: World) -> None:                     # 題の番号の Pull Request を GitHub で読めない
+            take_main(w, {self.GUARD: "g\n"}, "main1", merge=False, message="守りを直す (#20)")
+
+        def one_of_two(w: World) -> None:                 # 門を通った commit の後に、 守りの境を変える直 push
+            take_main(w, {".claude/settings.json": "{}\n"}, "main0", merge=False)
+            land(w, {self.GUARD: "g\n"}, 20, "main1")
+
+        def merge_on_main(w: World) -> None:              # main に merge commit（Squash and merge でない）
+            other = w.base / "merge-on-main"
+            git("clone", "-q", "-b", "main", w.origin, other)
+            git("switch", "-q", "-c", "topic", cwd=other)
+            put(other, {"t.txt": "t\n"}, "topic")
+            git("switch", "-q", "main", cwd=other)
+            put(other, {"u.txt": "u\n"}, "main side")
+            git("merge", "-q", "--no-ff", "--no-edit", "topic", cwd=other)
+            git("push", "-q", "origin", "HEAD:main", cwd=other)
+            land(w, {self.GUARD: "g\n"}, 20, "main1")
+
+        for i, (name, make, word) in enumerate((
+                ("直 push", lambda w: take_main(w, {self.GUARD: "g\n"}, "main1", merge=False), no_number),
+                ("題の番号だけ", forged, not_merged),
+                ("merge されていない", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", state="CLOSED"), not_merged),
+                ("GitHub で読めない", unread,
+                 "の題の Pull Request #20 を GitHub で読めず、門を通ったかを照らせません"),
+                ("門の記録が無い", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", comments=[]), no_record),
+                ("門の記録でないコメントだけ", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", comments=[
+                    {"body": f"merge しました（固定した head `{head20}`）", "authorAssociation": "MEMBER"}]), no_record),
+                ("外の人の記録", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1",
+                                              comments=[gate_comment(head20, who="CONTRIBUTOR")]), outsider),
+                ("関わりの無い人の記録", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1",
+                                                  comments=[gate_comment(head20, who="NONE")]), outsider),
+                ("隠された記録", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1",
+                                              comments=[gate_comment(head20, minimized=True)]), outsider),
+                ("記録の head が違う", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1",
+                                                  comments=[gate_comment("c" * 40)]), other_head),
+                ("merge した head が違う", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", headRefOid="c" * 40),
+                 other_head),
+                ("merge した head が無い", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", headRefOid=None), other_head),
+                ("head の行が 2 つ", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", comments=[
+                    {"body": body.format(head20) + body.format("c" * 40)[len(G.GATE_HEADING):],
+                     "authorAssociation": "MEMBER"}]), other_head),
+                ("head の行が無い", lambda w: land(w, {self.GUARD: "g\n"}, 20, "main1", comments=[
+                    {"body": f"{G.GATE_HEADING}（AUTO MERGE Gate）\n\nmerge する head は `{head20}`\n",
+                     "authorAssociation": "MEMBER"}]), other_head),
+                ("2 つのうち 1 つが直 push", one_of_two, no_number),
+                ("main に merge commit", merge_on_main, "取り込んだ main の commit に、親が 1 つでない commit（merge commit か"
+                                                     "根の commit）"))):
+            with self.subTest(name):
+                w = self.fresh(f"miss{i}")
+                make(w)
+                prev, _ = merge_main(w)
+                self.assertGuardMiss(self.gate_for(w, prev), word)
+
+    def test_a_merge_that_changes_the_net_difference_is_not_carried_over(self) -> None:
+        # 門を通った Pull Request の守りの境のファイルを取り込んだが、 取り込みで Pull Request の変更（b.txt）を捨てた
+        # （`--cc` には出ない）
+        w = self.w
+        land(w, {self.GUARD: "g\n"}, 20, "main1")
+        prev = w.head
+        git("merge", "-q", "--no-commit", "origin/main", cwd=w.wt)
+        git("rm", "-q", "-f", "b.txt", cwd=w.wt)
+        git("commit", "-q", "--no-edit", cwd=w.wt)
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        self.assertEqual(git("show", "--cc", "--format=", w.head, cwd=w.wt), "")
+        self.assertGuardMiss(self.gate_for(w, prev), "そのときに引き継ぐには、Pull Request の正味の差（分かれ目から前に"
+                                                     "確かめた head までと、main 側の親から merge する head まで）が、道・mode・"
+                                                     "中身まで同じことが要りますが、違います（#496）")
+        self.assertEqual([c for c in w.db["calls"] if c[3:5] == ["-R", w.slug]], [], "照らしが外れたら GitHub を読まない")
+
+    def test_customer_paths_are_not_shown_but_the_numbers_are(self) -> None:
+        w = self.fresh("customer", repo=SECRET, wt_name=f"{SECRET}-wt")
+        c20 = land(w, {f".claude/hooks/{SECRET}.sh": "g\n", f"{SECRET}/m.txt": "x\n"}, 20, "main1")
+        prev, h = merge_main(w)
+        got = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record", w.record(rounds=seen(prev)), "--out",
+                    w.base / "gate.md")
+        self.assertEqual(got[0], 0, got[2])
+        text = (w.base / "gate.md").read_text(encoding="utf-8")
+        self.assertIn("守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が 1 個ある。Pull Request の正味の差", text)
+        self.assertIn(f"取り込んだ Pull Request: #20（commit `{c20[:12]}`）\n", text)
+        # 文はファイルにだけ書き（記録の行の名前は今までどおり）、 (4) の行に守りの境の道を出さない。 画面にも名前を出さない
+        four = next(ln for ln in text.splitlines() if ln.startswith("- (4) "))
+        self.assertNotIn(SECRET, four + got[1] + got[2])
+        # 外れたときの文にも、 道と名前を出さない
+        w = self.fresh("customer-miss", repo=SECRET, wt_name=f"{SECRET}-wt")
+        take_main(w, {f".claude/hooks/{SECRET}.sh": "g\n"}, "main1")
+        prev = git("rev-parse", "HEAD^1", cwd=w.wt)
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record", w.record(rounds=seen(prev)),
+                             "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("(4) 取り込んだ main の差に、守りの境のファイルが 1 個あります。そのときに引き継ぐには", err)
+        self.assertNotIn(SECRET, err)
 
 
 #: 正本の再利用 workflow（Pull Request の workflow が正本から使う検査の並び）

@@ -53,7 +53,7 @@ SUPPORT.md               … 困ったときの案内（根に置く。実際の
    - `02_github_workflow/organization_templates.md`
    - `00_management/current_github_operation.md`
    - `03_customer_development/customer_isolation_check.md`（顧客の間の混入の検査と、雛形の `customer-profile.yaml` を変えたとき）
-3. `development-docs` の変更記録（`00_management/implementation_changelog.md`）と運用の現状は、PR ごとに書かない。プラットフォームのセッションが週 1 回のまとめで直す（`development-docs` の開発の手順の「決まりの文書を変えるとき」）。守りの決まりを変えて運用の現状の守りの記述が食い違うときと、ほかの文書がその時に運用の現状を直すと決めている物は、`development-docs` の Issue と PR を別に作り、週を待たずに直す（`development-docs` の開発の手順の「決まりの文書を変えるとき」の守りの記述の項）
+3. `development-docs` の変更記録（`00_management/implementation_changelog.md`）と運用の現状は、PR ごとに書かない。プラットフォームのセッションが週 1 回のまとめで直す（`development-docs` の開発の手順の「決まりの文書を変えるとき」）。構築の初期の間（利用者が改めるまで）は例外で、この Repository と `development-docs` の PR は週 1 回のまとめを待たずに出し、1 日 1 回にまとめずに門が通りしだい merge する。まとめの PR も週を待たずに出してよい（両 Core も 1 日 1 回にまとめず、顧客 Repository は 1 日 1 回のまま。merge の前に案件のセッションへ知らせる範囲も含め、正本は `development-docs` の開発の標準の 7 章の「構築の初期の間の例外」）。守りの決まりを変えて運用の現状の守りの記述が食い違うときと、ほかの文書がその時に運用の現状を直すと決めている物は、`development-docs` の Issue と PR を別に作り、週を待たずに直す（`development-docs` の開発の手順の「決まりの文書を変えるとき」の守りの記述の項）
 4. 両リポジトリの Pull Request を相互にリンクする
 
 ## 文字コード

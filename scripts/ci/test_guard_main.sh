@@ -1455,6 +1455,31 @@ tc DENY  "cd ~/case && git clone https://github.com/MirumeAI/GDM-inspection"    
 tc DENY  "cd ~/case && gh repo clone MirumeAI/GDM-inspection-engine"              "$H/MirumeAI"
 tc ALLOW "git -C ~/MirumeAI/GDM-inspection fetch"                                 "$H/case"
 tc ALLOW "cd ~/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection"  "$H/case"
+# 頭の `$HOME`・`${HOME}`（とその下）も家の道として読む（#471 の Reviewer B の 2 回目の MINOR-1）
+tc DENY  "git -C \$HOME/case/GDM-inspection fetch"                                 "$H"
+tc DENY  "git -C \"\$HOME/case/GDM-inspection\" pull 2>&1 | tail -3"                "$H"
+tc DENY  "git -C \$HOME/case/GDM-inspection pull | cat"                             "$H"
+tc DENY  "cd \"\${HOME}/case/GDM-inspection\" && git fetch 2>&1 | tail -3"          "$H"
+tc DENY  "git -C \${HOME}/case/GDM-inspection fetch | cat"                          "$H"
+tc DENY  "{ git -C \${HOME}/case/GDM-inspection-engine fetch; } | cat"              "$H"
+tc DENY  "git -C \"\$HOME/MirumeAI/GDM-inspection\" worktree add ../../case/wt3 2>&1 | tail -1" "$H"
+tc DENY  "cd \$HOME/case && gh repo clone MirumeAI/GDM-inspection 2>&1 | tail -1"  "$H/MirumeAI"
+tc ALLOW "git -C \"\$HOME/MirumeAI/GDM-inspection\" fetch 2>&1 | tail -1"           "$H/case"
+tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection 2>&1 | tail -1" "$H/case"
+tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection" "$H/case"
+# Core の照らしは、 前の読み方（raw）と #472 の後の合わさった読み方（joined）の両方で流れる。 片方の読み方だけが
+# 止める形も置き、 どちらかが抜けたら気づけるようにする（#471 の Reviewer A の 2 回目の MINOR-1・B の 2 回目の MINOR-2）
+# 管のある形（読めない形。 fetch・pull・clone は #472 の書き込みに数えないので、 raw の読み方が止める）
+tc DENY  "cd ~/case/GDM-inspection && git fetch 2>&1 | tail -1"                   "$H"
+tc DENY  "git -C ~/case/GDM-inspection pull 2>&1 | tail -1"                       "$H"
+tc DENY  "git -C $H/case/GDM-inspection-engine fetch | cat"                       "$H"
+tc DENY  "cd ~/case && gh repo clone MirumeAI/GDM-inspection 2>&1 | tail -1"      "$H/MirumeAI"
+tc ALLOW "git -C ~/MirumeAI/GDM-inspection fetch 2>&1 | tail -1"                  "$H/case"
+# 続けた cd・pushd・`;`・別名（joined の読み方が止める）
+tc DENY  "cd $H/case && cd GDM-inspection && git fetch"                           "$H"
+tc DENY  "cd $H/case/GDM-inspection; git fetch"                                   "$H"
+tc DENY  "pushd $H/case/GDM-inspection && git fetch"                              "$H"
+tc DENY  "git -c alias.zz=fetch zz"                                               "$H/case/GDM-inspection"
 # Core の前の名前（GitHub が今の Core へ転送する）も Core と読む
 tc DENY  "git clone https://github.com/MirumeAI/PDM"                              "$H/case"
 tc DENY  "git clone git@github.com:MirumeAI/Image-Acquisition-PDM.git"            "$H/case"
@@ -1465,8 +1490,11 @@ tc DENY  "git remote -v update"                                                 
 tc DENY  "git --git-dir=$H/case/GDM-inspection/.git remote update"                "$H"
 tc DENY  "git --git-dir=$H/case/GDM-inspection/.git worktree add $H/case/wt2"     "$H"
 tc ALLOW "git remote -v"                                                          "$H/case/GDM-inspection"
-# -C の先が読めない（$ のある道）ときは、 Core かを決められないので決まりの文に任せる（commit の Branch の照らしと同じ扱い）
+# -C の先が読めない（ほかの $ のある道）ときは、 Core かを決められないので、 Core の照らしは通して決まりの文に
+# 任せる（そのような場所の commit は、 Branch の照らしが Branch を読めずに止める）
 tc ALLOW "git -C \$X fetch"                                           "$H/case"
+tc ALLOW "git -C \$HOMEX/case/GDM-inspection fetch"                   "$H"
+tc DENY  "git -C \$X commit -m x"                                     "$H/case"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

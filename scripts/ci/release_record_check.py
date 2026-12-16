@@ -109,6 +109,19 @@ System Release の記録（P1-07）は、 採用したモデルの版（`<案件
 Git にはどのデータかだけを書く）。 案件の記号は `release_id` と同じでなければならない
 （別の案件の物を混ぜない）。
 
+System Release の記録には、 その版で顧客に渡した納品書類を、 任意の節（`delivered_documents`）に書ける
+（development-docs#970 の利用者の選択 8-A・13-A・14-A。 #502）。 人が渡した zip（docx・PDF・`sha256.txt`）ごとに、
+文書の名前・版・渡した zip の sha256 を 1 つ持つ。 値は人が測り、 人が Pull Request の Branch に commit する。
+**置き場の道は書かない**ので、 決まりの外の鍵と、 名前の中の道の区切りを断る。 形だけを照らし、 値は出さない。
+節の無い記録は今までどおり通す。 この節は、 下の基準と比べる照らしの「書き換えた System Release」に入らない
+（製品のパッケージとレシピと機体の設定の commit だけで見分ける。 配置に使った System Release にも後から足せる）。
+顧客 Repository の `releases/`（マシンビジョンの製品のパッケージの記録 `releases/vX.Y.Z.json`）は読まない
+（この道具の照らしの外）。
+
+    delivered_documents  並びでない・空・項目に決まりの外の鍵がある・名前が 1 行の文字でない（道の区切り
+                         `/`・`\\` と制御の字を含む・前後に空白がある）・版が 1 以上の整数でない・zip の sha256 が
+                         64 桁の小文字の 16 進でない・同じ名前と版の項目が 2 つある
+
 `validation/` の検証の記録（P1-05）は、 項目と全体の結果の食い違い・指す先の無い
 記録・`supersedes` の枝分かれを止め、 対象 × 手順の ID ごとの状態（一番新しい記録が
 PASS なら VERIFIED、 FAIL なら FAILED、 PARTIAL なら NOT VERIFIED）を出す。
@@ -279,6 +292,12 @@ CASE_FILE = "recipes/case.yaml"
 PACKAGE_FIELDS = ("name", "version", "wheel_sha256")
 #: 配布の名前（PEP 508 の名前の形）。 比べるときは PEP 503 の形（小文字・`-`）にそろえる。
 PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+#: 渡した納品書類（System Release の任意の節。 #502。 development-docs#970 の 14-A）。 人が渡した zip ごとに 1 つ。
+#: **置き場の道は書かない**ので、 決まりの外の鍵は書かない。
+DELIVERED = "delivered_documents"
+DELIVERED_FIELDS = ("name", "version", "zip_sha256")
+#: 文書の名前に書けない字（道の区切り・制御の字・行の区切りの字・BOM）。 名前は 1 行の文字で、 道にしない。
+_DOC_NAME_BAD = re.compile("[/\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufeff]")
 #: 配置の記録のずれ（#173）。 比べたレシピの commit と、 製品ごとのずれた鍵の名前（値は書かない）。
 DRIFT_FIELDS = ("compared_commit", "products")
 #: ずれた鍵の名前。 `.` で区切り、 各段は文字か `_` で始まる（後ろに `[番号]` を付けてよい）。
@@ -295,7 +314,7 @@ SAME_STATE_FIELDS = ("rollback_to", "config_commit", "artifacts", "model_sha256"
 _SHOWN_KEYS = frozenset(
     {k for spec in (RELEASE_FIELDS, DEPLOYMENT_FIELDS) for sec, keys in spec.items()
      for k in ((sec,) if sec else ()) + keys}
-    | set(DATASET_FIELDS) | set(PACKAGE_FIELDS) | set(DRIFT_FIELDS)
+    | set(DATASET_FIELDS) | set(PACKAGE_FIELDS) | set(DRIFT_FIELDS) | {DELIVERED} | set(DELIVERED_FIELDS)
     | {"record_id", "machine", "sequence", "supersedes", "status", "recorded_by", "role", "account",
        "observed", "deployed_release", "rollback_to", "rolled_back_from", "config_commit", "artifacts",
        "name", "version", "sha256", "model_sha256", "release_hash_matches_manifest", "operator",
@@ -543,6 +562,41 @@ def _check_product_package(name: str, d: dict, new_form: bool, errors: list) -> 
     if cc not in (None, "") and not (isinstance(cc, str) and SHA_RE.fullmatch(cc)):
         errors.append(f"{name}: 製品のパッケージのある System Release の inspection.config_commit は、"
                       "レシピと機体の設定の 40 桁の commit SHA にします")
+
+
+def _check_delivered(name: str, d: dict, errors: list) -> None:
+    """渡した納品書類（任意の節。 #502）。 形だけを照らし、 **値は出さない**（文書の名前に案件の言葉が入りうる）。
+
+    節の無い記録は照らさない（今までどおり通す）。 前の形と新しい形のどちらの System Release にも書ける。
+    """
+    if DELIVERED not in d:
+        return
+    fields = "・".join(DELIVERED_FIELDS)
+    docs = d.get(DELIVERED)
+    if not (isinstance(docs, list) and docs):
+        errors.append(f"{name}: {DELIVERED} は、渡した zip ごとに {fields} を持つ項目の並びにしてください"
+                      "（渡した物が無ければ節を書かない）")
+        return
+    seen: set = set()
+    for i, doc in enumerate(docs):
+        at = f"{DELIVERED}[{i}]"
+        if not isinstance(doc, dict):
+            errors.append(f"{name}: {at} は {fields} を持つ形にしてください")
+            continue
+        if set(doc) - set(DELIVERED_FIELDS):
+            errors.append(f"{name}: {at} に決まりの外の鍵があります（書けるのは {fields}。置き場の道は書かない）")
+        n, v = doc.get("name"), doc.get("version")
+        name_ok = isinstance(n, str) and bool(n) and n.strip() == n and not _DOC_NAME_BAD.search(n)
+        if not name_ok:
+            errors.append(f"{name}: {at}.name は文書の名前（1 行の文字。道の区切りの / と \\ を書かない）にしてください")
+        if not _count(v, 1):
+            errors.append(f"{name}: {at}.version は文書の版（第<版>版の数。1 以上の整数）にしてください")
+        if not _sha256_ok(doc.get("zip_sha256")):
+            errors.append(f"{name}: {at}.zip_sha256 は渡した zip の 64 桁の小文字の 16 進を引用符で囲んで書いてください")
+        if name_ok and _count(v, 1):
+            if (n, v) in seen:
+                errors.append(f"{name}: {at} と同じ文書の名前と版の項目が、前にもあります（渡した版ごとに 1 つ）")
+            seen.add((n, v))
 
 
 def _check_drift(name: str, v, errors: list) -> None:
@@ -1366,6 +1420,7 @@ def main(argv: "list | None" = None) -> int:
         _check_fields(p.name, d, RELEASE_FIELDS, errors)
         _check_release_data(p.name, d, errors)
         _check_product_package(p.name, d, new_form, errors)
+        _check_delivered(p.name, d, errors)
         _dev_refs(p.name, d, errors)
         rel_by_file[p.name] = d
         # **System Release は versions.yaml だけを参照する**（#153）。 開発中の固定

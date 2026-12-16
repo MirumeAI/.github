@@ -146,6 +146,87 @@ class ReleaseDataTest(_Records):
                 self.assertFalse([ln for ln in lines if mark in ln], "形の違う値を知らせの文に出した")
 
 
+#: 渡した納品書類の任意の節（#502。 development-docs#970 の 14-A）。 名前に印を入れ、 知らせの文に値を出さないことを照らす
+DOC_MARK = "ZZDOCMARK"
+DELIVERED_OK = f"""delivered_documents:
+  - {{name: {DOC_MARK}仕様書, version: 1, zip_sha256: "{'d' * 64}"}}
+  - {{name: {DOC_MARK}仕様書, version: 2, zip_sha256: "{'e' * 64}"}}
+  - {{name: {DOC_MARK}マニュアル, version: 1, zip_sha256: "{'0' * 64}"}}
+"""
+
+
+@unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
+class DeliveredDocumentsTest(_Records):
+    """System Release の任意の節 `delivered_documents`（渡した zip ごとの文書の名前・版・zip の sha256）の形。"""
+
+    def test_a_release_without_the_section_still_passes(self) -> None:
+        self.assertNotIn("delivered_documents", RELEASE_NEW)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+
+    def test_a_correct_section_passes(self) -> None:
+        self.new.write_text(RELEASE_NEW + DELIVERED_OK, encoding="utf-8")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(DOC_MARK, out)
+
+    def test_bad_sections_are_rejected_without_the_values(self) -> None:
+        sha = f'"{"d" * 64}"'
+        one = lambda body: f"delivered_documents:\n  - {{{body}}}\n"  # noqa: E731
+        cases = [
+            ("並びでない", f"delivered_documents: {DOC_MARK}\n", "delivered_documents は、渡した zip ごとに"),
+            ("空の並び", "delivered_documents: []\n", "delivered_documents は、渡した zip ごとに"),
+            ("値の無い節", "delivered_documents:\n", "delivered_documents は、渡した zip ごとに"),
+            ("項目が辞書でない", f"delivered_documents:\n  - {DOC_MARK}\n",
+             "delivered_documents[0] は name・version・zip_sha256 を持つ形"),
+            ("置き場の道の鍵", one(f"name: 仕様書, version: 1, zip_sha256: {sha}, path: {DOC_MARK}/x.zip"),
+             "delivered_documents[0] に決まりの外の鍵があります"),
+            ("名前に道の区切り", one(f"name: {DOC_MARK}/仕様書, version: 1, zip_sha256: {sha}"),
+             "delivered_documents[0].name は文書の名前"),
+            ("名前に逆斜線", one(f"name: '{DOC_MARK}\\仕様書', version: 1, zip_sha256: {sha}"),
+             "delivered_documents[0].name は文書の名前"),
+            ("名前に改行", one(f'name: "{DOC_MARK}\\n仕様書", version: 1, zip_sha256: {sha}'),
+             "delivered_documents[0].name は文書の名前"),
+            ("名前の前後の空白", one(f'name: " {DOC_MARK}", version: 1, zip_sha256: {sha}'),
+             "delivered_documents[0].name は文書の名前"),
+            ("名前が数", one(f"name: 2026, version: 1, zip_sha256: {sha}"), "delivered_documents[0].name は文書の名前"),
+            ("名前が無い", one(f"version: 1, zip_sha256: {sha}"), "delivered_documents[0].name は文書の名前"),
+            ("版が 0", one(f"name: {DOC_MARK}, version: 0, zip_sha256: {sha}"), "delivered_documents[0].version は文書の版"),
+            ("版が文字", one(f"name: {DOC_MARK}, version: '1', zip_sha256: {sha}"),
+             "delivered_documents[0].version は文書の版"),
+            ("版が真偽", one(f"name: {DOC_MARK}, version: true, zip_sha256: {sha}"),
+             "delivered_documents[0].version は文書の版"),
+            ("版が無い", one(f"name: {DOC_MARK}, zip_sha256: {sha}"), "delivered_documents[0].version は文書の版"),
+            ("sha256 が大文字", one(f"name: {DOC_MARK}, version: 1, zip_sha256: \"{'D' * 64}\""),
+             "delivered_documents[0].zip_sha256 は渡した zip の 64 桁"),
+            ("sha256 が数", one(f"name: {DOC_MARK}, version: 1, zip_sha256: {'1' * 64}"),
+             "delivered_documents[0].zip_sha256 は渡した zip の 64 桁"),
+            ("sha256 が短い", one(f"name: {DOC_MARK}, version: 1, zip_sha256: \"{'d' * 63}\""),
+             "delivered_documents[0].zip_sha256 は渡した zip の 64 桁"),
+            ("sha256 が無い", one(f"name: {DOC_MARK}, version: 1"), "delivered_documents[0].zip_sha256 は渡した zip の 64 桁"),
+            ("同じ名前と版が 2 つ", DELIVERED_OK + f"  - {{name: {DOC_MARK}仕様書, version: 2, zip_sha256: {sha}}}\n",
+             "delivered_documents[3] と同じ文書の名前と版の項目が、前にもあります"),
+        ]
+        for what, section, msg in cases:
+            with self.subTest(what):
+                self.new.write_text(RELEASE_NEW + section, encoding="utf-8")
+                code, out = self.run_check()
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"PJ999-R2026.10.1.yaml: {msg}", out)
+                self.assertNotIn(DOC_MARK, out, "節の値を知らせの文に出した")
+        self.new.write_text(RELEASE_NEW, encoding="utf-8")
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_a_dev_reference_in_the_section_names_the_field(self) -> None:
+        """開発の機体だけの設定を指す値は、 今までどおり断り、 欄の名前（節の決まった鍵）だけを出す。"""
+        sha = f'"{"d" * 64}"'
+        self.new.write_text(RELEASE_NEW + f"delivered_documents:\n  - {{name: MIRUME_DEV_CONFIG, version: 1, zip_sha256: {sha}}}\n",
+                            encoding="utf-8")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("PJ999-R2026.10.1.yaml: delivered_documents[0].name が、開発の機体だけの設定", out)
+
+
 @unittest.skipIf(_needs_yaml(), "PyYAML が無い環境では記録を読めない")
 class ItFindsTheMismatchesTest(_Records):
 
@@ -1595,6 +1676,22 @@ class NewFormProductAndDriftTest(unittest.TestCase):
         (self.root / "recipes" / "products" / f"{PRODUCT}.yaml").unlink()
         code, out = self.run_check("--base-ref", base)
         self.assertEqual(code, 0, out)
+
+    def test_delivered_documents_can_be_added_to_a_deployed_release(self) -> None:
+        """渡した納品書類の節（#502）は、 書き換えた System Release に入らない（配った後に渡した文書も書ける）。"""
+        base = self.base_with([self.r1], [self.legacy, self.active])
+        docs = [{"name": f"{DOC_MARK}仕様書", "version": 1, "zip_sha256": "d" * 64}]
+        self.write([dict(self.r1, delivered_documents=docs)], [self.legacy, self.active])
+        code, out = self.run_check("--base-ref", base)
+        self.assertEqual(code, 0, out)
+        self.assertIn("足した・書き換えた System Release の照らし: 0 件", out)
+        self.assertNotIn(DOC_MARK, out)
+        # 新しい形でも、 形の違う節は断る
+        self.write([dict(self.r1, delivered_documents=[dict(docs[0], storage=f"{DOC_MARK}/x")])], [self.legacy, self.active])
+        code, out = self.run_check("--base-ref", base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("PJ999-R2026.10.1.yaml: delivered_documents[0] に決まりの外の鍵があります", out)
+        self.assertNotIn(DOC_MARK, out)
 
     def test_the_exception_deployment_records_its_own_release_in_the_same_pull_request(self) -> None:
         """例外の配置の手順 4: 配った System Release そのものの記録は、 System Release と同じ Pull Request で入れてよい。"""

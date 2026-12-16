@@ -19,6 +19,10 @@ Verification と各 Core の試験の段で流し、 各 Core の変異の job �
     だけ（#206 の 5-a）。 見なかった種類は言う
   ・試験を読み込めずに落ちた行と、 試験の流し手が結果を書けずに止まった行は、 守りが効いたと数えない
     （#206 の 4-a）
+  ・行と壊す前の確かめの検査が上限を過ぎたら、 処理の組（子の子も）ごと止めて名指しし、 落ちた・通ってしまったと
+    分けて数え、 残りの行を流し、 合格にしない（終了コード 3。 守りの不合格もあれば 1）。 止めた後は写しを作り直す。
+    終わった検査が残した子も止める。 外から止められたときも、 検査の組を止めて片付ける。 行の結果と準備の秒は、
+    その場で書き出す。 文法の確かめは、 その部分の行だけを見る（#475）
   ・秒の表を作る道具は、 変異の道具が出す結果の行（前の PDM の言い方も）を読む
   ・workflow の変異の job の形（部分の漏れ・分け方・job の違い）を照らす
   ・仕組み自身を壊す行（`ENGINE_MUTATIONS`）は、 どれも壊す先を見つけ、 当てても読め、 照らす試験がここにある
@@ -34,9 +38,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -295,6 +301,247 @@ class RowSecondsTest(_Repo, unittest.TestCase):
         self.assertEqual(self.report([]), "")
 
 
+def _hang_test(pids: Path, hang: float) -> str:
+    """守りを壊すと（ok(-1) が真）、 眠る子を起こしてから自分も hang 秒眠る試験。 自分は SIGTERM を無視する（SIGKILL
+    まで送るかを見る）。 自分と子の処理の番号を pids に書き、 写しに後片付けしない物（`stale.flag`）を残す。"""
+    return ("import os\nimport signal\nimport subprocess\nimport sys\nimport time\nimport unittest\n"
+            "from pkg.guard import ok\n\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_negative_is_refused(self):\n"
+            "        if ok(-1):\n"
+            "            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "            signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"            with open({str(pids)!r}, 'a', encoding='utf-8') as f:\n"
+            "                f.write(f'{os.getpid()} {child.pid}\\n')\n"
+            "            open('stale.flag', 'w').close()\n"
+            f"            time.sleep({hang})\n"
+            "        self.assertFalse(ok(-1))\n")
+
+
+def _alive(pid: int) -> bool:
+    """処理が生きているか（ゾンビは、 生きていないと数える）。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not Path("/proc/self/stat").exists():
+        return True                         # /proc の無い所では、 送れたので生きていると数える
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _left(pids: "list[int]", secs: float = 1.0) -> "list[int]":
+    """secs 秒待っても生きている処理。"""
+    end = time.monotonic() + secs
+    while True:
+        left = [p for p in pids if _alive(p)]
+        if not left or time.monotonic() >= end:
+            return left
+        time.sleep(0.05)
+
+
+class StopTest(_Repo, unittest.TestCase):
+    """行ごとの時間の上限（#475）。 長く止まった行は、 処理の組（子の子も）ごと止めて名指しし、 落ちた・通ってしまったと
+    分けて数え、 残りの行を流し、 合格にしない（守りの不合格が無ければ終了コード 3、 あれば 1）。 壊す前の確かめも同じ。"""
+
+    #: 試験で渡す行の上限（秒）。 通る検査が混んだ機械でも収まり、 止まる検査より十分短い
+    LIMIT = 3.0
+    #: 止まる検査が眠る秒。 上限を外す変異では、 この秒の後に終わる（時間で止めたと出ない）
+    HANG = 10
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pids = self.tmp / "pids.txt"
+        self.addCleanup(self.kill_left)
+        self.write("test_hang.py", _hang_test(self.pids, self.HANG))
+
+    def started(self) -> "list[int]":
+        return [int(n) for n in self.pids.read_text(encoding="utf-8").split()] if self.pids.exists() else []
+
+    def kill_left(self) -> None:
+        for pid in self.started():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_a_row_that_hangs_is_stopped_named_and_the_rest_run(self) -> None:
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return x > -5", "test_guard"),
+                ("守り 2: 長く止まる", "pkg/guard.py", "return x > 0", "return True", "test_hang"),
+                ("守り 3: 0 のほかを通す", "pkg/guard.py", "return x > 0", "return x != 0", "test_guard")]
+        t0 = time.monotonic()
+        with mock.patch.object(E, "STOP_GRACE", 0.5):
+            code, out = self.main(rows=rows, row_timeout=self.LIMIT)
+        secs = time.monotonic() - t0
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        self.assertIn("  TO  守り 2: 長く止まる → test_hang は**時間で止めた**", out, "止めた行を名指ししていない")
+        self.assertIn("  OK  守り 1: 負の数も通す → test_guard は落ちた", out)
+        self.assertIn("  OK  守り 3: 0 のほかを通す → test_guard は落ちた", out, "時間で止めた行の後の行を流していない")
+        self.assertIn("\n時間で止めた: 1 件", out)
+        self.assertIn("  守り 2: 長く止まる: test_hang は 3 秒を過ぎたので止めた（守りを確かめていない）", out)
+        self.assertNotIn("\nNG:", out, "時間で止めた行を、 守りの不合格と数えた")
+        self.assertTrue(out.rstrip().splitlines()[-1].startswith("合格にしません: 時間で止めた行が 1 件"), out)
+        self.assertLess(secs, self.HANG, "上限で止めずに、 止まる検査が終わるのを待った")
+        started = self.started()
+        self.assertEqual(len(started), 2, "止まる検査が始まらなかった")
+        self.assertEqual(_left(started), [], "止めた行の処理の組（子の子も）が残っている")
+        # 秒の表を作る道具は、 時間で止めた行を読まない（止めた秒は、 その検査の秒でない）
+        self.assertEqual(set(E.seconds_of([out])[0]), {"test_guard"})
+        # 正本の検査の道具は、 記録の「時間の上限」を job の時間切れと読むので、 その言葉を出さない
+        self.assertNotIn("時間の上限", out)
+
+    def test_a_stopped_row_leaves_nothing_behind_for_the_next_row(self) -> None:
+        """止めた検査が後片付けをせずに残した物で、 次の行の検査が落ちて「捉えた」と数えない（写しを作り直す）。"""
+        self.write("test_clean.py", "import os\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                                    "    def test_nothing_is_left(self):\n"
+                                    "        self.assertFalse(os.path.exists('stale.flag'))\n")
+        rows = [("守り 1: 長く止まる", "pkg/guard.py", "return x > 0", "return True", "test_hang"),
+                ("守り 2: 確かめない試験", "pkg/guard.py", "return x > 0", "return x != 0", "test_clean")]
+        with mock.patch.object(E, "STOP_GRACE", 0.5):
+            code, out = self.main(rows=rows, row_timeout=self.LIMIT)
+        self.assertIn("  NG  守り 2: 確かめない試験 → test_clean は**通ってしまった**", out, "前の行が残した物で落ちた")
+        # 守りの不合格と時間で止めた行の両方があれば、 終了コードは守りの不合格（1）。 出力は両方を分けて並べる
+        self.assertEqual(code, 1, out)
+        self.assertIn("\n時間で止めた: 1 件", out)
+        self.assertIn("\nNG: 1 件\n  守り 2: 確かめない試験: test_clean が落ちなかった", out)
+
+    def test_children_left_behind_by_a_check_are_stopped(self) -> None:
+        """終わった検査が後ろに残した子も、 組ごと止める（次の行の検査に混ざらないように）。"""
+        self.write("test_leave.py", "import subprocess\nimport sys\nimport unittest\n\n\n"
+                                    "class T(unittest.TestCase):\n"
+                                    "    def test_leave_a_child(self):\n"
+                                    "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                                    f"        with open({str(self.pids)!r}, 'a', encoding='utf-8') as f:\n"
+                                    "            f.write(f'{child.pid}\\n')\n")
+        ok, tail = E.run(self.repo, "test_leave", self.LIMIT)
+        self.assertTrue(ok, tail)
+        self.assertEqual(len(self.started()), 1, tail)
+        self.assertEqual(_left(self.started()), [], "検査が後ろに残した子が残っている")
+
+    def test_a_check_that_hangs_before_breaking_is_stopped_and_named(self) -> None:
+        """壊す前の確かめで止まる検査（unittest の名前と script:）も時間で止めて名指しし、 壊さずに止める
+        （守りの不合格とは分ける。 終了コード 3）。"""
+        self.write("test_stuck.py", "import time\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+                                    f"    def test_stuck(self):\n        time.sleep({self.HANG})\n")
+        self.write("stuck.py", f"import time\ntime.sleep({self.HANG})\n")
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_stuck"),
+                ("守り 2: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "script:stuck.py")]
+        t0 = time.monotonic()
+        bad, stopped = E.baseline(self.repo, rows, 1.0)
+        self.assertLess(time.monotonic() - t0, self.HANG, "上限で止めずに、 止まる検査が終わるのを待った")
+        self.assertEqual(bad, [], "時間で止めた検査を、 壊す前から落ちると数えた")
+        self.assertEqual([s.splitlines()[0] for s in stopped],
+                         ["test_stuck: 壊す前の確かめで 1 秒を過ぎたので止めた",
+                          "script:stuck.py: 壊す前の確かめで 1 秒を過ぎたので止めた"])
+        code, out = self.main(rows=rows[1:], row_timeout=1.0)
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        self.assertIn("時間で止めた: 壊す前の確かめで 1 件", out)
+        self.assertIn("script:stuck.py: 壊す前の確かめで 1 秒を過ぎたので止めた", out)
+        self.assertNotRegex(out, r"(?m)^  (?:OK |NG |TO ) ", "壊す前の確かめを時間で止めたのに、 壊して流した")
+        self.assertNotIn("NG:", out)
+        self.assertTrue(out.rstrip().splitlines()[-1].startswith("合格にしません: 壊す前の確かめを時間で止めた"), out)
+
+    def test_checks_that_hang_only_together_are_stopped(self) -> None:
+        """まとめて流すと止まり、 1 つずつなら通る検査も、 時間で止めたとして返す（通ったと数えない）。"""
+        self.write("test_pair_a.py", "import builtins\nimport unittest\n\n\nclass A(unittest.TestCase):\n"
+                                     "    def test_a(self):\n        builtins.mirume_pair = True\n")
+        self.write("test_pair_b.py", "import builtins\nimport time\nimport unittest\n\n\nclass B(unittest.TestCase):\n"
+                                     "    def test_b(self):\n        if getattr(builtins, 'mirume_pair', False):\n"
+                                     f"            time.sleep({self.HANG})\n")
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_a"),
+                ("守り 2: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_b")]
+        bad, stopped = E.baseline(self.repo, rows, 2.0)
+        self.assertEqual(bad, [])
+        self.assertEqual(len(stopped), 1, stopped)
+        self.assertTrue(stopped[0].startswith("まとめて回すと 4 秒を過ぎて止まった（1 つずつなら通る。"), stopped)
+
+    def test_the_row_limit_must_be_a_positive_number(self) -> None:
+        self.assertEqual(self.table([]).row_timeout, E.ROW_TIMEOUT)
+        self.assertGreater(E.ROW_TIMEOUT, 0)
+        for bad in (0, -1, float("nan"), float("inf"), True):
+            with self.subTest(bad=bad):
+                code, out = self.main(row_timeout=bad)
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("は落ちた", out)
+
+
+class SignalTest(_Repo, unittest.TestCase):
+    """外から止められた（SIGTERM）ときも、 流している検査の処理の組を止め、 一時のフォルダを消してから終わる（#475）。
+
+    検査は自分の処理の組で流すので、 流す人（job の段・正本の検査の道具）がこの道具の組を止めても、 検査には届かない。"""
+
+    DRIVER = ("import importlib.util\nimport sys\nfrom pathlib import Path\n"
+              "spec = importlib.util.spec_from_file_location('mutation_engine_driven', sys.argv[1])\n"
+              "E = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(E)\n"
+              "repo = Path(sys.argv[2])\n"
+              "rows = (('守り: 長く止まる', 'pkg/guard.py', 'return x > 0', 'return True', 'test_hang'),)\n"
+              "sys.exit(E.main([], E.Table(rows=rows, root=repo, seconds=repo / 'none.json', row_timeout=60)))\n")
+
+    def test_a_run_stopped_from_outside_stops_its_checks_and_cleans_up(self) -> None:
+        pids = self.tmp / "pids.txt"
+        self.write("test_hang.py", _hang_test(pids, 10))
+        temp = self.tmp / "temp"
+        temp.mkdir()
+        proc = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ENGINE), str(self.repo)],
+                                env={**os.environ, "TMPDIR": str(temp)}, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+        def started() -> "list[int]":
+            return [int(n) for n in pids.read_text(encoding="utf-8").split()] if pids.exists() else []
+
+        def kill_left() -> None:
+            for pid in [proc.pid, *started()]:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            proc.wait()
+        self.addCleanup(kill_left)
+        end = time.monotonic() + 30
+        while len(started()) < 2 and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(len(started()), 2, "止まる検査が始まらなかった")
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+        self.assertEqual(_left(started()), [], "外から止めたのに、 検査の処理の組が残った")
+        self.assertEqual(list(temp.iterdir()), [], "外から止めたのに、 一時のフォルダ（写し）を残した")
+
+
+class FlushTest(_Repo, unittest.TestCase):
+    """行ごとの結果と準備（写し・文法の確かめ・壊す前の確かめ）の秒を、 出したその場で書き出す（#475。
+    MirumeAI/development-docs#982。 溜めると、 job が上限で止められたときに、 どこで時間を使ったかが消える）。"""
+
+    class Recorder(io.StringIO):
+        """書き出したときの中身を残す出力の先。"""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.flushed: "list[str]" = []
+
+        def flush(self) -> None:
+            self.flushed.append(self.getvalue())
+            super().flush()
+
+    def test_rows_and_the_preparation_are_written_out_at_once(self) -> None:
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_guard"),
+                ("守り 2: -1 も通す", "pkg/guard.py", "return x > 0", "return x > -5", "test_guard")]
+        rec = self.Recorder()
+        with contextlib.redirect_stdout(rec), contextlib.redirect_stderr(io.StringIO()):
+            code = E.main(None, self.table(rows))
+        out = rec.getvalue()
+        self.assertEqual(code, 0, out)
+        for pattern in (r"準備: 写しを作った（\d+\.\d 秒）", r"準備: 文法の確かめ（2 行。 \d+\.\d 秒）",
+                        r"準備: 壊す前の確かめ（1 個の検査）を流します", r"準備: 壊す前の確かめ（\d+\.\d 秒）",
+                        r"  OK  守り 1: 負の数も通す → test_guard は落ちた（\d+\.\d 秒）",
+                        r"  OK  守り 2: -1 も通す → test_guard は落ちた（\d+\.\d 秒）"):
+            with self.subTest(pattern=pattern):
+                line = re.search("(?m)^" + pattern + "$", out)
+                self.assertIsNotNone(line, out)
+                self.assertTrue(any(f.endswith(line.group(0) + "\n") for f in rec.flushed),
+                                "出したその場で書き出していない")
+
+
 #: 正本の試験のうち、 一時の Repository で git に書き込む物（#289）。 読み込みの頭で `GIT_` の変数を外す。 正本では、
 #: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
@@ -302,7 +549,8 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
-    "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",
+    "scripts/ci/test_scoped_check.py", "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py",
+    "scripts/ci/test_version_format.py",
     "deploy/bundle/test_install_set.py", "deploy/bundle/test_install_venvs.py", "dev/test_make_venvs.py",
     "scripts/ci/test_guard_main.sh")
 #: 正本で、 git を字で書く試験を探す置き場（試験は `test_*.py`・`test_*.sh`。 #292）
@@ -649,6 +897,20 @@ class SyntaxTest(_Repo, unittest.TestCase):
         self.assertIn("当てると読めなくなる変異があります", out)
         self.assertIn("守り: 文法ごと壊す", out)
         self.assertNotIn("は落ちた", out, "読めなくなる変異で、 守りが効いたと数えた")
+
+    def test_each_part_reads_only_its_rows(self) -> None:
+        """文法の確かめは、 その部分の行だけを見る（分けた部分を合わせると、 表の行を 1 度ずつ見る。 #475。 前は部分ごとに
+        表の全部を見ていた）。 読めなくなる行は、 その行を持つ部分で止まる。"""
+        rows = [("守り: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_guard"),
+                ("守り: 文法ごと壊す", "pkg/guard.py", "return x > 0", "return x >", "test_guard.T")]
+        self.assertEqual(E.plan_parts(2, rows, {}), [[0], [1]])
+        code, out = self.main(argv=["--part", "1/2"], rows=rows)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("当てると読めなくなる", out, "ほかの部分の行の文法も見た")
+        self.assertIn("準備: 文法の確かめ（1 行。", out)
+        code, out = self.main(argv=["--part", "2/2"], rows=rows)
+        self.assertEqual(code, 1, out)
+        self.assertIn("守り: 文法ごと壊す: 当てると読めない", out)
 
     def test_a_mutation_that_reads_is_still_used_to_break(self) -> None:
         code, out = self.main(rows=[("守り: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_guard")])

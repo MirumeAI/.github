@@ -54,7 +54,7 @@ argument-hint: [顧客要求の内容]
 
 マシンビジョンの案件は、今は門番を付けず、2 つの Core の画面は `127.0.0.1` と、Tailscale の口に結び付けたその機体の Tailscale の番地（engine の機体の設定で渡したときだけ）だけで待ち受け、Host と Origin を守る。この 2 つの外で待ち受けられるようにする変更（全ての口・LAN の番地・ほかの口。コード・起動の引数・機体の設定・環境変数のどれでも）、Tailscale の口への結び付けと番地・口の確かめを外す・緩める変更、Host と Origin の守りを緩める変更は、`Config` に見えても守りの境として人の判断が要る。Core を変えずに中継や転送で画面を出す形（Tailscale の番地の上で出すものも含む。Host を書き換える reverse proxy・ほかの PC から使える転送・どの端末の `tailscale serve`/`funnel` など）と、tailnet の外の端末がその番地に届くようにする設定（subnet router の経路など）も同じ扱い。Tailscale の番地で待ち受けを始めること・tailnet に端末や人を足す・共有する・ACL を広げることは、画面を操作できる人を増やすので、案件の責任者が決める（development-docs の `04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」）。今ある製品のパッケージは凍結していて、新しい変更と Product Release を入れない。凍結した物に直しが要るとき（試験が落ちた・秘密や混入の是正など）と、凍結を解くのは人の決定（同じ `platform_evolution.md` の 10 章）。
 
-公開の面に無いものが要るときは、Core の内部を使わずに、development-docs に改善依頼の Issue を書く（title は `[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない形で、Core か共通の側に渡せる文にする。顧客 Repository の Issue と `docs/core_requests.md` には新しく書かない）。分類と受け持ちは development-docs の `03_customer_development/platform_evolution.md` の 4 章のとおり:
+公開の面に無いものが要るときは、Core の内部を使わずに、development-docs に改善依頼の Issue を書く（title は `[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない形で、Core か共通の側に渡せる文にする。顧客 Repository の Issue には新しく書かない。前の形の一覧の文書〔`docs/core_requests.md`〕は新しく書かず、あれば残りを、顧客の名前と値を除いて development-docs の改善依頼の Issue に移して消す）。分類と受け持ちは development-docs の `03_customer_development/platform_evolution.md` の 4 章のとおり（改善依頼の Issue を書くのは B・C・E・F）:
 
 - Core の共通の不具合（A）は、案件のセッションが Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作ってプラットフォームのセッションに知らせ、プラットフォームのセッションが Core で直して全部の Repository まで通す（2 つの Core にまたがるときは下の出力の 4）
 - 拡張の入口の不足（C）と責任の境の見直し（E）は、改善依頼の Issue を Architecture Review にして人に決定を頼む（問い・選べる形・おすすめを Issue の本文に、人の決定をコメントに書き、ファイルにしない）。C で決まった差し込みの口は、プラットフォームのセッションが Core に足し、全部の Repository まで通す
@@ -70,7 +70,7 @@ argument-hint: [顧客要求の内容]
 2. 実装分類と判断根拠
 3. 確認すべきコード・設定の場所（製品アプリに置くときは、使う公開の面の項目）
 4. `Both` の場合（案件から `Both` になるのは、両 Core にまたがる不具合か、両 Core に差し込みの口が要るときだけ。ほかは顧客 Repository で作り、改善依頼にする）: 案件のセッションが作る最初の Issue（不具合は、不具合が見えた側の Core の Issue。差し込みの口は development-docs の改善依頼の Issue を Architecture Review に。どちらも対象Component を `Both` と書く）・各 Core の Pull Request（プラットフォームのセッションが出す）・各 Core の Product Release（タグは人が打つ）・顧客 Repository の `versions.yaml` で選ぶ組合せ（撮像側の lock と合うことを確かめる。版を選び直すのは顧客 Repository の Issue）の構成案。最初の Issue が Core の Issue（不具合）のとき、もう一方の Core にも Issue が要るのは、その Core 単独で意味のある変更になり他の顧客にも影響する場合と、Core の公開 Interface を変える場合（Architecture Review の対象）だけで、プラットフォームのセッションが作る（development-docs の `03_customer_development/customer_specific_development.md` の「Bothの場合」）
-5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 2 件目の案件でも同じものが要る・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と Reviewer B で確かめる（同じ文書の「Coreへの還元」）
+5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 2 件目の案件でも同じものが要る・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と作成者（Reviewer B を立てたときは Reviewer B も）で確かめる（同じ文書の「Coreへの還元」）
 6. Architecture Review が必要なら、決めるべき論点の一覧（Issue の本文に問い・選べる形・おすすめを書き、人の決定はコメントで受ける。ファイルにしない）
 
 ## 禁止事項に該当しないか確認する

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import pickle
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,8 @@ import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 from urllib.parse import urlsplit
 
 import screen_walk as sw
@@ -50,6 +54,7 @@ def setUpModule():
 
 
 def tearDownModule():
+    sys.meta_path[:] = [f for f in sys.meta_path if not isinstance(f, sw.CaseImports)]   # 試験の流れの後に残さない
     for p in _PROCS:
         p.stdin.close()
         try:
@@ -412,8 +417,20 @@ CFG = json.loads((Path(__file__).parent / "steps.json").read_text(encoding="utf-
 KEPT = {}
 
 
+def try_import():
+    """読み込みの道に足した置き場から読み込む（止められても誤りを受け止めて続ける）。"""
+    import importlib, sys
+    sys.path.insert(0, CFG["lib"])
+    try:
+        importlib.import_module(CFG["module"])
+    except ImportError:
+        pass
+
+
 def case_tool(sw):
     def find_group(work_root):
+        if CFG.get("import_in") == "find_group":
+            try_import()
         mode = CFG.get("find_group", "record")
         if mode == "crash":
             raise RuntimeError("boom")
@@ -470,6 +487,8 @@ def case_tool(sw):
         if mode == "outside":
             ctx.fake_failed("GET", "http://u-Secret-1:p-Secret-1@127.0.0.1:1/leak?k=q-Secret-1",
                             "net::ERR_PROXY_CONNECTION_FAILED")
+        if mode == "import":                      # 流れの間の読み込み
+            try_import()
         shot = run.walk.shot(page, "top")
         return {"screens": [shot], "env": sorted(os.environ), "masks": page.masks}
 
@@ -611,6 +630,8 @@ class Case:
         self.repo = self.case / "customer-repo"
         (self.repo / ".git").mkdir(parents=True)
         (self.repo / "dev").mkdir()
+        for d in (self.case, self.repo, self.repo / "dev"):   # 置き場と上の置き場の照らしが、流す人の umask と群に依らないように
+            os.chmod(d, 0o755)
         self.steps = self.repo / "dev" / "screen_steps.py"
         self.steps.write_text(CASE_STEPS, encoding="utf-8")
         os.chmod(self.steps, 0o644)
@@ -1452,6 +1473,54 @@ class MainTest(unittest.TestCase):
         self.assertEqual(list((c.case / ".cache" / "screen-walk").iterdir()), [])  # 一時の置き場を消した
         self.assert_no_secret(c, out, err)
 
+    def test_import_refused_during_walk_fails(self):
+        """流れの間の読み込みも照らし、止めたら段が誤りを受け止めても通らない扱いにする（ログアウトはする）。"""
+        saved = (list(sys.path), list(sys.meta_path), sw.CaseImports.current)
+        module = "sw_walk_part_" + os.urandom(6).hex()
+
+        def restore():
+            sys.path[:], sys.meta_path[:], sw.CaseImports.current = saved
+            sys.modules.pop(module, None)
+        self.addCleanup(restore)
+        for mode, want in ((0o644, 0), (0o666, 1)):
+            with self.subTest(mode=oct(mode)):
+                sys.modules.pop(module, None)
+                c = self.case()
+                lib = c.case / "lib"
+                lib.mkdir()
+                os.chmod(lib, 0o755)
+                mark = c.case / "PART-LOADED"
+                (lib / f"{module}.py").write_text(marking(mark), encoding="utf-8")
+                os.chmod(lib / f"{module}.py", mode)
+                (c.repo / "dev" / "steps.json").write_text(json.dumps({"look": "import", "lib": str(lib),
+                                                                       "module": module}), encoding="utf-8")
+                code, out, err, _ = run_main(c, self.gk)
+                self.assertEqual(code, want, out + err)
+                rec = c.walk_json()
+                self.assertEqual(rec["logout"], "confirmed")
+                self.assertEqual(mark.exists(), want == 0)
+                self.assertEqual(bool(rec["refused_imports"]), want == 1)
+                self.assertEqual("読み込みを止めました" in err, want == 1)
+                if want == 0:
+                    self.assertIsInstance(sys.modules[module].__spec__.loader, sw._CheckedLoader)
+        with self.subTest("in-hook-before-start"):            # 始める前の hook で止めたら、始めない
+            sys.modules.pop(module, None)
+            c = self.case()
+            lib = c.case / "lib"
+            lib.mkdir()
+            os.chmod(lib, 0o755)
+            mark = c.case / "PART-LOADED"
+            (lib / f"{module}.py").write_text(marking(mark), encoding="utf-8")
+            os.chmod(lib / f"{module}.py", 0o666)
+            (c.repo / "dev" / "steps.json").write_text(json.dumps({"import_in": "find_group", "lib": str(lib),
+                                                                   "module": module}), encoding="utf-8")
+            code, out, err, browser = run_main(c, self.gk)
+            self.assertEqual(code, 2, out + err)
+            self.assertIn("読み込むファイル", err)
+            self.assertFalse(mark.exists())
+            self.assertEqual(browser.contexts, [])
+            self.assertFalse((c.work / "app_run" / "screen_walk").exists())
+
     def test_step_failure_and_notice(self):
         c = self.case({"look": "fail", "notice": "人に知らせる文"})
         code, out, err, _ = run_main(c, self.gk)
@@ -1963,10 +2032,694 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("others）が書ける", err)
         os.chmod(c.steps, 0o644)
+        os.chmod(c.steps.parent, 0o757)
+        code, out, err, _ = run_main(c, self.gk)
+        self.assertEqual(code, 2)
+        self.assertIn("置き場（親の dir）", err)
+        os.chmod(c.steps.parent, 0o755)
         c.steps.write_text("def case_tool(sw):\n    return 1\n", encoding="utf-8")
         code, out, err, _ = run_main(c, self.gk)
         self.assertEqual(code, 2)
         self.assertIn("CaseTool", err)
+
+
+# ------------------------------------------------------------------ 画面の段のファイルの書き手の照らし
+
+ME = os.geteuid()
+OTHER = ME + 1000
+UNDEF = 0xFFFFFFFF
+A_USER_OBJ, A_USER, A_GROUP_OBJ, A_GROUP, A_MASK, A_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+
+
+def mini_steps(mark, step="look"):
+    """読み込まれたら印（mark）を残す、小さな画面の段のファイルの中身。"""
+    return (f"from pathlib import Path\n"
+            f"Path({str(mark)!r}).write_text('loaded', encoding='utf-8')\n"
+            f"def case_tool(sw):\n"
+            f"    return sw.CaseTool(description='t', steps=({step!r},), find_group=lambda w: None,\n"
+            f"                       walk=lambda run: None)\n")
+
+
+def acl_bytes(*entries, version=2):
+    """拡張属性の中身（版と、(種類, 権限, 番号) の並び。本物と同じく種類と番号の順に並べる）。"""
+    ordered = sorted(entries, key=lambda e: (e[0], e[2]))
+    return struct.pack("<I", version) + b"".join(struct.pack("<HHI", t, p, i) for t, p, i in ordered)
+
+
+#: 持ち主 rw・群 r・others r だけの形
+ACL_BASE = ((A_USER_OBJ, 6, UNDEF), (A_GROUP_OBJ, 4, UNDEF), (A_OTHER, 4, UNDEF))
+
+
+def user(name, uid, gid):
+    return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid)
+
+
+def eio(_fd):
+    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def inode(target):
+    """道か開いた fd の (dev, ino)。"""
+    st = os.fstat(target) if isinstance(target, int) else os.stat(target)
+    return st.st_dev, st.st_ino
+
+
+def as_owner(target, uid, gid=None):
+    """target（道）を開いた fd の stat だけ、持ち主を uid に（gid を渡せば群も）見せる fstat。"""
+    key = inode(target)
+
+    def fstat(fd):
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != key:
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, st.st_gid if gid is None else gid,
+                               st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+    return fstat
+
+
+def eio_at(target):
+    """target（道）を開いた fd の stat だけ読めない fstat。"""
+    key = inode(target)
+
+    def fstat(fd):
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) == key:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return st
+    return fstat
+
+
+class FakeAccounts:
+    """群の名簿・利用者の一覧・拡張属性を差し替えた読み手（本物の群と ACL を試験の中で作らずに照らす）。
+
+    拡張属性の読み手は、開いた fd だけを受ける（道を渡すと落ちる）。中身は道の (dev, ino) で引く。
+    """
+
+    def __init__(self, gid, *, primary=None, members=(), others=(), groups=None, acls=None, listed=(),
+                 xattr_error=None, get_error=None, list_error=None, only=None, no_xattr=False, fstat=None):
+        self.groups = {gid: SimpleNamespace(gr_mem=list(members))} if groups is None else groups
+        self.users = [user("me-q", ME, gid if primary is None else primary), *others]
+        self.acls = {(inode(p), n): v for (p, n), v in (acls or {}).items()}   # (道, 名前) -> 中身
+        self.listed = list(listed)            # 拡張属性の一覧に足す名前
+        self.xattr_error = xattr_error        # 拡張属性を読むときの誤り（一覧と中身）
+        self.get_error = get_error            # 拡張属性の中身を読むときだけの誤り
+        self.list_error = list_error          # 拡張属性の一覧を読むときだけの誤り
+        self.only = None if only is None else inode(only)   # listed と誤りを効かせる道（None はどの道にも）
+        self.no_xattr = no_xattr
+        self.fstat = fstat
+
+    def _here(self, key):
+        return self.only is None or key == self.only
+
+    def _pwnam(self, name):
+        for u in self.users:
+            if u.pw_name == name:
+                return u
+        raise KeyError(name)
+
+    def _pwuid(self, uid):
+        for u in self.users:
+            if u.pw_uid == uid:
+                return u
+        raise KeyError(uid)
+
+    @staticmethod
+    def _fd(fd):
+        if not isinstance(fd, int):
+            raise TypeError(f"開いた fd でない: {fd!r}")
+        return inode(fd)
+
+    def _getxattr(self, fd, name):
+        key = self._fd(fd)
+        err = self.xattr_error if self.xattr_error is not None else self.get_error
+        if err is not None and self._here(key):
+            raise OSError(err, os.strerror(err))
+        if (key, name) not in self.acls:
+            raise OSError(errno.ENODATA, os.strerror(errno.ENODATA))
+        return self.acls[(key, name)]
+
+    def _listxattr(self, fd):
+        key = self._fd(fd)
+        err = self.xattr_error if self.xattr_error is not None else self.list_error
+        if err is not None and self._here(key):
+            raise OSError(err, os.strerror(err))
+        return [n for (k, n) in self.acls if k == key] + (self.listed if self._here(key) else [])
+
+    def lookup(self):
+        return sw.Lookup(fstat=self.fstat or os.fstat,
+                         getgrgid=lambda g: self.groups[g], getpwnam=self._pwnam, getpwuid=self._pwuid,
+                         getpwall=lambda: list(self.users),
+                         getxattr=None if self.no_xattr else self._getxattr,
+                         listxattr=None if self.no_xattr else self._listxattr)
+
+
+class CaseFileWritersTest(unittest.TestCase):
+    """画面の段のファイルとその置き場（親の dir）に本人のほかの人が書き込める形があれば、読み込む前に止める。
+
+    通るときは、照らした中身をそのまま流す。段のファイルは読み込まれたら印を残す形にし、止めたときに読み込んで
+    いないことも照らす。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.mark = root / "LOADED"
+        self.other_mark = root / "OTHER-LOADED"
+        self.repo = root / "case" / "customer-repo"
+        (self.repo / ".git").mkdir(parents=True)
+        self.dir = self.repo / "dev"
+        self.dir.mkdir()
+        for d in (self.repo.parent, self.repo, self.dir):   # 流す人の umask と群に依らないように
+            os.chmod(d, 0o755)
+        self.f = self.dir / "screen_steps.py"
+        self.f.write_text(mini_steps(self.mark), encoding="utf-8")
+        os.chmod(self.f, 0o644)
+        self.gid = os.stat(self.f).st_gid
+        self.dgid = os.stat(self.dir).st_gid
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def modes(self, fmode=0o644, dmode=0o755):
+        os.chmod(self.f, fmode)
+        os.chmod(self.dir, dmode)
+
+    def stops(self, look, place, path=None):
+        self.mark.unlink(missing_ok=True)
+        with self.assertRaises(sw.Stop) as cm:
+            sw.load_case(str(path or self.f), look=look)
+        msg = str(cm.exception)
+        if place == "dir":
+            self.assertIn("置き場（親の dir）", msg)
+        elif place == "upper":
+            self.assertIn("上の置き場", msg)
+        else:
+            self.assertNotIn("置き場", msg)
+        self.assertFalse(self.mark.exists(), "止める前に段のファイルを読み込んだ")
+        return msg
+
+    def passes(self, look, path=None):
+        tool, repo, case, rel = sw.load_case(str(path or self.f), look=look)
+        self.assertEqual((tool.steps, repo, rel), (("look",), self.repo, "dev/screen_steps.py"))
+        self.assertTrue(self.mark.exists())
+        self.assertFalse(self.other_mark.exists())
+        self.mark.unlink()
+
+    def test_only_self_can_write_passes(self):
+        f, d = self.f, self.dir
+        own = acl_bytes((A_USER_OBJ, 6, UNDEF), (A_USER, 6, ME), (A_GROUP_OBJ, 6, UNDEF), (A_MASK, 6, UNDEF),
+                        (A_OTHER, 4, UNDEF))
+        cases = {
+            "plain": (0o644, 0o755, {}),
+            "group-self": (0o664, 0o2775, {}),
+            "acl-self": (0o664, 0o2775, {"acls": {(f, sw.ACL_ACCESS): own, (d, sw.ACL_ACCESS): own,
+                                                  (d, sw.ACL_DEFAULT): own}}),
+            "other-attr": (0o644, 0o755, {"listed": ["security.selinux", "user.note"]}),
+        }
+        for name, (fm, dm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(fm, dm)
+                self.assertEqual(self.gid, self.dgid)
+                self.passes(FakeAccounts(self.gid, **kw).lookup())
+        with self.subTest("real-readers"):
+            self.modes()
+            self.passes(None)
+
+    def test_stops_when_someone_else_can_write(self):
+        f = self.f
+        g, og = self.gid, self.gid + 7
+        other = user("other-q", OTHER, og)
+        cases = {
+            "others-bit": (0o646, {}),
+            "group-member": (0o664, {"members": ["other-q"], "others": [other]}),
+            "group-primary-user": (0o664, {"others": [user("other-q", OTHER, g)]}),
+            "group-not-primary": (0o664, {"primary": og}),
+            "group-unknown": (0o664, {"groups": {}}),
+            "group-member-unknown": (0o664, {"members": ["ghost-q"]}),
+            "acl-user": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (A_USER, 6, OTHER),
+                                                                         (A_MASK, 4, UNDEF))}}),
+            "acl-group": (0o644, {"others": [other], "groups": {g: SimpleNamespace(gr_mem=[]),
+                                                                og: SimpleNamespace(gr_mem=[])},
+                                  "acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (A_GROUP, 6, og),
+                                                                         (A_MASK, 6, UNDEF))}}),
+            "acl-group-obj": (0o644, {"members": ["other-q"], "others": [other],
+                                      "acls": {(f, sw.ACL_ACCESS): acl_bytes((A_USER_OBJ, 6, UNDEF),
+                                                                             (A_GROUP_OBJ, 6, UNDEF),
+                                                                             (A_MASK, 4, UNDEF),
+                                                                             (A_OTHER, 4, UNDEF))}}),
+            "acl-other": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes((A_USER_OBJ, 6, UNDEF),
+                                                                          (A_GROUP_OBJ, 4, UNDEF),
+                                                                          (A_OTHER, 6, UNDEF))}}),
+            "acl-version": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, version=1)}}),
+            "acl-length": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE) + b"\0"}}),
+            "acl-empty": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes()}}),
+            "acl-tag": (0o644, {"acls": {(f, sw.ACL_ACCESS): acl_bytes(*ACL_BASE, (0x40, 4, UNDEF))}}),
+            "acl-denied": (0o644, {"xattr_error": errno.EACCES, "only": f}),
+            "acl-unsupported": (0o644, {"xattr_error": errno.EOPNOTSUPP, "only": f}),
+            "acl-content-denied": (0o644, {"get_error": errno.EACCES, "only": f}),
+            "acl-content-unsupported": (0o644, {"get_error": errno.EOPNOTSUPP, "only": f}),
+            "acl-list-denied": (0o644, {"list_error": errno.EACCES, "only": f}),
+            "acl-other-kind": (0o644, {"listed": ["system.nfs4_acl"], "only": f}),
+        }
+        for name, (fm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(fm)
+                self.stops(FakeAccounts(g, **kw).lookup(), "file")
+
+    def test_parent_dir_stops_when_someone_else_can_write(self):
+        d = self.dir
+        g = self.dgid
+        named = acl_bytes(*ACL_BASE, (A_USER, 7, OTHER), (A_MASK, 5, UNDEF))
+        cases = {
+            "others-bit": (0o757, {}),
+            "group-member": (0o2775, {"members": ["other-q"], "others": [user("other-q", OTHER, g + 7)]}),
+            "group-primary-user": (0o775, {"others": [user("other-q", OTHER, g)]}),
+            "acl-access": (0o755, {"acls": {(d, sw.ACL_ACCESS): named}}),
+            "acl-default": (0o755, {"acls": {(d, sw.ACL_DEFAULT): named}}),
+            "acl-denied": (0o755, {"xattr_error": errno.EACCES, "only": d}),
+            "acl-unsupported": (0o755, {"xattr_error": errno.EOPNOTSUPP, "only": d}),
+            "acl-content-unsupported": (0o755, {"get_error": errno.EOPNOTSUPP, "only": d}),
+            "acl-list-denied": (0o755, {"list_error": errno.EACCES, "only": d}),
+            "acl-other-kind": (0o755, {"listed": ["system.richacl"], "only": d}),
+            "acl-no-reader": (0o755, {"no_xattr": True}),       # 読み手が無ければ、先に照らす置き場で止まる
+            "sticky-others": (0o1777, {}),                       # 置き場は sticky でも、ほかの人が書ければ止める
+            "stat-unreadable": (0o755, {"fstat": eio}),
+        }
+        for name, (dm, kw) in cases.items():
+            with self.subTest(name):
+                self.modes(0o644, dm)
+                self.stops(FakeAccounts(g, **kw).lookup(), "dir")
+        with self.subTest("through-link"):           # 道の先の本物の置き場を見る
+            self.modes()
+            shared = self.repo / "shared"
+            shared.mkdir()
+            (shared / "screen_steps.py").write_text(mini_steps(self.mark), encoding="utf-8")
+            os.chmod(shared / "screen_steps.py", 0o644)
+            os.chmod(shared, 0o757)
+            (self.repo / "link").symlink_to(shared)
+            self.stops(FakeAccounts(g).lookup(), "dir", self.repo / "link" / "screen_steps.py")
+
+    def test_owner_must_be_self(self):
+        for path, kind in ((self.f, stat.S_IFREG | 0o644), (self.dir, stat.S_IFDIR | 0o755)):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                for uid, bad in ((OTHER, True), (ME, False)):
+                    with self.subTest(path=path.name, uid=uid):
+                        st = os.stat_result((kind, 1, 1, 1, uid, self.gid, 0, 0, 0, 0))
+                        look = FakeAccounts(self.gid, fstat=lambda _fd, st=st: st).lookup()
+                        self.assertEqual(sw.writable_by_others(fd, look) is not None, bad)
+            finally:
+                os.close(fd)
+
+    def test_runs_the_checked_source_not_other_forms(self):
+        """置き場に段のファイルと別の中身の形があっても、照らした段のファイルの中身をそのまま流す。"""
+        import importlib.util
+        import py_compile
+        src = Path(self.tmp.name) / "other_steps.py"
+        src.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        cfile = importlib.util.cache_from_source(str(self.f))
+        py_compile.compile(str(src), cfile=cfile, doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        spec = importlib.util.spec_from_file_location("probe_steps", self.f)    # 前提: 置いた形が効く
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        self.assertTrue(self.other_mark.exists())
+        self.other_mark.unlink()
+        self.mark.unlink(missing_ok=True)
+        self.passes(FakeAccounts(self.gid).lookup())
+        self.passes(None)
+
+    def test_runs_what_was_checked_when_swapped_after_check(self):
+        """照らした後に道の先が入れ替わっても、照らした物の中身を流す（道で読み直さない）。"""
+        swap = self.dir / "swap.py"
+        swap.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        os.chmod(swap, 0o644)
+        done = []
+
+        def fstat(fd):
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and not done:
+                os.replace(swap, self.f)
+                done.append(fd)
+            return st
+
+        self.passes(FakeAccounts(self.gid, fstat=fstat).lookup())
+        self.assertEqual(len(done), 1)
+
+    def test_stops_when_replaced_during_check(self):
+        """照らしの間に段のファイルがリンクや普通でないファイルに替わったら、辿らず・読まずに止める。"""
+        target = Path(self.tmp.name) / "elsewhere.py"
+        target.write_text(mini_steps(self.other_mark, "other"), encoding="utf-8")
+        os.chmod(target, 0o644)
+        kinds = {"link": (lambda: self.f.symlink_to(target), "リンク"),
+                 "fifo": (lambda: os.mkfifo(self.f, 0o644), "普通の .py のファイルでない")}
+        for name, (make, word) in kinds.items():
+            with self.subTest(name):
+                self.f.unlink(missing_ok=True)
+                self.f.write_text(mini_steps(self.mark), encoding="utf-8")
+                done = []
+
+                def fstat(fd, make=make, done=done):
+                    st = os.fstat(fd)
+                    if stat.S_ISDIR(st.st_mode) and not done:
+                        self.f.unlink()
+                        make()
+                        done.append(fd)
+                    return st
+
+                self.assertIn(word, self.stops(FakeAccounts(self.gid, fstat=fstat).lookup(), "file"))
+                self.assertEqual(len(done), 1)
+                self.assertFalse(self.other_mark.exists())
+
+    def test_real_acl_stops(self):
+        """本物の ACL（置ける所だけ）でも、本人のほかの人への書き込みを見て止める。"""
+        named = acl_bytes(*ACL_BASE, (A_USER, 6, OTHER), (A_MASK, 4, UNDEF))
+        try:
+            os.setxattr(str(self.f), sw.ACL_ACCESS, named)
+        except (OSError, AttributeError) as e:
+            self.skipTest(f"ACL を置けない: {e}")
+        self.assertEqual(stat.S_IMODE(os.stat(self.f).st_mode), 0o644)
+        msg = self.stops(None, "file")
+        self.assertIn("ACL", msg)
+        os.removexattr(str(self.f), sw.ACL_ACCESS)
+        self.passes(None)
+        dflt = acl_bytes((A_USER_OBJ, 7, UNDEF), (A_USER, 7, OTHER), (A_GROUP_OBJ, 5, UNDEF), (A_MASK, 5, UNDEF),
+                         (A_OTHER, 5, UNDEF))
+        try:
+            os.setxattr(str(self.dir), sw.ACL_DEFAULT, dflt)
+        except OSError as e:
+            self.skipTest(f"dir に ACL を置けない: {e}")
+        msg = self.stops(None, "dir")
+        self.assertIn("ACL", msg)
+
+    def test_upper_dir_stops_when_someone_else_can_write(self):
+        """置き場より上の dir に本人のほかの人が書き込める形（名前を替えられる形）があれば、読み込む前に止める。"""
+        up, g = self.repo, self.gid
+        named = acl_bytes(*ACL_BASE, (A_USER, 7, OTHER), (A_MASK, 5, UNDEF))
+        cases = {
+            "others-bit": (0o757, {}),
+            "group-member": (0o2775, {"members": ["other-q"], "others": [user("other-q", OTHER, g + 7)]}),
+            "group-not-primary": (0o775, {"primary": g + 7}),
+            "acl-access": (0o755, {"acls": {(up, sw.ACL_ACCESS): named}}),
+            "acl-default": (0o755, {"acls": {(up, sw.ACL_DEFAULT): named}}),
+            "acl-denied": (0o755, {"xattr_error": errno.EACCES, "only": up}),
+            "acl-other-kind": (0o755, {"listed": ["system.nfs4_acl"], "only": up}),
+            "acl-list-denied": (0o755, {"list_error": errno.EACCES, "only": up}),
+            "stat-unreadable": (0o755, {"fstat": eio_at(up)}),
+            "owner-other": (0o755, {"fstat": as_owner(up, OTHER)}),
+            "root-others-bit": (0o757, {"fstat": as_owner(up, 0)}),
+            "sticky-owner-other": (0o1777, {"fstat": as_owner(up, OTHER)}),
+        }
+        for name, (mode, kw) in cases.items():
+            with self.subTest(name):
+                os.chmod(up, mode)
+                msg = self.stops(FakeAccounts(g, **kw).lookup(), "upper")
+                self.assertIn(str(up), msg)
+        with self.subTest("real-readers"):
+            os.chmod(up, 0o757)
+            self.assertIn(str(up), self.stops(None, "upper"))
+        with self.subTest("upper-of-upper"):
+            os.chmod(up, 0o755)
+            os.chmod(up.parent, 0o757)
+            self.assertIn(str(up.parent), self.stops(FakeAccounts(g).lookup(), "upper"))
+        os.chmod(up.parent, 0o755)
+
+    def test_upper_dir_passes_for_self_root_and_sticky(self):
+        """上の dir は、本人か root の物で本人のほかの人が書き込めなければ通す。sticky の dir は書き込める人を見ない。"""
+        up = self.repo
+        cases = {
+            "group-self": (0o2775, {}),
+            "root": (0o755, {"fstat": as_owner(up, 0)}),
+            "sticky": (0o1777, {}),
+            "sticky-root": (0o1777, {"fstat": as_owner(up, 0)}),
+        }
+        for name, (mode, kw) in cases.items():
+            with self.subTest(name):
+                os.chmod(up, mode)
+                self.passes(FakeAccounts(self.gid, **kw).lookup())
+        with self.subTest("real-readers-sticky"):
+            os.chmod(up, 0o1777)
+            self.passes(None)
+        os.chmod(up, 0o755)
+
+    def test_links_on_the_way_are_resolved_and_their_dirs_checked(self):
+        """道の途中のリンクは、リンクを置いた dir（本物の道の外でも）と、先の本物の道の dir を全部照らす。"""
+        hold = Path(self.tmp.name) / "hold"
+        hold.mkdir()
+        os.chmod(hold, 0o755)
+        (hold / "abs").symlink_to(self.dir)
+        (hold / "rel").symlink_to(Path("..") / "case" / "customer-repo" / "dev")
+        for name in ("abs", "rel"):
+            with self.subTest(name):
+                self.passes(FakeAccounts(self.gid).lookup(), hold / name / "screen_steps.py")
+        with self.subTest("holder-writable"):
+            os.chmod(hold, 0o757)
+            self.assertIn(str(hold), self.stops(FakeAccounts(self.gid).lookup(), "upper", hold / "abs" / "screen_steps.py"))
+            os.chmod(hold, 0o755)
+        with self.subTest("real-upper-writable"):
+            os.chmod(self.repo, 0o757)
+            self.assertIn(str(self.repo),
+                          self.stops(FakeAccounts(self.gid).lookup(), "upper", hold / "abs" / "screen_steps.py"))
+            os.chmod(self.repo, 0o755)
+        with self.subTest("sticky-holder"):
+            os.chmod(hold, 0o1755)
+            self.assertIn("リンクを辿りません", self.stops(FakeAccounts(self.gid).lookup(), "link",
+                                                    hold / "abs" / "screen_steps.py"))
+            os.chmod(hold, 0o755)
+        with self.subTest("too-many-links"):
+            (hold / "loop").symlink_to("loop")
+            real_readlink, calls = os.readlink, []
+
+            def readlink(*a, **kw):                # 上限が効かないときに、止まらずに回り続けないように
+                calls.append(1)
+                if len(calls) > 10 * sw.MAX_LINKS:
+                    raise AssertionError("リンクを辿り続けた")
+                return real_readlink(*a, **kw)
+            with mock.patch.object(sw.os, "readlink", readlink), self.assertRaises(sw.Stop) as cm:
+                sw._open_chain(str(hold / "loop"))
+            self.assertIn("リンクを辿りません", str(cm.exception))
+            self.assertEqual(len(calls), sw.MAX_LINKS)
+
+    def test_runs_what_was_checked_when_upper_swapped_after_check(self):
+        """照らした後に上の dir が入れ替わっても、照らした物の中身を流す（道で開き直さない）。"""
+        other = Path(self.tmp.name) / "other-repo"
+        (other / ".git").mkdir(parents=True)
+        (other / "dev").mkdir()
+        (other / "dev" / "screen_steps.py").write_text(mini_steps(self.other_mark), encoding="utf-8")
+        for d in (other, other / "dev"):
+            os.chmod(d, 0o755)
+        os.chmod(other / "dev" / "screen_steps.py", 0o644)
+        done = []
+
+        def fstat(fd):
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and not done:
+                os.rename(self.repo, self.repo.parent / "old-repo")
+                os.rename(other, self.repo)
+                done.append(fd)
+            return st
+
+        self.passes(FakeAccounts(self.gid, fstat=fstat).lookup())
+        self.assertEqual(len(done), 1)
+
+
+def importing_steps(mark, lib, module, *, catch=False):
+    """読み込みの道に lib を足して module を読み込み、読み込まれたら印（mark）を残す画面の段のファイルの中身。"""
+    imp = f"try:\n    import {module}\nexcept ImportError:\n    pass\n" if catch else f"import {module}\n"
+    return (f"import sys\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(lib)!r})\n"
+            f"{imp}"
+            f"Path({str(mark)!r}).write_text('loaded', encoding='utf-8')\n"
+            f"def case_tool(sw):\n"
+            f"    return sw.CaseTool(description='t', steps=('look',), find_group=lambda w: None,\n"
+            f"                       walk=lambda run: None)\n")
+
+
+def marking(mark):
+    """読み込まれたら印（mark）を残すモジュールの中身。"""
+    return f"from pathlib import Path\nPath({str(mark)!r}).write_text('loaded', encoding='utf-8')\nVALUE = 1\n"
+
+
+class CaseImportsTest(unittest.TestCase):
+    """画面の段のファイルが読み込む物（import）は、読み込みの道の外なら段のファイルと同じ照らしをしてから照らした中身で
+    流し、照らせない形と照らしで外れた物は止める（段のファイルが誤りを受け止めても止める）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.repo = root / "case" / "customer-repo"
+        (self.repo / ".git").mkdir(parents=True)
+        self.dir = self.repo / "dev"
+        self.dir.mkdir()
+        for d in (self.repo.parent, self.repo, self.dir):
+            os.chmod(d, 0o755)
+        self.f = self.dir / "screen_steps.py"
+        self.mark = root / "LOADED"
+        self.part_mark = root / "PART-LOADED"
+        self.other_mark = root / "OTHER-LOADED"
+        self.module = "sw_case_part_" + os.urandom(6).hex()     # 試験ごとに別の名前（sys.modules に残らないように）
+        self.saved = (list(sys.path), list(sys.meta_path), sw.CaseImports.current)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        sys.path[:], sys.meta_path[:], sw.CaseImports.current = self.saved
+        for name in [n for n in sys.modules if n.startswith(self.module)]:
+            del sys.modules[name]
+        self.tmp.cleanup()
+
+    def steps(self, lib, module=None, catch=False):
+        self.f.write_text(importing_steps(self.mark, lib, module or self.module, catch=catch), encoding="utf-8")
+        os.chmod(self.f, 0o644)
+
+    def part(self, where, text=None, mode=0o644):
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(marking(self.part_mark) if text is None else text, encoding="utf-8")
+        os.chmod(where, mode)
+        return where
+
+    def stops(self, look=None):
+        with self.assertRaises(sw.Stop) as cm:
+            sw.load_case(str(self.f), look=look)
+        self.assertFalse(self.part_mark.exists(), "止める前に読み込むファイルを流した")
+        self.assertFalse(self.other_mark.exists())
+        return str(cm.exception)
+
+    def test_sibling_module_runs_checked_source_not_bytecode(self):
+        """同じ置き場の部品のファイルは、照らしてから .py の中身を流す（置き場のバイトコードは読まない）。"""
+        import importlib.util
+        import py_compile
+        part = self.part(self.dir / f"{self.module}.py")
+        self.steps(self.dir)
+        other = Path(self.tmp.name) / "other_part.py"
+        other.write_text(marking(self.other_mark), encoding="utf-8")
+        py_compile.compile(str(other), cfile=importlib.util.cache_from_source(str(part)), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        spec = importlib.util.spec_from_file_location("probe_part", part)      # 前提: ふだんの読み手なら置いた形が流れる
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        self.assertTrue(self.other_mark.exists())
+        self.other_mark.unlink()
+        for name, look in (("fake", FakeAccounts(os.stat(part).st_gid).lookup()), ("real", None)):
+            with self.subTest(name):
+                sys.modules.pop(self.module, None)
+                self.part_mark.unlink(missing_ok=True)
+                self.mark.unlink(missing_ok=True)
+                sw.load_case(str(self.f), look=look)
+                self.assertTrue(self.mark.exists() and self.part_mark.exists())
+                self.assertFalse(self.other_mark.exists())
+                mod = sys.modules[self.module]
+                self.assertIsInstance(mod.__spec__.loader, sw._CheckedLoader)
+                self.assertEqual(mod.__file__, str(part))
+                self.assertEqual(sw.CaseImports.current.refused, [])
+
+    def test_package_and_its_modules_are_checked(self):
+        """__init__.py のある置き場と、その中のモジュールも、照らしてから流す。"""
+        lib = Path(self.tmp.name) / "lib"
+        pkg = lib / self.module
+        self.part(pkg / "__init__.py", "")
+        self.part(pkg / "sub.py")
+        for d in (lib, pkg):
+            os.chmod(d, 0o755)
+        self.steps(lib, f"{self.module}.sub")
+        sw.load_case(str(self.f))
+        self.assertTrue(self.part_mark.exists())
+        self.assertIsInstance(sys.modules[f"{self.module}.sub"].__spec__.loader, sw._CheckedLoader)
+        sys.modules.pop(f"{self.module}.sub")
+        sys.modules.pop(self.module)
+        self.part_mark.unlink()
+        os.chmod(pkg / "sub.py", 0o666)
+        msg = self.stops()
+        self.assertIn("読み込むファイル", msg)
+        self.assertIn(str(pkg / "sub.py"), msg)
+
+    def test_stops_when_someone_else_can_write(self):
+        """読み込むファイル・その置き場・上の置き場に本人のほかの人が書き込める形があれば、流す前に止める。"""
+        shared = Path(self.tmp.name) / "shared"
+        lib = shared / "lib"
+        part = self.part(lib / f"{self.module}.py")
+        for d in (shared, lib):
+            os.chmod(d, 0o755)
+        cases = {"file": (part, 0o666, "読み込むファイルが本人の物でないか"),
+                 "dir": (lib, 0o757, "読み込むファイルの置き場（親の dir）"),
+                 "upper": (shared, 0o757, "読み込むファイルの上の置き場")}
+        for name, (where, mode, words) in cases.items():
+            for catch in (False, True):
+                with self.subTest(name, catch=catch):
+                    sys.modules.pop(self.module, None)
+                    self.steps(lib, catch=catch)
+                    old = stat.S_IMODE(os.stat(where).st_mode)
+                    os.chmod(where, mode)
+                    msg = self.stops()
+                    os.chmod(where, old)
+                    self.assertIn(words, msg)
+                    self.assertIn("本人だけが書ける形に置くか", msg)
+        with self.subTest("fake-group"):          # 読み込むファイルだけを、本人の主でない群が書ける形に見せる
+            sys.modules.pop(self.module, None)
+            self.steps(lib)
+            os.chmod(part, 0o664)
+            g = os.stat(part).st_gid
+            look = FakeAccounts(g, groups={g: SimpleNamespace(gr_mem=[]), g + 7: SimpleNamespace(gr_mem=[])},
+                                fstat=as_owner(part, ME, gid=g + 7)).lookup()
+            self.assertIn("読み込むファイルが本人の物でないか", self.stops(look))
+
+    def test_unsupported_forms_stop(self):
+        """読み込みの道の外の、照らせない形（バイトコードだけ・__init__.py の無い置き場）は止める。"""
+        import py_compile
+        lib = Path(self.tmp.name) / "lib"
+        lib.mkdir()
+        os.chmod(lib, 0o755)
+        src = Path(self.tmp.name) / "src.py"
+        src.write_text(marking(self.part_mark), encoding="utf-8")
+        py_compile.compile(str(src), cfile=str(lib / f"{self.module}.pyc"), doraise=True)
+        ns = lib / f"{self.module}_ns"
+        self.part(ns / "sub.py")
+        os.chmod(ns, 0o755)
+        for name, module in (("bytecode", self.module), ("namespace", f"{self.module}_ns.sub")):
+            for catch in (False, True):
+                with self.subTest(name, catch=catch):
+                    self.steps(lib, module, catch=catch)
+                    self.assertIn("照らせない形", self.stops())
+
+    def test_trusted_places_are_judged_after_folding(self):
+        """読み込みの道の下かは、`..` を畳んでから見る（字の頭が合うだけでは信じない）。"""
+        imports = sw.CaseImports(["/r/a"])
+        for place, want in (("/r/a/m.py", True), ("/r/a", True), ("/r/a/p/__init__.py", True), ("/r/ab/m.py", False),
+                            ("/r/a/../b/m.py", False), ("r/a/m.py", False), ("/r/m.py", False)):
+            with self.subTest(place):
+                self.assertEqual(imports.trusted(place), want)
+        lib = Path(self.tmp.name) / "lib"
+        self.part(lib / f"{self.module}.py", mode=0o666)
+        os.chmod(lib, 0o755)
+        root = Path(next(p for p in sw.START_PATH if os.path.isdir(p)
+                         and os.path.realpath(p) == p))   # 道具を読み込んだときの読み込みの道の置き場（リンクの無い道）
+        self.assertTrue(sw.CaseImports.install().trusted(root / "x.py"))
+        sys.path.insert(0, str(lib))                                    # 道具を読み込んだ後に足された置き場は信じない
+        self.assertFalse(sw.CaseImports.install().trusted(lib / f"{self.module}.py"))
+        self.steps(str(root) + "/.." * len(root.parts) + str(lib))     # 字の頭は読み込みの道、畳むと lib
+        self.assertIn("読み込むファイル", self.stops())
+
+    def test_modules_in_python_places_use_the_normal_reader(self):
+        """読み込みの道の下の物（Python と venv の置き場）は、ふだんの読み手のまま流す。"""
+        builtin = next(n for n in sorted(sys.builtin_module_names) if n not in sys.modules)   # 組み込みのモジュールも
+        for name in ("colorsys", builtin):
+            with self.subTest(name):
+                sys.modules.pop(name, None)
+                self.steps(self.dir, name)
+                sw.load_case(str(self.f))
+                self.assertNotIsInstance(sys.modules[name].__spec__.loader, sw._CheckedLoader)
+                self.assertIs(sys.meta_path[0], sw.CaseImports.current)
+                self.assertEqual(sw.CaseImports.current.refused, [])
+
+
+class IsolatedTest(unittest.TestCase):
+    def test_tool_stops_without_isolated_mode(self):
+        """道具は -I の無い流しを止める（読み込みの道に PYTHONPATH・利用者の site・今の dir を入れない）。"""
+        tool = str(Path(sw.__file__).resolve())
+        env = {"PATH": os.environ.get("PATH", "")}
+        for flags, code, words in ((["-B"], 2, "-I を付けて"), (["-I", "-B"], 2, "画面の段のファイルがありません")):
+            with self.subTest(flags=flags):
+                p = subprocess.run([sys.executable, *flags, tool, "--case-steps", "/nonexistent-q/steps.py"],
+                                   capture_output=True, text=True, env=env, timeout=60)
+                self.assertEqual(p.returncode, code)
+                self.assertIn(words, p.stderr)
 
 
 if __name__ == "__main__":

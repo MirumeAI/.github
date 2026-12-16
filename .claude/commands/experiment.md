@@ -83,7 +83,7 @@ python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題> --date <YYYY-
 python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 ```
 
-- この照らしが見つけるのは、型（名前・見出しの並び・中身・データの版・結論の値）と、書かない物の一部（IPv4・決まった頭の手元の絶対の道・作業ルートの道・manifest の行）だけ。製造番号・顧客の名前・ほかの案件の値・機体の名前・IPv6・ネットワークの置き場の道（`\\host\share`・`//host/share`・`smb://`・`file:///`）・決まった頭でない絶対の道は見つけられない。混入の検査も `evaluation/` を照らさないので、記録の Pull Request は Reviewer B が見る。
+- この照らしが見つけるのは、型（名前・見出しの並び・中身・データの版・結論の値）と、書かない物の一部（IPv4・決まった頭の手元の絶対の道・作業ルートの道・manifest の行）だけ。製造番号・顧客の名前・ほかの案件の値・機体の名前・IPv6・ネットワークの置き場の道（`\\host\share`・`//host/share`・`smb://`・`file:///`）・決まった頭でない絶対の道は見つけられない。混入の検査も `evaluation/` を照らさないので、記録の Pull Request は作成者（Reviewer B を立てたときは Reviewer B も）が見る。
 
 ## 8. 終わり
 
@@ -91,4 +91,4 @@ python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 2. Issue に、結論・成功条件を満たしたか・記録のファイル（Repository の中の道）をコメントする（数は記録と同じものだけ）。
 3. 記録の Pull Request を `/pr` の手順で作る（`Closes #<Issue 番号>`）。merge の門は、開発の手順と Pull Request・Review の文書のとおり。
 4. merge したら Issue を閉じ、作業ツリー・手元の Branch・`.cache/` の検査の記録を片付ける（標準の 4 章・開発の手順の「7. 片付ける」。取りやめたときは remote の Branch も）。作業ルートの `experiments/<Issue 番号>/` は残す（消すのは人）。
-5. 社内や顧客に見せるレポートが要るときは、標準の 3 章の「PoC 評価レポート・実験レポート」の形で作る。
+5. 社内や顧客に見せるレポートが要るときは、標準の 3 章の「クイック診断レポート・PoC 評価レポート・実験レポート」の形で作る（実験レポートは、作業ルートの `reports/` の、作った段の下に置く）。

@@ -420,6 +420,7 @@ CANON_NOT_READ = {
     "scripts/ci/org_audit.py": "org_audit", "scripts/ci/test_org_audit.py": "org_audit",
     "scripts/ci/sync_copies.py": "sync_copies", "scripts/ci/test_sync_copies.py": "sync_copies",
     "scripts/ci/new_customer_repo.py": "new_customer_repo", "scripts/ci/test_new_customer_repo.py": "new_customer_repo",
+    "scripts/ci/scoped_check.py": "scoped_check", "scripts/ci/test_scoped_check.py": "scoped_check",
     "scripts/ci/README.md": "README.md",
     "scripts/screen_walk/": "screen_walk",
     "templates/": "templates/",

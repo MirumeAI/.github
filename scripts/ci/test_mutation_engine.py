@@ -549,7 +549,8 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
-    "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py", "scripts/ci/test_version_format.py",
+    "scripts/ci/test_scoped_check.py", "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py",
+    "scripts/ci/test_version_format.py",
     "deploy/bundle/test_install_set.py", "deploy/bundle/test_install_venvs.py", "dev/test_make_venvs.py",
     "scripts/ci/test_guard_main.sh")
 #: 正本で、 git を字で書く試験を探す置き場（試験は `test_*.py`・`test_*.sh`。 #292）

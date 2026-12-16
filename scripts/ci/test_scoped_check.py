@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""`scoped_check.py`（変えた所に関わる試験と変異の行だけを、 正本の検査の前に手元で先に流す道具）のテスト。
+
+守ること:
+  ・選び方: 変えた試験、 変えたファイルを import する試験（間の module・関数の中の import・相対の import・
+    `importlib.import_module`・パッケージの `__init__.py`・消した module も）、 変えたファイルの名前を中に書く試験を選び、
+    関わらない試験を選ばない。 commit していない変更と、 追跡していないファイルも変えた物に数える
+  ・変異の行: 変えたファイルを壊す行・変えた試験が捉える行・表に足した行を選び、 ほかを選ばない
+  ・選べない変更（workflow・依存の固定・ガード・変異の仕組み・CI の一覧・混入の宣言）では、 何も流さず（venv も作らない）、
+    正本の検査を全部流すよう出して終了コード 3。 `--all-tests` なら止まらない
+  ・流す: 選んだ試験と変異の行が通れば 0、 試験が落ちる・変異が通ってしまう・時間の上限で 1。 落ちた物の終わりの行を出す。
+    選ばなかった落ちる試験は流さない
+  ・出力の終わりは、 Required Verification ではないという文。 正本の検査の記録の行（`RECORD_PASS`）は出さない
+  ・作業ツリーを変えない（git の状態と、 `__pycache__` を作らない）
+  ・venv は workflow の install の行で作って使い回し、 行が読むファイルが変われば作り直して前の物を消す
+
+試しの Repository は一時の dir の架空の物（名前はどれも架空）。 venv は試験を流す Python から作る（pip は入れない。
+install の行の試験だけ pip を入れ、 手元の物だけを使う〔`--no-index`〕）。
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+# 流す人の環境の GIT_ で始まる変数を外す（MirumeAI/.github#289）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("scoped_check", HERE / "scoped_check.py")
+S = importlib.util.module_from_spec(_spec)
+sys.modules["scoped_check"] = S
+_spec.loader.exec_module(S)
+rv = S.rv
+VER = f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+WORKFLOW = f"""\
+name: checks
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "{VER}"
+      - name: 入れる
+        run: python -m pip install --quiet --no-index pip
+      - name: 試験
+        run: |
+          python -m unittest tests.test_core
+          python -m unittest tests.test_app tests.test_page
+          python -m unittest tests.test_other
+          python -m unittest tests.test_fail
+          python -m unittest tests.test_slow
+          python -m unittest tests.test_tracked
+          python -m unittest tests.test_loader
+          python scripts/check_tree.py
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "{VER}"
+      - name: 変異
+        run: python scripts/ci/mutation_check.py --part 1/1
+"""
+
+TABLE = '''\
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+
+import mutation_engine as engine  # noqa: E402
+
+MUTATIONS = [
+    ("核の守り", "src/pkg/core.py", "    if x < 0:\\n", "    if False:\\n", "tests.test_core"),
+    ("画面の言葉", "src/pkg/pages/page.html", "hello", "bye", "tests.test_page"),
+    ("ほかの値", "src/pkg/other.py", "X = 1\\n", "X = 2\\n", "tests.test_other"),
+]
+
+TABLE = engine.Table(rows=tuple(MUTATIONS), root=ROOT, seconds=HERE / "mutation_seconds.json")
+
+if __name__ == "__main__":
+    sys.exit(engine.main(sys.argv[1:], TABLE))
+'''
+
+FILES = {
+    ".github/workflows/checks.yml": WORKFLOW,
+    "scripts/ci/mutation_check.py": TABLE,
+    "scripts/check_tree.py": "print('ok')\n",
+    "src/pkg/__init__.py": "",
+    "src/pkg/core.py": "def add(a, b):\n    return a + b\n\n\ndef guard(x):\n    if x < 0:\n        raise ValueError(x)\n"
+                       "    return x\n",
+    "src/pkg/app.py": "from . import core\n\n\ndef run():\n    return core.add(1, 2)\n",
+    "src/pkg/other.py": "X = 1\n",
+    "src/pkg/loader.py": "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n\n\n"
+                         "def other():\n    return importlib.import_module(\"pkg.other\")\n",
+    "tests/test_loader.py": "import unittest\n\nfrom pkg.loader import other\n\n\nclass T(unittest.TestCase):\n"
+                            "    def test_x(self):\n        self.assertEqual(other().X, 1)\n",
+    "src/pkg/pages/page.html": "<p>hello</p>\n",
+    "tests/__init__.py": "import sys\nfrom pathlib import Path\n\n"
+                         "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n",
+    "tests/test_core.py": textwrap.dedent("""\
+        import unittest
+
+        from pkg import core
+
+
+        class T(unittest.TestCase):
+            def test_add(self):
+                self.assertEqual(core.add(1, 2), 3)
+
+            def test_guard(self):
+                with self.assertRaises(ValueError):
+                    core.guard(-1)
+        """),
+    "tests/test_app.py": textwrap.dedent("""\
+        import unittest
+
+
+        class T(unittest.TestCase):
+            def test_run(self):
+                from pkg.app import run
+                self.assertEqual(run(), 3)
+        """),
+    "tests/test_page.py": textwrap.dedent("""\
+        import unittest
+        from pathlib import Path
+
+        ROOT = Path(__file__).resolve().parents[1]
+
+
+        class T(unittest.TestCase):
+            def test_words(self):
+                self.assertIn("hello", (ROOT / "src" / "pkg" / "pages" / "page.html").read_text())
+        """),
+    "tests/test_other.py": textwrap.dedent("""\
+        import importlib
+        import unittest
+
+
+        class T(unittest.TestCase):
+            def test_x(self):
+                self.assertEqual(importlib.import_module("pkg.other").X, 1)
+        """),
+    "tests/test_fail.py": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_no(self):\n"
+                          "        self.fail('わざと落ちる')\n",
+    "results/README.md": "無視の設定に当たるが追跡している\n",
+    "tests/test_tracked.py": textwrap.dedent("""\
+        import subprocess
+        import unittest
+        from pathlib import Path
+
+        ROOT = Path(__file__).resolve().parents[1]
+
+
+        class T(unittest.TestCase):
+            def test_tracked(self):
+                r = subprocess.run(["git", "ls-files", "--error-unmatch", "results/README.md"], cwd=ROOT,
+                                   capture_output=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        """),
+    "tests/test_extra.py": "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+    "tests/test_slow.py": "import time\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_slow(self):\n"
+                          "        time.sleep(60)\n",
+}
+
+
+def git(root: Path, *args: str) -> str:
+    p = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], capture_output=True, text=True)
+    if p.returncode:
+        raise AssertionError(f"git {args}: {p.stderr}")
+    return p.stdout
+
+
+class Base(unittest.TestCase):
+    """試しの Repository（main に全部を commit し、 作業の Branch で変える）と、 一時の cache・錠の置き場。"""
+
+    venv: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if rv.yaml is None:
+            raise AssertionError("PyYAML が要ります（workflow の段で入れる）")
+        cls._venv_td = tempfile.TemporaryDirectory()
+        cls.venv = Path(cls._venv_td.name) / "v"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(cls.venv)], check=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._venv_td.cleanup()
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.td = Path(td.name)
+        self.root = self.td / "repo"
+        self.root.mkdir()
+        for rel, text in FILES.items():
+            self.write(rel, text)
+        shutil.copy2(HERE / "mutation_engine.py", self.root / "scripts/ci/mutation_engine.py")
+        (self.root / ".gitignore").write_text("__pycache__/\nresults/\n", encoding="utf-8")
+        git(self.root, "-c", "init.defaultBranch=main", "init", "-q")
+        git(self.root, "add", "-A")
+        git(self.root, "add", "-f", "results/README.md")
+        git(self.root, "commit", "-q", "-m", "初め")
+        git(self.root, "checkout", "-q", "-b", "work")
+        env = {"XDG_CACHE_HOME": str(self.td / "cache"), "MIRUME_RV_LOCK_DIR": str(self.td / "locks"),
+               "MIRUME_RV_SLOTS": "4"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+
+        def restore():
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(restore)
+
+    def write(self, rel: str, text: str) -> None:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def commit(self) -> None:
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "変える")
+
+    def run_tool(self, *args: str, venv: bool = True, base: str = "main") -> tuple:
+        argv = [str(self.root), "--base", base, "--canonical-ref", "HEAD", "--nice", "0", "--jobs", "2", *args]
+        if venv and "--list" not in args:
+            argv += ["--venv", str(self.venv)]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = S.main(argv)
+        text = out.getvalue() + err.getvalue()
+        self.assertNotIn(rv.RECORD_PASS, text)
+        self.assertEqual(out.getvalue().rstrip().splitlines()[-1], S.NOT_RV, text)
+        return code, text
+
+    @staticmethod
+    def picked(text: str) -> set:
+        """出力の選んだ試験の file。"""
+        out, on = set(), False
+        for ln in text.splitlines():
+            if ln.startswith("workflow が流す試験:"):
+                on = True
+                continue
+            if on and ln.startswith("  ") and not ln.startswith("    "):
+                out.add(ln.strip())
+            elif on and not ln.startswith(" "):
+                on = False
+        return out
+
+    @staticmethod
+    def rows(text: str) -> set:
+        """出力の選んだ変異の行の説明。"""
+        return {ln.split(": ", 1)[1] for ln in text.splitlines() if ln.startswith("  行 ")}
+
+
+class SelectTest(Base):
+    def test_a_changed_module_selects_the_tests_that_import_it(self) -> None:
+        self.write("src/pkg/core.py", FILES["src/pkg/core.py"] + "\n# 直した\n")
+        self.commit()
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        # test_app は関数の中で pkg.app を import し、 pkg.app は相対の import で core を読む
+        self.assertEqual(self.picked(text), {"tests/test_core.py", "tests/test_app.py"}, text)
+        self.assertEqual(self.rows(text), {"核の守り"}, text)
+        self.assertIn("src/pkg/app.py を import", text)
+        self.assertIn("結果: 選んだだけです", text)
+
+    def test_an_uncommitted_page_selects_the_test_that_names_it(self) -> None:
+        self.write("src/pkg/pages/page.html", "<p>hello</p>\n<p>more</p>\n")       # commit しない
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertIn("commit していない変更: あり", text)
+        self.assertEqual(self.picked(text), {"tests/test_page.py"}, text)
+        self.assertEqual(self.rows(text), {"画面の言葉"}, text)
+        self.assertIn("「page.html」を中に書いている", text)
+
+    def test_a_changed_test_and_a_new_row(self) -> None:
+        self.write("tests/test_other.py", FILES["tests/test_other.py"] + "\n# 直した\n")
+        table = TABLE.replace('    ("ほかの値",', '    ("足した行", "src/pkg/core.py", "return a + b", "return a - b",'
+                              ' "tests.test_core"),\n    ("ほかの値",')
+        self.write("scripts/ci/mutation_check.py", table)
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_other.py"}, text)
+        self.assertEqual(self.rows(text), {"足した行", "ほかの値"}, text)
+        self.assertIn("表に足した・直した行", text)
+        self.assertIn("変えた試験 tests/test_other.py が捉える", text)
+
+    def test_a_deleted_module_and_a_package_init(self) -> None:
+        (self.root / "src/pkg/other.py").unlink()
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        # test_other は名前を中に書き、 test_loader は製品のコード（loader）の import_module を通して読む
+        self.assertEqual(self.picked(text), {"tests/test_other.py", "tests/test_loader.py"}, text)
+        self.assertIn("src/pkg/loader.py を import（pkg.loader） ← src/pkg/other.py を import（pkg.other）", text)
+        git(self.root, "checkout", "-q", "--", "src/pkg/other.py")
+        self.write("src/pkg/__init__.py", "# パッケージの初め\n")
+        code, text = self.run_tool("--list")
+        self.assertEqual(self.picked(text), {"tests/test_core.py", "tests/test_app.py", "tests/test_other.py",
+                                             "tests/test_loader.py"}, text)
+        git(self.root, "checkout", "-q", "--", "src/pkg/__init__.py")
+        # 試験のパッケージの初めを変えると、 その下の試験の全部（`python -m unittest tests.x` は tests を読み込む）
+        self.write("tests/__init__.py", FILES["tests/__init__.py"] + "# 直した\n")
+        code, text = self.run_tool("--list")
+        self.assertEqual(self.picked(text), {f for f in FILES if f.startswith("tests/test_")} - {"tests/test_extra.py"},
+                         text)                         # test_extra は workflow が流さない
+
+    def test_an_untracked_test_helper_is_followed(self) -> None:
+        self.write("tests/test_other.py", FILES["tests/test_other.py"].replace(
+            "import unittest\n", "import unittest\n\nfrom tests import helper  # noqa: F401\n", 1))
+        self.commit()
+        self.write("tests/helper.py", "WORD = 'hello'\n")                    # 追跡していない（変えたのはこれだけ）
+        code, text = self.run_tool("--list", base="work")
+        self.assertIn("変えたファイル: 1", text)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_other.py"}, text)
+
+    def test_nothing_related_runs_nothing(self) -> None:
+        self.write("docs/note.md", "メモ\n")
+        self.commit()
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), set(), text)
+        self.assertIn("関わる試験も変異の行も見つからない変えたファイル: 1", text)
+        self.assertIn("結果: 流す物がありません", text)
+
+
+class UnselectableTest(Base):
+    def test_unselectable_changes_stop_before_running(self) -> None:
+        for rel in (".github/workflows/checks.yml", "requirements.txt", "scripts/ci/constraints.txt",
+                    ".claude/hooks/guard-main.sh", ".claude/settings.json", "scripts/ci/mutation_engine.py",
+                    ".ci-ignore", "pyproject.toml", "customer-profile.yaml", "versions.yaml"):
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                before = path.read_text(encoding="utf-8") if path.exists() else None
+                self.write(rel, (before or "") + "\n# 変える\n")
+                code, text = self.run_tool(venv=False)
+                self.assertEqual(code, 3, text)
+                self.assertIn(f"  {rel}（", text)
+                self.assertIn("正本の検査（run_required_verification.py）を全部流してください", text)
+                self.assertFalse((self.td / "cache").exists(), text)          # venv を作らない
+                self.assertNotIn("流します:", text)
+                if before is None:
+                    path.unlink()
+                else:
+                    path.write_text(before, encoding="utf-8")
+
+    def test_all_tests_does_not_stop_and_runs_every_named_test(self) -> None:
+        self.write("requirements.txt", "example-package==1.0\n")
+        code, text = self.run_tool("--all-tests", "--timeout", "5")
+        self.assertEqual(code, 1, text)                     # test_fail が落ち、 test_slow が時間の上限で止まる
+        self.assertIn("注意: 選べない変更が 1 あります", text)
+        self.assertEqual(len(self.picked(text)), 8, text)
+        self.assertIn("NG", text)
+        self.assertIn("わざと落ちる", text)
+        self.assertNotIn("変異の行 ", text.split("流します:")[1].split("\n", 1)[1])
+
+
+class WorkflowTest(Base):
+    """workflow を変えたとき: 試験の行（と前からある install の行）だけなら選び、 ほかを変えたら選べない。"""
+
+    def test_registering_an_existing_test_selects_it(self) -> None:
+        self.write(".github/workflows/checks.yml", WORKFLOW.replace(
+            "          python scripts/check_tree.py\n", "          python scripts/check_tree.py\n"
+            "          python -m unittest tests.test_extra\n"))
+        self.commit()                                       # 試験の file は変えず、 workflow に流す行だけを足す
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_extra.py"}, text)
+        self.assertIn("workflow で流し方を足した・変えた試験", text)
+
+    def test_registering_a_new_test_is_selectable(self) -> None:
+        self.write("tests/test_new.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n"
+                                        "        pass\n")
+        self.write(".github/workflows/checks.yml", WORKFLOW.replace(
+            "          python scripts/check_tree.py\n",
+            "          python scripts/check_tree.py\n      - name: 足した試験\n        run: |\n"
+            "          python -m pip install --quiet --no-index pip\n          python -m unittest tests.test_new\n"))
+        self.commit()
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_new.py"}, text)
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertIn("python -m unittest tests.test_new", text)
+
+    def test_other_workflow_changes_stop(self) -> None:
+        for old, new in (("timeout-minutes: 10", "timeout-minutes: 11"),
+                         ("          python scripts/check_tree.py\n", "          python scripts/check_tree.py --all\n"),
+                         ("        run: python -m pip install --quiet --no-index pip\n",
+                          "        run: python -m pip install --quiet --no-index setuptools\n"),
+                         ("--part 1/1", "--part 1/2"),
+                         ("      - name: 試験\n", "      - name: 試験\n        env:\n          X: '1'\n")):
+            with self.subTest(new=new):
+                git(self.root, "checkout", "-q", "-B", "work", "main")
+                self.write(".github/workflows/checks.yml", WORKFLOW.replace(old, new, 1))
+                self.commit()
+                code, text = self.run_tool(venv=False)
+                self.assertEqual(code, 3, text)
+                self.assertIn(".github/workflows/checks.yml（workflow の、 試験の行と前からある install の行のほかの所）", text)
+
+    def test_an_uncommitted_or_other_workflow_stops(self) -> None:
+        self.write(".github/workflows/checks.yml", WORKFLOW + "# 注釈だけ\n")
+        code, text = self.run_tool(venv=False)
+        self.assertEqual(code, 3, text)
+        self.assertIn("workflow の commit していない変更", text)
+        self.commit()
+        code, text = self.run_tool("--list")                 # commit すれば、 注釈だけの変更は選べる
+        self.assertEqual(code, 0, text)
+        self.write(".github/workflows/release.yml", "name: release\non:\n  push:\n    tags: ['v*']\njobs: {}\n")
+        self.commit()
+        code, text = self.run_tool(venv=False)
+        self.assertEqual(code, 3, text)
+        self.assertIn("Pull Request で動く workflow でない", text)
+
+
+class RunTest(Base):
+    def status(self) -> tuple:
+        return (git(self.root, "status", "--porcelain", "--ignored"), git(self.root, "rev-parse", "HEAD"))
+
+    def test_selected_tests_and_rows_pass(self) -> None:
+        self.write("src/pkg/core.py", FILES["src/pkg/core.py"] + "\n# 直した\n")
+        before = self.status()
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertIn("OK", text)
+        self.assertIn("python -m unittest tests.test_core", text)
+        self.assertIn("変異の行 1（scripts/ci の表。 組 1/1）", text)
+        self.assertIn("結果: PASS（先に流した範囲だけ）（試験 2 のうち落ちた 0・変異の組 1 のうち落ちた 0）", text)
+        self.assertNotIn("わざと落ちる", text)                # 選ばなかった落ちる試験は流さない
+        self.assertEqual(self.status(), before)              # 作業ツリーを変えない
+        self.assertEqual(list(self.root.rglob("__pycache__")), [])
+
+    def test_a_failing_selected_test_fails(self) -> None:
+        self.write("tests/test_fail.py", FILES["tests/test_fail.py"] + "\n# 直した\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 1, text)
+        self.assertIn("NG", text)
+        self.assertIn("        | ", text)
+        self.assertIn("わざと落ちる", text)
+        self.assertIn("結果: FAIL", text)
+
+    def test_a_surviving_mutation_fails(self) -> None:
+        self.write("tests/test_core.py", FILES["tests/test_core.py"].replace(
+            "        with self.assertRaises(ValueError):\n            core.guard(-1)\n",
+            "        self.assertEqual(core.guard(1), 1)\n"))
+        code, text = self.run_tool()
+        self.assertEqual(code, 1, text)
+        self.assertIn("通ってしまった", text)
+        self.assertIn("変異の組 1 のうち落ちた 1", text)
+
+    def test_a_test_over_the_time_limit_fails(self) -> None:
+        self.write("tests/test_slow.py", FILES["tests/test_slow.py"] + "\n# 直した\n")
+        code, text = self.run_tool("--timeout", "3")
+        self.assertEqual(code, 1, text)
+        self.assertIn("時間切れ", text)
+        self.assertIn("時間の上限（3 秒）を過ぎたので止めました", text)
+
+    def test_a_tracked_but_ignored_file_stays_tracked_in_the_copy(self) -> None:
+        self.write("tests/test_tracked.py", FILES["tests/test_tracked.py"] + "\n# 直した\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertIn("OK", text)
+        self.assertIn("tests.test_tracked", text)
+
+    def test_fail_fast_does_not_start_the_rest(self) -> None:
+        self.write("tests/test_fail.py", FILES["tests/test_fail.py"] + "\n# 直した\n")
+        self.write("tests/test_slow.py", FILES["tests/test_slow.py"] + "\n# 直した\n")
+        code, text = self.run_tool("--fail-fast", "--jobs", "1", "--timeout", "30")
+        self.assertEqual(code, 1, text)
+        self.assertIn("--fail-fast: 落ちた物が出たので、 まだ始めていない 1 を流していません", text)
+        self.assertNotIn("tests.test_slow\n", text.split("流します:")[1])
+
+    def test_no_mutations(self) -> None:
+        self.write("src/pkg/core.py", FILES["src/pkg/core.py"] + "\n# 直した\n")
+        code, text = self.run_tool("--no-mutations")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("変異の表（", text)
+        self.assertIn("変異の行 0", text)
+
+
+class VenvTest(Base):
+    def test_the_venv_is_built_reused_and_replaced(self) -> None:
+        self.write("constraints-ci.txt", "")
+        lines = ["python -m pip install --quiet --no-index -c constraints-ci.txt pip"]
+        held: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        env = rv._base_env(self.td / "cache")
+        def done() -> None:                                # 検査の終わり（錠を外す）
+            for fd in held:
+                os.close(fd)
+            held.clear()
+
+        d1, s1, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertEqual(s1, "作った")
+        self.assertTrue((d1 / "bin" / "python").exists())
+        done()
+        d2, s2, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertEqual((d2, s2), (d1, "使い回した"))
+        d2b, s2b, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertEqual((d2b, s2b), (d1, "使い回した"))      # 使っている間も、 ほかの検査が同時に使える
+        done()
+        self.write("constraints-ci.txt", "pip\n")          # 行が読むファイルが変わると作り直し、 前の物を消す
+        d3, s3, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertEqual(s3, "作った")
+        self.assertNotEqual(d3, d1)
+        self.assertFalse(d1.exists())
+
+    def test_a_venv_in_use_is_not_removed(self) -> None:
+        held: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        env = rv._base_env(self.td / "cache")
+        self.write("constraints-ci.txt", "")
+        lines = ["python -m pip install --quiet --no-index -c constraints-ci.txt pip"]
+        d1, _, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.write("constraints-ci.txt", "pip\n")
+        d2, _, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        self.assertNotEqual(d1, d2)
+        self.assertTrue(d1.exists())                       # 錠を持っている（使っている）物は消さない
+
+    def test_a_venv_being_built_elsewhere_is_waited_for_and_shared(self) -> None:
+        held: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        env = rv._base_env(self.td / "cache")
+        self.write("constraints-ci.txt", "")
+        lines = ["python -m pip install --quiet --no-index -c constraints-ci.txt pip"]
+        d, _, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held)
+        for fd in held:
+            os.close(fd)
+        held.clear()
+        mark = d / S.VENV_MARK
+        saved = mark.read_bytes()
+        mark.unlink()                                      # ほかの検査が作っている途中（印が無く、 排他の錠を持つ）
+        other = os.open(str(d) + ".lock", os.O_RDWR)
+        self.addCleanup(os.close, other)
+        S.fcntl.flock(other, S.fcntl.LOCK_EX)
+        with self.assertRaises(S.Stop) as cm:              # 作り終わらなければ、 上限まで待って止まる
+            S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held, wait_limit=2)
+        self.assertIn("作り終えるのを", str(cm.exception))
+        mark.write_bytes(saved)                            # 作り終えて共有の錠に替えた
+        S.fcntl.flock(other, S.fcntl.LOCK_SH)
+        d2, s2, _ = S.ensure_venv("local/example", VER, sys.executable, lines, self.root, env, held, wait_limit=10)
+        self.assertEqual((d2, s2), (d, "使い回した"))
+
+    def test_a_failing_install_line_stops(self) -> None:
+        held: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        env = rv._base_env(self.td / "cache")
+        with self.assertRaises(S.Stop) as cm:
+            S.ensure_venv("local/example", VER, sys.executable, ["false"], self.root, env, held)
+        self.assertIn("venv を作れません", str(cm.exception))
+        self.assertEqual([p for p in S.cache_root().iterdir() if p.is_dir()], [])
+
+
+class ParseTest(unittest.TestCase):
+    def test_lines(self) -> None:
+        P = S.parse_line
+        self.assertEqual(P("python -m pip install --quiet -r requirements.txt")["kind"], "install")
+        got = P("python -m unittest tests.a.test_b tests.a.test_c.K.test_x")
+        self.assertEqual((got["kind"], got["targets"]), ("unittest", ["tests.a.test_b", "tests.a.test_c.K.test_x"]))
+        got = P('X="$GITHUB_WORKSPACE/a" python -m unittest -v tests.a.test_b')
+        self.assertEqual((got["env"], got["opts"], got["targets"]), (True, ["-v"], ["tests.a.test_b"]))
+        got = P("python -I -B -m unittest discover -s dev -p 'test_*.py' -v")
+        self.assertEqual((got["kind"], got["start"], got["pattern"], got["flags"]),
+                         ("discover", "dev", "test_*.py", ["-I", "-B"]))
+        self.assertEqual(P("python scripts/ci/test_x.py")["argv"], ["python", "scripts/ci/test_x.py"])
+        self.assertEqual(P("bash scripts/ci/test_guard_main.sh")["argv"], ["bash", "scripts/ci/test_guard_main.sh"])
+        self.assertEqual(P("python scripts/ci/mutation_check.py --part 3/11")["table"], "core")
+        self.assertEqual(P("python scripts/ci/mutation_engine.py self")["table"], "self")
+        for other in ("python scripts/ci/crosslayer_check.py", "python -m ruff check .", "echo hi",
+                      "python -c 'print(1)'", "if [ -e x ]; then", "MODS=$(find tests -name 'test_*.py')"):
+            with self.subTest(line=other):
+                self.assertEqual(P(other)["kind"], "other")
+        self.assertEqual(P("python -m unittest $MODS")["targets"], ["$MODS"])
+        self.assertEqual(S.logical_lines("a \\\n  b\n# 注釈\n\nc\n"), ["a    b", "c"])
+
+    def test_module_files_and_unselectable(self) -> None:
+        files = {"tests/a/test_b.py", "tests/a/__init__.py", "pkg/__init__.py"}
+        self.assertEqual(S.module_file(files, "tests.a.test_b.K.test_x"), "tests/a/test_b.py")
+        self.assertEqual(S.module_file(files, "pkg"), "pkg/__init__.py")
+        self.assertIsNone(S.module_file(files, "tests.a.test_z"))
+        got = dict(S.unselectable([".github/actions/a/action.yml", "src/a.py", "deep/requirements-dev.txt",
+                                   "x/.ci-leak-allow", "scripts/ci/mutation_engine.py", "docs/settings.json",
+                                   ".claude/settings.local.json", ".github/workflows/x.yml"]))
+        # workflow は、 試験の行のほかを変えたかを、 前の workflow と比べて決める（WorkflowTest）
+        self.assertEqual(set(got), {".github/actions/a/action.yml", "deep/requirements-dev.txt", "x/.ci-leak-allow",
+                                    "scripts/ci/mutation_engine.py", ".claude/settings.local.json"})
+
+    def test_rows_and_parts(self) -> None:
+        rows = [["a", "x.py", "1", "2", "tests.t1"], ["b", "y.py", "1", "2", "tests.t2"],
+                ["c", "z.py", "1", "2", "tests.t1"], ["d", "w.py", "1", "2", "script:scripts/t.sh"]]
+        files = {"tests/t1.py", "tests/t2.py", "scripts/t.sh"}
+        got = S.select_rows(rows, [rows[0], rows[1], rows[2]], {"y.py", "scripts/t.sh"}, files)
+        self.assertEqual(sorted(got), [1, 3])
+        self.assertIn("表に足した・直した行", got[3])
+        self.assertIn("変えたファイル y.py を壊す", got[1])
+        parts = S.split_rows(rows, [0, 1, 2, 3], 2)
+        self.assertEqual(sorted(i for p in parts for i in p), [0, 1, 2, 3])
+        self.assertTrue(any({0, 2} <= set(p) for p in parts))     # 同じ検査の行は同じ組
+
+
+if __name__ == "__main__":
+    unittest.main()

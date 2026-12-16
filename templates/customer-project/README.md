@@ -24,7 +24,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 
 ### Core の置き方
 
-開発で Core の clone を使うときは、この Repository の下でなく隣に置きます（根の `GDM-inspection/`・`GDM-inspection-engine/` と、前の名前の作業コピーの `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。道具は前の名前の clone を読みません。目標の形では、Core を clone するのは管理者チームだけ）。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
+案件のフォルダに Core のソース（Core の clone・作業ツリー）を置きません。Core の clone と作業ツリーは、プラットフォームのセッションが共通ルールの clone の隣に置き、Core を変えるのはプラットフォームのセッションだけです（2026-12-15 の利用者の決定。development-docs の `01_getting_started/development_standard.md` の 1 章）。今ある案件のフォルダの Core の clone（この Repository の隣の `GDM-inspection/`・`GDM-inspection-engine/`。この Repository の根の同じ名前と、前の名前の作業コピーの `PDM/`・`Image-Acquisition-PDM/` は `.gitignore` 済み。道具は前の名前の clone を読みません）は、組が読むので、案件ごとの移りまで変えず・動かさず・fetch もしません。製品のパッケージの入れ方の正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」です。
 
 ## 構成
 

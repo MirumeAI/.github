@@ -1,7 +1,8 @@
 # Core の作業コピー。 **追跡しない。**（今ある機体〔LEGACY〕がある案件では、その機体の作業コピーの置き場。
 # 無い案件でも、 下に clone したときの守りとして残す）
 # 案件 Repository に Core の Source を置かない（`versions.yaml` で固定する）。
-# 開発では Core の clone をこの Repository の隣に置く（README.md の「Core の置き方」）。
+# 案件のフォルダに Core のソース（Core の clone・作業ツリー）を置かない。 Core の clone を置いて Core を変えるのは
+# プラットフォームのセッションだけ（README.md の「Core の置き方」。 今ある隣の clone は案件ごとの移りまで変えない）。
 /PDM/
 /Image-Acquisition-PDM/
 /GDM-inspection/

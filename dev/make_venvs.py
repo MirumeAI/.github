@@ -47,7 +47,12 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
   .venvs/ai    PDM の配布物から <PDM の配布物>[web] を index なしで → PDM・撮像側を依存なしの editable で → 撮像側の配布物の
                門番の lock を index なしで → 製品のパッケージを依存なしの editable で
 
-管理者の試しの venv（--try）: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
+管理者の試しの venv（--try）: **今は作らない**（`--check` だけを流す）。 案件のフォルダに Core のソースを置かない決まり
+（2026-12-15 の利用者の決定。 MirumeAI/development-docs#1064）で、 試しの venv は、 プラットフォームのセッションが試す commit から
+作った配布物を `wheelhouse/try/<Core>-<12 桁>/` から editable でなく入れる形に替わった。 下の形は Core の作業ツリーを
+`.venvs/try/src/` に作るので、 配布物から入れる形に直すまで（MirumeAI/.github#468）、 `--try` は `--check` のほかは何も作る前に
+止まる（TRIAL_STOP。 置き場と組の木の照らしの後、 Core の clone を読む前に止める。 マシンビジョンの組の `--try` は決定の
+外なので今のまま）。 前の形: 上と同じ物を、 組と分けた置き場 `.venvs/try/`（`.venvs/try/src/`・`.venvs/try/web`・
 `.venvs/try/ai`。 作業ツリーのリンクも同じ相対の形で置き場の中を指す）に作る。 組の `.venvs/web`・`.venvs/ai` には触れない。
 試しは、 組の venv が製品のパッケージを読む木（組の印の `product`）と別の、 顧客 Repository の作業ツリー（Issue の作業ツリー）から
 流す（製品のパッケージは流した木から editable で入り、 その木の `src/*.egg-info` を書く。 組の木から流すと何も作る前に止める）。
@@ -137,8 +142,10 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 venv は消さないが、 別の版・途中の venv は人が入れた torch ごと
                                                                 消す。 --rebuild を付けなければ、 別の版の venv は消さずに
                                                                 入れ直す）
-  python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv を .venvs/try/ に作る（組と別の作業ツリーから
-                                                                流す。 --check・--rebuild・--only と一緒に使える）
+  python3 dev/make_venvs.py --python <Python 3.10> --try       管理者の試しの venv（.venvs/try/）。 今は --check を付けたときだけ
+                                                                流せる（計画と確かめだけ）。 --check のほかは、 置き場と組の木を
+                                                                照らした後に何も作らずに止まる（配布物から入れる形に直すまで。
+                                                                #468。 マシンビジョンの組の --try は今のまま作る）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
                                                                 記録が clone と合わなければ、 入れずに止まる）
 
@@ -467,14 +474,19 @@ def read_pins(repo: Path) -> "tuple[dict[str, str], dict[str, str]]":
 
 # ---------------------------------------------------------------- Core の配布物
 
+#: Core の clone に要る物が無いときに添える文（取り直しを勧めない。 案件のフォルダの Core の clone は移る間は変えない。 #468）
+NOFETCH = ("案件のフォルダの Core の clone は、 移る間は変えず fetch もしない決まり〔MirumeAI/development-docs#1064〕。"
+           " 要るときは人に聞く。 この道具は取りに行かない")
+
+
 def lock_commit(ia_clone: Path, ia_commit: str) -> str:
     """撮像側の開発の版の commit の lock（Git にある値。 IA_LOCK_FILE）が選ぶ PDM の commit。 使う配布物の `release.json` の
     commit を、 これと照らす（配布物の中の記録だけでは、 撮像側と組む版かが分からない）。 前の名前の lock（pdm.lock.json）は
     読まない（段 6。 MirumeAI/.github#281）。"""
     text = git(ia_clone, "show", f"{ia_commit}:{IA_LOCK_FILE}", check=False)
     if not text:
-        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）に {IA_LOCK_FILE} が無く、 PDM の commit を読めません（clone を fetch して"
-                   "から流す。 前の名前の lock しか無い版は、 段 6 の後のこの道具では使えません）")
+        raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）に {IA_LOCK_FILE} が無く、 PDM の commit を読めません（"
+                   f"{NOFETCH}。 前の名前の lock しか無い版は、 段 6 の後のこの道具では使えません）")
     try:
         commit = json.loads(text)[IA_LOCK_KEY]["commit"]
     except (ValueError, KeyError, TypeError):
@@ -552,8 +564,8 @@ def find_release(places: "list[Path]", commit: str, clone: "Path | None" = None,
             raise Stop(f"{w}の版（{commit[:12]}。 versions.yaml）の Product Release の配布物が {where} にありません"
                        "（配布物の無い版は入れない。 祖先の配布物へ回るのは開発中の固定だけ。 Release の配布物を置いてから流す）")
         if not git(clone, "cat-file", "-t", f"{commit}^{{commit}}", check=False):
-            raise Stop(f"{w}の clone（{clone}）に、 開発の版の commit {commit[:12]} がありません（`git -C {clone} fetch origin`"
-                       " で取ってから流す。 この道具は取りに行かない）")
+            raise Stop(f"{w}の clone（{clone}）に、 開発の版の commit {commit[:12]} がありません（"
+                       f"{NOFETCH}）")
         tags = [t for t in git(clone, "tag", "--points-at", commit, check=False).split() if RELEASE_TAG.fullmatch(t)]
         if tags:
             raise Stop(f"{w}の開発の版（{commit[:12]}）は Release（{', '.join(tags)}）の commit ですが、 その配布物が "
@@ -1173,8 +1185,7 @@ def worktree_state(clone: Path, dest: Path, commit: str) -> str:
     if not (clone / ".git").exists():
         raise Stop(f"Core の clone がありません: {clone}")
     if not git(clone, "cat-file", "-t", f"{commit}^{{commit}}", check=False):
-        raise Stop(f"clone に commit {commit[:12]} がありません（`git -C {clone} fetch origin` で取ってから流す。 この道具は"
-                   "取りに行かない）")
+        raise Stop(f"clone（{clone}）に commit {commit[:12]} がありません（{NOFETCH}）")
     return "none"
 
 
@@ -1503,15 +1514,9 @@ def group_tree(case: Path, repo: Path) -> None:
                        "書き換えないため）")
 
 
-def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]", trial: bool = False) -> dict:
-    """作る物の計画（何も作らない）。 入れる前の照らしは、 ここで全部済ませる（--check でも流す）。"""
-    if tuple(pyver[:2]) != PYTHON:
-        raise Stop(f"Python {PYTHON[0]}.{PYTHON[1]} で流してください（今は {'.'.join(map(str, pyver))}。 PDM の配布物は cp310）")
-    decl = read_declaration(repo)
-    product_version(repo, decl["package"])
-    check_case(case, repo)
-    pins, source = read_pins(repo)
-    # 置き場: 組は .venvs/、 試し（--try）は .venvs/try/。 作業ツリー（src/）とリンク（../../web など）も置き場の中で閉じる
+def place_checks(case: Path, repo: Path, trial: bool) -> Path:
+    """置き場の照らし（Core の clone を読まない）。 組は .venvs/、 試し（--try）は .venvs/try/。 作業ツリー（src/）とリンク
+    （../../web など）も置き場の中で閉じる。 試しは、 組が製品のパッケージを読む木から流さない（group_tree）。 置き場を返す。"""
     venvs = case / ".venvs" / TRY if trial else case / ".venvs"
     for path in dict.fromkeys((case / ".venvs", venvs, venvs / "src", venvs / "web", venvs / "ai")):
         if path.is_symlink():
@@ -1520,6 +1525,18 @@ def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str
         raise Stop(f"{venvs} が案件のフォルダの外にあります")
     if trial:
         group_tree(case, repo)
+    return venvs
+
+
+def plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]", trial: bool = False) -> dict:
+    """作る物の計画（何も作らない）。 入れる前の照らしは、 ここで全部済ませる（--check でも流す）。"""
+    if tuple(pyver[:2]) != PYTHON:
+        raise Stop(f"Python {PYTHON[0]}.{PYTHON[1]} で流してください（今は {'.'.join(map(str, pyver))}。 PDM の配布物は cp310）")
+    decl = read_declaration(repo)
+    product_version(repo, decl["package"])
+    check_case(case, repo)
+    pins, source = read_pins(repo)
+    venvs = place_checks(case, repo, trial)
     # 各 Core の clone（CORES の名前。 前の名前の clone は読まない）。 作業ツリーの名前は、 その clone の名前で作る
     clones = {key: case / name for key, name in CORES.items()}
     trees = {key: venvs / "src" / f"{clones[key].name}-{pins[key][:12]}" for key in CORES}
@@ -1587,6 +1604,11 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
     if bad:
         raise Stop(f"{where(venv.parent)}/{name} の確かめが通りません（印を途中に戻しました。 直してから --rebuild で作り直す）")
 
+
+#: 試しの venv を作らない理由（--check のほかの --try。 案件のフォルダに Core のソースを置かない決まり。 #468）
+TRIAL_STOP = ("試しの venv（--try）は、 Core を配布物から入れる形に道具を直すまで新しく作りません（今の --try は Core の作業ツリーを"
+              "案件のフォルダの .venvs/try/src/ に作るため。 案件のフォルダに Core のソースを置かない決まり。"
+              " MirumeAI/development-docs#1064・MirumeAI/.github#468）。 --check は流せます")
 
 STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
               "torch": "torch を入れるのを待っている（マシンビジョンの組）",
@@ -1790,7 +1812,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
     ap.add_argument("--rebuild", action="store_true", help="版の違う・途中で止まった venv（この道具の印のある物）を作り直す")
     ap.add_argument("--try", dest="trial", action="store_true",
-                    help="管理者の試しの venv を .venvs/try/ に作る（組の .venvs/web・.venvs/ai には触れない）")
+                    help="管理者の試しの venv（.venvs/try/）。 外観検査の組では、 今は --check を付けたときだけ流せる（配布物から入れる形に"
+                    "直すまで作らない。 #468）。 マシンビジョンの組の --try は今のまま作る")
     opts = ap.parse_args(argv)
     make_runner = make_runner or Runner
     say = lambda text: print(f"[venvs] {text}", flush=True)  # noqa: E731
@@ -1813,6 +1836,12 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
         if core_set_of(repo) == MV_CORE_SET:
             return main_mv(opts, case, repo, make_runner, say)
         only = (opts.only,) if opts.only else VENVS
+        if opts.trial and not opts.check:
+            # 試しは作らない（TRIAL_STOP）。 Core の clone を読む照らし（配布物の探し・lock の読み）より前に止める（その照らしの
+            # 止める文が、 案件のフォルダの Core の clone を取り直す操作を勧めないように）。 置き場と組の木の照らしだけを先に流す
+            check_case(case, repo)
+            place_checks(case, repo, trial=True)
+            raise Stop(TRIAL_STOP)
         p = plan(case, repo, python_version(opts.python), only, trial=opts.trial)
         label = where(p["venvs"])
         for key in CORES:

@@ -10,7 +10,7 @@ allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(gh issue vi
 
 引数「$ARGUMENTS」から Issue 番号と短い説明を読み取り、その Issue の作業ツリーと Branch を作ってください。
 
-作業ツリーは、今いる checkout の clone の隣に `<clone のフォルダの名前>-<Issue 番号>/` で作り、Branch は origin の最新の `main` から切ります（開発の標準の 1 章の「作業ツリー」。案件のフォルダなら `<案件のフォルダ>/<Repository>-<Issue 番号>/`、プラットフォームのセッションなら共通ルールの clone の隣）。**clone の checkout（Branch と作業中のファイル）と手元の `main` は動かしません。** そのため、開発サーバの常時起動の組が editable で読む顧客 Repository の checkout から流しても、組が読む `src/` は変わりません。読み込み元の clone（個人の設定が読む development-docs と `MirumeAI/.github` の clone）から流しても、その clone は main のまま残ります。
+作業ツリーは、今いる checkout の clone の隣に `<clone のフォルダの名前>-<Issue 番号>/` で作り、Branch は origin の最新の `main` から切ります（開発の標準の 1 章の「作業ツリー」と、開発の手順の §2。案件のフォルダで作るのは顧客 Repository の作業ツリー `<案件のフォルダ>/<Repository>-<Issue 番号>/` だけ。Core の作業ツリーは、プラットフォームのセッションが共通ルールの clone の隣の Core の clone から作る。案件のフォルダの Core の clone から流すと、道具が何も作らずに止まる。development-docs#1064）。**clone の checkout（Branch と作業中のファイル）と手元の `main` は動かしません。** そのため、開発サーバの常時起動の組が editable で読む顧客 Repository の checkout から流しても、組が読む `src/` は変わりません。読み込み元の clone（個人の設定が読む development-docs と `MirumeAI/.github` の clone）から流しても、その clone は main のまま残ります。
 
 ## 手順
 

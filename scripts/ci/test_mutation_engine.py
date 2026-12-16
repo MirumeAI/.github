@@ -792,8 +792,10 @@ class SpreadTest(unittest.TestCase):
 
     @staticmethod
     def load(rows, plan: "list[list[int]]", secs: "dict[str, float]") -> "list[float]":
-        """部分ごとの見積もり（行の秒 + 壊す前の確かめで検査を 1 度ずつ流す秒）。"""
-        return [sum(secs[rows[i][4]] for i in part) + sum(secs[t] for t in {rows[i][4] for i in part})
+        """部分ごとの見積もり（行の秒 + 壊す前の確かめの秒。 確かめは検査を 1 度ずつまとめて流すので、 検査の秒の
+        `BASELINE_SHARE` 回分で数える）。"""
+        return [sum(secs[rows[i][4]] for i in part)
+                + E.BASELINE_SHARE * sum(secs[t] for t in {rows[i][4] for i in part})
                 for part in plan]
 
     def many(self) -> "tuple[tuple, dict[str, float]]":
@@ -824,6 +826,21 @@ class SpreadTest(unittest.TestCase):
         # 番号の余りで分ける前の形より、 いちばん重い部分が軽い
         modulo = [[i for i in range(len(rows)) if i % 6 == k] for k in range(6)]
         self.assertLess(max(load), max(self.load(rows, modulo, secs)))
+
+    def test_the_check_before_mutating_is_not_counted_as_one_run_per_check(self) -> None:
+        """壊す前の確かめは部分の検査をまとめて 1 回流すので、 検査ごとに 1 回分と数えない（#505）。 1 回分と数えると、
+        確かめる検査の多い部分を重く見積もり、 そこへ行を少なく置く。"""
+        self.assertLess(E.BASELINE_SHARE, 1.0)
+        self.assertGreater(E.BASELINE_SHARE, 0.0)
+        # 行の多い検査 1 つ（a）と、 行 1 つの検査 10 個。 どれも 1 秒
+        rows = self.rows([("a", 10)] + [(f"b{i}", 1) for i in range(10)])
+        secs = {"a": 1.0, **{f"b{i}": 1.0 for i in range(10)}}
+        plan = E.plan_parts(2, rows, secs)
+        self.assert_every_row_once(rows, plan)
+        with_a = next(part for part in self.checks_of(rows, plan) if "a" in part)
+        # 確かめを 1 回分と数えると、 a の部分は 11 秒と見て、 行 1 つの検査を 3 つ足す（検査 4 つ・行 13）。
+        # 0.45 回分なら 10.45 秒と見て、 1 つだけ足す（検査 2 つ・行 11）
+        self.assertEqual(len(with_a), 2, f"確かめを検査ごとに 1 回分と数えた: {plan}")
 
     def test_checks_missing_from_the_table_count_as_the_usual_seconds(self) -> None:
         # 表に無い検査（new）は、 表の中央値（1 秒）で数える。 0 秒と数えると、 軽い部分へ寄せる

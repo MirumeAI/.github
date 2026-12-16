@@ -551,6 +551,12 @@ MIN_SECONDS = 0.1
 #: 見積もりの足し算が溢れ、 分け方が例外で止まらないように）
 MAX_SECONDS = 3600.0
 
+#: 部分の見積もりで、 壊す前の確かめに数える重み（まとまりごとに、 検査の秒の何回分か）。 確かめは部分の検査を
+#: まとめて 1 回流すので、 秒の表の値（行 1 つを流した秒）の和より短い。 2 つの Core の正本の検査の記録で、 実際は
+#: 見積もり（重み 1）の 0.29〜0.77 倍、 中ほどが約 0.45 だった（#505）。 1 と数えると、 確かめる検査の多い部分を
+#: 重く見積もり、 行を少なく置いて、 部分の時間がそろわない
+BASELINE_SHARE = 0.45
+
 #: `main` が出す、 行ごとの結果の行。 秒の表を作る道具（`seconds_main`）が読む。 説明に ` → ` が入ることが
 #: あるので、 説明の側を長く取る（検査の名前には入らない）。 前の PDM の記録の「検査を読み込めずに」も読む
 ROW_LINE = re.compile(r"^  (?:OK |NG ) (?P<label>.+) → (?P<test>.+?) "
@@ -590,7 +596,7 @@ def plan_parts(parts: int, rows, secs: "dict[str, float]") -> "list[list[int]]":
       ときは、 確かめだけで 1 つの部分に 1〜3 分かかっていた）
     ・部分ごとの見積もり（行の秒 + 確かめの秒）がそろうように、 重いまとまりから順に、 いちばん軽い部分へ
       置く（同じ重さなら表の前のもの・番号の小さい部分から）。 1 つの部分の目安を超えるまとまりは、 目安に
-      収まる数の片に分ける（片ごとに確かめが要る）
+      収まる数の片に分ける（片ごとに確かめが要る）。 確かめの秒は、 片ごとに検査の秒の `BASELINE_SHARE` 回分
     ・secs は検査ごとの秒。 表に無い検査は、 secs の値の中央値で数える
     """
     if parts == 1:
@@ -600,14 +606,14 @@ def plan_parts(parts: int, rows, secs: "dict[str, float]") -> "list[list[int]]":
     for i, (*_, test) in enumerate(rows):
         groups.setdefault(test, []).append(i)
     cost = {t: max(secs.get(t, usual), MIN_SECONDS) for t in groups}
-    target = sum((len(ix) + 1) * cost[t] for t, ix in groups.items()) / parts
+    target = sum((len(ix) + BASELINE_SHARE) * cost[t] for t, ix in groups.items()) / parts
     pieces: "list[tuple[float, list[int]]]" = []
     for t, ix in groups.items():
         c, n = cost[t], len(ix)
-        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - c))))
+        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - BASELINE_SHARE * c))))
         for j in range(k):
             piece = ix[j * n // k:(j + 1) * n // k]
-            pieces.append(((len(piece) + 1) * c, piece))
+            pieces.append(((len(piece) + BASELINE_SHARE) * c, piece))
     pieces.sort(key=lambda p: (-p[0], p[1][0]))
     load = [0.0] * parts
     out: "list[list[int]]" = [[] for _ in range(parts)]
@@ -1184,9 +1190,13 @@ ENGINE_MUTATIONS = (
      ENGINE_FILE, "        groups.setdefault(test, []).append(i)\n", '        groups.setdefault(f"{test}#{i}", []).append(i)\n',
      f"{_T}.SpreadTest.test_rows_of_one_check_stay_together"),
     ("変異の分け方: 1 つの部分の目安を超えるまとまりを分けない",
-     ENGINE_FILE, "        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - c))))\n",
+     ENGINE_FILE, "        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - BASELINE_SHARE * c))))\n",
      "        k = 1\n",
      f"{_T}.SpreadTest.test_a_heavy_check_is_split"),
+    ("変異の分け方: 片の数を、 確かめを検査ごとに 1 回分と数えて決める（目安に収まるまとまりまで分ける）",
+     ENGINE_FILE, "        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - BASELINE_SHARE * c))))\n",
+     "        k = n if c >= target else max(1, min(n, math.ceil(n * c / (target - c))))\n",
+     f"{_T}.SpreadTest.test_checks_missing_from_the_table_count_as_the_usual_seconds"),
     ("変異の分け方: いちばん重い部分へ置く（部分の時間がそろわない）",
      ENGINE_FILE, "        k = min(range(parts), key=lambda j: (load[j], j))\n",
      "        k = min(range(parts), key=lambda j: (-load[j], j))\n",
@@ -1194,6 +1204,9 @@ ENGINE_MUTATIONS = (
     ("変異の分け方: 重いまとまりから置かない（表の並びで置く）",
      ENGINE_FILE, "    pieces.sort(key=lambda p: (-p[0], p[1][0]))\n", "    pieces.sort(key=lambda p: p[1][0])\n",
      f"{_T}.SpreadTest.test_the_parts_take_about_the_same_time"),
+    ("変異の分け方: 壊す前の確かめを、 検査ごとに 1 回分と数える（確かめる検査の多い部分に、 行を少なく置く）",
+     ENGINE_FILE, "BASELINE_SHARE = 0.45\n", "BASELINE_SHARE = 1.0\n",
+     f"{_T}.SpreadTest.test_the_check_before_mutating_is_not_counted_as_one_run_per_check"),
     ("変異の分け方: 表に無い検査を 0 秒と数える（その行を軽い部分へ寄せる）",
      ENGINE_FILE, "    usual = statistics.median(secs.values()) if secs else 1.0\n", "    usual = 0.0\n",
      f"{_T}.SpreadTest.test_checks_missing_from_the_table_count_as_the_usual_seconds"),

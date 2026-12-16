@@ -1423,6 +1423,146 @@ class OwnWorkflowSummaryTest(unittest.TestCase):
                          [])
 
 
+@unittest.skipIf(R.yaml is None, "PyYAML が要る（CI では先の段で入れる）")
+class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
+    """この Repository の検査で、 どの試験と検査も、 どれか 1 つの job の段でちょうど 1 度流れる（#499）。
+
+    検査全体の秒はいちばん長い job で決まるので、 長い job の段をほかの job へ分ける・移す（#357・#483・#499）。 そのときに
+    段を落とすと、 試験が流れないまま必須の検査（checks）が通る。 2 つの job に写すと、 同じ試験を 2 度流して秒が延びる。
+    Repository の試験のファイル（`test_*.py`・`test_*.sh`。 雛形の下は案件の Repository で流すので除く）は、 どれも段の
+    命令で名指しされるか、 置いた dir を `unittest discover -s` で流す段 1 つで流れる。 試験のファイルでない検査
+    （`CHECKS`）も、 段 1 つで流れる。 組で分けて流す試験（`SPLIT`。 #483）は、 組ごとに別の段で 1 度ずつ（組の分け方
+    そのものは、 その試験のファイルの TheSplitForCITest が照らす）。"""
+
+    ROOT = HERE.parents[1]
+    WORKFLOW = ".github/workflows/basic-checks.yml"
+    #: 組で分けて流す試験と、 組を選ぶ環境変数と組（test_new_customer_repo.py の PART_ENV・PARTS。 #483）
+    SPLIT = {"scripts/ci/test_new_customer_repo.py": ("NEW_REPO_TEST_PART", ("heavy", "rest"))}
+    #: 試験のファイルでない、 段で流す検査（命令の言葉の並び）
+    CHECKS = (("scripts/ci/basic_checks.py",), ("scripts/ci/import_check.py",), ("scripts/ci/customer_data_check.py",),
+              ("scripts/ci/mutation_engine.py", "self"))
+    #: 試験のファイルを探さない dir（雛形は案件の Repository で流す。 ほかは Git の中・cache・venv）
+    SKIP_DIRS = {"templates", ".git", "__pycache__", "node_modules", ".venv", "venv"}
+
+    @classmethod
+    def files_of(cls, root: Path) -> list:
+        """Repository の試験のファイル（根からの道）。"""
+        out = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x not in cls.SKIP_DIRS)
+            for f in sorted(files):
+                if f.startswith("test_") and f.endswith((".py", ".sh")):
+                    out.append(Path(d, f).relative_to(root).as_posix())
+        return out
+
+    @staticmethod
+    def _lines(step: dict) -> list:
+        """段の命令を、 行ごとの言葉の並びにする（空の行・注釈の行は除く）。"""
+        import shlex
+        return [shlex.split(ln) for ln in str(step.get("run", "")).splitlines()
+                if ln.strip() and not ln.strip().startswith("#")]
+
+    @classmethod
+    def problems(cls, jobs: dict, files: list) -> list:
+        """段の数え方の誤り（無ければ空）。 jobs は workflow の jobs、 files は試験のファイルの道。"""
+        runs = {}                       # 流す物 → [(job, 組を選ぶ環境変数の値の辞書)]
+        for job, spec in jobs.items():
+            for step in spec.get("steps", []):
+                env = step.get("env") or {}
+                for words in cls._lines(step):
+                    named = set()
+                    if "discover" in words and "-s" in words[:-1]:
+                        named.add("discover:" + words[words.index("-s") + 1].rstrip("/"))
+                    named.update(w for w in words if w in files)
+                    named.update(" ".join(c) for c in cls.CHECKS
+                                 if any(tuple(words[i:i + len(c)]) == c for i in range(len(words))))
+                    for n in named:
+                        runs.setdefault(n, []).append((job, env))
+        out = []
+        for f in files:
+            where = runs.get(f, []) + runs.get("discover:" + str(Path(f).parent.as_posix()), [])
+            if f in cls.SPLIT:
+                var, parts = cls.SPLIT[f]
+                got = sorted(str(env.get(var)) for _, env in where)
+                if got != sorted(parts):
+                    out.append(f"{f}: 組（{var}）ごとに 1 度ずつ流れていない: {got}")
+                elif len({job for job, _ in where}) != len(where):
+                    out.append(f"{f}: 組を同じ job で流している")
+            elif len(where) != 1:
+                out.append(f"{f}: {len(where)} 度流れる（{', '.join(job for job, _ in where) or 'どの job でも流れない'}）")
+        for c in cls.CHECKS:
+            where = runs.get(" ".join(c), [])
+            if len(where) != 1:
+                out.append(f"{' '.join(c)}: {len(where)} 度流れる")
+        dirs = {str(Path(f).parent.as_posix()) for f in files}
+        for n, where in runs.items():
+            if n.startswith("discover:"):
+                if n[len("discover:"):] not in dirs:
+                    out.append(f"{n}: 試験のファイルの無い dir を流す")
+                elif len(where) != 1:
+                    out.append(f"{n}: {len(where)} 度流れる")
+        return out
+
+    def setUp(self):
+        self.jobs = R.yaml.safe_load((self.ROOT / self.WORKFLOW).read_text(encoding="utf-8"))["jobs"]
+        self.files = self.files_of(self.ROOT)
+
+    def test_every_test_and_check_runs_exactly_once(self):
+        self.assertIn("scripts/ci/test_run_required_verification.py", self.files)
+        self.assertIn("deploy/bundle/test_install_set.py", self.files)
+        self.assertFalse([f for f in self.files if f.startswith("templates/")])
+        self.assertEqual(self.problems(self.jobs, self.files), [])
+
+    def test_problems_finds_each_shape(self):
+        """上の照らしが、 段を落とす・2 度流す・組を欠く・新しい試験を流さない形を見つける。"""
+        import copy
+
+        def without(words: str) -> dict:
+            jobs = copy.deepcopy(self.jobs)
+            for spec in jobs.values():
+                spec["steps"] = [s for s in spec.get("steps", []) if words not in str(s.get("run", ""))]
+            return jobs
+
+        def twice(words: str) -> dict:
+            jobs = copy.deepcopy(self.jobs)
+            step = next(s for spec in jobs.values() for s in spec.get("steps", []) if words in str(s.get("run", "")))
+            jobs["checks"]["steps"].append(copy.deepcopy(step))
+            return jobs
+
+        def part(jobs: dict, value: str) -> list:
+            return [s for spec in jobs.values() for s in spec.get("steps", [])
+                    if (s.get("env") or {}).get("NEW_REPO_TEST_PART") == value]
+
+        no_heavy = copy.deepcopy(self.jobs)
+        for spec in no_heavy.values():
+            spec["steps"] = [s for s in spec.get("steps", []) if s not in part(no_heavy, "heavy")]
+        two_heavy = copy.deepcopy(self.jobs)
+        two_heavy["checks"]["steps"].extend(copy.deepcopy(part(two_heavy, "heavy")))
+        cases = {
+            "試験の段を落とす": (without("test_run_required_verification.py"), self.files),
+            "試験の段を 2 つの job で流す": (twice("test_release_record.py"), self.files),
+            "discover の段を落とす": (without("-s deploy/bundle"), self.files),
+            "discover の段を 2 度流す": (twice("-s scripts/screen_walk"), self.files),
+            "検査の段を落とす": (without("mutation_engine.py self"), self.files),
+            "検査の段を 2 度流す": (twice("basic_checks.py"), self.files),
+            "組の 1 つを落とす": (no_heavy, self.files),
+            "組の 1 つを 2 度流す": (two_heavy, self.files),
+            "段の無い新しい試験": (self.jobs, [*self.files, "scripts/ci/test_not_wired.py"]),
+        }
+        for what, (jobs, files) in cases.items():
+            with self.subTest(what):
+                self.assertTrue(self.problems(jobs, files), what)
+        # 組を同じ job で流す（heavy の段を rest の job へ移す）
+        same = copy.deepcopy(self.jobs)
+        moved = part(same, "heavy")
+        for spec in same.values():
+            spec["steps"] = [s for s in spec.get("steps", []) if s not in moved]
+        rest_job = next(k for k, spec in same.items() if any(s in part(same, "rest") for s in spec.get("steps", [])))
+        same[rest_job]["steps"].extend(moved)
+        self.assertEqual([p for p in self.problems(same, self.files) if "同じ job" in p],
+                         ["scripts/ci/test_new_customer_repo.py: 組を同じ job で流している"])
+
+
 class ParallelJobsTest(E2E):
     """待ち合わせの無い job は `--jobs` まで同時に流す（#149）。 `needs` の順と結果の表示の順は変えない。"""
 

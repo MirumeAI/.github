@@ -1149,6 +1149,45 @@ class GateTest(Base):
                         f"https://github.com/MirumeAI/{name}/pull/7（head {h12}）の merge を承認します")),
                         "別の Repository")
 
+    def test_folder_name_of_the_former_name_is_not_a_repository(self) -> None:
+        """改名の前の名前のうち置き場の名前として残る `PDM/`（後ろに `/` が続く置き場の道の形）は、 Repository の名指しと
+        読まない（#384）。 前の名前で Repository を名指しした形（`PDM #7`・`MirumeAI/PDM`・`PDM の PR 7`・
+        `Image-Acquisition-PDM`）と、 `/` の後ろに番号や GitHub の道が続く形は、 今までどおり断る。"""
+        for repo in ("development-docs", "GDM-inspection", "GDM-inspection-engine"):
+            td = tempfile.TemporaryDirectory()
+            self.addCleanup(td.cleanup)
+            w = World(Path(td.name), repo=repo)
+            h12 = w.head[:12]
+            pre = "" if repo == "development-docs" else f"{repo} "
+            for words in (f"{pre}#7（head {h12}）の merge を承認します。前の版が … PDM/ を断れないことは受けます",
+                          f"{pre}#7（head {h12}）の merge を承認します（置き場は PDM/）",
+                          f"{pre}#7（head {h12}）で `PDM/` と `PDM_versions/` を残すことを承認します",
+                          f"{pre}#7（head {h12}）を承認します。作業ルートの PDM/models/ は動かさない",
+                          f"{pre}#7（head {h12}）を承認します。作業ルートのPDM/は残す",
+                          f"{pre}#7（head {h12}）を承認します。~/data/PDM/ の置き場は残す",
+                          f"{pre}#7（head {h12}）を承認します。前の束は wheelhouse/pdm/<タグ>/ に残す",
+                          f"{pre}#7（head {h12}）を承認します。PDM/2026-12-09/ の結果は残す"):
+                with self.subTest(repo=repo, words=words):
+                    rc, _, err = w.gate(human_required=self.human(words))
+                    self.assertEqual(rc, 0, err)
+            for words in (f"PDM #7（head {h12}）の merge を承認します", f"PDM の PR 7（head {h12}）を承認します",
+                          f"MirumeAI/PDM #7（head {h12}）を承認します", f"MirumeAI/PDM/ の #7（head {h12}）を承認します",
+                          f"Image-Acquisition-PDM #7（head {h12}）を承認します",
+                          f"https://github.com/MirumeAI/PDM/pull/7（head {h12}）を承認します",
+                          # 置き場の形を書いた言葉の中の、 ほかの所の名指しは今までどおり数える
+                          f"{pre}#7（head {h12}）を承認します。PDM/ は残す。PDM の件も同じ",
+                          # 名前の一部の形（前に `-` が付く）は、 置き場の形と読まない
+                          f"{pre}#7（head {h12}）を承認します。Image-Acquisition-PDM/ は残す",
+                          f"{pre}#7（head {h12}）を承認します。MirumeAI-PDM/ は残す",
+                          # `/` の後ろに番号の前置き・番号を前に書いた形・GitHub の道が続く形は、 Repository の名指しと読む
+                          f"PDM/ #7（head {h12}）を承認します", f"PDM/#7（head {h12}）を承認します",
+                          f"PDM/ の PR 7（head {h12}）を承認します", f"PDM/ 7 番の PR（head {h12}）を承認します",
+                          f"PDM/pull/7（head {h12}）を承認します", f"PDM/issues/7 の #7（head {h12}）を承認します",
+                          f"PDM/commit/{h12} の #7 を承認します", f"PDM/tree/main の #7（head {h12}）を承認します",
+                          f"ＰＤＭ／ #7（head {h12}）を承認します"):
+                with self.subTest(repo=repo, words=words):
+                    self.assertStops(w.gate(human_required=self.human(words)), "別の Repository")
+
     def test_a_letter_with_a_mark_keeps_the_boundary(self) -> None:
         # 結合の字を外すと `ö` が `o` になり、 すぐ後の別の head を見逃す。 外さない文でも照らす（#127 の Reviewer B）
         h, h12 = self.w.head, self.w.head[:12]
@@ -1560,6 +1599,8 @@ class CoreNamesTest(unittest.TestCase):
             self.assertFalse(hasattr(G, name), name)
         self.assertEqual(G.FORMER, ("PDM", "Image-Acquisition-PDM"))
         self.assertTrue({"GDM-inspection", "GDM-inspection-engine", *G.FORMER} <= G.KNOWN)
+        # 置き場の道の形を名指しと読まない名前は、 置き場の名前として残る前の名前だけ（#384）
+        self.assertEqual(G.FOLDER_NAMES, ("PDM",))
         # マシンビジョンの 2 つの Core も名前を出してよい（写しの同期の道具と同じ。 #383）
         self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= G.KNOWN)
         # 開発サーバの入口の Repository も名前を出してよい（写しの同期の道具と同じ。 #422）

@@ -1658,6 +1658,48 @@ class ItIsWiredIntoCITest(unittest.TestCase):
         self.assertIn("scripts/ci/test_new_customer_repo.py", wf)
 
 
+class TheStandardLayoutTest(unittest.TestCase):
+    """**作った最初の中身が、 標準の置き場と生成物の検査（`standard_layout_check.py`。 #404）で外れ 0 になること。** その検査は
+    雛形を実行のときに読まず、 雛形の根の並びと、 この道具が雛形のほかに足す物の根を中に持つので、 ここで比べる（雛形か
+    `FROM_CANONICAL`・`SETTINGS` の根を変えたら、 検査も同じ変更で直す）。"""
+
+    def setUp(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_t_standard_layout", HERE / "standard_layout_check.py")
+        self.S = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.S)
+
+    def test_the_roots_this_tool_adds(self) -> None:
+        tops = {p.split("/", 1)[0] for p in (*N.FROM_CANONICAL, N.SETTINGS)}
+        template = set(os.listdir(ROOT / N.TEMPLATE))
+        self.assertEqual(set(self.S.TOOL_ROOT), tops - template)
+        self.assertEqual(set(self.S.TEMPLATE_ROOT), template)
+
+    def test_the_first_pull_request_has_no_deviation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            tgt.mkdir()
+            _git(tgt, "init", "-q")
+            _git(tgt, "commit", "-q", "--allow-empty", "-m", "空の main")
+            base = _head(tgt)
+            for rel, (mode, data) in PLAN.tree.items():
+                p = tgt / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            _git(tgt, "add", "-A")
+            _git(tgt, "commit", "-q", "-m", "最初の中身")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(CI_ROOT=str(tgt), GITHUB_REPOSITORY=f"MirumeAI/{NAME}")
+            r = subprocess.run([sys.executable, "-B", str(HERE / "standard_layout_check.py"), "--base-ref", base],
+                               env=env, cwd=str(tgt), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            line = next(ln for ln in r.stdout.splitlines() if ln.startswith("standard-layout-counts: "))
+            c = json.loads(line.split(": ", 1)[1])
+            self.assertEqual((c["customer"], c["template"], c["root_outside"], c["root_missing"], c["root_allowed"],
+                              c["docs_outside"], c["generated"], c["pr_stopped_generated"], c["pr_stopped_root"]),
+                             (True, True, 0, 0, 0, 0, 0, 0, 0))
+
+
 # ---------------------------------------------------------------- 組を分けて流す（#483）
 
 #: GitHub の検査で、 この試験を 2 つの job に分けて流すための環境変数（#483）。 値は `heavy`（下の名指しの組だけ）か

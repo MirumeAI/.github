@@ -52,7 +52,7 @@ SHA = "sha256:" + "ab" * 32
 #: 書いてはいけない物の見本（文書用に取ってある住所。 字のまま書かない）
 SAMPLE_IP = ".".join(("192", "0", "2", "10"))
 #: 型どおりでない、 今ある記録の見本（名前も見出しも型の外）
-OLD_RECORDS = {"evaluation/holdout_plan.md": "# 計画\n\n## 方針\n\n分けて評価する。\n",
+OLD_RECORDS = {"evaluation/notes_plan.md": "# 計画\n\n## 方針\n\n分けて評価する。\n",
                "evaluation/2026-11-01_old.md": "# 前の記録\n\n## 結果\n\n良かった。\n"}
 
 
@@ -165,24 +165,24 @@ class ChangedRecordsTest(Base):
         r = self.check()
         self.assert_fail(r, 1, 1)
         self.assertIn("NG: evaluation/2026-11-01_old.md", r.stdout)
-        self.assertNotIn("evaluation/holdout_plan.md", r.stdout)
+        self.assertNotIn("evaluation/notes_plan.md", r.stdout)
 
     def test_the_readme_and_deleted_records_are_not_checked(self) -> None:
         put(self.repo, {"evaluation/README.md": "# evaluation/\n\n説明を直した。\n"}, "説明と記録を消す",
-            remove=("evaluation/holdout_plan.md",))
+            remove=("evaluation/notes_plan.md",))
         r = self.check()
         self.assert_pass(r, 0)
         self.assert_old_records_not_read(r)
         self.assertNotIn("evaluation/README.md:", r.stdout)
 
     def test_a_renamed_record_is_checked_by_its_new_name(self) -> None:
-        git(self.repo, "mv", "evaluation/holdout_plan.md", "evaluation/2026-12-17_holdout.md")
+        git(self.repo, "mv", "evaluation/notes_plan.md", "evaluation/2026-12-17_plan.md")
         put(self.repo, {}, "名前だけを変える")
         r = self.check()
         self.assert_fail(r, 1, 1)
-        self.assertIn("NG: evaluation/2026-12-17_holdout.md", r.stdout)
-        self.assertNotIn("holdout_plan", r.stdout)
-        put(self.repo, {"evaluation/2026-12-17_holdout.md": good_record()}, "型に合わせる")
+        self.assertIn("NG: evaluation/2026-12-17_plan.md", r.stdout)
+        self.assertNotIn("notes_plan", r.stdout)
+        put(self.repo, {"evaluation/2026-12-17_plan.md": good_record()}, "型に合わせる")
         self.assert_pass(self.check(), 1)
 
     def test_every_file_under_the_folder_is_a_record(self) -> None:

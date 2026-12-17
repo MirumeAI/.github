@@ -99,9 +99,11 @@ prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
 # （消すのは人が名指しして承認した物だけ。 決まりの文で守る）。
 # Core の Repository かは、 Repository の remote の URL（url と pushurl）で見分ける。 置き場は、 作業ツリーの
 # 根と共通の .git の**実の道**（リンクを辿った後）の両方が、 家の下の MirumeAI/ の下かで見分ける。
-# -C・cd の先と作る先の `~`・`~/…` は家の道として読む。 Core の前の名前（GitHub が今の Core へ転送する）も Core と読む。
-# -C や cd の先が読めない（$ のある道など）ときは、 Core の Repository かを決められないので、 ほかの項目と
-# 同じく決まりの文に任せる（commit の Branch の照らしと同じ扱い。 push は下の Branch の照らしが止める）。
+# -C・cd の先と作る先の頭の `~`・`$HOME`・`${HOME}`（とその下）は家の道として読む。 Core の前の名前（GitHub が今の
+# Core へ転送する）も Core と読む。
+# -C や cd の先が読めない（ほかの $ のある道など）ときは、 Core の Repository かを決められないので、 Core の照らしは
+# 通し、 ほかの項目と同じく決まりの文に任せる（そのような場所の commit は、 下の Branch の照らしが Branch を読めずに
+# 止める。 送り先を名指しした push は、 送り先の Branch の照らしだけで決まる。 fetch・pull・clone などは通る）。
 # Core と分かっていて、 作る先や動かす先が読めないときは止める。
 CORE_HINT="Core を変えるのはプラットフォームのセッションだけです（MirumeAI/development-docs#1064）。 Core の不具合は Core の Issue に、 足りない差し込みの口は development-docs の改善依頼に書き、 プラットフォームのセッションに知らせてください。 プラットフォームのセッションは、 共通ルールの clone の隣（家の下の MirumeAI/）で作業してください。"
 
@@ -152,20 +154,23 @@ repo_in_core_home() {
   under_core_home "$top" && under_core_home "$common"
 }
 
-# 命令の中の道を、 $2（-C か cd の先）から見た道にする。 読めない（$・` がある）ときは空
+# 命令の中の道を、 $2（-C か cd の先）から見た道にする。 頭の `~`・`$HOME`・`${HOME}` は家の道として読む。
+# 読めない（ほかに $・` がある・空）ときは空
 place_of() {
   local p="$1" base="$2"
-  case "$p" in *'$'*|*'`'*|"") printf ''; return ;; esac
   case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
+  case "$p" in '$HOME'|'${HOME}') p="${HOME:-}" ;; '$HOME/'*) p="${HOME:-}/${p#'$HOME/'}" ;; '${HOME}/'*) p="${HOME:-}/${p#'${HOME}/'}" ;; esac
+  case "$p" in *'$'*|*'`'*|"") printf ''; return ;; esac
   case "$base" in *'$'*|*'`'*) printf ''; return ;; esac
   case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$base" "$p" ;; esac
 }
 
-# -C・cd の先の道を、 Core の照らしに使う形にする（`~`・`~/…` を家の道として読む。 $・` があれば、 読めないのでそのまま）
+# -C・cd の先の道を、 Core の照らしに使う形にする（頭の `~`・`$HOME`・`${HOME}` を家の道として読む。 ほかに $・` が
+# 残れば、 読めないのでそのまま〔dir として見つからないので、 Core の照らしは決まりの文に任せる〕）
 core_base() {
   local p="$1"
-  case "$p" in *'$'*|*'`'*) printf '%s' "$p"; return ;; esac
   case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
+  case "$p" in '$HOME'|'${HOME}') p="${HOME:-}" ;; '$HOME/'*) p="${HOME:-}/${p#'$HOME/'}" ;; '${HOME}/'*) p="${HOME:-}/${p#'${HOME}/'}" ;; esac
   printf '%s' "$p"
 }
 
@@ -832,9 +837,18 @@ def _alone(shape, o):
     return before not in ('|', '|&') and after not in ('|', '|&', '&')
 
 
+UNGROUP = re.compile(r'\$\{HOME\}|[(){}]')
+
+
+def _ungroup(t):
+    """括弧・波括弧を空白にする（長さは変えない）。 ${HOME} は割らずに残す（割ると `$`・`HOME` の 2 つの語に
+    なり、 下の Core の照らしが家の道として読めない。 #471）"""
+    return UNGROUP.sub(lambda m: m.group(0) if len(m.group(0)) > 1 else ' ', t)
+
+
 def _main_cds(t):
     """前の読み方（main のガード: & でも割り、 向け先も外さない）が追う cd の (元の位置, 先) の並び"""
-    u, out, pos = re.sub(r'[(){}]', ' ', t), [], 0
+    u, out, pos = _ungroup(t), [], 0
     for m in list(MAIN_SEP.finditer(u)) + [None]:
         c = u[pos:m.start() if m else len(u)]
         if 'cd' in c:
@@ -847,8 +861,8 @@ def _main_cds(t):
 
 
 def segments(t):
-    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない）"""
-    t = re.sub(r'[(){}]', ' ', t)
+    """括弧・波括弧を外し、 区切りで分けた (頭の位置, 区切り) の並び（外しても長さは変わらない。 ${HOME} は残す）"""
+    t = _ungroup(t)
     out, pos = [], 0
     for m in SEP.finditer(t):
         out.append((pos, t[pos:m.start()]))
@@ -1011,7 +1025,7 @@ for t in unwrap(raw):
     mcds, mi, t0, shape = _main_cds(t), 0, t, None
     t, pmap = clean(t) if RAW_SIMPLE else (t, [(0, 0)])
     starts = [x[0] for x in pmap]
-    segs, u = segments(t), re.sub(r'[(){}]', ' ', t)
+    segs, u = segments(t), _ungroup(t)
     for k, (a, c) in enumerate(segs):
         toks = lead(c)
         x = a + len(c) - len(c.lstrip())           # 区切りの頭の、 外す前の文の中の位置

@@ -2278,7 +2278,12 @@ class SyncGateTest(unittest.TestCase):
                      "Pull Request の題と本文と commit の文など）",
                      # Reviewer を立てた同期の Pull Request は、 この形に当たらない（道具は見分けない。 development-docs#1067）
                      "「Merge の門」の一覧。Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、"
-                     "`--record` で立てた Reviewer の結果を照らす。development-docs#1067〕・Product Release の手順の間でないか・"):
+                     "`--record` で立てた Reviewer の結果を照らす。development-docs#1067〕・",
+                     # 揺らぎで流し直した PASS しか無いときは、 今の門へ戻す（道具は流し直しを見分けない。 development-docs#984。 #418）
+                     "・揺らぎで流し直した Required Verification の PASS の記録しか無いときでないか〔そのときは照らしが通っても"
+                     "この形を使わず、今の門（`gate --record`）へ戻す。写しの部分も、照らしが外れたときと同じく中身で「人の判断が"
+                     "要る変更」の表に当てはめ、人の判断を省かない。道具は流し直しを見分けない。development-docs#984〕・"
+                     "Product Release の手順の間でないか・"):
             self.assertIn(line, out)
         self.assertNotIn("ガードの写し", out)
         self.assertNotIn("| 回 |", out, "Reviewer の表は無い")

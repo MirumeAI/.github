@@ -18,8 +18,8 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 |---|---|---|
 | GitHub が既定として見せる | Issue と Pull Request の雛形（画面では白紙の Issue を選べない）、脆弱性の報告と困ったときの案内 | 各 Repository は複製せずに使う（同じ種類のファイルを持たないとき） |
 | 個人の設定に置く | 共通の command（`/issue`・`/pr`・`/branch`・`/experiment`・`/customer-request`・`/docs-sync`）と、command が呼ぶ道具（Issue Form の道具 `issue-form.sh`・作業の置き場を作る道具 `work-setup.py`） | 各 Repository に写さない。各自が、この Repository の clone（main）で `.claude/scripts/install-org-commands.py` を流し、個人の設定（`~/.claude/commands/`・`~/.claude/scripts/`）に正本へのリンクを置く。clone を pull すれば新しくなる（リンクが読まれないときは `--copy` で写しにする。command と道具が増えたときは流し直す） |
-| 各 Repository へ写す | Claude Code のガード、Issue Form の道具の今ある写し（新しい Repository には写さず、各 Repository の写しを消すまで照らす）、検査の道具の一部、顧客案件の据え付けの道具と開発の機体の venv の道具、顧客案件の納品書類の作業場所の `.gitignore`（一覧は `scripts/ci/copy_sync_check.py` の `SHARED`） | 各 Repository では直さない。ここで直し、同期の Pull Request で配る。写しが正本と同じかは、検査が照らす |
-| 呼んで・流して使う | 共通の検査（再利用 workflow と検査の道具）、開発の機体で案件の組の画面を確かめる道具（`scripts/screen_walk/`） | 各 Repository の workflow が呼ぶ。merge の前の検査は、この Repository の clone から手元で流す。画面の確かめの道具は、顧客 Repository が画面の段のファイルだけを持ち、この Repository の clone から流す（写さない） |
+| 各 Repository へ写す | Claude Code のガードとその回帰テスト、顧客案件の据え付けの道具、顧客案件の納品書類の作業場所の `.gitignore`、版の記録の検査の今ある写し（新しい Repository には写さず、案件が起動の土台に乗せ替えて写しを消すまで照らす）。一覧は `scripts/ci/copy_sync_check.py` の `SHARED` | 各 Repository では直さない。ここで直し、同期の Pull Request で配る。写しが正本と同じかは、検査が照らす |
+| 呼んで・流して使う | 共通の検査（再利用 workflow と検査の道具）、顧客案件の開発の機体の venv の道具（`dev/`）、開発の機体で案件の組の画面を確かめる道具（`scripts/screen_walk/`） | 各 Repository の workflow が呼ぶ。merge の前の検査は、この Repository の clone から手元で流す。開発の機体の venv の道具は、この Repository の clone から `--repo <案件の Repository>` で流す（写さない。試験は再利用 workflow の入力 `run-dev-venv-test`）。画面の確かめの道具は、顧客 Repository が画面の段のファイルだけを持ち、この Repository の clone から流す（写さない） |
 | 新しい Repository の元にする | 顧客案件の Repository の雛形 | 顧客案件の Repository を作るときに写す |
 
 ## 構成
@@ -32,7 +32,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 | `deploy/bundle/` | 顧客案件の据え付けの道具とその試験（案件の Repository の同じ道へ写す正本。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は各道具の頭の説明 |
 | `scripts/screen_walk/` | 開発の機体で、案件の組の画面に Agent の合言葉でログインして決めた段を押して確かめる共通の道具とその試験（#445。案件へ写さない。顧客 Repository は画面の段のファイルだけを持ち、この Repository の clone から流す）。画面の段のファイルはコードとして同じ処理の中で流れ、道具の守りはうっかりを止める壁で箱でない（画面の段を変える Pull Request は、秘密と認証の守りに触れる変更として見る）。画面の段のファイルと、それが読み込みの道に足した置き場から読み込むファイルは、ファイル・置き場・上の置き場に本人のほかの人が書き込める形があれば止め、照らした中身を流す（#479・#482。Python と venv の置き場・この Repository の clone の書き手と、利用者と群の名簿が全部を出すことは、道具が照らさない前提。`-I` の無い流しは止める）。直の要求は転送に付いていかず、ブラウザの要求は組の口のほかへ網の段でも止め（転送の先も）、窓の WebSocket は通さず、ブラウザの側から出て門を通らない送りは、知っている口（Worker・WebSocketStream・WebRTC・fetchLater・sendBeacon・keepalive の送りなど）を使えなくする形で追い（断った送りはどこにも届かない。断りの記録はできる限りのもので、残らないことがある）、同じ種類の残りは組の口への送りも proxy で照らす二重の門（#461）で塞ぐ（#461 までは、画面の段の決め方が効かない送り〔書き込みを含む〕が残りうる）。使い方は道具の頭の説明 |
 | `scripts/platform/` | プラットフォームのセッションの手元の道具とその試験（Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518。顧客 Repository は記号と数だけで出す〕。案件へ写さない）。使い方は道具の頭の説明 |
-| `dev/` | 顧客案件の開発の機体の venv の道具とその試験（案件の Repository の同じ道へ写す正本。機体へは配らない。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は道具の頭の説明 |
+| `dev/` | 顧客案件の開発の機体の venv の道具とその試験（案件の Repository へ写さず、この Repository の clone から流す正本。機体へは配らない。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は道具の頭の説明 |
 | `docs/マニュアル_仕様書/` | 顧客案件の納品書類の作業場所で Git に入れない物（顧客の画像・PDF・zip・完成版・持ち出し・Office の資料）を外す `.gitignore`（案件の Repository の同じ道へ写す正本。新しい案件には作るときに写し、今ある案件へは案件ごとの Pull Request で足す。作業場所の README は雛形にある） |
 | `templates/customer-project/` | 顧客案件の Repository の雛形。始め方は中の `README.md` |
 | `SECURITY.md`・`SUPPORT.md` | 脆弱性と秘密の漏れの報告、困ったときの案内 |

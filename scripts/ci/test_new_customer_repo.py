@@ -471,15 +471,17 @@ class TheFirstContentTest(unittest.TestCase):
     def test_the_commands_are_not_copied(self) -> None:
         """**共通の command と Issue Form の道具は写さない**（#405）。 各自の個人の設定に、 正本へのリンクで置く
         （`.claude/scripts/install-org-commands.py`）。 写すと、 写しの同期の Pull Request が command の直しのたびに出る。
-        Issue Form の道具は、 今ある Repository の写しを消すまで照合の対象に残すので、 写さない理由の並びにある。"""
-        self.assertIn(".claude/scripts/issue-form.sh", N.NOT_FOR_CUSTOMER)
+        Issue Form の道具は、 今ある Repository の写しを段 2 で消し、 照合の対象からも外した（#406）。"""
+        self.assertNotIn(".claude/scripts/issue-form.sh", N.FROM_CANONICAL)
+        self.assertNotIn(".claude/scripts/issue-form.sh", C.SHARED)
         self.assertEqual([rel for rel in PLAN.tree if rel.startswith((".claude/commands/", ".claude/scripts/"))], [])
         self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
                          [".claude/hooks/guard-main.sh", N.SETTINGS])
 
     def test_tools_that_are_not_copied_are_not_run_without_asking(self) -> None:
         """**写さない検査の道具を、 確認なしに流す許可を持ち込まない**（#406）。 写さない道に後から物を置くと、 照合の対象から
-        外した後は、 何も照らさずに確認なしで流れる。 ガードの回帰テスト（写す）の許可は残る。"""
+        外した後は、 何も照らさずに確認なしで流れる。 ガードの回帰テスト（写す）の許可は残る。 照合の対象から外した道
+        （機械チェック・Issue Form の道具・開発の機体の venv の道具など）も、 写す物のほかなので持ち込まない。"""
         allow = json.loads(PLAN.tree[N.SETTINGS][1])["permissions"]["allow"]
         canon = json.loads((ROOT / N.SETTINGS).read_text(encoding="utf-8"))["permissions"]["allow"]
         dropped = [r for r in canon if r not in allow]
@@ -494,6 +496,9 @@ class TheFirstContentTest(unittest.TestCase):
                     self.assertIn(m.group(1), PLAN.tree, "確認なしに流す道具は、 作った中身にある物だけ")
         self.assertFalse(N.unwritten_tool_rule("Bash(bash scripts/ci/test_guard_main.sh:*)"))
         self.assertTrue(N.unwritten_tool_rule("Bash(python3 dev/make_venvs.py:*)"))
+        self.assertTrue(N.unwritten_tool_rule("Bash(bash .claude/scripts/issue-form.sh:*)"))
+        self.assertTrue(N.unwritten_tool_rule("Bash(python3 scripts/ci/release_record_check.py:*)"))
+        self.assertTrue(N.unwritten_tool_rule("Bash(python3 scripts/ci/gate_record.py:*)"))
         self.assertFalse(N.unwritten_tool_rule("Bash(python3 scripts/ci/basic_checks.py --x:*)"))
 
     def test_they_are_not_copied_into_the_template(self) -> None:
@@ -890,7 +895,7 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
 
 
 def _load_dev_venv_tool():
-    """開発の機体の venv の道具（`dev/make_venvs.py`。 案件の写しの正本）を道を指して読む。"""
+    """開発の機体の venv の道具（`dev/make_venvs.py`。 案件へ写さず、 正本から流す。 #406）を道を指して読む。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("_t_make_venvs", ROOT / "dev" / "make_venvs.py")
     mod = importlib.util.module_from_spec(spec)
@@ -899,17 +904,18 @@ def _load_dev_venv_tool():
 
 
 class TheDevVenvToolWaitsForTheCoreVersionsTest(unittest.TestCase):
-    """**開発の機体の venv の道具は、 雛形から作った案件には写さないこと**（#237）。
+    """**開発の機体の venv の道具は、 雛形から作った案件には写さないこと**（#237。 #406 からは、 どの案件にも写さず、
+    `.github` の clone から `--repo` で流す）。
 
     道具は案件に依る所を案件の根の `pyproject.toml` から読み、 Core の版を `versions.yaml` から選ぶ。
-    雛形から作った最初の中身は宣言を読めるが、 Core の版がまだ無いので、 道具は venv を作らずに止まる
-    （写さない理由〔`NOT_FOR_CUSTOMER`〕が今も本当か）。 道具の写しは案件の Repository にあり、 そこには
-    雛形が無いので、 ここで照らす。
+    雛形から作った最初の中身は宣言を読めるが、 Core の版がまだ無いので、 道具は venv を作らずに止まる。
+    道具の試験は案件の Repository を `CI_ROOT` にして流れ、 そこには雛形が無いので、 ここで照らす。
     """
 
     def test_the_first_content_is_read_but_has_no_core_versions(self) -> None:
         MV = _load_dev_venv_tool()
-        self.assertIn("dev/make_venvs.py", N.NOT_FOR_CUSTOMER)
+        self.assertNotIn("dev/make_venvs.py", N.FROM_CANONICAL)
+        self.assertNotIn("dev/make_venvs.py", PLAN.tree)
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td)
             for rel in ("pyproject.toml", "versions.yaml"):

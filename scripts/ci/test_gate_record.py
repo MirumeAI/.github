@@ -2112,12 +2112,13 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertEqual(real.read_text(encoding="utf-8"), "前の中身\n")
 
 
-#: 写しの同期の照らしの試験で使う写しの道（どれも正本の `SHARED` にある。 `DEV` は試験の正本に置かない）
-CMD = ".claude/scripts/issue-form.sh"
+#: 写しの同期の照らしの試験で使う写しの道（どれも正本の `SHARED` にある。 `ABSENT` は試験の正本に置かない。 前は Issue Form
+#: の道具と開発の機体の venv の道具の道で、 #406 で照合の対象から外したので、 残る据え付けの道具の道にした）
+COPY = "deploy/bundle/install_venvs.py"
 GUARD = ".claude/hooks/guard-main.sh"
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
 TOOL = "deploy/bundle/install_set.py"
-DEV = "dev/make_venvs.py"
+ABSENT = "deploy/bundle/test_install_venvs.py"
 #: development-docs の、 前に回帰テストの件数を書いたほかの行のファイル（#406 で、 写しの同期の差として受けない）
 OPERATION = "00_management/current_github_operation.md"
 #: 試験の正本のガードの回帰テスト（件数だけを出す。 正本の main の件数は 41）
@@ -2164,8 +2165,8 @@ class SyncWorld(World):
         git("init", "-q", self.canon_root)
         tools = {rel: (HERE / Path(rel).name).read_bytes() for rel in G.SYNC_TOOLS}
         self.canon_commits = {}
-        self.advance_canon({**tools, CMD: "v1\n", GUARD: "g1\n", GUARD_TEST: FAKE_GUARD_TEST, TOOL: "t1\n"}, "初め (#10)")
-        self.advance_canon({CMD: "v2\n"}, "command を直す (#12)")
+        self.advance_canon({**tools, COPY: "v1\n", GUARD: "g1\n", GUARD_TEST: FAKE_GUARD_TEST, TOOL: "t1\n"}, "初め (#10)")
+        self.advance_canon({COPY: "v2\n"}, "写しの正本を直す (#12)")
         self.advance_canon({GUARD: "g2\n"}, "ガードを直す (#13)")
         # #12 は門の記録のコメントがある。 #13 のコメントは、 merge した head を名指ししていない
         gate = f"{G.GATE_HEADING}（AUTO MERGE Gate）\n\n- merge する head: `{{}}`（略）\n"
@@ -2178,14 +2179,14 @@ class SyncWorld(World):
         git("init", "-q", "--bare", self.origin)
         git("init", "-q", self.wt)
         git("remote", "add", "origin", self.origin, cwd=self.wt)
-        files = {CMD: "v1\n", GUARD: "g1\n", GUARD_TEST: FAKE_GUARD_TEST, TOOL: "t1\n", DEV: "d1\n",
+        files = {COPY: "v1\n", GUARD: "g1\n", GUARD_TEST: FAKE_GUARD_TEST, TOOL: "t1\n", ABSENT: "d1\n",
                  "CLAUDE.md": "# x\n\nガードの回帰テスト 40 ケース\n", "src/app.py": "x = 1\n", **(main_files or {})}
         put(self.wt, {k: v for k, v in files.items() if v is not None}, "main")
         git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=self.wt)
         git("fetch", "-q", "origin", cwd=self.wt)
         self.base_sha = git("rev-parse", "origin/main", cwd=self.wt)
         git("switch", "-q", "-c", "feature/7-sync-copies", cwd=self.wt)
-        self.first = self.head = put(self.wt, {CMD: "v2\n"}, "写しを正本に合わせる")
+        self.first = self.head = put(self.wt, {COPY: "v2\n"}, "写しを正本に合わせる")
         self.bin = base / "bin"
         self.bin.mkdir()
         gh = self.bin / "gh"
@@ -2265,13 +2266,13 @@ class SyncGateTest(unittest.TestCase):
                                        f"- Required Verification: {w.line(h)}\n{ALL_MUTATIONS}\n\n"
                                        "### 写しの同期の照らし（道具が確かめた）\n\n"), out)
         for line in (f"- 正本: `MirumeAI/.github` の main `{w.canon}`（",
-                     f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し `{CMD}`\n",
+                     f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し `{COPY}`\n",
                      "- (b) 変えた写しの中身は、正本の main とバイトまで同じ\n",
                      "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い\n",
                      "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）。前の写しの"
                      "中身は正本の main のこの道の版で、その後にこの道を変えた正本の commit は、どれも merge された正本の "
                      "Pull Request の物\n",
-                     f"  - `{CMD}`: `MirumeAI/.github#12`（merge 済み。門の記録あり）\n",
+                     f"  - `{COPY}`: `MirumeAI/.github#12`（merge 済み。門の記録あり）\n",
                      "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。development-docs#966 の利用者の決定 5 により、"
                      "正本とバイトまで同じ写しは、正本の門で判断が済んだものとして扱う（development-docs#972）。\n",
                      "Pull Request の題と本文と commit の文など）",
@@ -2323,25 +2324,25 @@ class SyncGateTest(unittest.TestCase):
         self.assertMiss(dd.sync(), f"(a) 写しのほかの差が 1 個あります（`{OPERATION}`）")
         # 写しの置き換えが 1 つも無い差も、 写しの同期ではない
         w = self.world("only")
-        w.change({CMD: "v1\n", "CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
+        w.change({COPY: "v1\n", "CLAUDE.md": "# x\n\nガードの回帰テスト 41 ケース\n"})
         self.assertMiss(w.sync(), "(a) 写しのほかの差が 1 個あります（`CLAUDE.md`）")
 
     def test_a_difference_other_than_the_copies_falls_back_to_the_usual_gate(self) -> None:
         # (a) 写しのほかの差・写しを足す・消す・mode や種類を変える差・差が無い
         cases = (({"src/app.py": "x = 2\n"}, "(a) 写しのほかの差が 1 個あります（`src/app.py`）"),
                  ({".ci-copy-allow": f"{TOOL}  # 理由\n"}, "(a) 写しのほかの差が 1 個あります（`.ci-copy-allow`）"),
-                 ({"scripts/ci/customer_data_check.py": "p\n"}, "(a) `scripts/ci/customer_data_check.py` の差が、普通のファイルの中身の置き換えでは"),
+                 ({"deploy/bundle/make_product_bundle.py": "p\n"}, "(a) `deploy/bundle/make_product_bundle.py` の差が、普通のファイルの中身の置き換えでは"),
                  ({TOOL: None}, f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは"),
-                 ({CMD: "v1\n"}, "(a) 基準の main との差がありません"))
+                 ({COPY: "v1\n"}, "(a) 基準の main との差がありません"))
         for i, (files, word) in enumerate(cases):
             with self.subTest(word=word):
                 w = self.world(f"a-{i}")
                 w.change(files)
                 self.assertMiss(w.sync(), word)
         w = self.world("a-mode")
-        (w.wt / CMD).chmod(0o755)
+        (w.wt / COPY).chmod(0o755)
         w.change({})
-        self.assertMiss(w.sync(), f"(a) `{CMD}` の差が、普通のファイルの中身の置き換えでは")
+        self.assertMiss(w.sync(), f"(a) `{COPY}` の差が、普通のファイルの中身の置き換えでは")
         w = self.world("a-link")
         w.change({TOOL: Link("install_venvs.py")})
         self.assertMiss(w.sync(), f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは")
@@ -2356,7 +2357,7 @@ class SyncGateTest(unittest.TestCase):
         self.assertMiss(w.sync(), f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは")
         # submodule（gitlink）を持つ main から、 その commit だけを変える
         w = self.world("sub")
-        sub = "dev/test_make_venvs.py"
+        sub = "deploy/bundle/test_install_set.py"
 
         def gitlink(sha: str) -> str:
             git("update-index", "--add", "--cacheinfo", f"160000,{sha},{sub}", cwd=w.wt)
@@ -2374,19 +2375,19 @@ class SyncGateTest(unittest.TestCase):
         for i, text in enumerate(("v3\n", "v2\r\n", "v2 \n", "﻿v2\n")):
             with self.subTest(text=text):
                 w = self.world(f"b-{i}")
-                w.change({CMD: text})
-                self.assertMiss(w.sync(), f"(b) 写し `{CMD}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
+                w.change({COPY: text})
+                self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
         w = self.world("b-missing")
-        w.change({DEV: "d2\n"})
-        self.assertMiss(w.sync(), f"(b) 写し `{DEV}` が、正本の main（`{w.canon[:12]}`）にありません")
+        w.change({ABSENT: "d2\n"})
+        self.assertMiss(w.sync(), f"(b) 写し `{ABSENT}` が、正本の main（`{w.canon[:12]}`）にありません")
         w = self.world("b-moved")
-        w.advance_canon({CMD: "v3\n"}, "command をまた直す (#14)")
-        self.assertMiss(w.sync(), f"(b) 写し `{CMD}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
+        w.advance_canon({COPY: "v3\n"}, "写しの正本をまた直す (#14)")
+        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
 
     def test_a_copy_listed_in_ci_copy_allow_is_not_synced_this_way(self) -> None:
         # (c) 意図して違える写し（`.ci-copy-allow`。 `#` 以降は理由）
-        w = self.world("c", main_files={".ci-copy-allow": f"# 意図して違える写し\n{CMD}  # 試験の理由\n"})
-        self.assertMiss(w.sync(), f"(c) 写しの道 `{CMD}` が、この Repository の `.ci-copy-allow` にあります")
+        w = self.world("c", main_files={".ci-copy-allow": f"# 意図して違える写し\n{COPY}  # 試験の理由\n"})
+        self.assertMiss(w.sync(), f"(c) 写しの道 `{COPY}` が、この Repository の `.ci-copy-allow` にあります")
         w = self.world("c-other", main_files={".ci-copy-allow": f"{TOOL}  # 試験の理由\n"})
         self.assertEqual(w.sync()[0], 0, "ほかの写しの道が書かれているだけなら通る")
 
@@ -2418,7 +2419,7 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual({k: kinds.get(k) for k in G.GUARD_KINDS},
                          {"ガード": ".claude/hooks/", "ガードの回帰テスト": GUARD_TEST})
         self.assertEqual(S.GUARD_TEST, GUARD_TEST)
-        self.assertTrue({GUARD, GUARD_TEST, CMD, TOOL, DEV} <= set(S.SHARED))
+        self.assertTrue({GUARD, GUARD_TEST, COPY, TOOL, ABSENT} <= set(S.SHARED))
 
     def test_a_copy_whose_origin_cannot_be_traced_falls_back(self) -> None:
         # 前の写しの中身が正本の main のその道の履歴に無い写し（手で直した写し・ほかの道の中身）を置き換えるのは、 正本の門で
@@ -2470,18 +2471,18 @@ class SyncGateTest(unittest.TestCase):
                     c["authorAssociation"] = who
                 rc, out, err = w.sync()
                 self.assertEqual(rc, 0, err)
-                self.assertIn(f"  - `{CMD}`: `MirumeAI/.github#12`{text}\n", out)
+                self.assertIn(f"  - `{COPY}`: `MirumeAI/.github#12`{text}\n", out)
 
     def test_replace_refs_do_not_fool_the_check(self) -> None:
         # 手元の置き換えの ref（`git replace`）で、 写しの中身や head の木をすり替えても照らしは外れる（#412 の Reviewer B の
         # MINOR-1）
         w = self.world("replace-blob")
-        h = w.change({CMD: "悪い中身\n"})
-        bad = git("rev-parse", f"{h}:{CMD}", cwd=w.wt)
+        h = w.change({COPY: "悪い中身\n"})
+        bad = git("rev-parse", f"{h}:{COPY}", cwd=w.wt)
         good = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"v2\n", cwd=w.wt, capture_output=True,
                               check=True, env=dict(os.environ, **GIT_ENV)).stdout.decode().strip()
         git("replace", bad, good, cwd=w.wt)
-        self.assertMiss(w.sync(), f"(b) 写し `{CMD}` の中身が、正本の main")
+        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main")
         w = self.world("replace-commit")
         clean = w.head
         h = w.change({"src/app.py": "x = 666\n"})
@@ -3563,7 +3564,7 @@ class CanonicalAdvanceTest(unittest.TestCase):
         self.assertIn(f"- 正本: `MirumeAI/.github` の main `{canon}`（検査の記録の行の正本から進んだ。進みの照らしは上の行。"
                       "merge の命令でも確かめ直す）", out)
         # 写しの正本が変わる進みは、 流し直す
-        w.advance_canon({CMD: "v3\n"}, "command を直す (#21)")
+        w.advance_canon({COPY: "v3\n"}, "写しの正本を直す (#21)")
         rc, out, err = w.sync(rv=rv)
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("正本の進みの照らし（#455）: 正本の検査が読むファイルが", err)

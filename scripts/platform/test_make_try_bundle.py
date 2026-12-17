@@ -1,0 +1,764 @@
+"""試しの束を作る道具（make_try_bundle.py）の試験（MirumeAI/.github#470）。
+
+作り物の Core の木（撮像側と判定側）と注釈つきのタグを一時の git に作り、 家と共通ルールの clone の隣を一時の dir に替えて
+流す。 組み立ての venv（index から道具を入れる）は作らず、 この試験の Python で代える。 撮像側は作り物の木の
+`scripts/build_wheel.py`（標準の部品だけの小さな物）を道具がそのまま流し、 判定側の `python -m build` は、 写した木から
+wheel を作る作り物に替える。 origin は GitHub の URL のまま取りに行かず、 origin の Branch は手で置く。
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import make_try_bundle as mtb
+
+#: 試験が替える前の、 判定側の wheel を作る関数（Base は作り物に替える）
+REAL_BUILD_GDM = mtb.build_gdm
+
+ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+      "-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null"]
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+VERSION = "0.1.1.dev0"
+TOOL_COMMIT = "c" * 40
+PDM_LOCK = {"version": "0.1.0", "tag": "v0.1.0", "tag_object": "a" * 40, "commit": "b" * 40,
+            "wheel": "mirumeai_gdm_inspection-0.1.0-cp310-cp310-linux_x86_64.whl",
+            "wheel_sha256": "d" * 64, "sha256sums_sha256": "e" * 64}
+
+#: 作り物の撮像側の木の wheel を作る道具（本物と同じく、 追跡しているファイルだけから作り、 道・sha256・commit の 3 行を出す）
+FAKE_BUILD_WHEEL = r'''
+import hashlib, subprocess, sys, zipfile
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+PKG = "mirumeai_gdm_inspection_engine"
+out = Path(sys.argv[1]).resolve()
+files = [n for n in subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", PKG], capture_output=True, text=True,
+                                   check=True).stdout.split("\0") if n]
+wheel = out / f"{PKG}-0.1.1.dev0-py3-none-any.whl"
+with zipfile.ZipFile(wheel, "w") as z:
+    for n in files:
+        z.writestr(n, (ROOT / n).read_bytes())
+    z.writestr(f"{PKG}-0.1.1.dev0.dist-info/METADATA", "Metadata-Version: 2.1\nName: mirumeai-gdm-inspection-engine\n"
+               "Version: 0.1.1.dev0\n")
+commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                        check=True).stdout.strip()
+print("組み立ての進み")
+print(f"{wheel}\nsha256={hashlib.sha256(wheel.read_bytes()).hexdigest()}\ncommit={commit}")
+'''
+
+
+def g(cwd: Path, *args: str) -> str:
+    r = subprocess.run(["git", *ID, "-C", str(cwd), *args], capture_output=True, text=True, env=ENV)
+    if r.returncode != 0:
+        raise AssertionError(f"git {args}: {r.stderr}")
+    return r.stdout.strip()
+
+
+def put(root: Path, files: "dict[str, str | bytes]", msg: str) -> str:
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        p.write_bytes(data)
+    g(root, "add", "-A")
+    g(root, "commit", "-q", "-m", msg)
+    return g(root, "rev-parse", "HEAD")
+
+
+def write_wheel(path: Path, files: "dict[str, bytes]", meta_name: str, meta_version: str, meta_extra: str = "",
+                metadata: bool = True) -> Path:
+    dist = path.name.split("-")[0]
+    version = path.name.split("-")[1]
+    with zipfile.ZipFile(path, "w") as z:
+        for n, data in files.items():
+            z.writestr(n, data)
+        if metadata:
+            z.writestr(f"{dist}-{version}.dist-info/METADATA",
+                       f"Metadata-Version: 2.1\nName: {meta_name}\nVersion: {meta_version}\n{meta_extra}")
+    return path
+
+
+class Base(unittest.TestCase):
+    """一時の家（`home/`）・共通ルールの clone の隣（`home/MirumeAI/`）・出す所（`out/`。 家の外）を作り、 道具の
+    家と置き場と、 組み立ての venv と道具の版の照らしを替える。"""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.base = Path(td.name).resolve()
+        self.home = self.base / "home"
+        self.platform = self.home / "MirumeAI"
+        self.platform.mkdir(parents=True)
+        self.out = self.base / "out"
+        self.pins_seen = []
+        self.stage_seen = []
+
+        def build_env(python, pins, work):
+            self.pins_seen.append(list(pins))
+            return Path(sys.executable)
+
+        for name, value in (("HOME", self.home), ("PLATFORM_ROOT", self.platform), ("PYTHON", sys.version_info[:2]),
+                            ("make_build_env", build_env), ("tool_identity", lambda: TOOL_COMMIT),
+                            ("build_gdm", self.fake_build_gdm)):
+            p = mock.patch.object(mtb, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    # ---- 作り物の Core
+    def core(self, core: str, *, name: str = "", extra: "dict | None" = None, release: "dict | None" = None,
+             try_files: "dict | None" = None, lightweight_old: bool = True) -> "tuple[Path, str]":
+        """作り物の Core の作業ツリーを作り、 （木, 試す commit）を返す。 c0（祖先の軽いタグ v0.0.1）→ c1（注釈つきの
+        v0.1.0）→ c2（origin の main に releases/v0.1.0.json を足す。 試す commit）。"""
+        tree = self.platform / (name or f"{core}-1")
+        tree.mkdir()
+        g(tree, "init", "-q", "-b", "main")
+        g(tree, "remote", "add", "origin", f"https://github.com/MirumeAI/{core}.git")
+        files = dict(self.engine_files() if core == mtb.ENGINE else self.gdm_files())
+        files.update(extra or {})
+        c0 = put(tree, {"README.md": "c0\n"}, "c0")
+        if lightweight_old:
+            g(tree, "tag", "v0.0.1", c0)
+        c1 = put(tree, files, "c1")
+        g(tree, "tag", "-a", "v0.1.0", "-m", "v0.1.0", c1)
+        tag_object = g(tree, "rev-parse", "refs/tags/v0.1.0")
+        rel = {"tag": "v0.1.0", "version": "0.1.0", "commit": c1, "tag_object": tag_object,
+               "sha256sums_sha256": "1" * 64, "wheel_sha256": "2" * 64}
+        rel.update(release or {})
+        rel = {k: v for k, v in rel.items() if v is not None}
+        c2 = put(tree, {"releases/v0.1.0.json": json.dumps(rel), **(try_files or {})}, "c2")
+        g(tree, "update-ref", "refs/remotes/origin/main", c2)
+        self.tag_object, self.c1 = tag_object, c1
+        return tree, c2
+
+    def engine_files(self) -> dict:
+        return {"mirumeai_gdm_inspection_engine/__init__.py": "X = 1\n",
+                "mirumeai_gdm_inspection_engine/web/page.html": "<p>ok</p>\n",
+                "requirements-build.txt": "# 道具\nsetuptools==84.2.1\nwheel==0.48.0\n",
+                "scripts/build_wheel.py": FAKE_BUILD_WHEEL,
+                "gdm_inspection.lock.json": json.dumps({"schema_version": 1, "pdm": PDM_LOCK}, indent=2) + "\n",
+                "docs/env_names.tsv": "MIRUME_X\tpublic\n"}
+
+    def gdm_files(self) -> dict:
+        return {"src/mirumeai_gdm_inspection/__init__.py": "Y = 1\n",
+                "src/mirumeai_gdm_inspection/cli/compile.py": "# 組み立ての時だけ\n",
+                "src/mirumeai_gdm_inspection/webapp/pages/a.html": "<p>a</p>\n",
+                "pyproject.toml": "[project]\nname = \"mirumeai-gdm-inspection\"\n", "setup.py": "# setup\n",
+                "scripts/release_env/pip-constraints.txt": "pip==26.2.1\nwheel==0.48.0\nbuild==1.6.1\n"
+                                                           "setuptools==84.0.0\nnuitka==4.3.1\n"}
+
+    def fake_build_gdm(self, py, stage, made):
+        """判定側の `python -m build` の代わり: 写した木の `src/mirumeai_gdm_inspection/` から wheel を作る。"""
+        files = {}
+        for p in sorted((stage / "src").rglob("*")):
+            if p.is_file():
+                files[p.relative_to(stage / "src").as_posix()] = p.read_bytes()
+        self.stage_seen.append(sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()))
+        return write_wheel(made / f"mirumeai_gdm_inspection-{VERSION}-cp310-cp310-linux_x86_64.whl", files,
+                           "mirumeai-gdm-inspection", VERSION)
+
+    # ---- 流す
+    def run_tool(self, tree: Path, commit: str, out: "Path | None" = None, *extra: str) -> "tuple[int, str, str]":
+        o, e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            code = mtb.main(["--tree", str(tree), "--commit", commit, "--out", str(out or self.out),
+                             "--python", sys.executable, *extra])
+        return code, o.getvalue(), e.getvalue()
+
+    def refused(self, tree: Path, commit: str, words: str, out: "Path | None" = None, before_build: bool = True) -> str:
+        """止まったこと・止めた理由・出す所に何も無いこと（作る前の照らしなら、 組み立ての venv も作っていないこと）。"""
+        code, stdout, stderr = self.run_tool(tree, commit, out)
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(stdout, "")
+        self.assertIn("作りません", stderr)
+        self.assertIn(words, stderr)
+        target = out or self.out
+        self.assertFalse(target.exists() and any(target.iterdir()), "止めたのに出す所に物がある")
+        if before_build:
+            self.assertEqual(self.pins_seen, [], "作る前の照らしの前に組み立てを始めた")
+        return stderr
+
+
+class MakesBundleTest(Base):
+    """照らしが全部通ると、 決めた形の束を作り、 書き込みの権限を外し、 3 行だけを出す。"""
+
+    def check_common(self, tree: Path, commit: str, core: str, stdout: str) -> "tuple[Path, dict]":
+        name = f"{core}-{commit[:12]}"
+        bundle = self.out / name
+        sums = (bundle / "SHA256SUMS").read_bytes()
+        self.assertEqual(stdout, f"try_bundle={name}\ncommit={commit}\nsha256sums_sha256={hashlib.sha256(sums).hexdigest()}\n")
+        listed = {}
+        for line in sums.decode("utf-8").splitlines():
+            m = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line)
+            self.assertIsNotNone(m, line)
+            listed[m.group(2)] = m.group(1)
+        files = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file())
+        self.assertEqual(sorted(listed), [f for f in files if f != "SHA256SUMS"])
+        for rel, digest in listed.items():
+            self.assertEqual(hashlib.sha256((bundle / rel).read_bytes()).hexdigest(), digest, rel)
+        self.assertFalse((bundle / "release.json").exists())
+        for p in [bundle, *bundle.rglob("*")]:
+            self.assertEqual(p.stat().st_mode & 0o222, 0, f"書き込みの権限が残っている: {p}")
+        record = json.loads((bundle / "try.json").read_text(encoding="utf-8"))
+        wheel = bundle / "wheelhouse" / record["wheel"]
+        self.assertEqual([p.name for p in (bundle / "wheelhouse").iterdir()], [record["wheel"]])
+        self.assertEqual(record["wheel_sha256"], hashlib.sha256(wheel.read_bytes()).hexdigest())
+        self.assertEqual(record["schema_version"], 1)
+        self.assertEqual(record["kind"], "try")
+        self.assertEqual(record["core"], core)
+        self.assertEqual(record["repository"], f"MirumeAI/{core}")
+        self.assertEqual(record["commit"], commit)
+        self.assertEqual(record["tree"], g(tree, "rev-parse", f"{commit}^{{tree}}"))
+        self.assertEqual(record["version"], VERSION)
+        self.assertEqual(record["base"], {"tag": "v0.1.0", "commit": self.c1, "sha256sums_sha256": "1" * 64,
+                                          "wheel_sha256": "2" * 64, "ahead": 1})
+        build = record["build"]
+        self.assertEqual(build["tool"], "scripts/platform/make_try_bundle.py")
+        self.assertEqual(build["tool_commit"], TOOL_COMMIT)
+        self.assertEqual(build["core_tool"], mtb.CORES[core]["core_tool"])
+        self.assertEqual(build["core_tool_blob"], g(tree, "rev-parse", f"{commit}:{mtb.CORES[core]['core_tool']}"))
+        self.assertIs(build["compiled"], False)
+        self.assertEqual(build["python"], ".".join(map(str, sys.version_info[:3])))
+        self.assertRegex(build["built_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIn(commit, (bundle / "README.md").read_text(encoding="utf-8"))
+        return bundle, record
+
+    def test_engine_bundle(self):
+        tree, commit = self.core(mtb.ENGINE)
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        bundle, record = self.check_common(tree, commit, mtb.ENGINE, stdout)
+        files = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file())
+        self.assertEqual(files, ["README.md", "SHA256SUMS", "docs/env_names.tsv", "gdm_inspection.lock.json", "try.json",
+                                 f"wheelhouse/mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl"])
+        self.assertEqual((bundle / "gdm_inspection.lock.json").read_bytes(),
+                         (tree / "gdm_inspection.lock.json").read_bytes())
+        self.assertEqual((bundle / "docs/env_names.tsv").read_bytes(), (tree / "docs/env_names.tsv").read_bytes())
+        self.assertEqual(record["gdm_lock"], PDM_LOCK)
+        self.assertEqual(self.pins_seen, [["setuptools==84.2.1", "wheel==0.48.0"]])
+
+    def test_gdm_bundle(self):
+        tree, commit = self.core(mtb.GDM)
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        bundle, record = self.check_common(tree, commit, mtb.GDM, stdout)
+        files = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file())
+        self.assertEqual(files, ["README.md", "SHA256SUMS", "try.json",
+                                 f"wheelhouse/mirumeai_gdm_inspection-{VERSION}-cp310-cp310-linux_x86_64.whl"])
+        self.assertNotIn("gdm_lock", record)
+        # nuitka は入れず、 写した木から組み立ての時だけの道具を除く
+        self.assertEqual(self.pins_seen, [["pip==26.2.1", "wheel==0.48.0", "build==1.6.1", "setuptools==84.0.0"]])
+        self.assertNotIn("src/mirumeai_gdm_inspection/cli/compile.py", self.stage_seen[0])
+        self.assertIn("src/mirumeai_gdm_inspection/__init__.py", self.stage_seen[0])
+        with zipfile.ZipFile(bundle / "wheelhouse" / record["wheel"]) as z:
+            self.assertNotIn("mirumeai_gdm_inspection/cli/compile.py", z.namelist())
+
+    def test_out_is_made_and_untracked_files_do_not_matter(self):
+        tree, commit = self.core(mtb.ENGINE)
+        (tree / "mirumeai_gdm_inspection_engine" / "stray.py").write_text("置き違えた物\n", encoding="utf-8")
+        out = self.platform / "try-bundles"
+        code, stdout, stderr = self.run_tool(tree, commit, out)
+        self.assertEqual(code, 0, stderr)
+        with zipfile.ZipFile(next((out / f"{mtb.ENGINE}-{commit[:12]}" / "wheelhouse").iterdir())) as z:
+            self.assertNotIn("mirumeai_gdm_inspection_engine/stray.py", z.namelist())
+
+    def test_git_env_of_the_caller_is_not_used(self):
+        tree, commit = self.core(mtb.ENGINE)
+        other = self.base / "other"
+        other.mkdir()
+        g(other, "init", "-q")
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            code, _, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+
+
+class RefusesBeforeMakingTest(Base):
+    """作る前の照らしを 1 つずつ外すと、 何も作らずに止める。"""
+
+    def test_commit_shape(self):
+        tree, commit = self.core(mtb.ENGINE)
+        code, stdout, stderr = self.run_tool(tree, commit.upper())
+        self.assertEqual((code, stdout), (2, ""))
+        self.assertFalse(self.out.exists())
+
+    def test_tree_outside_platform_root(self):
+        tree, commit = self.core(mtb.ENGINE)
+        moved = self.home / "case" / tree.name
+        moved.parent.mkdir()
+        tree.rename(moved)
+        self.refused(moved, commit, "直下の作業ツリー")
+
+    def test_tree_symlink(self):
+        tree, commit = self.core(mtb.ENGINE)
+        link = self.platform / "link"
+        link.symlink_to(tree)
+        self.refused(link, commit, "リンク")
+
+    def test_tree_not_top(self):
+        tree, commit = self.core(mtb.ENGINE)
+        self.refused(tree / "docs", commit, "直下の作業ツリー")
+
+    def test_tree_inside_other_repo(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(self.platform, "init", "-q")
+        inner = self.platform / "plain"
+        inner.mkdir()
+        self.refused(inner, commit, "Git の作業ツリーの根")
+
+    def test_tree_not_git_top(self):
+        tree, commit = self.core(mtb.ENGINE)
+        inner = self.platform / "plain"
+        inner.mkdir()
+        self.refused(inner, commit, "Git の作業ツリーの根")
+
+    def test_origin_not_core(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "remote", "set-url", "origin", "https://github.com/MirumeAI/other.git")
+        self.refused(tree, commit, "origin")
+
+    def test_origin_two_urls(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "remote", "set-url", "--add", "origin", "https://github.com/MirumeAI/other.git")
+        self.refused(tree, commit, "origin")
+
+    def test_origin_both_cores(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "remote", "set-url", "--add", "origin", "git@github.com:MirumeAI/GDM-inspection.git")
+        self.refused(tree, commit, "origin")
+
+    def test_origin_ssh_form(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "remote", "set-url", "origin", "git@github.com:MirumeAI/GDM-inspection-engine.git")
+        code, _, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+
+    def test_origin_other_org(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "remote", "set-url", "origin", "https://github.com/someone/GDM-inspection-engine.git")
+        self.refused(tree, commit, "origin")
+
+    def test_head_not_commit(self):
+        tree, commit = self.core(mtb.ENGINE)
+        self.refused(tree, self.c1, "HEAD")
+
+    def test_dirty(self):
+        tree, commit = self.core(mtb.ENGINE)
+        (tree / "mirumeai_gdm_inspection_engine" / "__init__.py").write_text("X = 2\n", encoding="utf-8")
+        self.refused(tree, commit, "commit していない変更")
+
+    def test_not_on_origin(self):
+        tree, _ = self.core(mtb.ENGINE)
+        local = put(tree, {"mirumeai_gdm_inspection_engine/more.py": "Z = 1\n"}, "手元だけ")
+        self.refused(tree, local, "origin の Branch にありません")
+
+    def test_release_tag_commit(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "checkout", "-q", self.c1)
+        self.refused(tree, self.c1, "Release のタグ")
+
+    def test_no_ancestor_tag(self):
+        tree, commit = self.core(mtb.ENGINE, lightweight_old=False)
+        g(tree, "tag", "-d", "v0.1.0")
+        self.refused(tree, commit, "祖先に Release のタグ")
+
+    def test_nearest_tag_lightweight(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "tag", "v0.1.1", "HEAD")
+        new = put(tree, {"mirumeai_gdm_inspection_engine/more.py": "Z = 1\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "注釈つき")
+
+    def test_two_tags_on_nearest(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "tag", "-a", "v0.1.9", "-m", "v0.1.9", self.c1)
+        self.refused(tree, commit, "タグが 2 個")
+
+    def test_two_independent_nearest(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "checkout", "-q", "-b", "side", "HEAD~2")
+        side = put(tree, {"side.txt": "s\n"}, "side")
+        g(tree, "tag", "-a", "v0.2.0", "-m", "v0.2.0", side)
+        g(tree, "checkout", "-q", "main")
+        g(tree, "merge", "-q", "--no-ff", "-m", "merge", "side")
+        merged = g(tree, "rev-parse", "HEAD")
+        g(tree, "update-ref", "refs/remotes/origin/main", merged)
+        self.refused(tree, merged, "1 つに決まりません")
+
+    def test_release_record_missing(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "rm", "-q", "releases/v0.1.0.json")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "releases/v0.1.0.json がありません")
+
+    def test_release_record_commit(self):
+        tree, commit = self.core(mtb.ENGINE, release={"commit": "9" * 40})
+        self.refused(tree, commit, "の commit が、 タグと違います")
+
+    def test_release_record_tag_object(self):
+        tree, commit = self.core(mtb.ENGINE, release={"tag_object": "9" * 40})
+        self.refused(tree, commit, "の tag_object が、 タグと違います")
+
+    def test_release_record_version(self):
+        tree, commit = self.core(mtb.ENGINE, release={"version": "0.1.9"})
+        self.refused(tree, commit, "の version が、 タグと違います")
+
+    def test_release_record_sums(self):
+        tree, commit = self.core(mtb.ENGINE, release={"sha256sums_sha256": "XYZ"})
+        self.refused(tree, commit, "sha256sums_sha256 が 64 桁")
+
+    def test_release_record_wheel_sha(self):
+        tree, commit = self.core(mtb.ENGINE, release={"wheel_sha256": None})
+        self.refused(tree, commit, "wheel_sha256 が 64 桁")
+
+    def test_release_record_only_in_head(self):
+        tree, commit = self.core(mtb.ENGINE)
+        g(tree, "update-ref", "-d", "refs/remotes/origin/main")
+        g(tree, "update-ref", "refs/remotes/origin/work", commit)
+        self.refused(tree, commit, "origin の main がありません")
+
+    def test_pins_missing(self):
+        tree, commit = self.core(mtb.ENGINE, try_files={"requirements-build.txt": ""})
+        self.refused(tree, commit, "組み立ての道具がありません")
+
+    def test_pins_file_missing(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "rm", "-q", "requirements-build.txt")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "requirements-build.txt が commit にありません")
+
+    def test_pins_shape(self):
+        tree, commit = self.core(mtb.ENGINE, try_files={"requirements-build.txt": "setuptools>=64\n"})
+        self.refused(tree, commit, "`名前==版` の形")
+
+    def test_engine_core_tool_missing(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "rm", "-q", "scripts/build_wheel.py")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "scripts/build_wheel.py が commit にありません")
+
+    def test_engine_old_lock(self):
+        tree, commit = self.core(mtb.ENGINE, try_files={"pdm.lock.json": "{}\n"})
+        self.refused(tree, commit, "前の名前の lock")
+
+    def test_engine_env_names_missing(self):
+        tree, _ = self.core(mtb.ENGINE)
+        g(tree, "rm", "-q", "docs/env_names.tsv")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "docs/env_names.tsv がありません")
+
+    def test_engine_lock_rules(self):
+        cases = (
+            ({"schema_version": 2, "pdm": PDM_LOCK}, "schema_version 1"),
+            ({"schema_version": 1, "pdm": PDM_LOCK, "x": 1}, "schema_version 1"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "extra": "1"}}, "文字だけを持つ形"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "version": 1}}, "文字だけを持つ形"),
+            ({"schema_version": 1, "pdm": [PDM_LOCK]}, "文字だけを持つ形"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "version": "0.1.0.dev0", "tag": "v0.1.0.dev0"}}, "X.Y.Z"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "tag": "v0.1.1"}}, "v<version>"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "wheel": "mirumeai_pdm-0.1.0-cp310-cp310-linux_x86_64.whl"}},
+             "wheel の名前"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "commit": "b" * 39}}, "commit が 40 桁"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "tag_object": "A" * 40}}, "tag_object が 40 桁"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "wheel_sha256": "d" * 63}}, "wheel_sha256 が 64 桁"),
+            ({"schema_version": 1, "pdm": {**PDM_LOCK, "sha256sums_sha256": "g" * 64}}, "sha256sums_sha256 が 64 桁"),
+        )
+        for n, (lock, words) in enumerate(cases):
+            with self.subTest(words=words):
+                tree, commit = self.core(mtb.ENGINE, name=f"e-{n}",
+                                         try_files={"gdm_inspection.lock.json": json.dumps(lock)})
+                self.refused(tree, commit, words)
+        tree, commit = self.core(mtb.ENGINE, name="e-bad", try_files={"gdm_inspection.lock.json": "{"})
+        self.refused(tree, commit, "を読めません")
+
+    def test_gdm_link_in_src(self):
+        tree, _ = self.core(mtb.GDM)
+        os.symlink("/etc/hostname", tree / "src" / "mirumeai_gdm_inspection" / "link.txt")
+        new = put(tree, {}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "リンクか submodule")
+
+    def test_gdm_link_outside_src(self):
+        tree, _ = self.core(mtb.GDM)
+        os.symlink("/etc/hostname", tree / "docs-link")
+        new = put(tree, {}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "写せない物", before_build=False)
+
+    def test_gdm_pyproject_missing(self):
+        tree, _ = self.core(mtb.GDM)
+        g(tree, "rm", "-q", "pyproject.toml")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "pyproject.toml がありません")
+
+    def test_python_not_310(self):
+        tree, commit = self.core(mtb.ENGINE)
+        with mock.patch.object(mtb, "PYTHON", (2, 7)):
+            self.refused(tree, commit, "--python は Python 2.7")
+
+    def test_python_missing(self):
+        tree, commit = self.core(mtb.ENGINE)
+        code, _, stderr = self.run_tool(tree, commit, None, "--python", str(self.base / "no-python"))
+        self.assertEqual(code, 1)
+        self.assertIn("Python が見つかりません", stderr)
+
+    def test_out_inside_tree(self):
+        tree, commit = self.core(mtb.ENGINE)
+        self.refused(tree, commit, "--tree の中", tree / "out")
+
+    def test_out_in_home_outside_platform(self):
+        tree, commit = self.core(mtb.ENGINE)
+        self.refused(tree, commit, "家の下", self.home / "case" / "wheelhouse" / "try")
+
+    def test_out_in_git_tree(self):
+        tree, commit = self.core(mtb.ENGINE)
+        other = self.base / "repo"
+        other.mkdir()
+        g(other, "init", "-q")
+        self.refused(tree, commit, "Git の作業ツリーの中", other / "bundles")
+
+    def test_out_symlink(self):
+        tree, commit = self.core(mtb.ENGINE)
+        real = self.base / "real-out"
+        real.mkdir()
+        link = self.base / "link-out"
+        link.symlink_to(real)
+        self.refused(tree, commit, "リンク", link)
+
+    def test_bundle_exists(self):
+        tree, commit = self.core(mtb.ENGINE)
+        (self.out / f"{mtb.ENGINE}-{commit[:12]}").mkdir(parents=True)
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual((code, stdout), (1, ""))
+        self.assertIn("既にあります", stderr)
+        self.assertEqual(list((self.out / f"{mtb.ENGINE}-{commit[:12]}").iterdir()), [])
+        self.assertEqual(self.pins_seen, [], "作る前の照らしの前に組み立てを始めた")
+
+
+class RefusesTheBuildTest(Base):
+    """組み立ての道具の出力と、 作った wheel を照らし、 合わなければ束を残さずに止める。"""
+
+    def test_engine_tool_reports_other_commit(self):
+        bad = FAKE_BUILD_WHEEL.replace("commit={commit}", "commit={'0' * 40}")
+        tree, commit = self.core(mtb.ENGINE, try_files={"scripts/build_wheel.py": bad})
+        self.refused(tree, commit, "commit が違います", before_build=False)
+
+    def test_engine_tool_reports_other_sha(self):
+        bad = FAKE_BUILD_WHEEL.replace("sha256={hashlib.sha256(wheel.read_bytes()).hexdigest()}", "sha256={'0' * 64}")
+        tree, commit = self.core(mtb.ENGINE, try_files={"scripts/build_wheel.py": bad})
+        self.refused(tree, commit, "sha256 が違います", before_build=False)
+
+    def test_engine_tool_fails(self):
+        tree, commit = self.core(mtb.ENGINE, try_files={"scripts/build_wheel.py": "import sys\nsys.exit(1)\n"})
+        self.refused(tree, commit, "が通りません", before_build=False)
+
+    def test_engine_wheel_has_untracked_content(self):
+        bad = FAKE_BUILD_WHEEL.replace("z.writestr(n, (ROOT / n).read_bytes())", "z.writestr(n, b'compiled')")
+        tree, commit = self.core(mtb.ENGINE, try_files={"scripts/build_wheel.py": bad})
+        self.refused(tree, commit, "commit の木の同じ道のファイルと違います", before_build=False)
+
+    def wheel_case(self, files: dict, name: str = "", meta: "tuple[str, str]" = ("mirumeai-gdm-inspection-engine", VERSION),
+                   twice: bool = False) -> str:
+        tree, commit = self.core(mtb.ENGINE)
+        made = self.base / "made"
+        made.mkdir()
+        wheel = write_wheel(made / (name or f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl"), files, *meta)
+        if twice:
+            write_wheel(made / f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-manylinux.whl", files, *meta)
+        with self.assertRaises(mtb.Refuse) as cm:
+            mtb.check_wheel(wheel, made, tree, commit, mtb.ENGINE)
+        return str(cm.exception)
+
+    def good(self) -> dict:
+        return {"mirumeai_gdm_inspection_engine/__init__.py": b"X = 1\n"}
+
+    def test_wheel_outside_namespace(self):
+        self.assertIn("外の物", self.wheel_case({**self.good(), "other/x.py": b"x"}))
+
+    def test_wheel_not_in_tree(self):
+        self.assertIn("同じ道のファイルと違います",
+                      self.wheel_case({**self.good(), "mirumeai_gdm_inspection_engine/extra.py": b"x"}))
+
+    def test_wheel_without_init(self):
+        self.assertIn("__init__.py がありません",
+                      self.wheel_case({"mirumeai_gdm_inspection_engine/web/page.html": b"<p>ok</p>\n"}))
+
+    def test_wheel_metadata_version(self):
+        self.assertIn("METADATA", self.wheel_case(self.good(), meta=("mirumeai-gdm-inspection-engine", "9.9.9")))
+
+    def test_wheel_metadata_name(self):
+        self.assertIn("METADATA", self.wheel_case(self.good(), meta=("mirumeai-other", VERSION)))
+
+    def test_wheel_name(self):
+        self.assertIn("名前が", self.wheel_case(self.good(), name=f"mirumeai_other-{VERSION}-py3-none-any.whl"))
+
+    def test_wheel_duplicate_names(self):
+        tree, commit = self.core(mtb.ENGINE)
+        made = self.base / "made"
+        made.mkdir()
+        wheel = write_wheel(made / f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl", self.good(),
+                            "mirumeai-gdm-inspection-engine", VERSION)
+        with zipfile.ZipFile(wheel, "a") as z, mock.patch("warnings.warn"):
+            z.writestr("mirumeai_gdm_inspection_engine/__init__.py", b"X = 1\n")
+        with self.assertRaises(mtb.Refuse) as cm:
+            mtb.check_wheel(wheel, made, tree, commit, mtb.ENGINE)
+        self.assertIn("2 つあります", str(cm.exception))
+
+    def test_wheel_climbs_out_of_record(self):
+        self.assertIn("外の物", self.wheel_case(
+            {**self.good(), f"mirumeai_gdm_inspection_engine-{VERSION}.dist-info/../../evil.py": b"x"}))
+
+    def test_wheel_without_metadata(self):
+        tree, commit = self.core(mtb.ENGINE)
+        made = self.base / "made"
+        made.mkdir()
+        wheel = write_wheel(made / f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl", self.good(),
+                            "mirumeai-gdm-inspection-engine", VERSION, metadata=False)
+        with self.assertRaises(mtb.Refuse) as cm:
+            mtb.check_wheel(wheel, made, tree, commit, mtb.ENGINE)
+        self.assertIn("METADATA がありません", str(cm.exception))
+
+    def test_wheel_metadata_two_versions(self):
+        tree, commit = self.core(mtb.ENGINE)
+        made = self.base / "made"
+        made.mkdir()
+        wheel = write_wheel(made / f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl", self.good(),
+                            "mirumeai-gdm-inspection-engine", VERSION, meta_extra="Version: 9.9.9\n")
+        with self.assertRaises(mtb.Refuse) as cm:
+            mtb.check_wheel(wheel, made, tree, commit, mtb.ENGINE)
+        self.assertIn("METADATA", str(cm.exception))
+
+    def test_two_wheels(self):
+        self.assertIn("1 つでありません", self.wheel_case(self.good(), twice=True))
+
+    def test_wheel_good(self):
+        tree, commit = self.core(mtb.ENGINE)
+        made = self.base / "made"
+        made.mkdir()
+        wheel = write_wheel(made / f"mirumeai_gdm_inspection_engine-{VERSION}-py3-none-any.whl", self.good(),
+                            "mirumeai_gdm_inspection_engine", VERSION)
+        self.assertEqual(mtb.check_wheel(wheel, made, tree, commit, mtb.ENGINE), VERSION)
+
+    def test_gdm_build_leaves_nothing(self):
+        tree, commit = self.core(mtb.GDM)
+
+        def compiled(py, stage, made):
+            return write_wheel(made / f"mirumeai_gdm_inspection-{VERSION}-cp310-cp310-linux_x86_64.whl",
+                               {"mirumeai_gdm_inspection/__init__.py": b"\x7fELF"}, "mirumeai-gdm-inspection", VERSION)
+
+        with mock.patch.object(mtb, "build_gdm", compiled):
+            self.refused(tree, commit, "同じ道のファイルと違います", before_build=False)
+
+    def test_bundle_removed_when_writing_fails(self):
+        tree, commit = self.core(mtb.ENGINE)
+        with mock.patch.object(mtb.shutil, "copyfile", side_effect=OSError("書けない")), \
+                self.assertRaises(OSError):
+            self.run_tool(tree, commit)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def fake_python(self, wheels: int, code: int = 0) -> Path:
+        """`python -m build ... --outdir <made> <stage>` の代わり: made に wheel を `wheels` 個置いて `code` で終わる。"""
+        py = self.base / f"fake-python-{wheels}-{code}"
+        py.write_text(f"#!{sys.executable}\nimport sys, zipfile\nfrom pathlib import Path\n"
+                      "out = Path(sys.argv[sys.argv.index('--outdir') + 1])\n"
+                      f"for i in range({wheels}):\n"
+                      "    zipfile.ZipFile(out / f'mirumeai_gdm_inspection-0.1.{i}-cp310-cp310-linux_x86_64.whl', 'w').close()\n"
+                      f"sys.exit({code})\n", encoding="utf-8")
+        py.chmod(0o755)
+        return py
+
+    def test_build_gdm_counts_wheels(self):
+        stage, made = self.base / "stage", self.base / "made"
+        stage.mkdir()
+        made.mkdir()
+        self.assertEqual(REAL_BUILD_GDM(self.fake_python(1), stage, made).name,
+                         "mirumeai_gdm_inspection-0.1.0-cp310-cp310-linux_x86_64.whl")
+        for n, py in ((0, self.fake_python(0)), (2, self.fake_python(2))):
+            with self.subTest(wheels=n):
+                for w in made.glob("*.whl"):
+                    w.unlink()
+                with self.assertRaises(mtb.Refuse) as cm:
+                    REAL_BUILD_GDM(py, stage, made)
+                self.assertIn("1 つでありません", str(cm.exception))
+        with self.assertRaises(mtb.Refuse) as cm:
+            REAL_BUILD_GDM(self.fake_python(1, code=1), stage, made)
+        self.assertIn("が通りません", str(cm.exception))
+
+
+class ToolIdentityTest(unittest.TestCase):
+    """記録の `build.tool_commit` は、 道具の置き場の HEAD の中身と道具が同じときだけ書く。"""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = Path(td.name).resolve()
+        g(self.root, "init", "-q")
+        self.tool = self.root / mtb.TOOL
+        self.head = put(self.root, {mtb.TOOL: "# 道具\n"}, "道具")
+
+    def test_same(self):
+        with mock.patch.object(mtb, "HERE", self.tool):
+            self.assertEqual(mtb.tool_identity(), self.head)
+
+    def test_changed(self):
+        self.tool.write_text("# 変えた\n", encoding="utf-8")
+        with mock.patch.object(mtb, "HERE", self.tool), self.assertRaises(mtb.Refuse):
+            mtb.tool_identity()
+
+    def test_not_in_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            tool = Path(td).resolve() / mtb.TOOL
+            tool.parent.mkdir(parents=True)
+            tool.write_text("# 道具\n", encoding="utf-8")
+            with mock.patch.object(mtb, "HERE", tool), self.assertRaises(mtb.Refuse) as cm:
+                mtb.tool_identity()
+        self.assertIn("HEAD を読めません", str(cm.exception))
+
+    def test_not_tracked(self):
+        other = self.root / "scripts" / "platform" / "copy"
+        other.mkdir()
+        copy = other / "make_try_bundle.py"
+        copy.write_text("# 道具\n", encoding="utf-8")
+        with mock.patch.object(mtb, "HERE", copy), self.assertRaises(mtb.Refuse):
+            mtb.tool_identity()
+
+
+class EnvTest(unittest.TestCase):
+    """流す命令に、 pip と git の場所と読み方を変える名前を渡さない。"""
+
+    def test_pip_env(self):
+        with mock.patch.dict(os.environ, {"PIP_INDEX_URL": "http://x", "_PIP_X": "1", "PYTHONPATH": "/x",
+                                          "GIT_DIR": "/x", "KEEP": "1"}):
+            env = mtb.pip_env()
+        self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+        self.assertNotIn("PIP_INDEX_URL", env)
+        self.assertNotIn("_PIP_X", env)
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("GIT_DIR", env)
+        self.assertEqual(env["KEEP"], "1")
+
+    def test_git_env(self):
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/x", "GIT_INDEX_FILE": "/x"}):
+            env = mtb.git_env()
+        self.assertNotIn("GIT_DIR", env)
+        self.assertNotIn("GIT_INDEX_FILE", env)
+        self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

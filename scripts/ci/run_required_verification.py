@@ -67,6 +67,15 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     ほかの処理が多いときは検査の時間が延び、 時間の上限のある段が止まりやすくなるおそれがある。 2026-12-11 に、
     ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、 変異の確かめの 12 片が 204〜291 秒で、 上限
     900 秒の約 1/3 だった。 CPU を使い切るほど混んだときは測っていない（MirumeAI/GDM-inspection-engine#1011 で追う）
+  ・**job の umask は 022 に決める**（#527。 MirumeAI/development-docs#1050 の 2026-12-17 の利用者の決定の 1 つ目）。
+    流した人の shell の umask（077・002 など）を受け継がない。 道具は、 作業の場所を取った後、 job を流す前（変異の行を
+    選ぶ前）に自分の process の umask を 022 にし、 job のスレッドと段の process（clone・venv・試験）はそれを受け継ぐ
+    （umask は process 全体の値。 優先度と同じく、 スレッドと段の process を作る前に決める）。 job の置き場（`job-NN` と
+    その下の clone の置き場・仮の HOME・一時の場所、 変異の行を選ぶ置き場とその下）は、 umask 022 で作った形と同じ 755
+    を、 作った後に chmod で決める（流す人の umask と上のフォルダの setgid によらない）。 流すときに 1 行で出し、 記録の
+    行（「umask 022」）と段ごとの記録の `summary.json`（`umask` と、 流した人の umask の `caller_umask`）にも出す。
+    道具が終わるときに元の umask に戻す。 流した人の umask を受け継ぐと、 作る物の権限を照らす試験とその変異の確かめの
+    答えが、 流す人で変わった（MirumeAI/GDM-inspection-engine#1029 で、 umask 077 で流した変異の確かめが FAIL）
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
     job の clone・venv・仮の HOME（`job-*`）を消して止まる（`--keep` なら残す。 段は別の session で動くので、
     道具だけが止まると残っていた。 #149）。 作業の場所と段ごとの記録（`logs/`。 `summary.json` は無い）は残り、
@@ -121,7 +130,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 結果は段ごとの終了コード・試験の件数・飛ばした試験の件数で、 PASS のときは
 PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
 流した道具の版（正本と同じか。 選び方の道具 `scoped_check.py` も正本と同じときだけ「正本と同じ」）・
-変異の確かめの形（全部か、 選んだ行の数）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
+変異の確かめの形（全部か、 選んだ行の数）・job の umask も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
 `--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない・既定の作業の場所が使えない〔道が
 長すぎるなど〕・`--nice` が 0 から 19 でない）。
@@ -227,6 +236,17 @@ NICE_MAX = 19
 #: ならない）、 読んだら消す（段の process には、 決めた名前の環境変数しか渡らない）
 BOOTSTRAP_ENV = "MIRUME_RV_BOOTSTRAPPED"
 NICE_BEFORE_ENV = "MIRUME_RV_NICE_BEFORE"
+#: job の umask（#527。 MirumeAI/development-docs#1050 の 2026-12-17 の利用者の決定の 1 つ目）。 道具は、 job を流す前
+#: （変異の行を選ぶ前。 選ぶときも PR のコードを動かす）に自分の process の umask をこの値にし、 job のスレッドと段の
+#: process（clone・venv・試験）はそれを受け継ぐ（umask は process 全体の値で、 スレッドごとには決められない。 優先度と
+#: 同じく、 スレッドと段の process を作る前に決める）。 流す人の shell の umask を受け継ぐと、 作る物の権限を照らす試験と、
+#: その変異の確かめの答えが、 流す人で変わった（MirumeAI/GDM-inspection-engine#1029 の 1 回目で、 umask 077 で流した
+#: 変異の確かめが FAIL）。 022 は GitHub の runner と、 ふつうの shell の値。 道具が終わるときに元に戻す
+JOB_UMASK = 0o022
+#: job の置き場（`job-NN` と、 その下の clone の置き場・仮の HOME・一時の場所、 変異の行を選ぶ置き場とその下）の権限
+#: （#527）。 umask 022 で作った形と同じ 755 を、 作った後に chmod で決める（流す人の umask と上のフォルダの setgid に
+#: よらない）。 作業の場所（700）の下なので、 ほかの人には見えない
+JOB_DIR_MODE = 0o777 & ~JOB_UMASK
 #: `--work` を渡さないときの作業の場所の置き場（利用者の cache の下の `mirumeai/<これ>/<番号>`。 #415）。 片付けの道具
 #: （case_cache.py の WORK_PARENTS）が扱う決まった置き場と同じ形（名前は 1〜9 桁の数）。 システムの一時の置き場に
 #: 作っていたときは、 誰も片付けずに溜まった（#415 の追記。 約 600 個・約 130 GB）
@@ -1599,6 +1619,22 @@ def _lower_priority(target: int) -> tuple:
     return before, before
 
 
+def _set_umask(target: int) -> tuple:
+    """道具の process の umask を target にし、 (流す人の umask〔前の値〕, 後の値) を返す（#527）。
+
+    umask は process 全体の値で、 job のスレッドと段の process はこの後に作るので受け継ぐ。 前の値は、 道具が終わるときに
+    `main` が戻す（同じ process で main を呼ぶ試験と、 道具を読み込んで使う物に持ち越さない）。"""
+    return os.umask(target), target
+
+
+def _job_dir(d: Path) -> None:
+    """job の置き場の dir d を新しく作り、 JOB_DIR_MODE（755）にする（#527）。 既にあれば FileExistsError（job の置き場は
+    いつも新しい物）。 上のフォルダは作らない（呼ぶ側が上から順に作る）。 mkdir の権限は umask で欠け、 上のフォルダの
+    setgid を受け継ぐので、 作った後に chmod で決める（流す人の umask と、 道具が umask を決める順によらない）。"""
+    os.mkdir(d, JOB_DIR_MODE)
+    os.chmod(d, JOB_DIR_MODE)
+
+
 def _default_work_root() -> Path:
     """`--work` を渡さないときの作業の場所の置き場（#415）。 利用者の cache（片付けの道具と同じく、 `XDG_CACHE_HOME`
     か `~/.cache` を絶対の道にした物）の下の `mirumeai/w`。 錠の置き場の環境変数（試験用）では変わらない。"""
@@ -1827,8 +1863,9 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
              pythons: dict, real_cache: Path, thread_env: dict | None = None) -> dict:
     spec = job["spec"]
     ws, home, temp = jobdir / "ws", jobdir / "home", jobdir / "temp"
-    for d in (ws, home, temp):
-        d.mkdir(parents=True)
+    # job の置き場は、 流す人の umask と上のフォルダの setgid によらず 755 で作る（#527）
+    for d in (jobdir, ws, home, temp):
+        _job_dir(d)
     files = {k: temp / k.lower() for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
     for p in files.values():
         p.write_text("")
@@ -2141,6 +2178,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
         return MutationScope(f"選べない変更がある: {shown}" + (f" ほか {len(stop) - 3}" if len(stop) > 3 else ""))
     sel = work / MUTATION_SELECT_DIR
     root = sel / "repo"
+    _job_dir(sel)                       # job の置き場と同じく、 流す人の umask によらず 755 で作る（#527）
     _clone(a.target, a.head_sha, root, a.origin_url)
     files = set(sc.tree_files(root))
     version = sorted(plan.pythons)[0] if plan.pythons else f"{sys.version_info[0]}.{sys.version_info[1]}"
@@ -2154,7 +2192,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
         if got:
             return MutationScope(f"workflow の変更が試験の行のほかに及ぶ: {_show(got[0][0])}〔{got[0][1]}〕")
     for d in ("home", "temp"):
-        (sel / d).mkdir(parents=True, exist_ok=True)
+        _job_dir(sel / d)
     env = dict(_base_env(real_cache), HOME=str(sel / "home"), TMPDIR=str(sel / "temp"), PYTHONDONTWRITEBYTECODE="1")
     tables, canon_root = {}, None
     for kind, d in sorted({(x["kind"], x["dir"]) for x in found}):
@@ -2183,7 +2221,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
         tables[(kind, d)] = (table_file, rows, sc.select_rows(rows, before, set(changed), files))
     # 選んだ行を、 同じ表を流す変異の行に分ける（同じ検査の行をまとめる。 どの行もちょうど 1 度。 組の数は `_shares`）
     rows_dir = work / MUTATION_ROWS_DIR
-    rows_dir.mkdir()
+    _job_dir(rows_dir)
     helper = rows_dir / "run_selected.py"
     helper.write_text(RUN_SELECTED, encoding="utf-8")
     texts: dict = {}                    # (id(job), 段の番号) → 書き換えた行の並び
@@ -2254,6 +2292,8 @@ def main(argv: list | None = None) -> int:
         return 2
     finally:
         _release_lock(state)            # どの終わり方でも外す（process が終われば OS も外す。 #219）
+        if "umask_before" in state:     # job の umask にしたなら、 流す人の umask に戻す（#527）
+            os.umask(state.pop("umask_before"))
 
 
 def _main(argv: list | None, state: dict) -> int:
@@ -2491,6 +2531,16 @@ def _main(argv: list | None, state: dict) -> int:
         if problem:
             print(f"流せません: 既定の作業の場所の置き場 {_show(work_root)} {problem}", file=sys.stderr)
             return 2
+    # job の umask を決める（#527）。 job のスレッドと段の process（変異の行を選ぶ処理も）を作る前に、 道具の process の
+    # umask にする（受け継がせる）。 作業の場所と錠は、 それより前に流す人の umask によらない権限で作り終えている
+    a.umask_before, a.umask_now = _set_umask(JOB_UMASK)
+    state["umask_before"] = a.umask_before          # main が終わるときに戻す
+    if a.umask_now != a.umask_before:
+        print(f"umask: job と段の process は {a.umask_now:03o} で流します（流した人の shell の {a.umask_before:03o} は"
+              f" 受け継ぎません。 job の clone の置き場・仮の HOME・一時の場所は {JOB_DIR_MODE:o}）", flush=True)
+    else:
+        print(f"umask: {a.umask_now:03o}（流した人の shell と同じ。 job と段の process も同じ。 job の clone の置き場・"
+              f"仮の HOME・一時の場所は {JOB_DIR_MODE:o}）", flush=True)
     logs = work / "logs"
     real_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     done_jobs, outcome, blocks = {}, {}, {}
@@ -2652,15 +2702,19 @@ def _main(argv: list | None, state: dict) -> int:
                "canonical_ref": a.canonical_ref, "canonical": a.canonical_sha,
                "tool_blob": tool_blob, "tool_same_as_canonical": tool_same, "mutations": scope.summary(),
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
-               "skipped_workflows": plan.skipped}
+               "skipped_workflows": plan.skipped,
+               # job と段の process の umask と、 流した人の shell の umask（#527。 8 進の 3 桁）
+               "umask": f"{a.umask_now:03o}", "caller_umask": f"{a.umask_before:03o}"}
     # 名前に孤立した surrogate があっても落ちずに書く（JSON の文字列の中で \udXXX の escape になる。 #121）
     logs.mkdir(parents=True, exist_ok=True)     # job が 1 つも流れないと、 置き場がまだ無い（#360）
     (logs / "summary.json").write_bytes(
         json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace"))
     wfs = len({j["workflow"] for j in jobs})
+    # job の umask も記録の行に入れる（#527。 流した人の umask によらず同じ。 この項の無い記録は前の版の道具の物で、
+    # 流した人の umask を job が受け継いでいる）
     detail = (f"{a.target_slug} head {a.head_sha[:12]}・{base_note}・{canon_note}・{tool_note}・{scope.note()}・"
-              f"workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・飛ばした試験 {n_skip} 件・"
-              f"{time.monotonic() - t_all:.0f} 秒")
+              f"umask {a.umask_now:03o}・workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・"
+              f"飛ばした試験 {n_skip} 件・{time.monotonic() - t_all:.0f} 秒")
     print()
     if passed:
         print(f"結果: PASS（{detail}）")

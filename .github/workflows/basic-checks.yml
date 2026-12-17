@@ -274,6 +274,12 @@ jobs:
       - name: 混入の検査そのもの
         run: python scripts/ci/test_customer_data.py
 
+      # **混入の検査の守りを 1 つずつ壊すと、 上の試験が落ちること**（#509）。 前は両 Core の変異の表が Core の
+      # 写しに当てていた。 Core が写しを持たなくなると当てる先が無いので、 ここで正本に当てる（#406 の段 2）。
+      # 表は scripts/ci/mutation_check.py（形は Core の表と同じ。 仕組み自身を壊す行は mutation_self の job）
+      - name: 混入の検査の守りを壊す変異
+        run: python scripts/ci/mutation_check.py
+
       # **顧客の間の混入の検査そのもの。** 顧客 Repository の最初の登録で、
       # 別の案件の構成のファイルと PLC の表が入り、 名前の検査にも配る道具の
       # 確かめにも見つからなかった。 それを架空の 2 つの案件で再現し、 検査の

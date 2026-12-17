@@ -1440,7 +1440,7 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
     SPLIT = {"scripts/ci/test_new_customer_repo.py": ("NEW_REPO_TEST_PART", ("heavy", "rest"))}
     #: 試験のファイルでない、 段で流す検査（命令の言葉の並び）
     CHECKS = (("scripts/ci/basic_checks.py",), ("scripts/ci/import_check.py",), ("scripts/ci/customer_data_check.py",),
-              ("scripts/ci/mutation_engine.py", "self"))
+              ("scripts/ci/mutation_engine.py", "self"), ("scripts/ci/mutation_check.py",))
     #: 試験のファイルを探さない dir（雛形は案件の Repository で流す。 ほかは Git の中・cache・venv）
     SKIP_DIRS = {"templates", ".git", "__pycache__", "node_modules", ".venv", "venv"}
 

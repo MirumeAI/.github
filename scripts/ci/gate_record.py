@@ -26,6 +26,14 @@
 止まる。 確かめられないもの（Reviewer の報告の中身・Reviewer を立てたか〔人が頼んだか〕・人の判断が要る変更かの読み・
 follow-up の分け方）は、 渡されたとおりに書く。
 
+**merge の命令**（#515）: `gate` が作る merge の命令は、 作業ツリーに `cd` せず、 git を流さない。 Pull Request の
+Repository の main（`gh api repos/<owner>/<名前>/commits/main`）が門の記録の時の main と同じで、 正本の main も同じときだけ、
+`gh pr ready`（draft のとき）と `gh pr merge <番号> -R <owner>/<名前> --squash --match-head-commit <head>` へ進む。 写しの
+同期の道具が状態の置き場に作る Core の作業ツリー（共通ルールの clone の隣の外。 ガードがそこでの Core の fetch を止める。
+#471）の Pull Request でも、 どの場所からでもそのまま流せる。 道具の中の照らし（作業ツリーでの main の fetch など）は
+今のまま（道具の中の git はガードを通らない）。 `merged` は、 渡した作業ツリーで `git rev-parse` と `gh pr view` を読むだけで、
+作業ツリーの head も使わず、 git の書き込みも fetch もしない（同じ Repository の clone なら、 どれを渡しても同じ）。
+
 決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`
 （「Reviewer を頼む」の雛形と「Merge の門」）。 雛形が変わったら、 ここも合わせる。
 
@@ -402,7 +410,15 @@ MUTATIONS = re.compile(r"・変異 (?:(?P<all>全部)|選んだ (?P<picked>[0-9]
 #: 正本（共通の検査の道具の置き場）。 記録の行の正本の commit を、 merge の前の今の正本の main と照らす
 #: （RV の後に正本が進んだら、 その記録は門に使わない。 development-docs#762 の 2-a。 #311）
 CANONICAL = "MirumeAI/.github"
-CANONICAL_MAIN = ("api", f"repos/{CANONICAL}/commits/main", "--jq", ".sha")
+
+
+def repo_main(slug: str) -> tuple:
+    """`slug`（`<owner>/<名前>`）の GitHub の main の commit を読む gh の引数（merge の命令が、 作業ツリーに依らずに main の
+    進みを照らす。 #515）。"""
+    return ("api", f"repos/{slug}/commits/main", "--jq", ".sha")
+
+
+CANONICAL_MAIN = repo_main(CANONICAL)
 
 HERE = Path(__file__).resolve().parent
 #: 写しの同期の照らし（`gate --sync`）で、 正本の中身を読む clone（この道具の置き場。 試験は差し替える）
@@ -1790,12 +1806,17 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
 
 
 def merge_command(ctx: Ctx, main: str, canon: str) -> str:
-    """head を固定した merge の命令（main と正本の main が門の記録の後に進んでいたら、 merge まで進まない形）。"""
-    ready = f"gh pr ready {ctx.number} && " if ctx.pr.get("isDraft") else ""
-    return (f"cd {shlex.quote(str(ctx.wt))} && git {' '.join(FETCH_MAIN)}"
-            f" && [ \"$(git rev-parse origin/main)\" = \"{main}\" ]"
+    """head を固定した merge の命令（main と正本の main が門の記録の後に進んでいたら、 merge まで進まない形）。
+
+    作業ツリーに `cd` せず、 git を流さない（#515）。 Pull Request の Repository の main と正本の main は `gh api` で
+    GitHub から読み、 `gh pr ready`・`gh pr merge` は `-R` で Pull Request の Repository を名指しする。 写しの同期の
+    道具が状態の置き場に作る Core の作業ツリー（共通ルールの clone の隣の外）でも、 ガード（#471。 そこでの Core の
+    fetch を止める）と食い違わず、 どの場所からでもそのまま流せる。"""
+    repo = shlex.quote(ctx.slug)
+    ready = f"gh pr ready {ctx.number} -R {repo} && " if ctx.pr.get("isDraft") else ""
+    return (f"[ \"$(gh {' '.join(map(shlex.quote, repo_main(ctx.slug)))})\" = \"{main}\" ]"
             f" && [ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{canon}\" ]"
-            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head}")
+            f" && {ready}gh pr merge {ctx.number} -R {repo} --squash --match-head-commit {ctx.head}")
 
 
 # ---------------------------------------------------------------- merged・body
@@ -1890,12 +1911,13 @@ def main(argv: "list | None" = None) -> int:
             for note in ctx.notes:
                 print(note, file=sys.stderr)
             if ctx.masked:
-                # 顧客 Repository では、 作業ツリーの道も画面に出さない
+                # 顧客 Repository では、 merge の命令（Repository の名前を含む）も画面に出さない
                 _write(a.out + ".merge", cmd + "\n")
-                print(f"merge の命令は {a.out}.merge に書きました（門の記録を投稿してから流す。main が進んでいたら止まる）",
-                      file=sys.stderr)
+                print(f"merge の命令は {a.out}.merge に書きました（門の記録を投稿してから流す。作業ツリーに cd しないので、"
+                      "どの場所からでも流せる。main が進んでいたら止まる）", file=sys.stderr)
             else:
-                print("merge の命令（門の記録を投稿してから流す。main が進んでいたら止まる）:", file=sys.stderr)
+                print("merge の命令（門の記録を投稿してから流す。作業ツリーに cd しないので、どの場所からでも流せる。"
+                      "main が進んでいたら止まる）:", file=sys.stderr)
                 print(cmd, file=sys.stderr)
         else:
             ctx, text = {"review": cmd_review, "merged": cmd_merged, "body": cmd_body}[a.cmd](a)

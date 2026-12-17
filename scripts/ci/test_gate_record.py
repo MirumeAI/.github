@@ -2969,6 +2969,9 @@ CANON_READ = (
     "scripts/ci/test_guard_main.sh", "dev/test_make_venvs.py",
     # 評価の記録の型の検査（#457 の入力 `run-evaluation-record-check`）
     "scripts/ci/evaluation_record_check.py",
+    # 標準の置き場と生成物の検査（#404 の入力 `run-standard-layout-check`）と、 それが実行のときに道で読む正本の納品書類の
+    # 作業場所の `.gitignore`（雛形の根の並びと `.gitignore` の型は道具の中に持ち、 雛形は読まない）
+    "scripts/ci/standard_layout_check.py", "docs/マニュアル_仕様書/.gitignore",
     # それが正本の置き場から道で読む物（名前の import でないので、 import の走査では捉えない）: `dev/` の試験が読み込む
     # 道具と据え付けの道具（同じ試験が読む版の記録の検査と再利用 workflow は上にある）・ガードの回帰テストが照らすガード・
     # 評価の記録の型の検査が照らしを読み込む `/experiment` の道具（#457）

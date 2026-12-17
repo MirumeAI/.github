@@ -24,6 +24,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true。`evaluation/` を持たない Repository では照らす物が無い〕で流す。#457）。 |
+| `standard_layout_check.py` | 顧客 Repository の置き場と Git に入れる物が、開発の標準（1 章の置き場・3 章の「生成物は Git に入れない」）から外れていないかを照らす。Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み）と、雛形の根と正本の `docs/マニュアル_仕様書/.gitignore` が外す形のファイル、雛形と決まりの外の根の置き場を止め、今ある外れは止めずに数える（物差しが読む 1 行の JSON `standard-layout-counts:`。名前・道・値を入れない。development-docs#967）。顧客 Repository かは名前〔`customer-` で始まる〕で見分け、ほかの Repository では照らさない。事業の雛形の無い案件〔`versions.yaml` の `core_set: machine_vision`〕は根の並びを数えるだけ。例外の一覧は道具の中に決まりの文書の根拠つきで持つ。再利用 workflow の入力 `run-standard-layout-check`〔既定 true〕で流す。#404）。 |
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 
@@ -129,7 +130,7 @@ python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out mer
 python scripts/ci/customer_isolation_check.py --root <顧客 Repository> --report-only
 ```
 
-PyYAML が要ります。終了コードは 0 が合格（`--report-only` のときは、混入の疑いがあっても 0。最後の行を見る）、1 が混入の疑い、2 が宣言・設定・検査の誤り（照らせないときは合格にしない）です。見るもの（層 1・S1〜S6、新しい形のレシピと機体の設定、納品書類の作業場所 `docs/` の原稿と素材〔D。宣言に無い IP と `trig_` で始まる語は不合格。地の文の 4 つの数の版は IP とみなすので `version:` の鍵の形で書く。画像〔.svg を除く〕・PDF・Office の資料・zip は読まず、数を参考に出す〔Git でない根では .gitignore で外れる物も数える〕。文字の形〔.md・.yaml・.txt・.svg など。拡張子の無い名前と点で始まる名前も〕は、中身に NUL があっても文字として照らす。ほかの形で中身の初めの 8000 バイトに NUL のあるファイル〔字形・動画など〕は、大きさによらず 1 MiB ずつ読んで照らし〔NUL を除いた字と、UTF-16 の BOM があれば UTF-16 として読み直した字も。大きさの上限で止めず、上限を超えても照らす〕、当たらなければ数を参考に出す。下のリンクと submodule は断る。根の `Docs/` などの大文字小文字の書き違いの置き場は、`config/`・`dev/` の書き違いと同じく止める〔終了コード 2〕。development-docs#931・#395・#399〕）は道具の冒頭、運用の決まり（人の確認・宣言の増え方・有効にする順）は development-docs の `03_customer_development/customer_isolation_check.md` にあります。宣言は次の例のように書きます（値は文書用の架空のもの）。
+PyYAML が要ります。終了コードは 0 が合格（`--report-only` のときは、混入の疑いがあっても 0。最後の行を見る）、1 が混入の疑い、2 が宣言・設定・検査の誤り（照らせないときは合格にしない）です。見るもの（層 1・S1〜S6、新しい形のレシピと機体の設定、納品書類の作業場所 `docs/` の原稿と素材〔D。宣言に無い IP と `trig_` で始まる語は不合格。地の文の 4 つの数の版は IP とみなすので `version:` の鍵の形で書く。画像〔.svg を除く〕・PDF・Office の資料・zip は読まず、数を参考に出す〔Git でない根では .gitignore で外れる物も数える〕。文字の形〔.md・.yaml・.txt・.svg など。拡張子の無い名前と点で始まる名前も〕は、中身に NUL があっても文字として照らす。ほかの形で中身の初めの 8000 バイトに NUL のあるファイル〔字形・動画など〕は、大きさによらず 1 MiB ずつ読んで照らし〔NUL を除いた字と、UTF-16 の BOM があれば UTF-16 として読み直した字も。大きさの上限で止めず、上限を超えても照らす〕、当たらなければ数を参考に出す。下のリンクと submodule は断る。根の `Docs/` などの大文字小文字の書き違いの置き場は、`config/`・`dev/` の書き違いと同じく止める〔終了コード 2〕。development-docs#931・#395・#399〕、評価の記録の置き場 `evaluation/`〔E。`docs/` と同じ関数で同じに照らす。所見の符号の頭だけが E。#404〕）は道具の冒頭、運用の決まり（人の確認・宣言の増え方・有効にする順）は development-docs の `03_customer_development/customer_isolation_check.md` にあります。宣言は次の例のように書きます（値は文書用の架空のもの）。
 
 <!-- customer-profile.yaml の例 -->
 ```yaml

@@ -164,11 +164,17 @@ GITHUB_URL = re.compile(r"(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.
                         r"(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
 #: git を待つ秒
 GIT_TIMEOUT = 300
-#: Repository の場所を決める git の変数（受け継ぐと、 名指しした clone でなくほかの Repository を読む。 #292）
+#: Repository の場所を決める git の変数（受け継ぐと、 名指しした clone でなくほかの Repository を読む。 #292）。
+#: 読み込みの頭で外し（下。 正本の道具の決まりの形）、 git を流すたびにも外す（読み込んだ後に環境を変えて呼ぶ形のため）
 GIT_ENV_DROP = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
                 "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
                 "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
                 "GIT_COMMON_DIR")
+for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+              "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+              "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+              "GIT_COMMON_DIR"):
+    os.environ.pop(_name, None)
 
 HEADER = re.compile(r"===== Required Verification: (?P<slug>.*)")
 HEAD = re.compile(r"head: (?P<sha>[0-9a-f]{40})(?:（.*)?")

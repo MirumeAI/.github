@@ -10,9 +10,10 @@ A・D）。 **案件の Repository へ写さず、 正本の clone から `--rep
 
 決まりの正本は MirumeAI/development-docs の `03_customer_development/customer_repository_structure.md`（「入れ方」・
 「管理者の試しの venv」・「移る間」と案件のフォルダの表）と `recipes_and_machines.md`（「製品のパッケージの入れ方」）: 組の venv
-は、 移る間は Core を今ある開発の版の commit の作業ツリーから editable で入れ（作業ツリーは新しく作らない。 下の決定 6-A）、 管理者の
-試しの venv は Core を配布物から editable でなく入れる（下の「管理者の試しの venv」）。 製品のパッケージは依存を入れない形で
-入れる。 Core を名前で index から取らない。 入れた後に、 各 venv が lock のままかを確かめる。
+は、 移る間は Core を今ある開発の版の commit の作業ツリーから editable で入れ（作業ツリーは新しく作らない。 下の決定 6-A）、 移った
+組（--release。 目標構造の「移る順」の 4）は versions.yaml の Release の版の Core を配布物から editable でなく入れる（下の「組の venv を
+配布物から入れる」）。 管理者の試しの venv は Core を配布物から editable でなく入れる（下の「管理者の試しの venv」）。 製品の
+パッケージは依存を入れない形で入れる。 Core を名前で index から取らない。 入れた後に、 各 venv が lock のままかを確かめる。
 
 案件に依る所は、 案件の Repository（`--repo` の clone か作業ツリー。 無ければ、 この道具を置いた木）の根の `pyproject.toml` から読む
 （read_declaration。 決定 D）:
@@ -53,7 +54,8 @@ development-docs#687 の段 6 で外した（MirumeAI/.github#281）。 形の�
 MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読む物）が無ければ、 何も作る前に止まる（--check も知らせて
 終了コード 1）。 今ある作業ツリーでの入れ直し（製品のパッケージの入れ直し・--rebuild）は通す。 組の venv を作り直す・
 入れ直すとき・Core の版を替えるときは、 運用の決まりのとおり先に人に聞く（組を配布物から入れる形に移すのは目標構造の
-「移る順」の 4。 案件のフォルダの Core の clone と `.venvs/src/` は、 組が読む物として変えず・動かさず・fetch もしない）。
+「移る順」の 4 で、 人に聞いてから --release で入れ直す〔下の「組の venv を配布物から入れる」〕。 案件のフォルダの Core の clone と
+`.venvs/src/` は、 組が読む物として変えず・動かさず・fetch もしない）。
 
 管理者の試しの venv（--try。 MirumeAI/.github#470。 決まりの正本は development-docs の目標構造の「管理者の試しの venv」）:
 組と分けた置き場 `.venvs/try/`（`.venvs/try/web`・`.venvs/try/ai`）に、 Core を配布物から editable でなく入れる（案件の
@@ -99,6 +101,38 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
   - 試しの印には置き場（`place`）と試しの束（`<鍵>_try`・`<鍵>_try_sums`・`<鍵>_try_version`）を足して組の印と見分け、 pip の
     出力は `.cache/make_venvs/try/` に書く（development-docs#779 の利用者の選択。 作業ルートと設定の置き場所は 1-a。 #313）
   - マシンビジョンの組の --try は決定の外なので今のまま（`.venvs/try/mv`。 --try-sums・--try-from は使えない）
+
+組の venv を配布物から入れる（--release。 MirumeAI/.github#520。 決まりの正本は development-docs の目標構造の「管理者チームと
+作業者チーム」の「入れ方」と「移る順」の 4）: 組の `.venvs/web`・`.venvs/ai` に、 versions.yaml の Release の版の Core を、 案件の
+フォルダの Product Release の束（`wheelhouse/<Core の置き場>/<タグ>/`）から editable でなく入れる。 Core の作業ツリー・`.venvs/src/`・
+案件のフォルダの Core の clone は、 読まず（git を流さない）・作らず・変えず・消さない。
+  - 版: versions.yaml の各 Core の節の tag・commit・sha256sums_sha256・wheel_sha256（どれかが無い・形が違えば止める。 照らさずに
+    入れる形は作らない）。 versions.dev.yaml は読まない（組は Release の版だけを使う。 目標の形）。 流した木に versions.dev.yaml が
+    在れば知らせる（撮像側の起動の土台は、 versions.dev.yaml で選んだ Core が配布物のときは試しの束から入れた物だけを受ける
+    ので、 その木から起こすと、 選んだ Core の照らしで断る。 MirumeAI/GDM-inspection-engine#1068）
+  - 照らし（据え付けの道具 deploy/bundle/install_venvs.py と同じ形。 どれか外れたら何も作らずに止める。 --check でも照らす）:
+    束がタグの置き場に 1 つだけ在る（前の名前と新しい名前の両方に在れば止める）・release.json の tag・commit が versions.yaml と
+    同じ・SHA256SUMS の sha256 が sha256sums_sha256 と同じ・束の全部のファイルが SHA256SUMS に載って sha256 が合う（余分・
+    リンク・普通でない物を断る。 撮像側は 2 つの lock、 PDM は PDM の配布物の wheel が要る）・release.json の本体の wheel がその
+    Core の配布物の版の wheel で、 その sha256 と release.json の wheel_sha256 が wheel_sha256 と同じ・組合せ（判定の venv。 撮像側の
+    束の release.json の pdm の節が、 使う PDM の束の tag・SHA256SUMS の sha256・commit と同じ）・撮像側の lock の決まり。 各 venv を
+    作る直前にも全部を照らし直し、 計画の時と違えば止める
+  - 入れ方と入れた後の確かめ: 試しの venv の Product Release の束の形と同じ（撮像側は束の lock を撮像側自身の行ごと hash で、
+    PDM は束の wheelhouse から <PDM の配布物>[web] を、 index なしで。 製品のパッケージは流した木から依存なしの editable で。
+    入れた後に、 各 Core の記録が 1 つで版が束と同じ・editable でない・venv の中から読まれる・RECORD の中身が合うことと、 組と
+    同じ確かめ）。 pip の出力は `.cache/make_venvs/` に書く
+  - 印: 入れ方（`install: release`）と、 Core ごとに入れた束の tag（`<鍵>_release`）・版（`<鍵>_version`）・SHA256SUMS の
+    sha256（`<鍵>_sums`）・本体の wheel の sha256（`<鍵>_wheel_sha256`）を書く（`<鍵>` には versions.yaml の commit）
+  - 移り方（今ある `.venvs/src/` の作業ツリーで入れた組から。 目標構造の「移る順」の 4）: 組の venv を入れ直す前に、 運用の決まり
+    （development-docs の `04_environment/inspection_system_operation.md`）のとおり人に聞く。 先に `--release --check` で計画と
+    照らしを見せ（何も変えない）、 人が承知したら `--release --rebuild` で、 この道具が作った組の venv だけを消して作り直す
+    （--rebuild が無ければ、 作業ツリーから入れた組を見つけて、 この案内を出して止まる）。 入れ直した後も、 `.venvs/src/` の
+    作業ツリー（中の .venv などのリンクは、 新しい組の venv を指したまま残る）と Core の clone は、 組が読まないことを確かめる
+    まで組が読む物として扱い、 組が動くことを確かめた後に、 人が名指しして承認した物だけを消す（この道具は消さない）
+  - 移った後: --release を付けずに流すと、 配布物から入れた組を見つけて、 何も作る前に止まる（作業ツリーから入れる形へは
+    戻さない。 戻すかは人が決め、 人がその venv を消してから流す）。 --only で片方だけを流すとき、 もう片方の組の venv が
+    違う入れ方の印なら止まる（組の 2 つの venv の Core の入れ方をそろえる）
+  - マシンビジョンの組では使えない（配布物を作らない）。 --try とは一緒に使えない
 
 Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Core を GDM の名前に替える間（MirumeAI/.github#270・#274）に
 受けた前の名前は、 段 6 で外した（MirumeAI/.github#281）。 今は次の名前だけを使う。
@@ -186,6 +220,10 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 試しの束から作る（上の「管理者の試しの venv」。 --try-sums は
                                                                 試しの束を使う Core ごとに渡す。 --check も使える。 マシン
                                                                 ビジョンの組の --try は今のまま作る）
+  python3 dev/make_venvs.py --python <Python 3.10> --release [--check|--rebuild]
+                                                                組の venv を、 versions.yaml の Release の版の Core の配布物から
+                                                                入れる（上の「組の venv を配布物から入れる」。 今の組から移るのは
+                                                                人に聞いてから）
   --only web|ai                                                片方だけ（製品のパッケージを入れる・入れ直すときに、 もう片方の
                                                                 記録が clone と合わなければ、 入れずに止まる）
 
@@ -194,7 +232,7 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 前に「途中」で置き、 確かめが通ったら「完了」にする（どの段で落ちても --rebuild で消して作り直せる）。
 
 しないこと: `wheelhouse/` に書かない（--try が照らした試しの束を `wheelhouse/try/` に新しく置くほか。 置いた物も書き換えない）・
-`.venvs/src/` に作業ツリーを作らない・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
+`.venvs/src/` に作業ツリーを作らない（--release でも、 今ある作業ツリーと Core の clone を消さない）・clone の checkout を動かさない・印の無い venv（人や別の道具が作った物）を消さない・
 ほかの案件のフォルダの venv に触れない（作る・入れ直す・消すのは、 この Repository の親の案件のフォルダの `.venvs/web`・
 `.venvs/ai`〔マシンビジョンの組は `.venvs/mv`〕だけ。 --try では `.venvs/try/` の下の同じ名前だけ）・カメラの SDK を入れない。 root では流さない。 pip の出力は案件のフォルダの `.cache/make_venvs/` に書く
 （捨ててよい物）。
@@ -1231,7 +1269,8 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
 NEW_TREE_STOP = ("この道具は .venvs/src/ に Core の作業ツリーを新しく作りません（移る間は、 案件のフォルダの Core の clone から"
                  " .venvs/src/ を新しく作らない決まり。 MirumeAI/development-docs の目標構造の「移る間」・#1064。 2026-12-17 の利用者の"
                  "決定 6-A。 MirumeAI/.github#470）。 今ある作業ツリーでの入れ直しは通します。 組の venv を作り直す・Core の版を"
-                 "替えるときは、 運用の決まりのとおり人に聞く（組を Core の配布物から入れる形に移すのは目標構造の「移る順」の 4）")
+                 "替えるときは、 運用の決まりのとおり人に聞く（組を Core の配布物から入れる形に移すのは目標構造の「移る順」の 4 で、"
+                 " 人に聞いてから --release で入れ直す。 MirumeAI/.github#520）")
 
 
 def worktree_state(clone: Path, dest: Path, commit: str) -> str:
@@ -2134,7 +2173,8 @@ def _try_install(py: Path, lock: Path) -> "list[str]":
 
 
 def create_try(name: str, venv: Path, python: str, p: dict, repo: Path, run) -> None:
-    """試しの venv を作って入れる（venv の dir と途中の印を `python -m venv` より先に置く。 組の create と同じ）。 判定の venv は、
+    """試しの venv（と、 --release の組の venv。 どちらの Core も Product Release の束の形）を作って入れる（venv の dir と途中の
+    印を `python -m venv` より先に置く。 組の create と同じ）。 判定の venv は、
     PDM の束（Product Release の束か、 試しの束の祖先の束）から <PDM の配布物>[web] を入れ、 試しの束なら PDM の wheel を入れ替える。
     撮像側は、 試しの束なら祖先の束の lock（撮像側自身の行を外した物）の後に試しの wheel を、 Product Release の束なら束の lock
     （撮像側自身の行も hash で）を入れる。 最後に製品のパッケージを依存なしの editable で。"""
@@ -2274,16 +2314,7 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
         if st in REBUILD_STATES and not (opts.rebuild or opts.check):
             raise Stop(f"{label}/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
     if opts.check:
-        ok = True
-        for name, st in venv_states.items():
-            if st == "same":
-                bad = checked_try(name, p["venvs"] / name, p, repo, make_runner(None))
-                say(f"{label}/{name} の確かめ: {'合う' if not bad else '合わない'}")
-                for b in bad:
-                    say(f"  {b}")
-                ok = ok and not bad
-            elif st in REBUILD_STATES:
-                ok = False
+        ok = check_from_bundles(p, repo, venv_states, make_runner, label, say)
         say("--check なので何も作っていません（試しの束も写していません）" + ("" if ok else "（作り直しか直しが要ります）"))
         return 0 if ok else 1
     logdir = case / ".cache" / "make_venvs" / TRY
@@ -2302,6 +2333,32 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
             raise Stop("試しの venv に入れる束が、 計画の時から替わりました（束を確かめてから流し直す）")
         return q
     p = again()
+    make_from_bundles(opts, p, repo, only, venv_states, run, label, again, say)
+    say(f"できました（{label}）。 起こすのは撮像側の起動の土台の直し（MirumeAI/GDM-inspection-engine#1068）と、 その Release の"
+        "後です。 確かめ直すときは --check を付けて流します")
+    return 0
+
+
+def check_from_bundles(p: dict, repo: Path, venv_states: "dict[str, str]", make_runner, label: str, say) -> bool:
+    """束から入れた venv（試しの venv と --release の組）の --check: 今の計画と同じ venv を確かめ（verify_try）、 合うかを返す
+    （作り直しが要る venv があれば合わない）。"""
+    ok = True
+    for name, st in venv_states.items():
+        if st == "same":
+            bad = checked_try(name, p["venvs"] / name, p, repo, make_runner(None))
+            say(f"{label}/{name} の確かめ: {'合う' if not bad else '合わない'}")
+            for b in bad:
+                say(f"  {b}")
+            ok = ok and not bad
+        elif st in REBUILD_STATES:
+            ok = False
+    return ok
+
+
+def make_from_bundles(opts, p: dict, repo: Path, only: "tuple[str, ...]", venv_states: "dict[str, str]", run, label: str,
+                      again, say) -> None:
+    """束から入れる venv（試しの venv と --release の組）を作る・製品のパッケージを入れ直す・確かめる（同じ入れ方と照らし）。
+    `again` は、 束を全部照らし直して計画の時と同じかを確かめた計画を返す（各 venv を作る直前〔消す前〕に流す）。"""
     problems, stale = product_stale(p["venvs"], venv_states, only, repo, run, label)
     for name in only:
         venv = p["venvs"] / name
@@ -2324,8 +2381,174 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
             say(f"  合わない: {b}")
         finish(name, venv, p["want"][name], bad)
         say(f"{label}/{name}: 確かめが通りました")
-    say(f"できました（{label}）。 起こすのは撮像側の起動の土台の直し（MirumeAI/GDM-inspection-engine#1068）と、 その Release の"
-        "後です。 確かめ直すときは --check を付けて流します")
+
+
+# ---------------------------------------------------------------- 組の venv を配布物から入れる（--release。 MirumeAI/.github#520）
+
+#: 組の印の入れ方の鍵と値（--release で作った組。 作業ツリーから editable で入れた組の印には、 この鍵が無い）
+INSTALL_KEY, RELEASE_INSTALL = "install", "release"
+#: versions.yaml の Core の節で --release が要る値（据え付けの道具の read_versions と同じ）
+RELEASE_FIELDS = ("tag", "commit", "sha256sums_sha256", "wheel_sha256")
+#: 作業ツリーから editable で入れた今の組から、 配布物から入れる組へ移るときの案内（目標構造の「移る順」の 4。 頭の説明の
+#: 「移り方」）
+MOVE_TO_RELEASE = ("今の組は、 Core を .venvs/src/ の作業ツリーから editable で入れた形です。 配布物から入れ直すのは目標構造の"
+                   "「移る順」の 4 で、 運用の決まり（development-docs の 04_environment/inspection_system_operation.md）のとおり"
+                   "先に人に聞く。 --release --check で計画と照らしを見せ（何も変えない）、 人が承知したら --release --rebuild で、"
+                   " この道具が作った組の venv だけを消して作り直す。 .venvs/src/ の作業ツリーと Core の clone は、 この道具は"
+                   "読まず・変えず・消さない（組が読まないことを確かめるまで組が読む物として扱い、 入れ直した組が動くことを確かめた"
+                   "後に、 人が名指しして承認した物だけを消す）")
+#: 流した木に versions.dev.yaml が在るときの知らせ（--release は読まない。 撮像側の起動の土台は読む）
+RELEASE_DEV_NOTE = ("この木に versions.dev.yaml がありますが、 --release は読みません（組は versions.yaml の Release の版だけを"
+                    "使う。 目標の形）。 撮像側の起動の土台（MirumeAI/GDM-inspection-engine#1068 の後）は、 versions.dev.yaml で"
+                    "選んだ Core が配布物のときは試しの束から入れた物だけを受けるので、 この木から組を起こすと、 選んだ Core の"
+                    "照らしで断ります（組の木に versions.dev.yaml を置かない）")
+
+
+def release_marked(venv: Path) -> "bool | None":
+    """組の venv の印の入れ方: True（--release で作った）・False（作業ツリーから入れた形の印）・None（印が無い）。"""
+    if venv.is_symlink() or not (venv / MARK).is_file():
+        return None
+    return _read_mark(venv).get(INSTALL_KEY) == RELEASE_INSTALL
+
+
+def release_pins(repo: Path) -> "dict[str, dict[str, str]]":
+    """versions.yaml の各 Core の節の tag・commit・sha256sums_sha256・wheel_sha256（道具の中の Core の名前 → 値）。 無い・形が
+    違えば止める（照らさずに入れる形は作らない）。 versions.dev.yaml は読まない。"""
+    path = repo / "versions.yaml"
+    if not path.is_file():
+        raise Stop("versions.yaml がありません（--release は versions.yaml の Release の版の配布物から入れる）")
+    sections = _versions_yaml_sections(path)
+    out = {}
+    for key in CORES:
+        sel = {f: (sections.get(key, {}).get(f) or "").split("#", 1)[0].strip().strip("'\"") for f in RELEASE_FIELDS}
+        if not RELEASE_TAG.fullmatch(sel["tag"]) or not HEX40.fullmatch(sel["commit"]):
+            raise Stop(f"versions.yaml の {key} の節に、 Product Release の tag（vX.Y.Z）と 40 桁の commit がありません"
+                       "（--release は Release の版を選んでから流す）")
+        for f in ("sha256sums_sha256", "wheel_sha256"):
+            if not HEX64.fullmatch(sel[f]):
+                raise Stop(f"versions.yaml の {key} の節に、 64 桁の {f} がありません（Core の記録 releases/vX.Y.Z.json から"
+                           "写す。 --release は束と wheel をこの値と照らしてから入れ、 照らさずに入れる形は作らない）")
+        out[key] = sel
+    return out
+
+
+def release_side(case: Path, key: str, sel: dict) -> dict:
+    """組の venv（--release）に入れる Core 1 つの Product Release の束を決め、 versions.yaml の節（sel）と照らす（頭の説明の
+    「組の venv を配布物から入れる」の照らし。 据え付けの道具の find_bundle・check_bundle と同じ形）。 Core の clone を読まない。"""
+    places = bundle_places(case / "wheelhouse", key)
+    found = tagged_bundles(places, sel["tag"])
+    if not found:
+        raise Stop(f"{SAY[key]}の Product Release の束（{sel['tag']}。 versions.yaml）が {'・'.join(map(str, places))} に"
+                   "ありません（versions.yaml の版の束を、 sha256 で確かめて置いてから流す）")
+    if len(found) > 1:
+        raise Stop(f"{SAY[key]}の配布物 {sel['tag']} が、 置き場の前の名前と新しい名前の両方に在ります: "
+                   f"{'・'.join(map(str, found))}（どちらを使うか決められません。 人が確かめて 1 つにしてから流す）")
+    rel = found[0]
+    what = f"{SAY[key]}{' ' if SAY[key].isascii() else ''}の配布物 {rel.name} "
+    if rel.is_symlink() or not rel.is_dir():
+        raise Stop(f"{what}が dir でありません（かリンクです）: {rel}")
+    data = release_record(rel, what)
+    if data["tag"] != sel["tag"] or data["commit"] != sel["commit"]:
+        raise Stop(f"{what}の release.json の tag・commit（{data['tag']}・{data['commit'][:12]}）が、 versions.yaml"
+                   f"（{sel['tag']}・{sel['commit'][:12]}）と違います")
+    digest = release_sums(rel, key)
+    if digest != sel["sha256sums_sha256"]:
+        raise Stop(f"{what}の SHA256SUMS の sha256（{digest[:12]}）が、 versions.yaml の sha256sums_sha256"
+                   f"（{sel['sha256sums_sha256'][:12]}）と違います（束を写し直すか、 版の選び方を確かめる）")
+    wheel = data.get("wheel")
+    parts = wheel[:-4].split("-") if isinstance(wheel, str) and wheel.endswith(".whl") and "/" not in wheel else []
+    if len(parts) < 5 or normalize(parts[0]) != DISTS[key] or parts[1] != data["version"]:
+        raise Stop(f"{what}の release.json の本体の wheel が、 {DISTS[key]} の版 {data['version']} の wheel でありません")
+    path = rel / "wheelhouse" / wheel
+    if (path.is_symlink() or not path.is_file() or sha256_file(path) != sel["wheel_sha256"]
+            or data.get("wheel_sha256") != sel["wheel_sha256"]):
+        raise Stop(f"{what}の本体の wheel の sha256 が、 versions.yaml の wheel_sha256（{sel['wheel_sha256'][:12]}）と違います"
+                   "（release.json の wheel_sha256 も）")
+    return {"key": key, "pin": sel["commit"], "mode": "release", "release": rel, "data": data, "digest": digest,
+            "version": data["version"], "wheel_sha256": sel["wheel_sha256"]}
+
+
+def _release_mark(side: dict) -> dict:
+    key = side["key"]
+    return {**_core_mark(side), f"{key}_sums": side["digest"], f"{key}_wheel_sha256": side["wheel_sha256"]}
+
+
+def release_plan(case: Path, repo: Path, pyver: "tuple[int, int, int]", only: "tuple[str, ...]") -> dict:
+    """組の venv（--release）の作る物の計画（何も作らない）。 入れる前の照らしは、 ここで全部済ませる（--check でも流す。 venv を
+    作る直前にも流し直す）。 案件のフォルダの Core の clone と .venvs/src/ を読まない。"""
+    if tuple(pyver[:2]) != PYTHON:
+        raise Stop(f"Python {PYTHON[0]}.{PYTHON[1]} で流してください（今は {'.'.join(map(str, pyver))}。 PDM の配布物は cp310）")
+    decl = read_declaration(repo)
+    product_version(repo, decl["package"])
+    check_case(case, repo)
+    sels = release_pins(repo)
+    venvs = place_checks(case, repo, trial=False)
+    keys = (IA_KEY, PDM_KEY) if "ai" in only else (IA_KEY,)
+    sides = {key: release_side(case, key, sels[key]) for key in keys}
+    ia, lock = sides[IA_KEY], None
+    if "ai" in only:
+        lock = check_combination(ia, sides[PDM_KEY])
+    pdm_wheels = wheel_versions(sides[PDM_KEY]["release"] / "wheelhouse") if "ai" in only else None
+    locks = {name: bundle_lock(ia["release"], name, pdm_wheels if name == "ai" else None) for name in only}
+    common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)), INSTALL_KEY: RELEASE_INSTALL,
+              "product": str(repo), "product_name": decl["name"]}
+    want = {"web": {**common, "venv": "web", **_release_mark(ia)}}
+    if "ai" in only:
+        want["ai"] = {**common, "venv": "ai", **_release_mark(ia), **_release_mark(sides[PDM_KEY])}
+    seen = {key: [s["pin"], str(s["release"]), s["digest"], s["wheel_sha256"]] for key, s in sides.items()}
+    return {"venvs": venvs, "sides": sides, "lock": lock, "locks": locks, "package": decl["package"],
+            "want": {k: want[k] for k in only}, "seen": json.dumps(seen, sort_keys=True, ensure_ascii=False)}
+
+
+def main_release(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, ...]") -> int:
+    """組の venv（`.venvs/web`・`.venvs/ai`）を、 versions.yaml の Release の版の Core の配布物から入れる（頭の説明の「組の venv を
+    配布物から入れる」）。 照らせないときは、 何も作らずに止まる。"""
+    pyver = python_version(opts.python)
+    p = release_plan(case, repo, pyver, only)
+    label = where(p["venvs"])
+    for key, s in p["sides"].items():
+        say(f"{CORES[key]}: {s['data']['tag']}（versions.yaml の {s['pin'][:12]}）→ Product Release の束 {s['release']}"
+            "（SHA256SUMS と本体の wheel を versions.yaml の sha256sums_sha256・wheel_sha256 と照らしました。 Core は editable で"
+            "なく入れ、 .venvs/src/ と Core の clone を読みません）")
+    if p["lock"] is not None:
+        say(f"組合せ: 使う PDM の束は、 撮像側の束の release.json の pdm の節が選ぶ束（{p['lock']['tag']}）と同じです")
+    if os.path.lexists(repo / "versions.dev.yaml"):
+        say(f"注意: {RELEASE_DEV_NOTE}")
+    for other in VENVS:
+        if other not in only and release_marked(p["venvs"] / other) is False:
+            raise Stop(f"{label}/{other} は Core を .venvs/src/ の作業ツリーから入れた組の形です。 --only {only[0]} で片方だけを"
+                       "配布物から入れると、 組の 2 つの venv の Core の入れ方が食い違います（--only を付けずに流す）。 "
+                       + MOVE_TO_RELEASE)
+    venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
+    moving = [name for name, st in venv_states.items() if st in REBUILD_STATES and release_marked(p["venvs"] / name) is False]
+    for name, st in venv_states.items():
+        say(f"{label}/{name}: " + ("Core を .venvs/src/ の作業ツリーから入れた今の組" if name in moving else STATE_TEXT[st]))
+        if st in REBUILD_STATES and not (opts.rebuild or opts.check):
+            if name in moving:
+                raise Stop(f"{label}/{name} は、 配布物から入れる形に移っていません。 {MOVE_TO_RELEASE}")
+            raise Stop(f"{label}/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
+    if opts.check:
+        ok = check_from_bundles(p, repo, venv_states, make_runner, label, say)
+        if moving:
+            say(f"{'・'.join(moving)} は配布物から入れる形に移っていません。 {MOVE_TO_RELEASE}")
+        say("--check なので何も作っていません" + ("" if ok else "（作り直しか直しが要ります）"))
+        return 0 if ok else 1
+    logdir = case / ".cache" / "make_venvs"
+    logdir.mkdir(parents=True, exist_ok=True)
+    run = make_runner(logdir / f"{datetime.datetime.now():%Y%m%dT%H%M%S}.log")
+    say(f"pip の出力: {run.log}")
+
+    def again() -> dict:
+        """束を全部照らし直し、 計画の時と同じかを確かめる（各 venv を作る直前）。"""
+        q = release_plan(case, repo, pyver, only)
+        if q["seen"] != p["seen"] or q["want"] != p["want"]:
+            raise Stop("組の venv に入れる束が、 計画の時から替わりました（束を確かめてから流し直す）")
+        return q
+    make_from_bundles(opts, p, repo, only, venv_states, run, label, again, say)
+    say(f"できました（{label}。 Core は versions.yaml の Release の版の配布物から入れました）。 .venvs/src/ の作業ツリーと Core の"
+        " clone は、 この道具は読まず・消しません（作業ツリーの中の .venv などのリンクは、 この組の venv を指したまま残ります）。"
+        " 組が動くことを確かめた後に、 人が名指しして承認した物だけを消します（目標構造の「移る順」の 4）。 確かめ直すときは"
+        " --release --check を付けて流します")
     return 0
 
 
@@ -2532,6 +2755,9 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
     ap.add_argument("--try-from", metavar="置き場",
                     help="--try で、 まだ案件のフォルダに無い試しの束を照らして写す元（プラットフォームのセッションが作った束の置き場。"
                     " ~/MirumeAI/try-bundles）")
+    ap.add_argument("--release", action="store_true",
+                    help="組の venv（.venvs/web・.venvs/ai）を、 versions.yaml の Release の版の Core の配布物から editable でなく"
+                    "入れる（.venvs/src/ と Core の clone を読まない。 #520）。 今の組から移るのは、 人に聞いてから --release --rebuild")
     opts = ap.parse_args(argv)
     make_runner = make_runner or Runner
     say = lambda text: print(f"[venvs] {text}", flush=True)  # noqa: E731
@@ -2552,15 +2778,28 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                        " Repository の clone か作業ツリーを渡してください）")
         if (opts.try_sums or opts.try_from) and not opts.trial:
             raise Stop("--try-sums と --try-from は --try と一緒に使います")
+        if opts.release and opts.trial:
+            raise Stop("--release（組の venv）と --try（試しの venv）は一緒に使えません")
         case = repo.parent
         if core_set_of(repo) == MV_CORE_SET:
             if opts.try_sums or opts.try_from:
                 raise Stop("--try-sums と --try-from は外観検査の組の試しの venv だけに使えます（マシンビジョンの組は試しの束を使わない）")
+            if opts.release:
+                raise Stop("--release は外観検査の組の venv だけに使えます（マシンビジョンの組は配布物を作らない）")
             return main_mv(opts, case, repo, make_runner, say)
         only = (opts.only,) if opts.only else VENVS
         if opts.trial:
             # 試しの venv は配布物から入れる（Core の clone と作業ツリーを読まない。 #470）
             return main_try(opts, case, repo, make_runner, say, only)
+        if opts.release:
+            # 組の venv を versions.yaml の Release の版の配布物から入れる（Core の clone と作業ツリーを読まない。 #520）
+            return main_release(opts, case, repo, make_runner, say, only)
+        moved = [name for name in VENVS if release_marked(case / ".venvs" / name)]
+        if moved:
+            # 配布物から入れた組を、 作業ツリーから入れる形へ戻さない（Core の clone と作業ツリーを読む前に止める）
+            raise Stop(f"組の {'・'.join(f'.venvs/{n}' for n in moved)} は、 Core を配布物から入れた組です（--release で作った）。"
+                       " 確かめ・入れ直しは --release を付けて流す（作業ツリーから editable で入れる形へは戻しません。 戻すかは人が"
+                       "決め、 人がその venv を消してから流す）")
         p = plan(case, repo, python_version(opts.python), only)
         label = where(p["venvs"])
         for key in CORES:

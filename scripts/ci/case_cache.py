@@ -33,6 +33,16 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
      記録は、 理由を出して残す（安全な側）。
      この利用者の Required Verification の道具が流れている間（流れているか分からないときも）は、 終わりの行
      （`段ごとの記録: …` か、 包みが足す `rc=<数>`）の無い記録を残す（書き途中の記録を消さない）
+  1-b. **GitHub に無い head の記録**（gh が HTTP 422 を返す。 push していない・消えた head。 #449）。 ふつうは残す
+     （push して Pull Request を作る前の head の記録は使う物）。 次をすべて満たす記録だけを、 消せる物にする:
+     終わりの行がある・案件のフォルダの直下の clone（`.git` を持つ dir。 見ない置き場〔`CLONE_SKIP`。 片付けの一覧の
+     道具 case_cleanup.py の見ない置き場と同じ〕の中は見ず、 symlink は辿らない）のうち、 origin が記録の Repository
+     （大文字小文字を問わない）の物が 1 つ以上あり、 そのどれでも、 head がどの ref と reflog（作業ツリーごとの HEAD の
+     reflog も）からも辿れない（`git rev-list --all --reflog`。 ref の先頭・reflog にある物と、 その祖先は残す）・記録の
+     ファイルが `UNPUSHED_DAYS` 日（git が辿れない reflog を消す既定の期限と同じ 30 日）より前に書かれた。 clone が無い・
+     clone を git で読めない（origin を読めない dir が 1 つでもあるときも）・辿れる・新しい記録は、 どの条件で残したかを
+     出して残す。 消せる物にした記録は、 上の記録と同じく、 名指しする作業の場所も 2 の条件で一緒に消す。 404 などほかの
+     誤りの記録は今までどおり残す
   2. **作業の場所**。 消す記録が名指しする作業の場所（`段ごとの記録: <道>/logs` の `<道>`）は、 利用者の cache の
      下の `mirumeai/w/<数>`（検査の道具が `--work` を渡さないときに作る。 #415。 案件の包みも作る）か `mirumeai/sw/<名前>`（写しの同期の道具が作る）で、 そこまでに
      symlink が無く、 この利用者の dir で、 中の `logs/summary.json` の Repository と head が記録と同じときだけ、
@@ -53,6 +63,9 @@ Verification の出力は Pull Request の merge の後に消してよい、 git
      だけ（中身を出さずに照らす）。 合わない物・残す記録が名指しする物・中の記録が無い物・照らせない物は、 開かずに
      人に知らせる（決まりは development-docs の目標構造の `.cache/` の節。 #261・#265。 development-docs #651 の利用者
      の選択 2-a）
+
+git は読むだけ（1-b のときだけ、 案件のフォルダの直下の clone で `config --get remote.origin.url`・`rev-parse
+--git-common-dir`・`rev-list --all --reflog` を、 index を書かない形で流す。 clone の中は変えない）。
 
 **消すのは、 `.cache/rv-logs/` の直下の、 この利用者の普通のファイル（symlink でない）と、 上の 2 の条件の作業の
 場所だけ。** 作業ルート（`*_data`）・`.venvs`・`config`・`weights`・`wheelhouse`・clone など、 `.cache/` の外の物には
@@ -90,6 +103,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -138,6 +152,31 @@ RV_TOOL = "run_required_verification.py"
 PROC = "/proc"
 #: gh を待つ秒
 GH_TIMEOUT = 60
+#: GitHub に無い head の記録（push していない・消えた head）を消せる物にするまでの日数（記録のファイルの mtime から。
+#: #449）。 git が辿れない reflog を消す既定の期限（`gc.reflogExpireUnreachable` の 30 日）と同じ、 安全な側の値
+UNPUSHED_DAYS = 30
+#: GitHub に無い head の答え（gh が HTTP 422 を返す）の理由の文。 この理由のときだけ、 手元の clone で辿れるかを見る
+NO_HEAD = "GitHub にこの head が無い（push していない・消えた head）"
+#: 案件のフォルダの直下で clone を探さない名前（片付けの一覧の道具 case_cleanup.py の見ない置き場と同じ並び）と、
+#: 下の終わりの形の名前（作業ルート `*_data`・`*_data_try`）
+CLONE_SKIP = frozenset({".cache", ".claude", ".secrets", ".state", ".tools", ".venvs", "config", "weights", "wheelhouse"})
+CLONE_SKIP_SUFFIXES = ("_data", "_data_try")
+#: origin の URL から GitHub の Repository（owner/repo）を読む（case_cleanup.py と同じ形）
+GITHUB_URL = re.compile(r"(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
+                        r"(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
+#: git を待つ秒
+GIT_TIMEOUT = 300
+#: Repository の場所を決める git の変数（受け継ぐと、 名指しした clone でなくほかの Repository を読む。 #292）。
+#: 読み込みの頭で外し（下。 正本の道具の決まりの形）、 git を流すたびにも外す（読み込んだ後に環境を変えて呼ぶ形のため）
+GIT_ENV_DROP = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+                "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+                "GIT_COMMON_DIR")
+for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+              "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+              "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+              "GIT_COMMON_DIR"):
+    os.environ.pop(_name, None)
 
 HEADER = re.compile(r"===== Required Verification: (?P<slug>.*)")
 HEAD = re.compile(r"head: (?P<sha>[0-9a-f]{40})(?:（.*)?")
@@ -329,7 +368,7 @@ class GitHub:
             # 誤りの文は出さない（道に Repository の名前が入る）。 種類だけにする
             err = p.stderr or ""
             if "HTTP 422" in err or "No commit found" in err:
-                return None, "GitHub にこの head が無い（push していない・消えた head）"
+                return None, NO_HEAD
             if "HTTP 404" in err:
                 return None, "Repository かこの head を読めない（HTTP 404）"
             if "HTTP 401" in err or "auth login" in err or "authentication" in err.lower():
@@ -384,6 +423,98 @@ def decide(slug: str, sha: str, pulls: list) -> "tuple[bool, str]":
     why = [f"#{num} は merge 済み" if state == "closed" else f"#{num} の今の head は別（{head[:12]}）"
            for num, state, merged, head in prs]
     return True, "Pull Request " + "・".join(why)
+
+
+# ------------------------------------------------------------------ GitHub に無い head（#449）
+def _git(where, *args: str) -> "subprocess.CompletedProcess | None":
+    """git を読むだけで流す（index を書かない・聞き返さない・受け継いだ Repository の場所の変数を外す）。 流せなければ None。"""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    try:
+        return subprocess.run(["git", "-C", os.fspath(where), *args], capture_output=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+class Clones:
+    """案件のフォルダの直下の clone を、 GitHub の Repository ごとに引き、 どの ref・reflog からも辿れない commit かを
+    見る（読むだけ。 同じ問いは 1 回。 #449）。 GitHub に無い head の記録が出たときだけ見る。"""
+
+    def __init__(self, case: Path) -> None:
+        self.case = case
+        self.by_slug: "dict | None" = None      # Repository（小文字）→ [clone の dir]
+        self.unread = ""                        # 読めない物があれば理由（そのときは、 どの記録も消せる物にしない）
+        self.reach: dict = {}                   # git の共通の dir → (辿れる commit の集合 か None, 理由)
+
+    def _find(self) -> None:
+        self.by_slug = {}
+        try:
+            names = sorted(os.listdir(self.case))
+        except OSError as e:
+            self.unread = f"案件のフォルダを読めない（{_why(e)}）"
+            return
+        for name in names:
+            if name in CLONE_SKIP or name.endswith(CLONE_SKIP_SUFFIXES):
+                continue
+            p = self.case / name
+            st = _lstat(p)
+            if st is None or not stat.S_ISDIR(st.st_mode) or _lstat(p / ".git") is None:
+                continue                        # symlink・dir でない物・.git の無い dir
+            r = _git(p, "config", "--get", "remote.origin.url")    # origin が無ければ終了コード 1
+            if r is None or r.returncode not in (0, 1) or r.stderr.strip():
+                self.unread = "案件のフォルダの直下に、 git で origin を読めない clone がある"
+                return
+            m = GITHUB_URL.fullmatch(os.fsdecode(r.stdout).strip()) if r.returncode == 0 else None
+            if m:
+                self.by_slug.setdefault(m["slug"].lower(), []).append(p)
+
+    def of(self, slug: str) -> "tuple[list, str]":
+        """記録の Repository の clone（案件のフォルダの直下の dir）と、 読めない理由。"""
+        if self.by_slug is None:
+            self._find()
+        if self.unread:
+            return [], self.unread
+        return self.by_slug.get(slug.lower(), []), ""
+
+    def reachable(self, clone: Path) -> "tuple[set | None, str]":
+        """clone のどの ref（`--all`。 作業ツリーごとの HEAD も）と reflog（`--reflog`。 作業ツリーごとの HEAD の
+        reflog も）からも辿れる commit の集合（ref の先頭・reflog にある物と、 その祖先）。 読めなければ (None, 理由)。"""
+        r = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if r is None or r.returncode or r.stderr.strip() or not r.stdout.strip():
+            return None, "git の共通の dir を読めない"
+        common = os.path.realpath(os.fsdecode(r.stdout).rstrip("\n"))
+        if common not in self.reach:
+            r = _git(clone, "rev-list", "--all", "--reflog")
+            if r is None or r.returncode or r.stderr.strip():
+                self.reach[common] = (None, "git rev-list を読めない")
+            else:
+                self.reach[common] = (set(os.fsdecode(r.stdout).split()), "")
+        return self.reach[common]
+
+
+def unpushed(r: "Record", clones: Clones, now: float) -> "tuple[bool, str]":
+    """GitHub に無い head の記録を消してよいか（と理由。 #449）。 終わりの行があり、 案件のフォルダの直下に記録の
+    Repository の clone が 1 つ以上あって、 そのどれでも head がどの ref・reflog からも辿れず、 記録のファイルが
+    UNPUSHED_DAYS 日より前に書かれたときだけ消してよい。 ほかは、 どの条件で残したかを理由に書いて残す。"""
+    if not r.finished:
+        return False, f"{NO_HEAD}。 終わりの行が無い（GitHub に無い head の記録は、 終わりの行のある物だけを消す）"
+    found, why = clones.of(r.slug)
+    if why:
+        return False, f"{NO_HEAD}。 {why}（手元で辿れるかを確かめられないので残す）"
+    if not found:
+        return False, f"{NO_HEAD}。 案件のフォルダにこの Repository の clone が無い（手元で辿れるかを確かめられないので残す）"
+    for clone in found:
+        reach, why = clones.reachable(clone)
+        if reach is None:
+            return False, f"{NO_HEAD}。 手元の clone を読めない（{why}。 残す）"
+        if r.head in reach:
+            return False, (f"{NO_HEAD}。 手元の clone の Branch か reflog から辿れる（push する前の head の見込み。"
+                           " 使う物として残す）")
+    if now - r.st.st_mtime < UNPUSHED_DAYS * 86400:
+        return False, (f"{NO_HEAD}。 手元の clone のどの Branch・reflog からも辿れないが、 記録が {UNPUSHED_DAYS} 日より"
+                       "新しい（残す）")
+    return True, (f"{NO_HEAD}。 手元の clone のどの Branch・reflog からも辿れず、 記録が {UNPUSHED_DAYS} 日より古い")
 
 
 # ------------------------------------------------------------------ 検査の記録
@@ -509,8 +640,10 @@ def work_target(r: Record, roots: list) -> "tuple[Path | None, os.stat_result | 
     return p, st, ""
 
 
-def scan_logs(rv: Path, gh: GitHub, running: "bool | None", roots: list, out: "Out") -> list:
-    """`.cache/rv-logs/` の直下を見て、 記録ごとに消すか残すかを決める。"""
+def scan_logs(rv: Path, gh: GitHub, running: "bool | None", roots: list, out: "Out",
+              clones: "Clones | None" = None, now: "float | None" = None) -> list:
+    """`.cache/rv-logs/` の直下を見て、 記録ごとに消すか残すかを決める。 GitHub に無い head の記録は、 clones（案件の
+    フォルダの直下の clone）と now（今の時刻）で `unpushed` が決める（渡さなければ残す。 #449）。"""
     try:
         with os.scandir(rv) as it:
             entries = {e.name: e for e in it}
@@ -542,6 +675,9 @@ def scan_logs(rv: Path, gh: GitHub, running: "bool | None", roots: list, out: "O
                         if running else "終わりの行が無い（Required Verification が流れているか分からない）")
             continue
         pulls, why = gh.pulls(r.slug, r.head)
+        if pulls is None and why == NO_HEAD and clones is not None and now is not None:
+            r.delete, r.reason = unpushed(r, clones, now)
+            continue
         if pulls is None:
             r.reason = why
             continue
@@ -956,7 +1092,7 @@ def main(argv: "list | None" = None, *, running=checks_running) -> int:
             if state is not False:
                 print("注意: この利用者の Required Verification が流れている（か分からない）ので、"
                       " 終わりの行の無い記録は残します")
-            records = scan_logs(rv, GitHub(), state, roots, out)
+            records = scan_logs(rv, GitHub(), state, roots, out, Clones(case), time.time())
         scan_cache(cache, set(KNOWN) | set(a.keep), out)
 
     gone = [r for r in records if r.delete]

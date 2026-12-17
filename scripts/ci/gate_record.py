@@ -456,6 +456,7 @@ CANON_NOT_READ = {
     "scripts/ci/scoped_check.py": "scoped_check", "scripts/ci/test_scoped_check.py": "scoped_check",
     "scripts/ci/README.md": "README.md",
     "scripts/screen_walk/": "screen_walk",
+    "scripts/platform/": "scripts/platform",
     "templates/": "templates/",
     "README.md": "README.md", "CLAUDE.md": "CLAUDE.md", "SECURITY.md": "SECURITY.md", "SUPPORT.md": "SUPPORT.md",
 }

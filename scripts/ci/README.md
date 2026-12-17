@@ -27,6 +27,8 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 
+この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。今は Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`。#470）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。使い方は道具の冒頭の説明にあります。
+
 ## merge の前の検査（`run_required_verification.py`）
 
 Private の Repository では GitHub Actions を使いません。merge の前に、PR で動く workflow の段を、merge する head で手元で流して PASS させます（Required Verification）。命令を手で組み立てず、この道具で流します。流し方の細部は道具の冒頭、決まりは development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」にあります。

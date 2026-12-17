@@ -27,7 +27,10 @@ merge の前には正本の検査を流す。 出力の終わりにも、 そう
       (4) workflow に流し方を足した・変えた試験（下の、 試験の行だけの workflow の変更のとき）
   ・変異の行は、 workflow が流す変異の表（Core の `scripts/ci/mutation_check.py` の `TABLE` と、 正本の
     `scripts/ci/mutation_engine.py self`）のうち、 (a) 変えたファイルを壊す行、 (b) 変えた試験が捉える行、 (c) 表に足した・
-    直した行（merge-base の版の表と比べる）。 仕組みを分ける前の形の表（`mutation_engine.py` の無い Core の古い版）は選ばない
+    直した行（merge-base の版の表と比べる）。 写しを持たない Core の表（表の置き場に `mutation_engine.py` が無く、 表の file が
+    `MIRUMEAI_DOT_GITHUB` を書く。 #509）は、 仕組みをこの道具の clone の物で読み、 試験と変異の行を流す環境に、 この道具の
+    clone の根を `MIRUMEAI_DOT_GITHUB` で渡す（決まりは scripts/ci/README.md）。 仕組みを分ける前の形の表（`mutation_engine.py`
+    も `MIRUMEAI_DOT_GITHUB` の読み方も無い Core の古い版）は選ばない
 
 **選べない変更**（`UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。 依存の固定・CI の除外と許しの一覧・ガードと Claude Code の
 設定・変異の仕組み・混入の検査の宣言・Core の版の選び・workflow の部品）があれば、 何も流さずに、 正本の検査を全部流す
@@ -49,7 +52,8 @@ workflow に流す行を書く決まりなので、 workflow を選べない変�
     （`_base_env`）で流す。 作業ツリーでは何も動かさない（`--list` で変異の表を読むのも写しの中）
   ・試験は workflow の行の形で、 試験の file ごとに流す（`python -m unittest <名前>`・`python <試験の file>`・
     `bash <試験の sh>`・`unittest discover -s <置き場> -p <file の名前>`。 名前を書かずにまとめて流す行〔`$MODS` など〕の
-    試験は `python -m unittest <名前>`）。 行の前の環境変数・段と job の `env:`・`working-directory`・段の条件は使わない。
+    試験は `python -m unittest <名前>`）。 行の前の環境変数・段と job の `env:`・`working-directory`・段の条件は使わない
+    （写しを持たない Core の表の `MIRUMEAI_DOT_GITHUB` だけは、 上のとおりこの道具が渡す）。
     変えたファイルに近い試験（変えた試験・直に import する試験）から流す
   ・変異の行は、 表の `TABLE` の行を選んだ物に替えて（`Table._replace`）、 写しの中の変異の仕組みの `main` で流す。 同じ
     試験の行をまとめ、 いくつかの組に分けて同時に流す（試験の後に始める）
@@ -128,6 +132,10 @@ GENERIC_NAMES = {"__init__.py", "__main__.py", "README.md", "CLAUDE.md", ".gitig
 STDLIB = set(getattr(sys, "stdlib_module_names", ())) | {"test", "tests"}
 #: 変異の表の file の名前（中に全部の行の道を書くので、 (3) の書いているファイルに数えない）
 TABLE_NAMES = {"mutation_check.py"}
+#: 写しを持たない Core の表が、 変異の確かめの仕組みを読む正本（MirumeAI/.github）の clone の根を受ける環境変数（#509。
+#: 決まりは scripts/ci/README.md の「変異の確かめの仕組みを正本から読む」）。 表の置き場に仕組みの写しが無く、 表の file が
+#: この名前を書いていれば写しを持たない表として、 この道具の clone の根を渡す（仕組みもこの道具の clone の物を読む）
+DOT_GITHUB = "MIRUMEAI_DOT_GITHUB"
 
 #: venv の印（中身が揃った後に書く）と、 置き場の形の版（変えたら作り直す）
 VENV_MARK = "scoped-check-ok.json"
@@ -157,11 +165,11 @@ import json, sys
 sys.dont_write_bytecode = True
 d, kind, out = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path.insert(0, d)
-import mutation_engine as e
 if kind == "self":
+    import mutation_engine as e
     t = e.self_table()
 else:
-    import mutation_check as m
+    import mutation_check as m           # 表が仕組みを読む（置き場の写しか、 MIRUMEAI_DOT_GITHUB の正本）
     t = m.TABLE
 with open(out, "w", encoding="utf-8") as f:
     json.dump([[str(x) for x in r] for r in t.rows], f, ensure_ascii=False)
@@ -173,11 +181,12 @@ import json, sys
 sys.dont_write_bytecode = True
 d, kind, idx_file, total = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 sys.path.insert(0, d)
-import mutation_engine as e
 if kind == "self":
+    import mutation_engine as e
     t = e.self_table()
 else:
-    import mutation_check as m
+    import mutation_check as m           # 表が仕組みを読む（置き場の写しか、 MIRUMEAI_DOT_GITHUB の正本）
+    import mutation_engine as e          # 表が読んだ仕組み（同じ module）
     t = m.TABLE
 if len(t.rows) != total:
     print(f"表の行の数が選んだ時と違います（{len(t.rows)} と {total}）")
@@ -710,16 +719,29 @@ def dump_rows(python: str, root: Path, kind: str, d: str, env: dict) -> list:
     return rows
 
 
+def reads_canonical(table_text: str) -> bool:
+    """写しを持たない Core の表か（表の file が `DOT_GITHUB` を書く）。 表の置き場に仕組みの写しが無いときだけ使う（#509）。"""
+    return DOT_GITHUB in table_text
+
+
 def base_rows(python: str, root: Path, merge_base: str, kind: str, d: str, env: dict) -> "list | None":
-    """merge-base の版の表の行。 その版に表が無い・読めないときは None。"""
+    """merge-base の版の表の行。 その版に表が無い・読めないときは None。 その版の表が写しを持たない表で、 `DOT_GITHUB` を
+    渡すとき（env にあるとき）は、 仕組みの写しを置かずに、 表だけで読む（#509）。"""
     names = ["mutation_engine.py"] + ([] if kind == "self" else ["mutation_check.py"])
     with tempfile.TemporaryDirectory(prefix="msc-base-") as td:
+        got = {}
         for n in names:
             p = subprocess.run(["git", "-C", str(root), "show", f"{merge_base}:{d}/{n}"], capture_output=True)
-            if p.returncode:
+            got[n] = None if p.returncode else p.stdout
+        table = got.get("mutation_check.py")
+        if (got["mutation_engine.py"] is None and table is not None and DOT_GITHUB in env
+                and reads_canonical(table.decode("utf-8", "replace"))):
+            del got["mutation_engine.py"]
+        for n, data in got.items():
+            if data is None:
                 return None
             (Path(td) / d).mkdir(parents=True, exist_ok=True)
-            (Path(td) / d / n).write_bytes(p.stdout)
+            (Path(td) / d / n).write_bytes(data)
         try:
             return dump_rows(python, Path(td), kind, d, env)
         except (Stop, subprocess.TimeoutExpired):
@@ -1125,12 +1147,23 @@ def _main(a: argparse.Namespace, state: dict) -> int:
 
     wf = read_workflow(plan, fileset, versions[0])
     added = add_all_tests(wf, fileset)
+    # 写しを持たない Core の表（#509）: 仕組みはこの道具の clone の物を読み、 試験と変異の行を流す環境に、 この道具の
+    # clone の根を渡す（workflow の段は正本を取って渡すが、 この道具は段の env を使わないので、 ここで渡す）
+    canon_tables = {(kind, d) for kind, d in wf.mutations
+                    if kind == "core" and f"{d}/mutation_check.py" in fileset and f"{d}/mutation_engine.py" not in fileset
+                    and reads_canonical((root / d / "mutation_check.py").read_text(encoding="utf-8", errors="replace"))}
+    if canon_tables:
+        _say(f"変異の確かめの仕組み: 表（{', '.join(rv._show(d) for _k, d in sorted(canon_tables))} の mutation_check.py）は"
+             f"写しを持たないので、 この道具の clone の物を読みます（試験と変異の行に {DOT_GITHUB} でこの道具の clone の根を"
+             "渡す）")
 
     # 写し（変異の表を読むのも、 試験と変異を流すのも写しの中。 作業ツリーでは何も動かさない）
     state["work"] = work = _work_dir()
     copies = Copies(work, root)
     first = copies.make()
     base_env = rv._base_env(Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
+    if canon_tables:
+        base_env[DOT_GITHUB] = str(canonical)
 
     # 選ぶ
     graph = Graph(root, files)
@@ -1158,9 +1191,9 @@ def _main(a: argparse.Namespace, state: dict) -> int:
             table_file = f"{d}/mutation_check.py" if kind == "core" else f"{d}/mutation_engine.py"
             if table_file not in fileset:
                 continue
-            if f"{d}/mutation_engine.py" not in fileset:
-                _say(f"注意: 変異の表（{table_file}）が、 仕組みを分ける前の形（{d}/mutation_engine.py が無い）なので、"
-                     " 変異の行は選びません")
+            if f"{d}/mutation_engine.py" not in fileset and (kind, d) not in canon_tables:
+                _say(f"注意: 変異の表（{table_file}）が、 仕組みを分ける前の形（{d}/mutation_engine.py も {DOT_GITHUB} の"
+                     "読み方も無い）なので、 変異の行は選びません")
                 continue
             rows = dump_rows(sys.executable, first / "repo", kind, d, dump_env)
             before: "list | None" = None          # 表の file を変えていなければ、 足した・直した行は無い

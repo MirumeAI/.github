@@ -48,6 +48,11 @@ on:
         type: boolean
         required: false
         default: false
+      run-evaluation-record-check:
+        description: "Pull Request が足した・変えた評価の記録（evaluation/ の下）が、 開発の標準の 2 章の型に合うかを照らすか。 evaluation/ を持つ顧客 Repository で true にする。 変えていない記録は照らさない。 #457"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -168,6 +173,28 @@ jobs:
         env:
           CI_ROOT: ${{ github.workspace }}/target
         run: python -I -B -m unittest discover -s validators/dev -p 'test_*.py' -v
+
+      # **評価の記録の型**（顧客 Repository の evaluation/。 #457）。 照らしは /experiment の道具
+      # （.claude/scripts/work-setup.py の check）と同じ物を、 正本から読む。 Pull Request が足した・変えた記録だけを
+      # 照らし、 変えていない記録は読まない。 記録の中身は出さず、 道と行の番号と種類だけを出す。 呼び出し側の中身は
+      # データとして読むだけで実行しない。 基準の commit が手元に無ければ取る（GitHub の checkout は merge の commit
+      # 1 つだけ）。 取れずに読めなければ、 道具は合格と言わない。 基準の commit は、 式を run の中に書かず、
+      # 環境変数で渡す。
+      - name: 評価の記録の型
+        if: ${{ inputs.run-evaluation-record-check }}
+        env:
+          CI_ROOT: ${{ github.workspace }}/target
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            if ! git -C "$CI_ROOT" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git -C "$CI_ROOT" fetch --quiet --no-tags --depth=1 origin "$BASE_SHA" \
+                || echo "基準の commit を取れませんでした"
+            fi
+            python validators/scripts/ci/evaluation_record_check.py --base-ref "$BASE_SHA"
+          else
+            python validators/scripts/ci/evaluation_record_check.py
+          fi
 
       - name: guard-main.sh の回帰テスト
         if: ${{ inputs.run-guard-test }}

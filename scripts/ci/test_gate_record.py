@@ -2967,9 +2967,12 @@ CANON_READ = (
     "scripts/ci/copy_sync_check.py", "scripts/ci/basic_checks.py", "scripts/ci/import_check.py",
     "scripts/ci/release_record_check.py", "scripts/ci/customer_isolation_check.py", "scripts/ci/customer_data_check.py",
     "scripts/ci/test_guard_main.sh", "dev/test_make_venvs.py",
+    # 評価の記録の型の検査（#457 の入力 `run-evaluation-record-check`）
+    "scripts/ci/evaluation_record_check.py",
     # それが正本の置き場から道で読む物（名前の import でないので、 import の走査では捉えない）: `dev/` の試験が読み込む
-    # 道具と据え付けの道具（同じ試験が読む版の記録の検査と再利用 workflow は上にある）・ガードの回帰テストが照らすガード
-    "dev/make_venvs.py", "deploy/bundle/install_venvs.py", ".claude/hooks/guard-main.sh",
+    # 道具と据え付けの道具（同じ試験が読む版の記録の検査と再利用 workflow は上にある）・ガードの回帰テストが照らすガード・
+    # 評価の記録の型の検査が照らしを読み込む `/experiment` の道具（#457）
+    "dev/make_venvs.py", "deploy/bundle/install_venvs.py", ".claude/hooks/guard-main.sh", ".claude/scripts/work-setup.py",
     # Core の workflow が正本を checkout して流す物: 版の記録の検査（撮像側の Core の `dev-pins-canonical`）は上にある。
     # 変異の確かめの仕組み（#406 の段 2 で、 Core の変異の job が写しの代わりに正本から読む。 それまでは写しの照合の対象）
     "scripts/ci/mutation_engine.py",

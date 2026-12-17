@@ -23,6 +23,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り。前は両 Core の表が Core の写しに当てていた。#509）。この Repository の CI が流す。 |
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
+| `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。顧客 Repository は再利用 workflow の入力 `run-evaluation-record-check` で流す。#457）。 |
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 

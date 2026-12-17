@@ -3054,6 +3054,259 @@ class TrialChecks(TrialCase):
         self.assertNothingTried()
 
 
+class ReleaseCase(TrialCase):
+    """組の venv を配布物から入れる（--release。 #520）の試験の土台: 試しの土台の 2 つの Product Release の束の release.json に
+    本体の wheel とその sha256 を足し、 versions.yaml に両 Core の tag・commit・sha256sums_sha256・wheel_sha256 を書く（据え付けの
+    道具が読む形）。 案件のフォルダの Core の clone は在る（移る間）が、 --release は git を流さない。"""
+
+    def release_case(self):
+        self.trial_case(ia="release", pdm="release")
+        self.sels = {}
+        for key, rel in ((NEW["ia_key"], self.ia_rel), (NEW["pdm_key"], self.pdm_rel)):
+            rj = json.loads((rel / "release.json").read_text(encoding="utf-8"))
+            wheel = next((rel / "wheelhouse").glob(f"{MV.DISTS[key].replace('-', '_')}-*.whl"))
+            rj.update(wheel=wheel.name, wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest())
+            (rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")       # release.json は SHA256SUMS に載らない
+            self.sels[key] = {"tag": rj["tag"], "commit": rj["commit"], "sha256sums_sha256": anchor_of(rel),
+                              "wheel_sha256": rj["wheel_sha256"]}
+        self.release_versions()
+
+    def release_versions(self, change=None):
+        """versions.yaml（形の版 3。 change(値) で替える。 None の値は書かない）。"""
+        sels = copy.deepcopy(self.sels)
+        if change:
+            change(sels)
+        text = "schema_version: 3\n"
+        for key in _KEYS:
+            text += f"{key}:\n  repository: MirumeAI/{MV.CORES[key]}\n" + "".join(
+                f"  {f}: {v}\n" for f, v in sels[key].items() if v is not None)
+        self.write("repo/versions.yaml", text)
+
+    def grouped(self, *args, run=None):
+        return self.main("--python", self.fake_python(), "--release", *args, run=run or self.trial_runner()[0])
+
+    def mark(self, name):
+        return json.loads((self.tmp / ".venvs" / name / MV.MARK).read_text(encoding="utf-8"))
+
+    def worktree_group(self, *names):
+        """作業ツリーから editable で入れた今の組の venv（印は完了。 --release の前の形）を置く。"""
+        for name in names:
+            venv = self.tmp / ".venvs" / name
+            (venv / "bin").mkdir(parents=True)
+            (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+            (venv / "bin" / "python").chmod(0o755)
+            MV.write_mark(venv, {"tool": "dev/make_venvs.py", "schema": MV.SCHEMA, "python": "3.10.20", NEW["ia_key"]: _R_IA,
+                                 "product": str(self.repo), "product_name": self.dist, "venv": name}, complete=True)
+
+    def stops_before_making(self, words, *args):
+        """作るときも --check でも、 words を言って、 何も作らず変えずに（命令を 1 つも流さずに）止まる。"""
+        for extra in ((), ("--check",)):
+            before = self.snapshot()
+            make, made = self.trial_runner()
+            rc, out, err = self.grouped(*args, *extra, run=make)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn(words, err)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual([c for r in made for c in r.calls], [])
+
+
+class ReleaseGroup(ReleaseCase):
+    """組の venv を versions.yaml の Release の版の配布物から入れる（--release。 #520）: 束を versions.yaml の値と照らしてから
+    Core を editable でなく入れ、 印に入れた束の版と sha256 を書く。 Core の clone と .venvs/src/ を読まず・作らず・消さない。"""
+
+    def test_makes_the_group_from_the_releases(self):
+        self.release_case()
+        make, made = self.trial_runner()
+        rc, out, err = self.grouped(run=make)
+        self.assertEqual(rc, 0, out + err)
+        versions = {NEW["ia_key"]: "1.0.0", NEW["pdm_key"]: "2.0.0"}
+        for name in MV.VENVS:
+            mark = self.mark(name)
+            self.assertIs(mark["complete"], True)
+            self.assertEqual(mark["install"], "release")
+            self.assertNotIn("place", mark)
+            for key in (_KEYS if name == "ai" else (NEW["ia_key"],)):
+                sel = self.sels[key]
+                self.assertEqual((mark[key], mark[f"{key}_release"], mark[f"{key}_version"], mark[f"{key}_sums"],
+                                  mark[f"{key}_wheel_sha256"]),
+                                 (sel["commit"], sel["tag"], versions[key], sel["sha256sums_sha256"], sel["wheel_sha256"]))
+        self.assertNotIn(NEW["pdm_key"], self.mark("web"))
+        calls = [c for r in made for c in r.calls]
+        self.assertEqual(made[-1].log.parent, self.tmp / ".cache" / "make_venvs")
+        inst = installs(calls)
+        self.assertEqual([c[-1] for c in inst if "-e" in c], [str(self.repo)] * 2)           # editable は製品のパッケージだけ
+        self.assertEqual([a for c in inst for a in c[c.index("install") + 1:] if core_named(a)], [f"{NEW['pdm_dist']}[web]==2.0.0"])
+        for lock in ("requirements-web.lock", "requirements-guard.lock"):          # 撮像側は束の lock を撮像側自身の行ごと hash で
+            c = next(c for c in inst if c[-1] == str(self.ia_rel / lock))
+            for flag in ("--require-hashes", "--no-deps"):
+                self.assertIn(flag, c, c)
+        for c in inst:
+            if "-e" not in c:
+                for flag in ("--isolated", "--no-index", "--only-binary=:all:"):
+                    self.assertIn(flag, c, c)
+        self.assertClonesUntouched()
+        self.assertFalse((self.tmp / ".venvs" / MV.TRY).exists() or (self.tmp / "wheelhouse" / "try").exists())
+        n = len(made)
+        rc, out, err = self.grouped(run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(installs([c for r in made[n:] for c in r.calls]), [])           # 2 度目は入れない
+        rc, out, err = self.grouped("--check")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/ai の確かめ: 合う", out)
+
+    def test_the_releases_are_checked(self):
+        """versions.yaml の値・束・本体の wheel・組合せを 1 つずつ外すと、 作るときも --check でも、 何も作らずに止まる。"""
+        self.release_case()
+        ia, pdm = NEW["ia_key"], NEW["pdm_key"]
+        for change, words in ((lambda s: s[ia].update(sha256sums_sha256=None), "64 桁の sha256sums_sha256 がありません"),
+                              (lambda s: s[pdm].update(wheel_sha256=None), "64 桁の wheel_sha256 がありません"),
+                              (lambda s: s[pdm].update(tag="null"), "Product Release の tag（vX.Y.Z）と 40 桁の commit"),
+                              (lambda s: s[ia].update(tag="v9.9.9"), "Product Release の束（v9.9.9"),
+                              (lambda s: s[ia].update(commit="5" * 40), "release.json の tag・commit"),
+                              (lambda s: s[pdm].update(sha256sums_sha256="0" * 64), "versions.yaml の sha256sums_sha256"),
+                              (lambda s: s[ia].update(wheel_sha256="0" * 64), "versions.yaml の wheel_sha256")):
+            with self.subTest(words=words):
+                self.release_versions(change)
+                self.stops_before_making(words)
+        self.release_versions()
+
+        def rewrite(rel, change):
+            rj = json.loads((rel / "release.json").read_text(encoding="utf-8"))
+            change(rj)
+            (rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
+        for rel, change, words in ((self.ia_rel, lambda r: r.update(wheel_sha256="0" * 64), "versions.yaml の wheel_sha256"),
+                                   (self.pdm_rel, lambda r: r.update(wheel="fastapi-1.0.0-py3-none-any.whl"), "本体の wheel が、"),
+                                   (self.ia_rel, lambda r: r["pdm"].update(sha256sums_sha256="0" * 64),
+                                    "release.json の pdm の節が選ぶ束")):
+            with self.subTest(words=words):
+                text = (rel / "release.json").read_bytes()
+                rewrite(rel, change)
+                self.stops_before_making(words)
+                (rel / "release.json").write_bytes(text)
+        whl = next((self.pdm_rel / "wheelhouse").glob("fastapi-*"))
+        whl.write_bytes(b"x")
+        self.stops_before_making("sha256 が SHA256SUMS と違います")
+        whl.write_bytes(b"d")
+        twin = self.tmp / "wheelhouse" / "pdm" / "v2.0.0"
+        shutil.copytree(self.pdm_rel, twin)
+        self.stops_before_making("両方に在ります")
+        shutil.rmtree(twin)
+        wheel = self.ia_rel / "wheelhouse" / json.loads((self.ia_rel / "release.json").read_text(encoding="utf-8"))["wheel"]
+        wheel.write_bytes(b"other wheel")                              # SHA256SUMS ごと替えた束（本体の wheel だけが違う）
+        new_sums = write_sums(self.ia_rel)
+        self.release_versions(lambda s: s[ia].update(sha256sums_sha256=new_sums))
+        self.stops_before_making("versions.yaml の wheel_sha256")
+        wheel.write_bytes(b"wheel")
+        write_sums(self.ia_rel)
+        self.release_versions()
+        rc, out, err = self.grouped("--check")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_the_group_of_worktrees_says_how_to_move(self):
+        """作業ツリーから入れた今の組は、 --rebuild が無ければ移り方を言って何も変えずに止まり（--check も知らせて 1）、 人が
+        承知した後の --release --rebuild で作り直す。 .venvs/src/ と Core の clone は読まず・消さない。"""
+        self.release_case()
+        self.worktree_group(*MV.VENVS)
+        src = self.tmp / ".venvs" / "src" / f"{NEW['ia_clone']}-{_R_IA[:12]}"
+        src.mkdir(parents=True)
+        (src / "keep.txt").write_text("x\n", encoding="utf-8")
+        (src / ".venv").symlink_to("../../web")
+        before = self.snapshot()
+        rc, out, err = self.grouped()
+        self.assertEqual(rc, 1, out + err)
+        for words in ("配布物から入れる形に移っていません", "「移る順」の 4", "先に人に聞く", "--release --rebuild",
+                      "人が名指しして承認した物だけを消す"):
+            self.assertIn(words, err)
+        self.assertEqual(self.snapshot(), before)
+        rc, out, err = self.grouped("--check")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(".venvs/web: Core を .venvs/src/ の作業ツリーから入れた今の組", out)
+        self.assertIn("--release --rebuild", out)
+        self.assertEqual(self.snapshot(), before)
+        rc, out, err = self.grouped("--rebuild")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual([self.mark(n)["install"] for n in MV.VENVS], ["release", "release"])
+        after = self.snapshot()
+        self.assertEqual({k: v for k, v in after.items() if k.startswith(".venvs/src/")},
+                         {k: v for k, v in before.items() if k.startswith(".venvs/src/")})
+        self.assertFalse([c for c in self.git_calls for clone in self.clones if c == clone or clone in c.parents])
+
+    def test_a_moved_group_is_not_turned_back(self):
+        """配布物から入れた組は、 --release を付けずに流すと（--rebuild でも --check でも）、 Core の clone を読む前に止まる。"""
+        self.release_case()
+        self.assertEqual(self.grouped()[0], 0)
+        before = self.snapshot()
+        for extra in ((), ("--rebuild",), ("--check",), ("--only", "ai")):
+            with self.subTest(extra=extra):
+                rc, out, err = self.main("--python", self.fake_python(), *extra)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("Core を配布物から入れた組です（--release で作った）", err)
+                self.assertEqual(self.snapshot(), before)
+        self.assertClonesUntouched()
+
+    def test_both_venvs_of_the_group_have_one_form(self):
+        """--only で片方だけを流すとき、 もう片方が作業ツリーから入れた組なら、 何も作らずに止まる。"""
+        self.release_case()
+        self.worktree_group("ai")
+        self.stops_before_making("組の 2 つの venv の Core の入れ方が食い違います", "--only", "web")
+        shutil.rmtree(self.tmp / ".venvs" / "ai")
+        rc, out, err = self.grouped("--only", "web")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.tmp / ".venvs" / "ai").exists())
+
+    def test_versions_dev_yaml_is_not_read(self):
+        """--release は versions.dev.yaml を読まず（組は Release の版だけ）、 在れば起動の土台が断ることを知らせる。"""
+        self.release_case()
+        self.write("repo/versions.dev.yaml", f"schema_version: 1\n{NEW['ia_key']}: {_T_IA}\n{NEW['pdm_key']}: {_T_PDM}\n")
+        rc, out, err = self.grouped()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("--release は読みません", out)
+        self.assertIn("この木から組を起こすと、 選んだ Core の照らしで断ります", out)
+        self.assertEqual((self.mark("ai")[NEW["ia_key"]], self.mark("ai")[NEW["pdm_key"]]), (_R_IA, _R_PDM))
+
+    def test_it_rechecks_right_before_making(self):
+        """各 venv を作る直前に束を全部照らし直す: Web の venv を作った後に PDM の束が替わったら、 判定の venv を作らずに止まる。"""
+        self.release_case()
+        rel = self.pdm_rel
+
+        class Tamper(FakeTryRun):
+            def __call__(self, cmd, cwd=None, capture=False):
+                if [str(c) for c in cmd[1:4]] == ["-I", "-m", "venv"] and str(cmd[-1]).endswith("/.venvs/web"):
+                    next((rel / "wheelhouse").glob("fastapi-*")).write_bytes(b"x")
+                return super().__call__(cmd, cwd, capture)
+        rc, out, err = self.grouped(run=self.trial_runner(cls=Tamper)[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("SHA256SUMS と違います", err)
+        self.assertTrue((self.tmp / ".venvs" / "web").exists())
+        self.assertFalse((self.tmp / ".venvs" / "ai").exists())
+
+    def test_the_installed_cores_are_checked(self):
+        """入れた後に、 Core の記録の版が束と違う・editable のときは、 印を途中に戻して止まる。"""
+        self.release_case()
+        for change, words in ((lambda o: {**o, "version": "9.9.9"}, "使う束の版（1.0.0）と違います"),
+                              (lambda o: {**o, "direct_url": {"url": "file:///x", "dir_info": {"editable": True}}},
+                               "editable か dir")):
+            with self.subTest(words=words):
+                shutil.rmtree(self.tmp / ".venvs" / "web", ignore_errors=True)
+                make, _ = self.trial_runner(core_record=lambda py, dist, out: change(out) if dist == NEW["ia_dist"] else None)
+                rc, out, err = self.grouped("--only", "web", run=make)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn(words, out)
+                self.assertIn("途中に戻しました", err)
+                self.assertEqual((self.mark("web")["complete"], self.mark("web")["install"]), (False, "release"))
+
+    def test_the_arguments_are_checked(self):
+        self.release_case()
+        rc, out, err = self.grouped("--try")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("--release（組の venv）と --try（試しの venv）は一緒に使えません", err)
+        self.write("repo/versions.yaml", "schema_version: 4\ncore_set: machine_vision\n")
+        rc, out, err = self.grouped()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("--release は外観検査の組の venv だけに使えます", err)
+        self.assertFalse((self.tmp / ".venvs").exists() or (self.tmp / ".cache").exists())
+
+
 class GroupTrees(CaseTmp):
     """組の venv の Core の作業ツリー（移る間。 決定 6-A・#438）: この道具は .venvs/src/ に作業ツリーを新しく作らず、 今ある
     作業ツリーでの入れ直しは通す。 commit の違う作業ツリーの案内は、 外す前の確かめを言う。"""

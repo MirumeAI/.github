@@ -10,7 +10,8 @@
   ・Core が検査の道具の写しを持たなくなって（#406 の段 2）、 Core の表から外れた、 現場の値の混入の検査
     （`customer_data_check.py`）の守りを壊す行。 前は両 Core の表が、 Core の写しに当てていた（判定側の表の 7 行と、
     撮像側の表にだけあった 1 行。 撮像側の表のほかの行は、 判定側の行と同じ壊し方なので、 判定側の行の形で 1 つにした）
-  ・開発の venv の道具（`dev/make_venvs.py`）の、 管理者の試しの venv（--try）と組の作業ツリーの守りを壊す行（#470）
+  ・開発の venv の道具（`dev/make_venvs.py`）の、 管理者の試しの venv（--try）と組の作業ツリーの守りを壊す行（#470）と、
+    組の venv を配布物から入れる形（--release）の守りを壊す行（#520）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -137,7 +138,7 @@ MUTATIONS = [
      "dev/make_venvs.py",
      '    if (data["tag"] != lock["tag"] or digest != lock["sha256sums_sha256"]',
      '    if (data["tag"] != lock["tag"]',
-     "dev.test_make_venvs.TrialChecks.test_the_combination_is_checked"),
+     "dev.test_make_venvs.TrialChecks.test_the_combination_is_checked dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
     ("venv の道具: Release していない commit に --try-sums が無くても試しの束を探す",
      "dev/make_venvs.py",
      '    if anchor is None:\n        raise Stop(f"{SAY[key]}の開発の版',
@@ -157,7 +158,7 @@ MUTATIONS = [
      "dev/make_venvs.py",
      "            p = again()                    # venv を作る直前（消す前）に、 置いた所から全部を照らし直す",
      "            pass",
-     "dev.test_make_venvs.TrialMain.test_it_rechecks_right_before_making"),
+     "dev.test_make_venvs.TrialMain.test_it_rechecks_right_before_making dev.test_make_venvs.ReleaseGroup.test_it_rechecks_right_before_making"),
     ("venv の道具: 試しの束の Core の wheel を hash で照らさずに入れる",
      "dev/make_venvs.py",
      '    return _pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--require-hashes", "--no-deps", "-r", str(lock)]',
@@ -178,6 +179,55 @@ MUTATIONS = [
      "        if missing and not opts.check:",
      "        if False:",
      "dev.test_make_venvs.GroupTrees.test_a_missing_tree_is_not_made"),
+    # ---- 開発の venv の道具の組の venv を配布物から入れる形（--release。 #520） ----
+    # 壊すのは「versions.yaml の値が無ければ入れない」「束と本体の wheel を versions.yaml の値と照らす」「印に配布物から入れた
+    # 組と書く」「作業ツリーから入れた組から移る前に人に聞くよう言って止まる」「配布物から入れた組を作業ツリーの形へ戻さない」
+    # 「組の 2 つの venv の入れ方をそろえる」の守り。 束の組合せと作る直前の照らし直しは、 上の試しの行が両方の試験で照らす
+    ("venv の道具: --release で versions.yaml の sha256sums_sha256・wheel_sha256 が無くても入れる",
+     "dev/make_venvs.py",
+     "            if not HEX64.fullmatch(sel[f]):",
+     "            if False:",
+     "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release で束の release.json の commit を versions.yaml と照らさない",
+     "dev/make_venvs.py",
+     '    if data["tag"] != sel["tag"] or data["commit"] != sel["commit"]:',
+     '    if data["tag"] != sel["tag"]:',
+     "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release で束の SHA256SUMS の sha256 を versions.yaml の sha256sums_sha256 と照らさない",
+     "dev/make_venvs.py",
+     '    if digest != sel["sha256sums_sha256"]:',
+     "    if False:",
+     "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release で本体の wheel の sha256 を versions.yaml の wheel_sha256 と照らさない",
+     "dev/make_venvs.py",
+     ' or sha256_file(path) != sel["wheel_sha256"]\n',
+     "\n",
+     "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release で束の release.json の wheel_sha256 を versions.yaml の wheel_sha256 と照らさない",
+     "dev/make_venvs.py",
+     '            or data.get("wheel_sha256") != sel["wheel_sha256"]):',
+     "            ):",
+     "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release の組の印に、 配布物から入れた組（install: release）と書かない",
+     "dev/make_venvs.py",
+     ' INSTALL_KEY: RELEASE_INSTALL,\n',
+     "\n",
+     "dev.test_make_venvs.ReleaseGroup.test_makes_the_group_from_the_releases"),
+    ("venv の道具: 作業ツリーから入れた組を --release で見つけても、 移り方（人に聞く）を言わない",
+     "dev/make_venvs.py",
+     "            if name in moving:",
+     "            if False:",
+     "dev.test_make_venvs.ReleaseGroup.test_the_group_of_worktrees_says_how_to_move"),
+    ("venv の道具: 配布物から入れた組を、 --release なしで作業ツリーの形の道へ流す",
+     "dev/make_venvs.py",
+     "        if moved:",
+     "        if False:",
+     "dev.test_make_venvs.ReleaseGroup.test_a_moved_group_is_not_turned_back"),
+    ("venv の道具: --release --only で、 もう片方の組の venv が作業ツリーの形でも止めない",
+     "dev/make_venvs.py",
+     '        if other not in only and release_marked(p["venvs"] / other) is False:',
+     "        if False:",
+     "dev.test_make_venvs.ReleaseGroup.test_both_venvs_of_the_group_have_one_form"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

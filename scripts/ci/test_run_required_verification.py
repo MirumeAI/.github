@@ -3715,5 +3715,257 @@ class ExprAndGlobTest(unittest.TestCase):
             R._glob("docs/[ab].md")
 
 
+#: 変異の表の試しの Repository（#514）。 3 行のうち「捉えない行」は試験が捉えない（流せば、 通ってしまって FAIL）。 全部を
+#: 流したか、 選んだ行だけを流したかを、 その行の FAIL で見分ける
+MUT_TABLE = '''\
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+
+import mutation_engine as engine  # noqa: E402
+
+MUTATIONS = [
+    ("核の守り", "src/core.py", "    if x < 0:\\n", "    if False:\\n", "tests.test_core"),
+    ("ほかの守り", "src/other.py", "X = 1\\n", "X = 2\\n", "tests.test_other"),
+    ("捉えない行", "src/loose.py", "Y = 1\\n", "Y = 2\\n", "tests.test_loose"),
+]
+
+TABLE = engine.Table(rows=tuple(MUTATIONS), root=ROOT, seconds=HERE / "mutation_seconds.json")
+
+if __name__ == "__main__":
+    sys.exit(engine.main(sys.argv[1:], TABLE))
+'''
+
+#: 写しを持たない Core の表（仕組みを `MIRUMEAI_DOT_GITHUB` の正本の clone から読む。 #509）
+MUT_TABLE_CANONICAL = MUT_TABLE.replace("import sys\n", "import importlib.util\nimport os\nimport sys\n", 1).replace(
+    "sys.path.insert(0, str(HERE))\n\nimport mutation_engine as engine  # noqa: E402\n",
+    "_path = Path(os.environ[\"MIRUMEAI_DOT_GITHUB\"]) / \"scripts\" / \"ci\" / \"mutation_engine.py\"\n"
+    "_spec = importlib.util.spec_from_file_location(\"mutation_engine\", _path)\n"
+    "engine = importlib.util.module_from_spec(_spec)\n"
+    "sys.modules[\"mutation_engine\"] = engine\n"
+    "_spec.loader.exec_module(engine)\n")
+
+MUT_SRC = {
+    "src/core.py": "def guard(x):\n    if x < 0:\n        raise ValueError(x)\n    return x\n",
+    "src/other.py": "X = 1\n",
+    "src/loose.py": "Y = 1\n",
+    "tests/__init__.py": "import sys\nfrom pathlib import Path\n\n"
+                         "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n",
+    "tests/test_core.py": "import unittest\n\nimport core\n\n\nclass T(unittest.TestCase):\n"
+                          "    def test_guard(self):\n        with self.assertRaises(ValueError):\n"
+                          "            core.guard(-1)\n",
+    "tests/test_other.py": "import unittest\n\nimport other\n\n\nclass T(unittest.TestCase):\n"
+                           "    def test_x(self):\n        self.assertEqual(other.X, 1)\n",
+    "tests/test_loose.py": "import unittest\n\nimport loose\n\n\nclass T(unittest.TestCase):\n"
+                           "    def test_y(self):\n        self.assertTrue(hasattr(loose, 'Y'))\n",
+}
+
+
+def _mut_job(name: str, line: str, canonical: bool = False) -> str:
+    """変異の job（段は install の行と変異の行だけ）。 canonical なら、 正本を取って `MIRUMEAI_DOT_GITHUB` で渡す（Core の形）。"""
+    take = ("      - uses: actions/checkout@v4\n        with:\n          repository: MirumeAI/.github\n"
+            "          path: .mirumeai-dot-github\n") if canonical else ""
+    env = ("        env:\n          MIRUMEAI_DOT_GITHUB: ${{ github.workspace }}/.mirumeai-dot-github\n"
+           if canonical else "")
+    return (f"  {name}:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n"
+            f"      - uses: actions/checkout@v4\n{take}"
+            f"      - uses: actions/setup-python@v5\n        with:\n          python-version: \"{PYVER}\"\n"
+            f"      - name: 守りを壊す（{name}）\n{env}        run: |\n"
+            + "".join(f"          {ln}\n" for ln in line.splitlines()))
+
+
+def _mut_workflow(lines=("python scripts/ci/mutation_check.py --part 1/2",
+                         "python scripts/ci/mutation_check.py --part 2/2"), canonical: bool = False) -> str:
+    out = (f"on: pull_request\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n"
+           f"      - uses: actions/checkout@v4\n"
+           f"      - uses: actions/setup-python@v5\n        with:\n          python-version: \"{PYVER}\"\n"
+           f"      - run: python -m unittest tests.test_core tests.test_other tests.test_loose\n")
+    return out + "".join(_mut_job(f"mutation-{k}", ln, canonical) for k, ln in enumerate(lines, 1))
+
+
+class MutationScopeTest(E2E):
+    """**Pull Request の head の検査では、 変異の確かめを、 変えた所に関わる行に絞る**（#514）。 選べない変更・`--all-mutations`・
+    main の commit・基準が main でない・書き換えられない行の形・基準の版の表を読めないときは、 全部を流す。 記録の行に、
+    絞ったか（「変異 選んだ N 行／全 M 行」か「変異 全部」）を出す。 渡す行の無い変異の job は流さずに PASS にする。"""
+
+    def make(self, change: dict, workflow: "str | None" = None, table: str = MUT_TABLE, base_extra: "dict | None" = None,
+             engine: bool = True) -> Path:
+        """main に変異の表の Repository、 枝 pr に change を commit した Repository。 仕組みの写しは試験の文の整えを通さずに
+        そのまま置く（`_write` は字下げをそろえる）。"""
+        r = self.root / f"t{self.runs}-{len(list(self.root.iterdir()))}"
+        r.mkdir()
+        _git(r, "init", "-q", "-b", "main")
+        _write(r, {**MUT_SRC, ".github/workflows/w.yml": workflow or _mut_workflow(),
+                   "scripts/ci/mutation_check.py": table, **(base_extra or {})})
+        if engine:
+            shutil.copy2(HERE / "mutation_engine.py", r / "scripts/ci/mutation_engine.py")
+        (r / ".gitignore").write_text("__pycache__/\n.mirumeai-dot-github/\n", encoding="utf-8")
+        _git(r, "add", "-A")
+        _git(r, "commit", "-q", "-m", "base")
+        _git(r, "switch", "-q", "-c", "pr")
+        _write(r, change)
+        _git(r, "add", "-A")
+        _git(r, "commit", "-q", "--allow-empty", "-m", "change")
+        return r
+
+    def step_log(self, job: str) -> str:
+        """job の変異の段の記録（段ごとの記録の場所の、 job の名前の置き場の最後の段）。"""
+        d = next(p for p in (self.work / "logs").iterdir() if p.name.endswith(f"-w-{job}"))
+        return sorted(d.glob("*.log"))[-1].read_text(encoding="utf-8")
+
+    def record(self, p) -> str:
+        line = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(line), 1, p.stdout + p.stderr)
+        return line[0]
+
+    def test_a_pull_request_runs_only_the_rows_it_touches(self):
+        t = self.make({"src/core.py": MUT_SRC["src/core.py"] + "# 直した\n"})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("変異の確かめ: Pull Request の差から選んだ行だけを流します（選んだ 1 行／全 3 行", p.stdout)
+        self.assertIn("    行 1: 核の守り（変えたファイル src/core.py を壊す）", p.stdout)
+        line = self.record(p)
+        self.assertIn("・変異 選んだ 1 行／全 3 行・", line)
+        # 渡す行の無い変異の job は流さずに PASS（段の記録も無い）。 流した job は、 選んだ行だけを流した
+        self.assertIn("w.yml の job mutation-2: PASS（流さない。 変異の確かめを Pull Request の差から選んだ行に絞り", p.stdout)
+        self.assertFalse([d for d in (self.work / "logs").iterdir() if d.name.endswith("-w-mutation-2")])
+        log = self.step_log("mutation-1")
+        self.assertIn("検査の道具が Pull Request の差から選んだ変異の行だけを流します（この段 1 行・選んだ行 1 行・表の全部 3 行", log)
+        self.assertIn("核の守り", log)
+        self.assertNotIn("捉えない行", log)
+        summary = json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["mutations"], {"all": False, "why": "Pull Request の差から選んだ", "picked": 1, "total": 3})
+        # 選ぶ置き場と選んだ行の置き場は、 job の物と同じく消す
+        self.assertFalse([p for p in self.work.iterdir() if p.name.startswith("job-")])
+
+    def assertAll(self, p, why: str):
+        """全部を流した（捉えない行が通ってしまって FAIL。 記録の行は出ない）。"""
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f"変異の確かめ: 全部を流します（{why}", p.stdout)
+        self.assertNotIn(R.RECORD_PASS, p.stdout)
+        self.assertIn("捉えない行", self.step_log("mutation-1"))
+        self.assertIn("**通ってしまった**", self.step_log("mutation-1"))
+
+    def test_everything_runs_on_unselectable_changes_the_flag_main_and_other_bases(self):
+        touch = {"src/core.py": MUT_SRC["src/core.py"] + "# 直した\n"}
+        t = self.make({**touch, "requirements.txt": "x==1\n"})
+        self.assertAll(self.run_it(t), "選べない変更がある: requirements.txt〔依存の固定〕")
+        t = self.make(touch)
+        self.assertAll(self.run_it(t, "--all-mutations"), "--all-mutations")
+        # main の commit（head が基準に含まれる）は、 引数なしでも全部（main の 1 日 1 回の全部の検査）
+        self.assertAll(self.run_it(t, "--head", "main"), "head が main の commit")
+        _git(t, "branch", "release", "main")
+        self.assertAll(self.run_it(t, "--base", "release"), "基準が main でない（release）")
+
+    def test_lines_it_cannot_rewrite_run_everything(self):
+        touch = {"src/core.py": MUT_SRC["src/core.py"] + "# 直した\n"}
+        wf = _mut_workflow(("python scripts/ci/mutation_check.py \\\n  --part 1/2",
+                            "python scripts/ci/mutation_check.py --part 2/2"))
+        t = self.make(touch, workflow=wf)
+        self.assertAll(self.run_it(t), "変異の行を書き換えられない: w.yml の job mutation-1 の段 3（書き換えられない形の変異の行）")
+
+    def test_a_changed_table_whose_base_cannot_be_read_runs_everything(self):
+        broken = MUT_TABLE.replace("MUTATIONS = [", "MUTATIONS = [(", 1)
+        t = self.make({"scripts/ci/mutation_check.py": MUT_TABLE}, table=broken)
+        self.assertAll(self.run_it(t), "表 scripts/ci/mutation_check.py を変えたのに、 基準の版の表を読めない")
+
+    def test_a_core_table_that_reads_the_canonical_engine(self):
+        """写しを持たない Core の表（#509）も、 正本の新しい clone の仕組みで行を読んで選び、 段は正本を取って流す。"""
+        canon = self.root / "canonical"
+        canon.mkdir()
+        _git(canon, "init", "-q", "-b", "main")
+        (canon / "scripts/ci").mkdir(parents=True)
+        shutil.copy2(HERE / "mutation_engine.py", canon / "scripts/ci/mutation_engine.py")
+        _git(canon, "add", "-A")
+        _git(canon, "commit", "-q", "-m", "canonical")
+        t = self.make({"src/other.py": "X = 1\n# 直した\n"}, workflow=_mut_workflow(canonical=True),
+                      table=MUT_TABLE_CANONICAL, engine=False)
+        p = self.run_it(t, canonical=canon)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・変異 選んだ 1 行／全 3 行・", self.record(p))
+        self.assertIn("    行 2: ほかの守り（変えたファイル src/other.py を壊す）", p.stdout)
+        logs = self.step_log("mutation-1") + (self.step_log("mutation-2") if any(
+            d.name.endswith("-w-mutation-2") for d in (self.work / "logs").iterdir()) else "")
+        self.assertIn("ほかの守り", logs)
+        self.assertNotIn("捉えない行", logs)
+
+    def test_a_job_without_rows_passes_for_the_jobs_that_need_it(self):
+        """仕組み自身を壊す行（`mutation_engine.py self`）の job も絞る。 渡す行が 0 の job は流さずに success とし、 それを
+        needs に書いたまとめの job の判定（`!= 'success'`）を落とさない。"""
+        job = _mut_job("mutation_self", "python -m pip install --quiet --no-index pip\n"
+                                        "python scripts/ci/mutation_engine.py self")
+        wf = ("on: pull_request\njobs:\n" + job +
+              "  checks:\n    needs: [mutation_self]\n    if: ${{ always() }}\n    runs-on: ubuntu-latest\n    steps:\n"
+              "      - if: ${{ needs.mutation_self.result != 'success' }}\n        run: exit 1\n"
+              "      - run: echo まとめ\n")
+        t = self.make({"README.md": "読む物\n"}, workflow=wf)
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        rows = len(R._scope_module().me.ENGINE_MUTATIONS)
+        self.assertIn(f"・変異 選んだ 0 行／全 {rows} 行・", self.record(p))
+        self.assertIn("w.yml の job mutation_self: PASS（流さない。", p.stdout)
+        self.assertIn("w.yml の job checks: PASS", p.stdout)
+
+
+class MutationScopeUnitTest(unittest.TestCase):
+    """変異の行の書き換えの形と、 選んだ行を流す段の照らし（#514）。"""
+
+    def test_only_plain_lines_are_rewritten(self):
+        sc = R._scope_module()
+        ok = {"python scripts/ci/mutation_check.py": ("python", "core", "scripts/ci"),
+              "python3 scripts/ci/mutation_check.py --part 3/11": ("python3", "core", "scripts/ci"),
+              "python scripts/ci/mutation_check.py --part=2/4": ("python", "core", "scripts/ci"),
+              "python scripts/ci/mutation_engine.py self": ("python", "self", "scripts/ci")}
+        for line, want in ok.items():
+            with self.subTest(line=line):
+                self.assertEqual(R._strict_mutation(line, sc), want)
+        for line in ("X=1 python scripts/ci/mutation_check.py", "python -u scripts/ci/mutation_check.py",
+                     "python scripts/ci/mutation_check.py --part 1/2 --more", "python scripts/ci/mutation_check.py --part 0/2",
+                     "python scripts/ci/mutation_check.py && true", "python scripts/ci/mutation_check.py ${{ inputs.x }}",
+                     "python scripts/ci/mutation_engine.py seconds a.log", "python scripts/ci/other.py"):
+            with self.subTest(line=line):
+                self.assertIsNone(R._strict_mutation(line, sc))
+
+    def test_the_note_is_what_the_gate_reads(self):
+        gspec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
+        G = importlib.util.module_from_spec(gspec)
+        gspec.loader.exec_module(G)
+        for scope, want in ((R.MutationScope("--all-mutations"), (True, None, None)),
+                            (R.MutationScope("x", narrowed=True, picked=12, total=2859), (False, "12", "2859"))):
+            got = G.MUTATIONS.search(f"・道具 {'b' * 12}（正本と同じ）・{scope.note()}・workflow 1・")
+            self.assertIsNotNone(got, scope.note())
+            self.assertEqual((bool(got["all"]), got["picked"], got["total"]), want)
+
+    def test_the_step_refuses_a_table_that_changed_after_selecting(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "scripts/ci").mkdir(parents=True)
+            shutil.copy2(HERE / "mutation_engine.py", root / "scripts/ci/mutation_engine.py")
+            (root / "scripts/ci/mutation_check.py").write_text(MUT_TABLE, encoding="utf-8")
+            helper = root / "run_selected.py"
+            helper.write_text(R.RUN_SELECTED, encoding="utf-8")
+            row = ["核の守り", "src/core.py", "    if x < 0:\n", "    if False:\n", "tests.test_core"]
+
+            def step(spec: dict) -> subprocess.CompletedProcess:
+                f = root / "spec.json"
+                f.write_text(json.dumps({"dir": "scripts/ci", "kind": "core", "picked": 1, **spec}), encoding="utf-8")
+                return subprocess.run([sys.executable, "-B", str(helper), str(f)], cwd=root, capture_output=True,
+                                      text=True, timeout=120)
+            p = step({"total": 4, "rows": [[0, row]]})
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn("行の数が、 検査の道具が選んだ時と違います（3 と 4）", p.stdout)
+            p = step({"total": 3, "rows": [[0, [*row[:4], "tests.test_other"]]]})
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn("1 行目が、 検査の道具が選んだ時と違います", p.stdout)
+            p = step({"total": 3, "rows": [[5, row]]})
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            p = step({"total": 3, "rows": []})
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("この段で流す行はありません", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

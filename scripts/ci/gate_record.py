@@ -169,6 +169,14 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 検査の記録の行の飛ばした試験が 0 でなければ、 理由を確かめて `skipped_reason` に書くまで止まる
 （正本の「0 でなければ理由を確かめる」）。
 
+**変異の確かめを絞った記録**（#514。 2026-12-17 の利用者の決定「変異は 1」）: 検査の道具は、 Pull Request の head の検査で
+変異の行を Pull Request の差から選んだ行に絞り、 記録の行に「変異 選んだ N 行／全 M 行」を入れる（全部を流したときは
+「変異 全部」。 この項の無い記録は前の版の道具の物で、 全部を流している）。 `gate` は、 絞った記録を受ける前に、 Pull Request の
+差（main から head まで）に選べない変更（`scoped_check.unselectable`。 `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`）が無いことを
+自分で照らし直し、 あれば止まる（今の道具で流し直すと全部を流す）。 門の記録に、 絞ったことと選んだ行の数（か、 全部）を書く。
+workflow の変更が試験の行だけかの読み（`scoped_check.workflow_change`）は検査の道具に任せる（PyYAML と正本の再利用 workflow が
+要る）。 選び漏れは、 各 Core の main の 1 日 1 回の全部の検査が見る（scripts/ci/README.md）。
+
 人の確認（Human Verification）が要る Pull Request は、 この道具の外（人の確認の記録は、 人が
 自分で Pull Request に書く）。 どれが要るかの正本は development-docs の
 `03_customer_development/customer_isolation_check.md` の「要る場面」。 `gate` が機械で見分けて
@@ -388,6 +396,9 @@ HEX_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{12,40}(?![0-9A-Za-z])")
 SHORT_HEX = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,11}(?![0-9A-Za-z])")
 #: 記録の行の、 飛ばした試験の件数
 SKIPPED = re.compile(r"・飛ばした試験 ([0-9]+) 件・")
+#: 記録の行の、 変異の確かめの形（#514。 検査の道具の `MutationScope.note`）。 Pull Request の head の検査は、 変異の行を
+#: Pull Request の差から選んだ行に絞る（「選んだ N 行／全 M 行」）。 この項の無い記録は前の版の道具の物で、 全部を流している
+MUTATIONS = re.compile(r"・変異 (?:(?P<all>全部)|選んだ (?P<picked>[0-9]+) 行／全 (?P<total>[0-9]+) 行)・")
 #: 正本（共通の検査の道具の置き場）。 記録の行の正本の commit を、 merge の前の今の正本の main と照らす
 #: （RV の後に正本が進んだら、 その記録は門に使わない。 development-docs#762 の 2-a。 #311）
 CANONICAL = "MirumeAI/.github"
@@ -453,7 +464,7 @@ CANON_NOT_READ = {
     "scripts/ci/org_audit.py": "org_audit", "scripts/ci/test_org_audit.py": "org_audit",
     "scripts/ci/sync_copies.py": "sync_copies", "scripts/ci/test_sync_copies.py": "sync_copies",
     "scripts/ci/new_customer_repo.py": "new_customer_repo", "scripts/ci/test_new_customer_repo.py": "new_customer_repo",
-    "scripts/ci/scoped_check.py": "scoped_check", "scripts/ci/test_scoped_check.py": "scoped_check",
+    "scripts/ci/test_scoped_check.py": "test_scoped_check",
     "scripts/ci/README.md": "README.md",
     "scripts/screen_walk/": "screen_walk",
     "templates/": "templates/",
@@ -842,6 +853,36 @@ def check_human_verification(ctx: Ctx, rv_log: str, m: "re.Match") -> None:
         # 顧客 Repository でなければ、 段ごとの記録の場所が無いときと同じく止めない（混入の検査は流れない）
         ctx.notes.append(f"知らせ: 検査の段ごとの記録を読めませんでした（{why}）。顧客 Repository でないので"
                          "止めません（混入の検査は顧客 Repository でだけ流れる）")
+
+
+def _scoped_check():
+    """変異の行の選び方の道具（`scoped_check.py`。 この道具と同じ置き場。 検査の道具が絞るときに読む物と同じ）。"""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import scoped_check
+    return scoped_check
+
+
+def mutation_line(ctx: Ctx, m: "re.Match", main: str) -> str:
+    """記録の行の変異の確かめの形を読み、 門の記録の行を返す（#514）。 変異を絞った記録は、 Pull Request の差（main から
+    head まで。 main は記録の基準と同じことを照らした後）に選べない変更（`scoped_check.unselectable`。 依存の固定・ガードと
+    設定・変異の仕組み・CI の一覧・混入の宣言・Core の版の選び・workflow の部品）があれば受けない（検査の道具が選べない変更で
+    全部を流すことを、 ここで照らし直す。 道は顧客 Repository では出さない）。"""
+    got = MUTATIONS.search(m.group(0))
+    if got is None or got["all"]:
+        return "- 変異の確かめ: 全部（検査が変異の表の全部の行を流した）"
+    picked, total = int(got["picked"]), int(got["total"])
+    changed = [p for p in _git(ctx.wt, "diff", "--no-renames", "--name-only", "-z", main, ctx.head).split("\0") if p]
+    stop = _scoped_check().unselectable(changed)
+    if stop:
+        raise Stop(f"Pull Request の差に選べない変更{_shown([p for p, _w in stop], ctx.masked)}"
+                   "（scoped_check の UNSELECTABLE_DIRS・UNSELECTABLE_NAMES）があるのに、検査は変異の行を絞っています"
+                   f"（選んだ {picked} 行／全 {total} 行）。今の正本の検査の道具で流し直してください（選べない変更があれば"
+                   "全部を流します。--all-mutations でも全部）")
+    return (f"- 変異の確かめ: Pull Request の差から選んだ行だけ（選んだ {picked} 行／全 {total} 行。選ばなかった "
+            f"{total - picked} 行。選び方は `scripts/ci/scoped_check.py`。Pull Request の差に選べない変更"
+            "〔`scoped_check.UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`〕が無いことを門の記録の道具が照らし直した。"
+            "選び漏れは main の 1 日 1 回の全部の検査が見る。#514）")
 
 
 # ---------------------------------------------------------------- review
@@ -1264,12 +1305,12 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
             "guards": [c for c in copies if c[2] in GUARD_KINDS]}
 
 
-def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict) -> str:
-    """照らしが通った写しの同期の Pull Request の門の記録。"""
+def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict, mut: str) -> str:
+    """照らしが通った写しの同期の Pull Request の門の記録（mut は変異の確かめの行。 `mutation_line`）。"""
     held = "・".join(f"`{p}`" for p, *_ in s["copies"])
     out = [SYNC_GATE_TITLE, "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
-           f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
+           f"- Required Verification: {m.group(0)}", mut, *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### 写しの同期の照らし（道具が確かめた）", "",
            f"- 正本: `{CANONICAL}` の main `{canon}`（"
@@ -1618,6 +1659,8 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         raise Stop("head が main を含みません")
     # 正本が検査の後に進んでいないか（進んでいたら、 正本の clone を最新にして流し直す。 #311）
     # 進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物なら、 流し直さない（#455）
+    # 変異を絞った記録は、 Pull Request の差に選べない変更が無いときだけ受ける（#514）
+    mut = mutation_line(ctx, m, main)
     canon = canonical_main(ctx.wt)
     ctx.canon_adv = None if canon.startswith(m["canon"]) else canonical_advance(ctx, m["canon"], canon)
     check_human_verification(ctx, a.rv_log, m)
@@ -1626,7 +1669,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
         if s["guards"]:
             ctx.notes.append("知らせ: ガードの写しを含みます。merge の後に、手元のガードの hash が正本と同じことと回帰テストを"
                              "確かめてください（門の記録の「ガードの写し」）")
-        return ctx, sync_record(ctx, m, skipped, reason, canon, s), merge_command(ctx, main, canon)
+        return ctx, sync_record(ctx, m, skipped, reason, canon, s, mut), merge_command(ctx, main, canon)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること（Reviewer を立てたときだけ。 立てていない
     # 記録は rounds が無く、 照らす結果も無い。 #477）
@@ -1679,7 +1722,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
 
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
-           f"- Required Verification: {m.group(0)}", *canonical_line(ctx.canon_adv),
+           f"- Required Verification: {m.group(0)}", mut, *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### Reviewer", ""]
     if asked:

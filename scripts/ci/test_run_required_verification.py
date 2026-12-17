@@ -3982,5 +3982,162 @@ class MutationScopeUnitTest(unittest.TestCase):
             self.assertIn("この段で流す行はありません", p.stdout)
 
 
+#: 読み込んだときに、 自分の umask を一時の場所（TMPDIR）の `table-umask` に書き足す変異の表（#527）。 検査の道具が変異の
+#: 行を選ぶとき（PR のコードを動かす）と、 変異の段で表を読むときの umask を照らす
+MUT_TABLE_UMASK = MUT_TABLE.replace("import sys\n", (
+    "import os\nimport sys\n"
+    "_u = os.umask(0)\nos.umask(_u)\n"
+    "with open(os.path.join(os.environ['TMPDIR'], 'table-umask'), 'a', encoding='utf-8') as _f:\n"
+    "    _f.write(f'{_u:03o}\\n')\n"), 1)
+
+
+class JobUmaskTest(E2E):
+    """**job の umask は 022 に決め、 流した人の shell の umask を受け継がない**（#527。 MirumeAI/development-docs#1050 の
+    2026-12-17 の利用者の決定の 1 つ目）。 job の置き場は、 流す人の umask と上のフォルダの setgid によらず 755 で作る。
+    決めた umask を、 流すときの行・記録の行・段ごとの記録の `summary.json` に出し、 道具が終わったら元に戻す。
+    試験の process の umask は、 試験の中で決めて戻す（umask は process 全体の値。 development-docs の開発の手順の 4 章）。"""
+
+    def umask(self, value: int) -> None:
+        """この試験の process（と、 この後に流す道具）の umask を value にし、 試験の終わりに戻す。"""
+        self.addCleanup(os.umask, os.umask(value))
+
+    def now_umask(self) -> int:
+        u = os.umask(0)
+        os.umask(u)
+        return u
+
+    def test_steps_run_with_umask_022_whatever_the_caller_has(self):
+        """流す人の umask が 077・002・000 でも、 段の process（shell と Python）の umask は 022 で、 段が作る物・checkout
+        した物・venv・job の置き場（clone の置き場・仮の HOME・一時の場所・job-NN）は umask 022 の形になる。 流すときの行・
+        記録の行・summary.json に出す。 流す人が 022 なら「同じ」と出す。"""
+        gspec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
+        G = importlib.util.module_from_spec(gspec)
+        gspec.loader.exec_module(G)
+        for caller in (0o077, 0o002, 0o000, 0o022):
+            with self.subTest(caller=f"{caller:03o}"):
+                out = self.root / f"out-{caller:03o}"
+                out.mkdir()
+                run = (
+                    'umask > "OUT/umask"\n'
+                    'python -c "import os; u = os.umask(0); print(format(u, \'03o\'))" > "OUT/py-umask"\n'
+                    'touch "$TMPDIR/f"\nmkdir "$TMPDIR/d"\n'
+                    'stat -c %a "$TMPDIR/f" "$TMPDIR/d" "$TMPDIR" "$HOME" "$GITHUB_WORKSPACE" '
+                    '"$GITHUB_WORKSPACE/data.txt" "$VIRTUAL_ENV" "$(dirname "$TMPDIR")" > "OUT/modes"\n'
+                ).replace("OUT", str(out))
+                body = (f"on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+                        f"      - uses: actions/checkout@v4\n"
+                        f"      - uses: actions/setup-python@v5\n        with:\n          python-version: \"{PYVER}\"\n"
+                        f"      - run: |\n" + "".join(f"          {ln}\n" for ln in run.splitlines()))
+                t = _repo(self.root, {".github/workflows/w.yml": body, "data.txt": "x\n"}, {},
+                          name=f"target-{caller:03o}")
+                old = os.umask(caller)
+                try:
+                    p = self.run_it(t)
+                    self.assertEqual(self.now_umask(), caller)
+                finally:
+                    os.umask(old)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual((out / "umask").read_text(encoding="utf-8").strip(), "0022", "段の shell の umask")
+                self.assertEqual((out / "py-umask").read_text(encoding="utf-8").strip(), "022", "段の Python の umask")
+                self.assertEqual((out / "modes").read_text(encoding="utf-8").split(),
+                                 ["644", "755", "755", "755", "755", "644", "755", "755"],
+                                 "段が作った物・一時の場所・仮の HOME・clone の置き場・checkout した物・venv・job-NN")
+                if caller == 0o022:
+                    self.assertIn("umask: 022（流した人の shell と同じ。 job と段の process も同じ。", p.stdout)
+                else:
+                    self.assertIn(f"umask: job と段の process は 022 で流します（流した人の shell の {caller:03o} は"
+                                  " 受け継ぎません。 job の clone の置き場・仮の HOME・一時の場所は 755）", p.stdout)
+                line = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+                self.assertEqual(len(line), 1, p.stdout)
+                self.assertIn("・umask 022・workflow 1・", line[0])
+                # 門の記録の道具と写しの同期の道具が読む項は、 umask の項を足しても読める
+                m = G.RECORD.match(line[0])
+                self.assertIsNotNone(m, line[0])
+                self.assertIsNotNone(G.MUTATIONS.search(line[0]), line[0])
+                self.assertEqual(G.SKIPPED.search(line[0]).group(1), "0")
+                summary = json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
+                self.assertEqual((summary["umask"], summary["caller_umask"]), ("022", f"{caller:03o}"))
+
+    def test_job_places_are_made_755_whatever_the_umask_and_a_setgid_parent(self):
+        """job の置き場を作る関数は、 umask（077・002・000）と上のフォルダの setgid によらず、 ちょうど 755 で作る。
+        既にある物は使わない（job の置き場はいつも新しい物）。"""
+        for umask in (0o077, 0o002, 0o000):
+            with self.subTest(umask=f"{umask:03o}"):
+                parent = self.root / f"shared-{umask:03o}"
+                parent.mkdir()
+                os.chmod(parent, 0o2770)            # 本人の群で書ける setgid の置き場
+                d = parent / "job-01"
+                old = os.umask(umask)
+                try:
+                    R._job_dir(d)
+                finally:
+                    os.umask(old)
+                self.assertEqual(stat.S_IMODE(os.lstat(d).st_mode), 0o755, oct(os.lstat(d).st_mode))
+                self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o2770, "上のフォルダの権限は変えない")
+                with self.assertRaises(FileExistsError):
+                    R._job_dir(d)
+
+    def in_process(self, target: Path, *extra) -> tuple:
+        import contextlib
+        import io
+        self.runs += 1
+        self.work = self.root / f"work-{self.runs}"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = R.main([str(target), "--head", "pr", "--base", "main", "--canonical", str(target),
+                         "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}",
+                         "--work", str(self.work), *extra])
+        return rc, out.getvalue()
+
+    def mutation_repo(self) -> Path:
+        """変異の行を選ぶ Repository（選ぶ処理と変異の段が、 表を読んだときの umask を一時の場所に書く）。"""
+        return MutationScopeTest.make(self, {"src/core.py": MUT_SRC["src/core.py"] + "# 直した\n"},
+                                      table=MUT_TABLE_UMASK)
+
+    def test_mutation_selection_and_jobs_run_with_022_and_the_umask_is_given_back(self):
+        """変異の行を選ぶ処理（PR のコードを動かす）も、 job の umask で流れる。 道具が終わったら（PASS でも、 流し始めた後の
+        道具の中の誤りでも）、 流す人の umask に戻す。"""
+        from unittest import mock
+        self.umask(0o077)
+        t = self.mutation_repo()
+        rc, out = self.in_process(t, "--keep")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.now_umask(), 0o077, "道具が終わったら、 流す人の umask に戻す")
+        self.assertIn("・変異 選んだ 1 行／全 3 行・umask 022・", out)
+        self.assertEqual((self.work / R.MUTATION_SELECT_DIR / "temp" / "table-umask").read_text().split(), ["022"],
+                         "変異の行を選ぶ処理の umask")
+        seen = [x for d in self.work.glob("job-[0-9]*") if (d / "temp" / "table-umask").exists()
+                for x in (d / "temp" / "table-umask").read_text().split()]
+        self.assertTrue(seen, "変異の段が表を読んでいない")
+        self.assertEqual(set(seen), {"022"}, "変異の段の umask")
+        with mock.patch.object(R, "_select_mutations", side_effect=RuntimeError("壊れた")):
+            rc, out = self.in_process(t)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("job を流し始めた後に道具の中の誤りで止めました", out)
+        self.assertEqual(self.now_umask(), 0o077, "道具の中の誤りで止まっても、 流す人の umask に戻す")
+
+    def test_job_places_do_not_follow_the_process_umask(self):
+        """道具が umask を決める順によらず（決める所を外しても）、 job の置き場（job-NN とその下・変異の行を選ぶ置き場と
+        その下・選んだ行の置き場）は 755 で作る。 umask を決める所を、 流す人の umask のままにする物に替えて確かめる。"""
+        from unittest import mock
+        self.umask(0o077)
+        t = self.mutation_repo()
+        keep = lambda target: (self.now_umask(), self.now_umask())    # noqa: E731
+        with mock.patch.object(R, "_set_umask", side_effect=keep):
+            rc, out = self.in_process(t, "--keep")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("umask: 077（流した人の shell と同じ。", out)
+        self.assertIn("・umask 077・", out, "記録の行は、 決めた値を出す")
+        sel = self.work / R.MUTATION_SELECT_DIR
+        places = [sel, sel / "home", sel / "temp", self.work / R.MUTATION_ROWS_DIR]
+        jobs = sorted(self.work.glob("job-[0-9]*"))
+        self.assertTrue(jobs)
+        for j in jobs:
+            places += [j, j / "ws", j / "home", j / "temp"]
+        for d in places:
+            with self.subTest(place=str(d.relative_to(self.work))):
+                self.assertEqual(stat.S_IMODE(os.lstat(d).st_mode), 0o755, oct(os.lstat(d).st_mode))
+
+
 if __name__ == "__main__":
     unittest.main()

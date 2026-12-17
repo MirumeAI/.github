@@ -1215,19 +1215,40 @@ class LeftoverTest(unittest.TestCase):
         self.assertIn("symlink", lo.w_why)
 
     # ---------------------------------------------------------- 同一性
-    def test_birth_of_zero_is_read_as_a_number(self) -> None:
+    def test_birth_that_cannot_be_read_falls_back_to_ctime(self) -> None:
+        # 作られた時刻が取れない所の `stat` の答えは作りで違う（GNU の coreutils は 0.000000000、 ubuntu-26.04 の runner の
+        # `stat` は小数の無い形か `-`。 #528 の GitHub の検査で、 小数の無い形を読む試験が落ちた）。 `秒.9 桁` で 0 でない形の
+        # ほかは、 どれも取れないとして lstat の ctime を使う。 0 は字でなく数として見る
         d = self.old()
         st = d.lstat()
-        for birth in ("0.000000000", "0000.000000000", "-"):
+        for birth in ("0.000000000", "0000.000000000", "0", "-", "", "?", "1797502582", "1797502582.12", "1797502582,123456789",
+                      " 5.000000001", "5.000000001 "):
             with self.subTest(birth=birth), \
-                    mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev} {st.st_ino} {birth} 12.000000034\n"):
-                self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "ctime", 12 * 10 ** 9 + 34])
-        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev} {st.st_ino} 5.000000001 12.000000034\n"):
+                    mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino}:{birth}\n"):
+                self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "ctime", st.st_ctime_ns])
+        for line in (None, "", "garbage\n", f"{st.st_dev}:{st.st_ino}\n"):        # 流せない・形の違う答え
+            with self.subTest(line=line), mock.patch.object(K, "_stat_line", return_value=line):
+                self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "ctime", st.st_ctime_ns])
+        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino}:5.000000001\n"):
             self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "birth", 5 * 10 ** 9 + 1])
-        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev} {st.st_ino + 1} 5.000000001 12.0\n"):
+        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino + 1}:5.000000001\n"):
             self.assertIsNone(K.identity(str(d)), "stat の答えの inode が lstat と違えば読めない")
         real = K.identity(str(d))
         self.assertEqual(real[:2], [st.st_dev, st.st_ino], "本物の stat の答え")
+        self.assertIn(real[2], ("birth", "ctime"))
+
+    def test_a_stat_without_a_dot_still_counts_and_removes(self) -> None:
+        # runner の `stat` の形（作られた時刻に小数が無い）でも、 数える・控えで消すが通る（ctime で控えて照らす）
+        for birth in ("0", "-"):
+            with self.subTest(birth=birth):
+                d = self.old()
+                with mock.patch.object(K, "_stat_line", side_effect=lambda path, b=birth: (
+                        f"{os.lstat(path).st_dev}:{os.lstat(path).st_ino}:{b}\n")):
+                    when, _ = self.count()
+                    self.assertEqual(self.noted()["tmp"][0][3], "ctime")
+                    rc, out, err = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 0, out + err)
+                self.assertFalse(d.exists())
 
     def test_a_place_made_again_is_kept(self) -> None:
         a, b = self.old("mirume-rv-abcd1234"), self.old("mirume-rv-q1w2e3r4")
@@ -1246,15 +1267,18 @@ class LeftoverTest(unittest.TestCase):
         self.assertFalse(b.exists())
 
     def test_same_inode_and_name_with_another_birth_in_nanoseconds_is_kept(self) -> None:
+        # 作られた時刻が同じ秒でナノ秒だけ違う物（同じ名前と inode で作り直した物）は消さない。 作られた時刻は、 流す所の
+        # file system と `stat` の作りによらないよう、 偽の答えで渡す
         d = self.old()
-        when, _ = self.count()
-        real = K._stat_line
+        ns = {"now": 1}
 
-        def later(path: str) -> str:
-            dev, ino, birth, change = real(path).split()
-            sec, ns = birth.split(".")
-            return f"{dev} {ino} {sec}.{(int(ns) + 1) % 10 ** 9:09d} {change}\n"
-        with mock.patch.object(K, "_stat_line", side_effect=later):
+        def fake(path: str) -> str:
+            st = os.lstat(path)
+            return f"{st.st_dev}:{st.st_ino}:1797502582.{ns['now']:09d}\n"
+        with mock.patch.object(K, "_stat_line", side_effect=fake):
+            when, _ = self.count()
+            self.assertEqual(self.noted()["tmp"][0][3:], ["birth", 1797502582 * 10 ** 9 + 1])
+            ns["now"] = 2
             rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 1)
         self.assertEqual(rc, 1)
         self.assertIn("同一性が変わった 1", out)
@@ -1262,19 +1286,16 @@ class LeftoverTest(unittest.TestCase):
 
     def test_without_birth_a_changed_ctime_is_kept(self) -> None:
         d = self.old()
-        real = K._stat_line
-
-        def no_birth(path: str) -> str:
-            dev, ino, _, change = real(path).split()
-            return f"{dev} {ino} 0.000000000 {change}\n"
-        with mock.patch.object(K, "_stat_line", side_effect=no_birth):
-            when, _ = self.count()
-            self.assertEqual(self.noted()["tmp"][0][3], "ctime")
-            d.chmod(0o700)                      # ctime が変わる
-            rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 1)
-        self.assertEqual(rc, 1)
-        self.assertIn("同一性が変わった 1", out)
-        self.assertTrue(d.is_dir())
+        for birth in ("0.000000000", "-"):
+            with self.subTest(birth=birth), mock.patch.object(K, "_stat_line", side_effect=lambda path, b=birth: (
+                    f"{os.lstat(path).st_dev}:{os.lstat(path).st_ino}:{b}\n")):
+                when, _ = self.count()
+                self.assertEqual(self.noted()["tmp"][0][3], "ctime")
+                d.chmod(0o700 if birth == "-" else 0o755)       # ctime が変わる
+                rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 1)
+                self.assertIn("同一性が変わった 1", out)
+                self.assertTrue(d.is_dir())
 
     # ---------------------------------------------------------- 消す
     def test_only_what_was_counted_and_approved_is_removed(self) -> None:

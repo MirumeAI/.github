@@ -73,7 +73,8 @@
 読める 600。 case_cache.py の決まった物の並びに入れた）に、 数えた時刻・置き場・1 つずつの名前と同一性（dev・inode と、
 作られた時刻〔birth〕のナノ秒の値。 birth が取れない所では ctime のナノ秒の値）を書き、 前の控えを置き換える（同じ秒に
 数え直すときは、 次の秒まで待つ。 時刻で控えを見分けるため）。 Linux の Python の `os.stat` には birth が無いので
-`stat -c '%.9W'` で読み、 birth が取れない所でそれが出す `0.000000000` は、 字でなく数として 0 と読む。 標準出力には、
+`stat -c '%.9W'` で読み、 `秒.9 桁` の形で 0 でないときだけ取れたとする（GNU の coreutils が取れない所で出す
+`0.000000000` は字でなく数として 0 と読み、 ほかの作りの `stat` が出す小数の無い形・`-` も取れないと読む）。 ctime は lstat の値。 標準出力には、
 前の形の物は数と数えた時刻だけ（名前は出さない）、 止めた検査の残りは数・番号（顧客の名前を含まない）・数えた時刻と、
 承認の文の形を出す。 名前の形の違う物・symlink・dir でない物・ほかの利用者の物・同一性を読めない物は、 控えずに数だけを
 出す。 流れている検査があるか確かめられない・あるときは、 止めた検査の残りを数えない（流れている検査の物と分けられない）。
@@ -1023,15 +1024,15 @@ def write_list(target: Path, text: str, make_parent: bool, out: bool, header: st
 
 # ------------------------------------------------------------------ 名指しの承認で消す物の控え（#432）
 def _ns(text: str) -> "int | None":
-    """`stat` の `%.9W`・`%.9Z` の値（秒.ナノ秒）を、 ナノ秒の数にする。 読めなければ None。"""
+    """`stat` の `%.9W` の値（秒.ナノ秒）を、 ナノ秒の数にする。 この形でなければ None（取れない・読めないとして扱う）。"""
     m = re.fullmatch(r"([0-9]+)\.([0-9]{9})", text)
     return int(m[1]) * 10 ** 9 + int(m[2]) if m else None
 
 
 def _stat_line(path: str) -> "str | None":
-    """`stat -c '%d %i %.9W %.9Z'` の答え（dev・inode・作られた時刻・ctime。 symlink は辿らない）。 流せなければ None。"""
+    """`stat -c '%d:%i:%.9W'` の答え（dev・inode・作られた時刻。 symlink は辿らない）。 流せなければ None。"""
     try:
-        p = subprocess.run(["stat", "-c", "%d %i %.9W %.9Z", "--", path], capture_output=True, stdin=subprocess.DEVNULL,
+        p = subprocess.run(["stat", "-c", "%d:%i:%.9W", "--", path], capture_output=True, stdin=subprocess.DEVNULL,
                            timeout=STAT_TIMEOUT, env=dict(os.environ, LC_ALL="C"))
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1040,22 +1041,26 @@ def _stat_line(path: str) -> "str | None":
 
 def identity(path: str) -> "list | None":
     """dir の同一性 [dev, inode, 時刻の種類, ナノ秒の値]。 名前と inode は消して作り直すと同じになりうるので、 作られた
-    時刻（birth）も控える。 birth が取れない所では、 `%.9W` はエラーにならずに `0.000000000` を出すので、 字でなく数と
-    して 0 かを見て、 0 なら ctime を使う（#432。 development-docs#1022 の Reviewer B の MINOR-4）。 秒の値では同じ秒の
-    中で作り直した物を見分けられないので、 ナノ秒の値で比べる。 dev と inode は `stat` の答えの物で、 その前の lstat と
-    違えば None（読む間に入れ替わった）。 読めなければ None。"""
+    時刻（birth）も控え、 取れなければ ctime を控える（#432）。 秒の値では同じ秒の中で作り直した物を見分けられないので、
+    ナノ秒の値で比べる。 Linux の Python の os.stat には birth が無いので、 birth だけを `stat` の命令で読み、 dev・inode・
+    ctime は lstat の物を使う。 birth は `秒.9 桁` の形で 0 でないときだけ取れたとする。 取れない所の答えは `stat` の作りで
+    違い、 GNU の coreutils はエラーにせずに `0.000000000` を出し（字でなく数として 0 かを見る。 development-docs#1022 の
+    Reviewer B の MINOR-4）、 ほかの作り（ubuntu-26.04 の `stat` など）は小数の無い形や `-` を出す。 どれも、 `stat` を流せない
+    ときも、 取れないとして ctime を使う。 `stat` の答えの dev と inode が lstat と違えば None（読む間に入れ替わった）。
+    lstat できなければ None。"""
     st = CC._lstat(path)
-    line = _stat_line(path) if st is not None else None
-    parts = (line or "").split()
-    if len(parts) != 4 or not all(re.fullmatch(r"[0-9]+", x) for x in parts[:2]):
+    if st is None:
         return None
-    dev, ino = int(parts[0]), int(parts[1])
-    if (dev, ino) != (st.st_dev, st.st_ino):
-        return None
-    birth, change = _ns(parts[2]), _ns(parts[3])
-    if birth:                                   # None（読めない）と 0（取れない）は ctime
-        return [dev, ino, "birth", birth]
-    return [dev, ino, "ctime", change] if change is not None else None
+    birth = None
+    line = _stat_line(path)
+    fields = (line or "").rstrip("\n").split(":", 2)
+    if len(fields) == 3 and all(re.fullmatch(r"[0-9]+", x) for x in fields[:2]):
+        if (int(fields[0]), int(fields[1])) != (st.st_dev, st.st_ino):
+            return None
+        birth = _ns(fields[2])
+    if birth:                                   # None（取れない形・読めない）と 0（取れない）は ctime
+        return [st.st_dev, st.st_ino, "birth", birth]
+    return [st.st_dev, st.st_ino, "ctime", st.st_ctime_ns]
 
 
 def _lock_base() -> Path:

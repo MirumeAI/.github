@@ -293,9 +293,8 @@ def find_base(tree: Path, commit: str) -> dict:
     for k in ("sha256sums_sha256", "wheel_sha256"):
         if not isinstance(rel.get(k), str) or not HEX64.fullmatch(rel[k]):
             raise Refuse(f"releases/{t['tag']}.json の {k} が 64 桁の sha256 でありません")
+    # タグの commit は --commit の真の祖先（同じ commit は上で断った）なので、 1 以上
     ahead = int(git_out(tree, "rev-list", "--count", f"{t['commit']}..{commit}"))
-    if ahead < 1:
-        raise Refuse("祖先の Release のタグから --commit までの commit が 0 個です")
     return {"tag": t["tag"], "commit": t["commit"], "sha256sums_sha256": rel["sha256sums_sha256"],
             "wheel_sha256": rel["wheel_sha256"], "ahead": ahead}
 

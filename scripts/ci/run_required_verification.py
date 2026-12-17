@@ -106,7 +106,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     （`scoped_check.py`）と同じ選び方で選んだ行だけにして流す。 選び方は `scoped_check.py` の関数を読み込んで使い、
     ここに二重に書かない（選べない変更 `unselectable`・workflow の変更 `workflow_change`・表を読む `dump_rows`・
     `base_rows`・行を選ぶ `select_rows`・分ける `split_rows`）。 選んだ行は、 同じ表を流す変異の行に分けて渡し
-    （段の命令を、 選んだ行だけの表で仕組みの main を流す命令に替える。 `RUN_SELECTED`）、 渡す行の無い変異の job
+    （段の命令を、 選んだ行だけの表で仕組みの main を流す命令に替える。 `RUN_SELECTED`。 組の数は、 元の分け方の 1 つの
+    job の行の数を超えない最も少ない数。 `_shares`）、 渡す行の無い変異の job
     （段が install の行と変異の行だけの job）は流さずに PASS とする（後の job の needs と、 まとめの job の判定のため）。
     **全部を流す**のは、 `--all-mutations`・基準が main でない・head が main の commit・選べない変更がある・workflow の
     変更が試験の行のほかに及ぶ・変異の行を書き換えられない形（行の継ぎ・前の環境変数・引数・`working-directory`・
@@ -2102,6 +2103,16 @@ def _only_mutations(j: dict, sc) -> bool:
     return True
 
 
+def _shares(sc, rows: list, picked, lines: int) -> list:
+    """選んだ行を、 変異の行（lines 個）ごとの組に分ける。 組の数は、 元の分け方の 1 つの変異の行の行の数（表の全部の行 ÷
+    変異の行の数）を超えない最も少ない数（変異の job は 1 つごとに clone・venv・install の行で 20 秒ほどかかるので、 少しの
+    行を多くの job に散らすと、 機械を無駄に使う。 1 つの組の行は、 元の 1 つの job の行より多くしない）。 同じ検査の行は
+    同じ組にまとめる（`scoped_check.split_rows`）。 長さ lines の並び（行を渡さない変異の行は空）。"""
+    per = max(1, len(rows) // max(1, lines))
+    parts = sc.split_rows(rows, sorted(picked), min(lines, max(1, -(-len(picked) // per)))) if picked else []
+    return [parts[k] if k < len(parts) else [] for k in range(lines)]
+
+
 def _select_mutations(a: argparse.Namespace, plan: Plan, changed: list, merge_base: str, base_branch: str,
                       work: Path, real_cache: Path, pythons: dict) -> MutationScope:
     """変異の確かめの流し方を決め、 絞るときは job の段を書き換える（#514）。 決められないときは全部を流す。"""
@@ -2170,7 +2181,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
             if before is None:
                 return MutationScope(f"表 {_show(table_file)} を変えたのに、 基準の版の表を読めない")
         tables[(kind, d)] = (table_file, rows, sc.select_rows(rows, before, set(changed), files))
-    # 選んだ行を、 同じ表を流す変異の行に分ける（同じ検査の行をまとめる。 どの行もちょうど 1 度）
+    # 選んだ行を、 同じ表を流す変異の行に分ける（同じ検査の行をまとめる。 どの行もちょうど 1 度。 組の数は `_shares`）
     rows_dir = work / MUTATION_ROWS_DIR
     rows_dir.mkdir()
     helper = rows_dir / "run_selected.py"
@@ -2179,8 +2190,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
     given: dict = {}                    # id(job) → 渡した行の数
     for (kind, d), (table_file, rows, picked) in tables.items():
         mine = [x for x in found if (x["kind"], x["dir"]) == (kind, d)]
-        parts = sc.split_rows(rows, sorted(picked), len(mine))
-        shares = [parts[k] if k < len(parts) else [] for k in range(len(mine))]
+        shares = _shares(sc, rows, picked, len(mine))
         if sorted(i for s in shares for i in s) != sorted(picked):
             return MutationScope(f"選んだ行を分けられない（{_show(table_file)}）")
         for x, share in zip(mine, shares):

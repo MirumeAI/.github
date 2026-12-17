@@ -3929,6 +3929,21 @@ class MutationScopeUnitTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNone(R._strict_mutation(line, sc))
 
+    def test_picked_rows_go_to_as_few_lines_as_the_old_split_allows(self):
+        """選んだ行は、 元の分け方の 1 つの変異の行の行の数（全部の行 ÷ 変異の行の数）を超えない最も少ない組にまとめ、 どの行も
+        ちょうど 1 度渡す（少しの行を多くの job に散らさない）。"""
+        sc = R._scope_module()
+        rows = [[f"行 {i}", "src/a.py", "a", "b", f"tests.test_{i % 300}"] for i in range(2866)]
+        for picked, lines, used in ((list(range(0, 3000, 300))[:10], 11, 1), (list(range(0, 2866, 4)), 11, 3),
+                                    (list(range(2866)), 11, 11), ([5], 2, 1), ([], 11, 0), (list(range(30)), 1, 1)):
+            with self.subTest(picked=len(picked), lines=lines):
+                shares = R._shares(sc, rows, {i: ["理由"] for i in picked}, lines)
+                self.assertEqual(len(shares), lines)
+                self.assertEqual(sorted(i for s in shares for i in s), sorted(picked))
+                self.assertEqual(sum(1 for s in shares if s), used)
+                # 1 つの組は、 元の 1 つの変異の行の行の数（と、 同じ検査の行のまとまり 1 つ分）を超えない
+                self.assertLessEqual(max(map(len, shares)), max(2866 // lines + 10, 0))
+
     def test_the_note_is_what_the_gate_reads(self):
         gspec = importlib.util.spec_from_file_location("gate_record", HERE / "gate_record.py")
         G = importlib.util.module_from_spec(gspec)

@@ -5,11 +5,12 @@
 `mutation_engine.py` を使う。 仕組み自身を壊す行（`mutation_engine.ENGINE_MUTATIONS`）は、 ここでなく
 `python scripts/ci/mutation_engine.py self` が流す。
 
-ここに置くのは、 Core が検査の道具の写しを持たなくなって（#406 の段 2）、 Core の表から外れた行:
+ここに置くのは、 次の行:
 
-  ・現場の値の混入の検査（`customer_data_check.py`）の守りを壊す行。 前は両 Core の表が、 Core の写しに当てていた
-    （判定側の表の 7 行と、 撮像側の表にだけあった 1 行。 撮像側の表のほかの行は、 判定側の行と同じ壊し方なので、
-    判定側の行の形で 1 つにした）
+  ・Core が検査の道具の写しを持たなくなって（#406 の段 2）、 Core の表から外れた、 現場の値の混入の検査
+    （`customer_data_check.py`）の守りを壊す行。 前は両 Core の表が、 Core の写しに当てていた（判定側の表の 7 行と、
+    撮像側の表にだけあった 1 行。 撮像側の表のほかの行は、 判定側の行と同じ壊し方なので、 判定側の行の形で 1 つにした）
+  ・開発の venv の道具（`dev/make_venvs.py`）の、 管理者の試しの venv（--try）と組の作業ツリーの守りを壊す行（#470）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -73,6 +74,110 @@ MUTATIONS = [
      '        self.exit(2, "NG: 引数が正しくありません（--help で使い方を見る）\\n")',
      "        self.exit(2, message)",
      "scripts.ci.test_customer_data.TheCommandLineTest.test_argument_errors_do_not_echo_values"),
+    # ---- 開発の venv の道具の試しの venv（--try）と組の作業ツリー（#470） ----
+    # 壊すのは「照らせない試しの束を置かない・入れない」「置いた物を書き換えない」「作る直前に照らし直す」「Core を hash で
+    # 配布物から入れる」「入れた後に置いた wheel を指すか照らす」「組の印から照らせないと止める（#318）」「.venvs/src/ に作業ツリーを
+    # 新しく作らない（決定 6-A）」の守り。 試験は dev/test_make_venvs.py（偽の束と命令。 pip を流さない）
+    ("venv の道具: 試しの束の SHA256SUMS の sha256 を --try-sums の錨と照らさない",
+     "dev/make_venvs.py",
+     "    if anchor is not None and digest != anchor[0]:",
+     "    if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_anchor_is_checked"),
+    ("venv の道具: 束の中の SHA256SUMS に載っていないファイルを通す",
+     "dev/make_venvs.py",
+     "        if path.is_file() and rel not in unlisted and rel not in listed:",
+     "        if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_listing_is_checked"),
+    ("venv の道具: 束の中のリンクを断らない",
+     "dev/make_venvs.py",
+     '            raise Stop(f"{what}にリンクがあります: {path.relative_to(release).as_posix()}（{release}）")',
+     "            pass",
+     "dev.test_make_venvs.TrialChecks.test_the_listing_is_checked"),
+    ("venv の道具: release.json のある束を試しの束として受ける",
+     "dev/make_venvs.py",
+     '    if "release.json" in listed or os.path.lexists(bundle / "release.json"):',
+     "    if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_listing_is_checked"),
+    ("venv の道具: try.json の commit を開発の版の commit と照らさない",
+     "dev/make_venvs.py",
+     '    if rec.get("commit") != pin or bundle.name != f"{core}-{pin[:12]}":',
+     "    if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_record_is_checked"),
+    ("venv の道具: try.json の形の版の真偽（true）を 1 として受ける",
+     "dev/make_venvs.py",
+     '    if type(rec.get("schema_version")) is not int or rec["schema_version"] != TRY_SCHEMA:',
+     '    if rec.get("schema_version") != TRY_SCHEMA:',
+     "dev.test_make_venvs.TrialChecks.test_the_record_is_checked"),
+    ("venv の道具: 試しの束の wheelhouse/ に記録の wheel のほかの物があっても通す",
+     "dev/make_venvs.py",
+     "    if (house.is_symlink() or not house.is_dir() or sorted(p.name for p in house.iterdir()) != [wheel]",
+     "    if (house.is_symlink() or not house.is_dir() or wheel not in sorted(p.name for p in house.iterdir())",
+     "dev.test_make_venvs.TrialChecks.test_the_record_is_checked"),
+    ("venv の道具: Nuitka で組んだ印（build.compiled が true）の束を受ける",
+     "dev/make_venvs.py",
+     '    if not isinstance(build, dict) or build.get("compiled") is not False:',
+     "    if not isinstance(build, dict):",
+     "dev.test_make_venvs.TrialChecks.test_the_record_is_checked"),
+    ("venv の道具: try.json の gdm_lock を束の lock と照らさない",
+     "dev/make_venvs.py",
+     '        if rec.get("gdm_lock") != lock:',
+     "        if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_record_is_checked"),
+    ("venv の道具: 祖先の束の SHA256SUMS の sha256 を try.json の base と照らさない",
+     "dev/make_venvs.py",
+     '    if digest != base["sha256sums_sha256"]:',
+     "    if False:",
+     "dev.test_make_venvs.TrialChecks.test_the_base_is_checked"),
+    ("venv の道具: 祖先の束の release.json の commit を try.json の base と照らさない",
+     "dev/make_venvs.py",
+     '    if data["tag"] != base["tag"] or data["commit"] != base["commit"]:',
+     '    if data["tag"] != base["tag"]:',
+     "dev.test_make_venvs.TrialChecks.test_the_base_is_checked"),
+    ("venv の道具: 使う PDM の束の SHA256SUMS の sha256 を撮像側の lock と照らさない（組合せ）",
+     "dev/make_venvs.py",
+     '    if (data["tag"] != lock["tag"] or digest != lock["sha256sums_sha256"]',
+     '    if (data["tag"] != lock["tag"]',
+     "dev.test_make_venvs.TrialChecks.test_the_combination_is_checked"),
+    ("venv の道具: Release していない commit に --try-sums が無くても試しの束を探す",
+     "dev/make_venvs.py",
+     '    if anchor is None:\n        raise Stop(f"{SAY[key]}の開発の版',
+     '    if False:\n        raise Stop(f"{SAY[key]}の開発の版',
+     "dev.test_make_venvs.TrialChecks.test_the_arguments_are_checked"),
+    ("venv の道具: 置いた試しの束があっても --try-from の束を写しに行く（置いた物を照らさない）",
+     "dev/make_venvs.py",
+     "    if os.path.lexists(top / name):",
+     "    if False:",
+     "dev.test_make_venvs.TrialMain.test_a_placed_bundle_is_never_rewritten"),
+    ("venv の道具: 写した試しの束を錨で照らし直さない",
+     "dev/make_venvs.py",
+     '        again, _ = check_try(dest, key, side["pin"], side["anchor"])',
+     "        again = rec",
+     "dev.test_make_venvs.TrialMain.test_the_copy_is_checked_again"),
+    ("venv の道具: 試しの venv を作る直前に束を照らし直さない",
+     "dev/make_venvs.py",
+     "            p = again()                    # venv を作る直前（消す前）に、 置いた所から全部を照らし直す",
+     "            pass",
+     "dev.test_make_venvs.TrialMain.test_it_rechecks_right_before_making"),
+    ("venv の道具: 試しの束の Core の wheel を hash で照らさずに入れる",
+     "dev/make_venvs.py",
+     '    return _pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--require-hashes", "--no-deps", "-r", str(lock)]',
+     '    return _pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--no-deps", "-r", str(lock)]',
+     "dev.test_make_venvs.TrialMain.test_makes_from_a_try_bundle_and_a_release"),
+    ("venv の道具: 入れた Core の direct_url.json が置いた wheel を指すかを照らさない",
+     "dev/make_venvs.py",
+     '        if not isinstance(direct, dict) or direct.get("url") != want or not isinstance(info, dict) \\',
+     "        if not isinstance(direct, dict) \\",
+     "dev.test_make_venvs.TrialMain.test_the_installed_cores_are_checked"),
+    ("venv の道具: 組の venv に印が無くても試しを作る（#318）",
+     "dev/make_venvs.py",
+     '        if venv.is_symlink() or not mark.is_file():\n            raise Stop(f"組の .venvs/{name} に、',
+     '        if False:\n            raise Stop(f"組の .venvs/{name} に、',
+     "dev.test_make_venvs.TrialMain.test_group_marks_are_checked"),
+    ("venv の道具: 組の Core の作業ツリーが無くても止めない（決定 6-A）",
+     "dev/make_venvs.py",
+     "        if missing and not opts.check:",
+     "        if False:",
+     "dev.test_make_venvs.GroupTrees.test_a_missing_tree_is_not_made"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

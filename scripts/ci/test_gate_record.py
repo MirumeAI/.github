@@ -9,7 +9,8 @@
     見ていない・BLOCKER・MAJOR・IN-PR が 0 でない・In-PR の残りがある・人の判断の後に
     head が変わった、 のどれでも止まる。 base が main でない Pull Request は扱わない
   ・Reviewer の数の写し違い（BLOCKER と MAJOR を In-PR に数えない・FAIL なのに In-PR が 0）は受け付けない
-  ・merge の命令は、 merge する head を固定し、 main が進んでいたら merge まで進まない形
+  ・merge の命令は、 merge する head を固定し、 main が進んでいたら merge まで進まない形。 作業ツリーに cd せず git を
+    流さず、 `-R` で Pull Request の Repository を名指しし、 この Repository のガードがどこからでも通す形（#515）
   ・**顧客 Repository の名前を画面に出さない**（文は `--out` のファイルにだけ書く。 止まったときの文にも出さない）
   ・人の判断の言葉を断るときは、 言葉の中に見つけた番号・Repository・head を断りの文に添える。 言葉そのものと、 顧客
     Repository の名前・ほかの owner の名前は出さない。 通す・断るは変えない（#447）
@@ -39,7 +40,6 @@ import io
 import json
 import os
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -79,6 +79,29 @@ if a == ["api", "repos/MirumeAI/.github/commits/main", "--jq", ".sha"]:
         sys.stderr.write("HTTP 502\n")
         sys.exit(1)
     print(db["canonical"])
+elif len(a) == 4 and a[0] == "api" and a[1].startswith("repos/") and a[1].endswith("/commits/main") and a[2:] == ["--jq", ".sha"]:
+    # Pull Request の Repository の GitHub の main（merge の命令が、 作業ツリーに依らずに照らす。 #515）。 origin の
+    # bare repository の main を読む
+    origin = db.get("origins", {}).get(a[1][len("repos/"):-len("/commits/main")])
+    if origin is None:
+        sys.stderr.write("HTTP 404\n")
+        sys.exit(1)
+    import subprocess
+    r = subprocess.run(["git", "--git-dir", origin, "rev-parse", "--verify", "-q", "refs/heads/main^{commit}"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(1)
+    print(r.stdout.strip())
+elif len(a) >= 5 and a[:2] in (["pr", "ready"], ["pr", "merge"]) and a[3] == "-R":
+    # merge の命令の書き込み（試験の中だけの物。 呼ばれたことは calls に残る）。 名指しした Repository の開いた
+    # Pull Request だけを受け、 `gh pr merge` は固定した head が今の head と違えば断る（GitHub と同じ）
+    pr = db["prs"].get(a[2])
+    if pr is None or not pr["url"].endswith(f"/{a[4]}/pull/{a[2]}") or pr["state"] != "OPEN":
+        sys.stderr.write("no pull requests found\n")
+        sys.exit(1)
+    if a[1] == "merge" and "--match-head-commit" in a and a[a.index("--match-head-commit") + 1] != pr["headRefOid"]:
+        sys.stderr.write("head branch was modified\n")
+        sys.exit(1)
 elif a[:2] == ["pr", "view"] and len(a) == 5 and a[3] == "--json":
     pr = db["prs"].get(a[2])
     if pr is None:
@@ -164,7 +187,7 @@ class World:
         # 正本の中身を読む clone（正本の進みの照らし。 #455）。 既定は空で origin も無い（fetch は外に出ずに落ちる）
         self.canon_root = base / "canon-empty"
         git("init", "-q", self.canon_root)
-        self.db = {"calls": [], "canonical": self.canon, "prs": {"7": {
+        self.db = {"calls": [], "canonical": self.canon, "origins": {self.slug: str(self.origin)}, "prs": {"7": {
             "url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
             "baseRefName": "main", "isDraft": True, "mergeCommit": None,
             "body": "## 確認結果\r\n\r\n- [x] 通った\r\n\r\n" + self.line(self.first) + "\r\n\r\n## 影響範囲\r\n"}}}
@@ -260,6 +283,26 @@ class World:
     def gate(self, **kw) -> "tuple[int, str, str]":
         return self.run("gate", self.wt, "--pr", 7, "--rv-log", kw.pop("rv", None) or self.rv(),
                         "--record", self.record(**kw))
+
+    def run_merge(self, cmd: str, cwd: "Path | None" = None) -> int:
+        """門の道具が出した merge の命令を、 そのまま bash で流す（gh は代わりの道具）。 既定の場所は、 作業ツリーの外の
+        Repository でない dir（#515）。 命令が呼んだ gh は `merge_calls` に分けて置き、 道具の gh の記録（読むだけの照らし）に
+        混ぜない。"""
+        if cwd is None:
+            cwd = self.base / "elsewhere"
+            cwd.mkdir(exist_ok=True)
+        tool_calls, self.db["calls"] = self.db["calls"], []
+        self.db_path.write_text(json.dumps(self.db), encoding="utf-8")
+        env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_GH_DB=str(self.db_path),
+                   **GIT_ENV)
+        rc = subprocess.run(["bash", "-c", cmd], cwd=cwd, env=env, capture_output=True).returncode
+        self.db = json.loads(self.db_path.read_text(encoding="utf-8"))
+        self.merge_calls, self.db["calls"] = self.db["calls"], tool_calls
+        return rc
+
+    def writes(self) -> list:
+        """前の `run_merge` で命令が呼んだ gh の書き込み（`pr ready`・`pr merge`）。"""
+        return [c for c in self.merge_calls if c[:2] in (["pr", "ready"], ["pr", "merge"])]
 
 
 #: 混入の知らせ（検査の段ごとの記録に出る形）
@@ -611,10 +654,15 @@ class GateTest(Base):
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
             "人の確認そのものは人が書く）。", ""]))
         cmd = err.strip().splitlines()[-1]
-        self.assertEqual(cmd, f"cd {shlex.quote(str(self.w.wt))} && git fetch -q origin +refs/heads/main:refs/remotes/origin/main"
-                              f" && [ \"$(git rev-parse origin/main)\" = \"{self.w.base_sha}\" ]"
+        # 作業ツリーに cd せず、 git を流さない。 main と正本の main は gh で読み、 -R で Pull Request の Repository を
+        # 名指しする（#515）
+        self.assertEqual(cmd, f"[ \"$(gh api repos/MirumeAI/development-docs/commits/main --jq .sha)\" = \"{self.w.base_sha}\" ]"
                               f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{'a' * 40}\" ]"
-                              f" && gh pr ready 7 && gh pr merge 7 --squash --match-head-commit {h}")
+                              " && gh pr ready 7 -R MirumeAI/development-docs"
+                              f" && gh pr merge 7 -R MirumeAI/development-docs --squash --match-head-commit {h}")
+        self.assertNotIn(str(self.w.wt), cmd)
+        self.assertNotIn("git ", cmd)
+        self.assertIn("作業ツリーに cd しないので、どの場所からでも流せる", err)
         self.w.pr()["isDraft"] = False
         self.assertNotIn("gh pr ready", self.w.gate()[2])
 
@@ -630,12 +678,32 @@ class GateTest(Base):
 
     def test_merge_command_stops_when_main_moves_later(self) -> None:
         cmd = self.w.gate()[2].strip().splitlines()[-1]
-        script = cmd.split(" && gh pr ready")[0]
-        env = dict(os.environ, PATH=f"{self.w.bin}{os.pathsep}{os.environ['PATH']}",
-                   FAKE_GH_DB=str(self.w.db_path), **GIT_ENV)
-        self.assertEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+        # 作業ツリーの外（Repository でない場所）から、 命令をそのまま流す（#515）
+        self.assertEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes(), [["pr", "ready", "7", "-R", self.w.slug],
+                                           ["pr", "merge", "7", "-R", self.w.slug, "--squash",
+                                            "--match-head-commit", self.w.head]])
         self.w.move_main()
-        self.assertNotEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+        self.assertNotEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes(), [], "main が進んだら merge まで進まない")
+
+    def test_merge_command_runs_anywhere_and_names_the_repository(self) -> None:
+        """merge の命令は、 作業ツリーに依らない（#515）: 作業ツリーが無くなっても、 別の Repository の中から流しても、
+        名指しした Repository の Pull Request を、 固定した head で merge する。 head が変わっていたら merge しない。"""
+        cmd = self.w.gate()[2].strip().splitlines()[-1]
+        other = self.w.base / "other-repo"
+        git("init", "-q", other)
+        self.assertEqual(self.w.run_merge(cmd, cwd=other), 0)
+        self.assertEqual(self.w.writes()[-1], ["pr", "merge", "7", "-R", self.w.slug, "--squash",
+                                               "--match-head-commit", self.w.head])
+        moved = self.w.base / "moved-wt"
+        self.w.wt.rename(moved)
+        self.assertEqual(self.w.run_merge(cmd), 0, "作業ツリーが無くても流せる")
+        moved.rename(self.w.wt)
+        # merge の命令の後に head が変わった（push された）ら、 GitHub が断る
+        self.w.pr()["headRefOid"] = self.w.first
+        self.assertNotEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes()[-1][:2], ["pr", "merge"])
 
     def test_canonical_moved_after_verification(self) -> None:
         # 記録の行の正本は a…a。 検査の後に正本の main が進んだ（development-docs#762 の 2-a。 #311）
@@ -659,14 +727,15 @@ class GateTest(Base):
     def test_merge_command_stops_when_canonical_moves_later(self) -> None:
         cmd = self.w.gate()[2].strip().splitlines()[-1]
         self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{"a" * 40}" ]', cmd)
-        script = cmd.split(" && gh pr ready")[0]
-        env = dict(os.environ, PATH=f"{self.w.bin}{os.pathsep}{os.environ['PATH']}",
-                   FAKE_GH_DB=str(self.w.db_path), **GIT_ENV)
-        self.w.db_path.write_text(json.dumps(self.w.db), encoding="utf-8")
-        self.assertEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+        self.assertEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes()[-1][:2], ["pr", "merge"])
         self.w.db["canonical"] = "c" * 40
-        self.w.db_path.write_text(json.dumps(self.w.db), encoding="utf-8")
-        self.assertNotEqual(subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode, 0)
+        self.assertNotEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes(), [], "正本の main が進んだら merge まで進まない")
+        # 正本の main を読めなくても進まない
+        self.w.db["canonical"] = None
+        self.assertNotEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes(), [])
 
     def test_main_moved_with_narrow_fetch_refspec(self) -> None:
         git("config", "remote.origin.fetch", "+refs/heads/feature/7-x:refs/remotes/origin/feature/7-x", cwd=self.w.wt)
@@ -1452,8 +1521,9 @@ class NoReviewTest(Base):
             "人の確認そのものは人が書く）。", ""]))
         self.assertEqual(G.NO_REVIEW, "Reviewer: 立てていない（既定。人が頼んでいない）")
         cmd = err.strip().splitlines()[-1]
-        self.assertTrue(cmd.endswith(f"gh pr ready 7 && gh pr merge 7 --squash --match-head-commit {h}"), cmd)
-        self.assertIn(f'[ "$(git rev-parse origin/main)" = "{self.w.base_sha}" ]', cmd)
+        self.assertTrue(cmd.endswith(f"gh pr ready 7 -R {self.w.slug} && gh pr merge 7 -R {self.w.slug} --squash"
+                                     f" --match-head-commit {h}"), cmd)
+        self.assertIn(f'[ "$(gh api repos/{self.w.slug}/commits/main --jq .sha)" = "{self.w.base_sha}" ]', cmd)
 
     def test_the_authors_reading_alone_decides_and_applies_needs_the_judgment(self) -> None:
         h12, f12 = self.w.head[:12], self.w.first[:12]
@@ -1729,6 +1799,32 @@ class MergedAndBodyTest(Base):
         self.assertStops(self.w.run("merged", self.w.wt, "--pr", 7, "--head", self.w.first), "固定した head と違います")
         self.assertStops(self.w.run("merged", self.w.wt, "--pr", 7, "--head", h[:12]), "40 桁", 2)
 
+    def test_merged_reads_only_and_needs_no_particular_worktree(self) -> None:
+        """`merged` は、 渡した作業ツリーで `git rev-parse` と `gh pr view` を読むだけで、 作業ツリーの head を使わず、 git の
+        書き込みも fetch もしない（#515。 同じ Repository の clone なら、 どれを渡しても同じ文）。"""
+        h = self.w.head
+        self.w.pr().update(state="MERGED", mergeCommit={"oid": "c" * 40})
+        want = f"merge しました（Squash、merge commit `{'c' * 40}`、固定した head `{h}`）。\n"
+        main_clone = self.w.base / "main-clone"
+        git("clone", "-q", "-b", "main", self.w.origin, main_clone)        # main の上の別の clone（head が違う）
+        real_run, seen = G._run, []
+
+        def spy(args, cwd):
+            seen.append(list(map(str, args)))
+            return real_run(args, cwd)
+
+        for where in (self.w.wt, main_clone):
+            with self.subTest(where=where.name), mock.patch.object(G, "_run", spy):
+                seen.clear()
+                rc, out, err = self.w.run("merged", where, "--pr", 7, "--head", h)
+                self.assertEqual((rc, out), (0, want), err)
+                self.assertTrue(seen)
+                for args in seen:
+                    self.assertIn(args[:2], (["git", "rev-parse"], ["gh", "pr"]), args)
+                    if args[0] == "gh":
+                        self.assertEqual(args[2], "view", args)
+        self.assertEqual([c for c in self.w.db["calls"] if c[:2] != ["pr", "view"]], [])
+
     def test_body_replaces_the_one_record_line(self) -> None:
         out_file = self.w.base / "body.md"
         rc, out, err = self.w.run("body", self.w.wt, "--pr", 7, "--rv-log", self.w.rv(), "--out", out_file)
@@ -1746,6 +1842,62 @@ class MergedAndBodyTest(Base):
                 self.w.pr()["body"] = body
                 self.assertStops(self.w.run("body", self.w.wt, "--pr", 7, "--rv-log", self.w.rv(),
                                             "--out", self.w.base / "body.md"), "記録の行が")
+
+
+#: この Repository のガード（Claude Code の hook）
+GUARD_HOOK = HERE.parents[1] / ".claude" / "hooks" / "guard-main.sh"
+
+
+class MergeCommandGuardTest(unittest.TestCase):
+    """門の道具が出す merge の命令を、 この Repository のガード（`.claude/hooks/guard-main.sh`）がそのまま通すこと（#515）。
+
+    写しの同期の道具は、 Core の作業ツリーを状態の置き場（家の下の cache。 共通ルールの clone の隣の外）に作り、 ガードは
+    そこでの Core の fetch を止める（#471）。 新しい形は、 その作業ツリーの中・共通ルールの clone の隣・家のどこから流しても
+    通る。 前の形（作業ツリーに cd して fetch する）が同じ場面で止まることも照らし、 この試験がガードのその照らしに当たって
+    いる（空振りしていない）ことを確かめる。 ガードの回帰テスト（`test_guard_main.sh` の `run_hook`）と同じく、 家の道を
+    一時の dir にして、 Claude Code が渡す形の入力で流す。 ガードは変えない。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        self.home = base / "home"
+        (self.home / "MirumeAI").mkdir(parents=True)
+        # 写しの同期の道具の状態の置き場に見立てた所の Core の clone（作業 Branch の上。 URL は形だけで、 網には出ない）
+        self.core = self.home / ".cache" / "mirumeai" / "sync-copies" / "clones" / "c1"
+        self.core.mkdir(parents=True)
+        git("init", "-q", "-b", "main", self.core)
+        git("commit", "-q", "--allow-empty", "-m", "init", cwd=self.core)
+        git("switch", "-q", "-c", "feature/7-sync-copies", cwd=self.core)
+        git("remote", "add", "origin", "https://github.com/MirumeAI/GDM-inspection.git", cwd=self.core)
+        self.w = World(base / "w", repo="GDM-inspection")
+
+    def hook(self, cmd: str, cwd: Path) -> str:
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        r = subprocess.run(["bash", str(GUARD_HOOK)], input=payload, cwd=cwd, capture_output=True, text=True,
+                           env=dict(os.environ, HOME=str(self.home)))
+        self.assertIn(r.returncode, (0, 2), r.stderr)      # 流れずに落ちた形を、 通したと読まない
+        return "DENY" if r.returncode == 2 else "ALLOW"
+
+    def test_the_merge_command_passes_the_guard_anywhere(self) -> None:
+        self.assertTrue(GUARD_HOOK.is_file(), GUARD_HOOK)
+        for draft in (True, False):
+            self.w.pr()["isDraft"] = draft
+            rc, _, err = self.w.gate()
+            self.assertEqual(rc, 0, err)
+            cmd = err.strip().splitlines()[-1]
+            self.assertIn(f"gh pr merge 7 -R MirumeAI/GDM-inspection --squash --match-head-commit {self.w.head}", cmd)
+            for cwd in (self.core, self.home / "MirumeAI", self.home, self.w.wt):
+                with self.subTest(draft=draft, cwd=cwd.name):
+                    self.assertEqual(self.hook(cmd, cwd), "ALLOW")
+        # 前の形（作業ツリーに cd して fetch する）は、 状態の置き場の Core の作業ツリーで止まる（試験が空振りしていない）
+        old = (f"cd {self.core} && git fetch -q origin +refs/heads/main:refs/remotes/origin/main"
+               f" && [ \"$(git rev-parse origin/main)\" = \"{self.w.base_sha}\" ]"
+               f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{self.w.canon}\" ]"
+               f" && gh pr merge 7 --squash --match-head-commit {self.w.head}")
+        for cwd in (self.core, self.home / "MirumeAI"):
+            with self.subTest(old=cwd.name):
+                self.assertEqual(self.hook(old, cwd), "DENY")
 
 
 class CoreNamesTest(unittest.TestCase):
@@ -1786,7 +1938,7 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertNotIn(SECRET, out + err)
         self.assertIn(SECRET, target.read_text(encoding="utf-8"))
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-        # merge の命令（作業ツリーの道を含む）も、 画面でなくファイルへ
+        # merge の命令（Repository の名前を含む）も、 画面でなくファイルへ
         cmd = Path(f"{target}.merge")
         self.assertIn(f"--match-head-commit {self.w.head}", cmd.read_text(encoding="utf-8"))
         self.assertEqual(stat.S_IMODE(cmd.stat().st_mode), 0o600)
@@ -2042,6 +2194,7 @@ class SyncWorld(World):
         self.db_path = base / "gh.json"
         self.db["prs"]["7"] = {"url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
                                "baseRefName": "main", "isDraft": True, "mergeCommit": None, "body": ""}
+        self.db["origins"] = {self.slug: str(self.origin)}
 
     def change(self, files: dict, message: str = "写しを直す") -> str:
         """作業 Branch に commit を足し、 Pull Request の head にする。"""
@@ -2129,10 +2282,13 @@ class SyncGateTest(unittest.TestCase):
         self.assertNotIn("ガードの写し", out)
         self.assertNotIn("| 回 |", out, "Reviewer の表は無い")
         cmd = err.strip().splitlines()[-1]
-        self.assertEqual(cmd, f"cd {shlex.quote(str(w.wt))} && git fetch -q origin +refs/heads/main:refs/remotes/origin/main"
-                              f" && [ \"$(git rev-parse origin/main)\" = \"{w.base_sha}\" ]"
+        # Core の写しの同期の Pull Request も、 作業ツリー（状態の置き場の下。 共通ルールの clone の隣の外）に cd しない（#515）
+        self.assertEqual(cmd, f"[ \"$(gh api repos/MirumeAI/GDM-inspection/commits/main --jq .sha)\" = \"{w.base_sha}\" ]"
                               f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{w.canon}\" ]"
-                              f" && gh pr ready 7 && gh pr merge 7 --squash --match-head-commit {h}")
+                              " && gh pr ready 7 -R MirumeAI/GDM-inspection"
+                              f" && gh pr merge 7 -R MirumeAI/GDM-inspection --squash --match-head-commit {h}")
+        self.assertEqual(w.run_merge(cmd), 0)
+        self.assertEqual(w.writes()[-1], ["pr", "merge", "7", "-R", w.slug, "--squash", "--match-head-commit", h])
         # 正本の Pull Request は、 読むだけで辿る
         self.assertIn(["pr", "view", "12", "-R", "MirumeAI/.github", "--json", "state,mergeCommit,headRefOid,comments"],
                       w.db["calls"])
@@ -2515,8 +2671,8 @@ class InheritTest(Base):
             self.assertIn(line, out)
         # merge の命令は、 新しい head を固定する
         cmd = err.strip().splitlines()[-1]
-        self.assertTrue(cmd.endswith(f"gh pr merge 7 --squash --match-head-commit {h}"), cmd)
-        self.assertIn(f'[ "$(git rev-parse origin/main)" = "{self.w.base_sha}" ]', cmd)
+        self.assertTrue(cmd.endswith(f"gh pr merge 7 -R {self.w.slug} --squash --match-head-commit {h}"), cmd)
+        self.assertIn(f'[ "$(gh api repos/{self.w.slug}/commits/main --jq .sha)" = "{self.w.base_sha}" ]', cmd)
 
     def test_only_what_saw_the_previous_head_is_carried_over(self) -> None:
         prev, h = take_main(self.w, {"m.txt": "x\n"}, "main1")
@@ -2849,7 +3005,7 @@ class NoReviewInheritTest(Base):
             self.assertIn(line, out)
         self.assertNotIn("Reviewer A の結果", out)
         cmd = err.strip().splitlines()[-1]
-        self.assertTrue(cmd.endswith(f"gh pr merge 7 --squash --match-head-commit {h}"), cmd)
+        self.assertTrue(cmd.endswith(f"gh pr merge 7 -R {self.w.slug} --squash --match-head-commit {h}"), cmd)
         # 人の判断が要らない記録は、 引き継ぐ物が無い（引き継ぎの節は無く、 新しい head の検査の PASS で通る）
         rc, out, err = self.gate()
         self.assertEqual(rc, 0, err)
@@ -2967,7 +3123,8 @@ class GuardImportTest(Base):
                      "人の判断を引き継ぐ。\n"):
             self.assertIn(line, out)
         self.assertNotIn("守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）は無い", out)
-        self.assertTrue(err.strip().splitlines()[-1].endswith(f"gh pr merge 7 --squash --match-head-commit {h}"), err)
+        self.assertTrue(err.strip().splitlines()[-1].endswith(f"gh pr merge 7 -R {w.slug} --squash --match-head-commit {h}"),
+                        err)
         # gh は、 守りの境のファイルを変えた commit の Pull Request だけを、 この Repository から読む
         reads = sorted(c[2] for c in w.db["calls"] if c[3:5] == ["-R", w.slug])
         self.assertEqual(reads, ["20", "21"])

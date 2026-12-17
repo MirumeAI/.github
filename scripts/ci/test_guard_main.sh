@@ -1467,6 +1467,13 @@ tc DENY  "cd \$HOME/case && gh repo clone MirumeAI/GDM-inspection 2>&1 | tail -1
 tc ALLOW "git -C \"\$HOME/MirumeAI/GDM-inspection\" fetch 2>&1 | tail -1"           "$H/case"
 tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection 2>&1 | tail -1" "$H/case"
 tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection" "$H/case"
+# 作る先の頭の `$HOME`・`${HOME}` も家の道として読む（place_of。 読まないと、 作る先が読めずに隣の中でも止める）
+tc ALLOW "git worktree add \$HOME/MirumeAI/GDM-inspection-18 -b feature/18-r"     "$H/MirumeAI/GDM-inspection"
+tc ALLOW "git worktree add \"\${HOME}/MirumeAI/GDM-inspection-19\" -b feature/19-q" "$H/MirumeAI/GDM-inspection"
+tc ALLOW "git clone https://github.com/MirumeAI/GDM-inspection \$HOME/MirumeAI/GDM-inspection-x" "$H/case"
+tc ALLOW "gh repo clone MirumeAI/GDM-inspection \${HOME}/MirumeAI/GDM-inspection-y" "$H/case"
+tc DENY  "git worktree add \$HOME/case/wt4 -b feature/20-p"                       "$H/MirumeAI/GDM-inspection"
+tc DENY  "git clone https://github.com/MirumeAI/GDM-inspection \${HOME}/case/z"    "$H/MirumeAI"
 # Core の照らしは、 前の読み方（raw）と #472 の後の合わさった読み方（joined）の両方で流れる。 片方の読み方だけが
 # 止める形も置き、 どちらかが抜けたら気づけるようにする（#471 の Reviewer A の 2 回目の MINOR-1・B の 2 回目の MINOR-2）
 # 管のある形（読めない形。 fetch・pull・clone は #472 の書き込みに数えないので、 raw の読み方が止める）

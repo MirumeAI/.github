@@ -12,6 +12,8 @@
   ・merge の命令は、 merge する head を固定し、 main が進んでいたら merge まで進まない形。 作業ツリーに cd せず git を
     流さず、 `-R` で Pull Request の Repository を名指しし、 この Repository のガードがどこからでも通す形（#515）
   ・**顧客 Repository の名前を画面に出さない**（文は `--out` のファイルにだけ書く。 止まったときの文にも出さない）
+  ・人の判断の言葉を断るときは、 言葉の中に見つけた番号・Repository・head を断りの文に添える。 言葉そのものと、 顧客
+    Repository の名前・ほかの owner の名前は出さない。 通す・断るは変えない（#447）
   ・取り込みだけで head が変わったときは、 照らし（main の取り込みの merge 1 つ・`--cc` が空で足された差が main の差と同じ・
     ファイルが交わらない・守りの境のファイルが無い・新しい head の検査が PASS）が全部通ったときだけ、 前の head の Reviewer の
     結果と人の判断を引き継ぐ。 検査の後に正本が進んでも、 変わったのが正本の検査が読まない物だけなら流し直さない（#455）
@@ -1697,6 +1699,92 @@ class MutationGateTest(Base):
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("Pull Request の差に選べない変更（scoped_check の", err)
         self.assertNotIn(SECRET, err)
+
+
+class RefusalFoundTest(Base):
+    """人の判断の言葉を断るとき、 言葉の中に見つけた番号・Repository・head を断りの文に添える（#447）。 言葉そのものは
+    写さず、 顧客 Repository の名前は「顧客 Repository の名前」とだけ出し、 この Pull Request の owner でない owner も
+    名前を出さない。 通す・断るは変えない（今までの試験がそのまま通る）。"""
+
+    #: 言葉そのものを写していないことを見る、 言葉の中の目印（見つけた物にならない語）
+    MARK = "ふくろうの合図で"
+
+    def stop(self, words: str, why: str, w: "World | None" = None) -> str:
+        """断りの文（止まった文の全体）。 顧客 Repository の Pull Request は、 文をファイルに書く形で流す。"""
+        w = w or self.w
+        hr = {"applies": True, "reason": "守りの境に当たる。", "readings": {"author": True},
+              "adjudication": {"words": f"{words}、{self.MARK}承認します", "at": "2026-12-17 10:00（チャット）"}}
+        rec = w.record(**NOT_ASKED, human_required=hr)
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record", rec, "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn(why, err)
+        self.assertIn("。言葉の中に見つけた物（言葉そのものは写さない）: ", err)
+        self.assertNotIn(self.MARK, err)
+        self.assertNotIn(SECRET, err)
+        return err
+
+    def test_numbers_found_are_shown(self) -> None:
+        h12 = self.w.head[:12]
+        err = self.stop(f"development-docs #12 と #7（head {h12}）", "この Pull Request（#番号）だけを名指ししていません")
+        self.assertIn(f"見つけた物（言葉そのものは写さない）: 番号 #7・#12、Repository development-docs、head `{h12}`\n", err)
+        err = self.stop("1 で進めてください", "#番号")
+        self.assertIn("見つけた物（言葉そのものは写さない）: 番号 なし、Repository なし、head なし\n", err)
+        err = self.stop(f"PR 8（head {h12}）", "#番号")
+        self.assertIn("番号 #8、", err)
+        # 多いときは SHOW_MAX 個まで
+        err = self.stop(" ".join(f"#{n}" for n in range(1, G.SHOW_MAX + 6)) + f"（head {h12}）", "#番号")
+        self.assertIn("・".join(f"#{n}" for n in range(1, G.SHOW_MAX + 1)) + " ほか 5 個、", err)
+
+    def test_repositories_found_are_shown(self) -> None:
+        h12 = self.w.head[:12]
+        for words, why, shown in (
+                (f"MirumeAI/GDM-inspection #7（head {h12}）", "（`owner/名前` の Repository が違います）",
+                 "Repository MirumeAI/GDM-inspection、"),
+                (f"mirumeai/gdm-inspection #7（head {h12}）", "（`owner/名前` の Repository が違います）",
+                 "Repository MirumeAI/GDM-inspection、"),
+                (f"https://github.com/MirumeAI/GDM-inspection/pull/7（head {h12}）", "（URL の Repository が違います）",
+                 "Repository MirumeAI/GDM-inspection、"),
+                (f"PDM #7（head {h12}）", "別の Repository を名指ししています。", "Repository PDM、"),
+                (f"development-docs と GDM-inspection-engine の #7（head {h12}）", "別の Repository を名指ししています。",
+                 "Repository GDM-inspection-engine・development-docs、")):
+            with self.subTest(words=words):
+                self.assertIn(shown, self.stop(words, why))
+
+    def test_customer_names_and_other_owners_are_not_shown(self) -> None:
+        h12 = self.w.head[:12]
+        for words, why, shown in (
+                (f"MirumeAI/{SECRET} #7（head {h12}）", "（`owner/名前` の Repository が違います）",
+                 "Repository 顧客 Repository の名前、"),
+                (f"https://github.com/MirumeAI/{SECRET}/pull/7（head {h12}）", "（URL の Repository が違います）",
+                 "Repository 顧客 Repository の名前、"),
+                (f"{SECRET}/development-docs #7（head {h12}）", "（`owner/名前` の Repository が違います）",
+                 "Repository 別の owner の development-docs、"),
+                (f"{SECRET}/{SECRET} #7（head {h12}）", "（`owner/名前` の Repository が違います）",
+                 "Repository 顧客 Repository の名前、")):
+            with self.subTest(words=words.replace(SECRET, "<顧客>")):
+                self.assertIn(shown, self.stop(words, why))
+        # 顧客 Repository の Pull Request でも、 その Repository の名前を出さない
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        cw = World(Path(td.name), repo=SECRET, wt_name=f"{SECRET}-wt")
+        c12 = cw.head[:12]
+        err = self.stop(f"MirumeAI/{SECRET} #7・8（head {c12}）", "#番号", w=cw)
+        self.assertIn(f"番号 #7・#8、Repository 顧客 Repository の名前、head `{c12}`\n", err)
+        err = self.stop(f"MirumeAI/{SECRET} #7（head {cw.first[:12]}）", "merge する head と違います", w=cw)
+        self.assertIn(f"Repository 顧客 Repository の名前、head `{cw.first[:12]}`（merge する head は `{c12}`）\n", err)
+
+    def test_heads_found_are_shown(self) -> None:
+        h12, f12 = self.w.head[:12], self.w.first[:12]
+        err = self.stop(f"#7（head {f12}）", "merge する head と違います")
+        self.assertIn(f"番号 #7、Repository なし、head `{f12}`（merge する head は `{h12}`）\n", err)
+        err = self.stop(f"#7（head {h12}・{self.w.first}）", "merge する head と違います")
+        both = "・".join(f"`{x[:12]}`" for x in sorted((h12, self.w.first)))
+        self.assertIn(f"head {both}（merge する head は `{h12}`）\n", err)
+        short = next(x for x in ("abcdef1", "fedcba9") if not self.w.head.startswith(x))
+        err = self.stop(f"#7（head {h12}）と {short}", "短い head（7〜11 桁）があります")
+        self.assertIn(f"head `{h12}`、短い head `{short}`（merge する head は `{h12}`）\n", err)
+        err = self.stop("#7 の merge", "head（12 桁以上）がありません")
+        self.assertIn("番号 #7、Repository なし、head なし\n", err)
 
 
 class MergedAndBodyTest(Base):

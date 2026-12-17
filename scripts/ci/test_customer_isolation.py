@@ -1515,6 +1515,45 @@ def scenarios() -> "list[Scenario]":
         work + "素材__y.bin": "".join(c + "\0" for c in f"{B_IPS[4]}\n")}), 1, {"D-endpoint"})
     add("Dz2. 文字の形（.md）でも、 字の間に NUL を挟んだ宣言に無い IP は不合格", a_with(**{
         work + "原稿__06.md": "".join(c + "\0" for c in f"{B_IPS[2]}\n")}), 1, {"D-endpoint"})
+
+    # ---- E: 評価の記録の置き場（evaluation/。 #404）。 D と同じ関数で、 同じに照らす（所見の符号の頭だけが E）
+    rec = "evaluation__2026-12-17_"
+    add("Ea. evaluation/ の記録に、 自分の宣言の値と一般の値だけなら通る", a_with(**{
+        "evaluation__README.md": "# 評価の記録\n",
+        rec + "a.md": f"## 条件\n\nカメラ {A_IP}（{A_TRIGGER}）。 待ち受け 0.0.0.0、 網 255.255.255.0、 trig_bit\n"}), 0,
+        texts=("評価の記録（evaluation/）のファイル 2", "原稿と素材のファイル 0"))
+    add("Eb. 記録の中の、 宣言に無い IP（ほかの案件の値）は不合格", a_with(**{
+        rec + "b.md": f"## 条件\n\n機体 {B_IPS[0]} で流した。\n"}), 1, {"E-endpoint"},
+        texts=("file=evaluation/<伏せ#",))
+    add("Ec. 記録の中の、 宣言に無い trig_ の語は不合格", a_with(**{
+        rec + "c.md": f"## 結果\n\n{B_TRIGGERS[1]} の見逃し 0。\n"}), 1, {"E-name"})
+    add("Ed. 置き場の説明の README.md の中の値も不合格（参考にしない）", a_with(**{
+        "evaluation__README.md": f"例 {B_PLC_HOST}\n"}), 1, {"E-endpoint"})
+    add("Ee. evaluation/ の下のリンクは読まずに断る", a_with(**{
+        rec + "d.md": Link("../versions.yaml")}), 1, {"E-link"})
+    add("Ef. evaluation そのもののリンクは読まずに断る", a_with(**{"evaluation": Link("config")}), 1, {"E-link"})
+    add("Eg. evaluation/ の下の submodule は、 中を読まずに断る", a_with(**{
+        "evaluation__外": Sub({"x.md": f"{B_IPS[1]}\n"})}), 1, {"E-submodule"})
+    add("Eh. 画像・PDF は読まず、 数を参考に出す（不合格にしない）", a_with(**{
+        rec + "図.png": f"{B_IPS[0]}\n", rec + "表.PDF": f"{B_IPS[0]}\n"}), 0,
+        texts=("評価の記録（evaluation/）のファイル 0", "Git に入った読まない形のファイル 2", "参考 [E-unread]",
+               "file=evaluation/<伏せ#"))
+    add("Ei. 鍵 version の値の 4 つの数の版は IP とみなさない", a_with(**{
+        rec + "e.md": f"## データの版\n\n- {{name: a, version: \"{VERSION4}\"}}\n"}), 0)
+    add("Ej. 鍵 version の外の 4 つの数は IP とみなし、 直し方を出す", a_with(**{
+        rec + "e.md": f"## データの版\n\nrevision: '{VERSION4}'\n"}), 1, {"E-endpoint"},
+        texts=("版を `version: 1.2.0.3` の鍵の形で書きます",))
+    add("Ek. 根の Evaluation/ の書き違いの置き場は止める（docs/ の書き違いと同じ）", a_with(**{
+        "Evaluation__2026-12-17_a.md": f"{B_IPS[0]}\n"}), 2, error="config-missing",
+        texts=("根に evaluation/ の書き違い",))
+    add("El. 新しい形でも照らし、 書き違いの置き場も止める", n_with(**{
+        "evaluation/2026-12-17_a.md": f"{B_IPS[2]} と {B_TRIGGERS[0]}\n"}), 1, {"E-endpoint", "E-name"})
+    add("El2. 新しい形でも、 根の EVALUATION/ の書き違いの置き場は止める", n_with(**{
+        "EVALUATION/x.md": "x\n"}), 2, error="config-missing", texts=("根に evaluation/ の書き違い",))
+    add("Em. 並びに無い文字でない形（中身に NUL）の、 宣言に無い IP も不合格（少しずつ読む照らし）", a_with(**{
+        rec + "x.bin": "\0\0\0" + B_IPS[3] + "\n"}), 1, {"E-endpoint"}, absent=("読まない形のファイル",))
+    add("En. evaluation/ が無い Repository は今のまま（数は 0）", a_files(), 0,
+        texts=("評価の記録（evaluation/）のファイル 0",))
     return s
 
 
@@ -2262,13 +2301,14 @@ MUTATIONS = [
     ("D: docs/ を照らさない（直す前）",
      "        self.delivery_docs()\n", ""),
     ("D: 原稿と素材の中の値を参考に落とす",
-     '"D-endpoint", "D-name", self.findings', '"note-endpoint", "note-name", self.notes'),
+     'f"{area}-endpoint", f"{area}-name",\n                                    self.findings)',
+     '"note-endpoint", "note-name",\n                                    self.notes)'),
     ("D: ファイルを集めるときに docs/ を見ない",
-     '"versions.yaml", ":(icase)" + DOCS) + NEW_DIRS', '"versions.yaml") + NEW_DIRS'),
+     '"versions.yaml", ":(icase)" + DOCS, ":(icase)" + EVAL) + NEW_DIRS', '"versions.yaml", ":(icase)" + EVAL) + NEW_DIRS'),
     ("D: docs/ の下のリンクを読む",
-     '                self.add("D-link", rel)\n                continue\n', "                pass\n"),
+     '                self.add(f"{area}-link", rel)\n                continue\n', "                pass\n"),
     ("D: docs そのもののリンクを見ない",
-     "if rel != DOCS and not rel.startswith(DOCS_DIR):", "if not rel.startswith(DOCS_DIR):"),
+     '        if rel == top or rel.startswith(top + "/"):', '        if rel.startswith(top + "/"):'),
     ("D: 画像・PDF・Office の資料・zip も読む",
      "            if _docs_skipped(name):\n", "            if False:\n"),
     ("D: 大文字の拡張子の物を読む",
@@ -2276,13 +2316,13 @@ MUTATIONS = [
     ("D: Office の一時のファイルを読む",
      "    return name.startswith(DOCS_SKIP_PREFIX) or ", "    return "),
     ("D: 鍵 version の値も IP とみなす",
-     '_RECORD_VERSION.sub(r"\\1\\2v\\2", text), "D-endpoint"', 'text, "D-endpoint"'),
+     '_RECORD_VERSION.sub(r"\\1\\2v\\2", text), f"{area}-endpoint"', 'text, f"{area}-endpoint"'),
     ("D: 中身のある .gitkeep を飛ばす",
      '            if not p.is_file() or (name == ".gitkeep" and p.stat().st_size == 0):\n',
      '            if not p.is_file() or (name == ".gitkeep"):\n'),
     # ---- #395 のレビューの直し
     ("D: Git に入った読まない形のファイルを参考に出さない（A・B の MINOR 1）",
-     '（作業場所では Git に入れない形）\n                self.unread.append(Finding("D-unread", rel))\n',
+     '（作業場所では Git に入れない形）\n                self.unread.append(Finding(f"{area}-unread", rel))\n',
      "（作業場所では Git に入れない形）\n"),
     ("D: 読まない形の参考の数を出さない",
      "    if unread:\n", "    if False:\n"),
@@ -2292,19 +2332,20 @@ MUTATIONS = [
     ("D: .svg を読まない並びに戻す（B の MINOR 1）",
      '".emf", ".pdf",', '".emf", ".svg", ".pdf",'),
     ("D: 4 つの数の版の直し方を出さない（A の MINOR 2）",
-     'if any(f.code in ("S5-endpoint", "D-endpoint") for f in found):', "if False:"),
+     'if any(f.code in ("S5-endpoint", "D-endpoint", "E-endpoint") for f in found):', "if False:"),
     # ---- #399: 書き違いの置き場・並びに無い文字でない形・submodule
     ("D: 根の docs/ の書き違いを書き違いとみなさない",
-     '_CASE_TOPS = ("config", "dev", DOCS)', '_CASE_TOPS = ("config", "dev")'),
+     '_CASE_TOPS = ("config", "dev", DOCS, EVAL)', '_CASE_TOPS = ("config", "dev", EVAL)'),
     ("D: Git の一覧で docs/ の大文字小文字を問わない印を外す",
-     '"versions.yaml", ":(icase)" + DOCS) + NEW_DIRS', '"versions.yaml", DOCS) + NEW_DIRS'),
+     '"versions.yaml", ":(icase)" + DOCS, ":(icase)" + EVAL) + NEW_DIRS',
+     '"versions.yaml", DOCS, ":(icase)" + EVAL) + NEW_DIRS'),
     ("D: 根の docs/ の書き違いを、 前の形でだけ止める",
      "        if docs_strays:\n",
      "        if docs_strays and not (CASE in self.files or os.path.lexists(root / CASE)):\n"),
     ("D: 根の docs/ の書き違いを止めない",
      '        docs_strays = [n for n in case_strays if n.lower() == DOCS]\n', "        docs_strays = []\n"),
     ("D: docs/ の下の submodule を黙って飛ばす",
-     '                self.add("D-submodule", rel.rstrip("/"))\n', ""),
+     '                self.add(f"{area}-submodule", rel.rstrip("/"))\n', ""),
     ("D: 中身に NUL のある文字でない形も文字として読む",
      "binary = not _docs_text_form(name) and _docs_binary(root, rel)", "binary = False"),
     # ---- #399 の Reviewer B の MAJOR 1
@@ -2313,11 +2354,11 @@ MUTATIONS = [
      '            if _docs_binary(root, rel):\n                self.unread.append(Finding("D-unread", rel))\n'
      "                continue\n            binary = False\n"),
     ("D: NUL のある文字でないファイルを照らさず参考に回す",
-     "                self.docs_stream(rel)\n", "                pass\n"),
+     "                self.docs_stream(rel, area)\n", "                pass\n"),
     # ---- #399 の Reviewer B の 2 回目の MINOR 1: 上限を超える文字でないファイルも照らす
     ("D: 上限を超える文字でないファイルを照らさず参考に回す（前の形に戻す）",
-     "                self.docs_stream(rel)\n",
-     "                if os.path.getsize(root / rel) <= MAX_FILE_BYTES:\n                    self.docs_stream(rel)\n"),
+     "                self.docs_stream(rel, area)\n",
+     "                if os.path.getsize(root / rel) <= MAX_FILE_BYTES:\n                    self.docs_stream(rel, area)\n"),
     ("D: 少しずつ読むとき、 区切りから後ろを次に回さない（重なりを無くす）",
      "seg, self.carry = buf[:i], buf[i:]", 'seg, self.carry = buf, ""'),
     ("D: 少しずつ読むとき、 区切りの無い長い並びの終わりを次に重ねない",
@@ -2342,6 +2383,26 @@ MUTATIONS = [
      'return b"\\0" in fh.read(DOCS_SNIFF_BYTES)', 'return b"\\0" in fh.read()'),
     ("D: 文字のファイルも文字でないとみなす",
      'return b"\\0" in fh.read(DOCS_SNIFF_BYTES)', "return True"),
+    # ---- E: 評価の記録の置き場（evaluation/。 #404）を、 D と同じに照らす
+    ("E: evaluation/ を照らさない（直す前）",
+     'TEXT_AREAS = ((DOCS, "D"), (EVAL, "E"))', 'TEXT_AREAS = ((DOCS, "D"),)'),
+    ("E: ファイルを集めるときに evaluation/ を見ない",
+     '":(icase)" + DOCS, ":(icase)" + EVAL) + NEW_DIRS', '":(icase)" + DOCS) + NEW_DIRS'),
+    ("E: Git の一覧で evaluation/ の大文字小文字を問わない印を外す",
+     '":(icase)" + DOCS, ":(icase)" + EVAL) + NEW_DIRS', '":(icase)" + DOCS, EVAL) + NEW_DIRS'),
+    ("E: 根の evaluation/ の書き違いを書き違いとみなさない",
+     '_CASE_TOPS = ("config", "dev", DOCS, EVAL)', '_CASE_TOPS = ("config", "dev", DOCS)'),
+    ("E: 根の evaluation/ の書き違いを止めない",
+     "        eval_strays = [n for n in case_strays if n.lower() == EVAL]\n", "        eval_strays = []\n"),
+    ("E: 所見の符号の頭を取り違える（evaluation/ の物も D で出す）",
+     "            return area\n    return None\n", '            return "D"\n    return None\n'),
+    ("E: 少しずつ読む照らしの所見を D で出す",
+     'f"{area}-endpoint",\n                         f"{area}-name", self.findings)',
+     '"D-endpoint",\n                         "D-name", self.findings)'),
+    ("E: evaluation/ の照らした数を docs/ の数に入れる",
+     'self.counts["docs" if area == "D" else "evaluation"] += 1', 'self.counts["docs"] += 1'),
+    ("E: 4 つの数の版の直し方を evaluation/ では出さない",
+     '("S5-endpoint", "D-endpoint", "E-endpoint")', '("S5-endpoint", "D-endpoint")'),
 ]
 
 

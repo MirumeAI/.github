@@ -53,6 +53,11 @@ on:
         type: boolean
         required: false
         default: true
+      run-standard-layout-check:
+        description: "Pull Request が顧客 Repository に足した、 開発の標準から外れた物（生成物の形・正本の .gitignore が外す形のファイルと、 雛形と決まりの外の根の置き場）を止め、 今ある外れを数えるか。 既定で照らす（顧客 Repository でない Repository〔名前が customer- で始まらない〕では照らす物が無い）。 今ある外れは止めない。 #404"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -194,6 +199,28 @@ jobs:
             python validators/scripts/ci/evaluation_record_check.py --base-ref "$BASE_SHA"
           else
             python validators/scripts/ci/evaluation_record_check.py
+          fi
+
+      # **標準の置き場と生成物**（顧客 Repository。 #404）。 Pull Request が足した生成物の形（PDF・Office の文書・圧縮・
+      # モデルの重み）と正本の .gitignore が外す形のファイル、 雛形と決まりの外の根の置き場を止め、 今ある外れは止めずに
+      # 数える（物差しが読む 1 行の JSON。 名前・道・値は入れない）。 顧客 Repository かは Repository の名前で見分け
+      # （GITHUB_REPOSITORY）、 ほかの Repository では照らさない。 ファイルの中身は読まず、 呼び出し側の中身はデータとして
+      # 読むだけで実行しない。 基準の commit が手元に無ければ取る（GitHub の checkout は merge の commit 1 つだけ）。 取れずに
+      # 読めなければ、 道具は合格と言わない。 基準の commit は、 式を run の中に書かず、 環境変数で渡す。
+      - name: 標準の置き場と生成物
+        if: ${{ inputs.run-standard-layout-check }}
+        env:
+          CI_ROOT: ${{ github.workspace }}/target
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            if ! git -C "$CI_ROOT" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git -C "$CI_ROOT" fetch --quiet --no-tags --depth=1 origin "$BASE_SHA" \
+                || echo "基準の commit を取れませんでした"
+            fi
+            python validators/scripts/ci/standard_layout_check.py --base-ref "$BASE_SHA"
+          else
+            python validators/scripts/ci/standard_layout_check.py
           fi
 
       - name: guard-main.sh の回帰テスト

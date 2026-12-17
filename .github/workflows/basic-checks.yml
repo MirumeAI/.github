@@ -137,7 +137,7 @@ jobs:
         run: python scripts/ci/test_secret_scan.py
 
   copies:
-    name: 写しの照合と同期・共通の command・作業の置き場・評価の記録の型・据え付け・開発の機体の venv・先に流す検査の道具
+    name: 写しの照合と同期・共通の command・作業の置き場・評価の記録の型・標準の置き場と生成物・据え付け・開発の機体の venv・先に流す検査の道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -184,6 +184,16 @@ jobs:
       # Repository で確かめる（守りを 1 つずつ外した写しで試験が落ちることは、 #457 の Pull Request で確かめた）
       - name: 評価の記録の型の検査
         run: python scripts/ci/test_evaluation_record.py
+
+      # **標準の置き場と生成物の検査**（#404）。 再利用 workflow の入力 `run-standard-layout-check` で、 顧客 Repository の
+      # Pull Request が足した生成物の形・正本の .gitignore が外す形のファイルと、 雛形と決まりの外の根の置き場を止め、 今ある
+      # 外れは止めずに数える。 今ある外れ・変えた今ある生成物・消した物・スキルの assets/ を止めないこと・基準が先に進んでも
+      # 基準の側を数えないこと・顧客 Repository でない木と事業の雛形の無い案件の扱い・数の JSON に名前と道を入れないこと・
+      # 道具の持つ雛形の並びと型が雛形と同じこと・GitHub の浅い merge の commit の checkout で段の命令そのものが基準を取って
+      # 照らすこと・照らせないときに合格と言わないことを、 一時の Repository で確かめる（守りを 1 つずつ外した写しで試験が
+      # 落ちることは、 #404 の Pull Request で確かめた）
+      - name: 標準の置き場と生成物の検査
+        run: python scripts/ci/test_standard_layout.py
 
       # **据え付けの道具（案件の写しの正本。 `deploy/bundle/`）。** 機体へ wheel を hash で入れる・
       # 製品の束を作る・機体へ運ぶ一式を作って照らす（#237）。 案件に依る所は案件の根の

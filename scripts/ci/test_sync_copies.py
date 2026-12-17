@@ -28,10 +28,12 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,6 +151,40 @@ def v(rel: str, ver: int) -> bytes:
     base = (ROOT / rel).read_bytes() if rel in REAL else b""
     return base + f"# {rel} の第 {ver} 版\n".encode()
 
+#: 止められると後始末に時間のかかる検査の道具の代わり（#432）
+FAKE_SLOW_RV = r'''
+import os, signal, sys, time
+work = sys.argv[sys.argv.index("--work") + 1]
+os.mkdir(os.path.join(work, "job-01"))
+def stop(sig, frame):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("後始末" * 20000, flush=True)          # 管の大きさを超える出力も詰まらない
+    time.sleep(1.0)
+    os.rmdir(os.path.join(work, "job-01"))
+    open(os.path.join(work, "cleaned"), "w").close()
+    sys.exit(130)
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+open(os.path.join(work, "started"), "w").close()
+time.sleep(60)
+'''
+
+#: 同期の道具の検査の流し方（default_rv）を、 別の process で流して止める
+HARNESS = r'''
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("sync_copies", {tool!r})
+S = importlib.util.module_from_spec(spec)
+sys.modules["sync_copies"] = S
+spec.loader.exec_module(S)
+try:
+    S.default_rv(Path(sys.argv[1]))(Path(sys.argv[2]), "0" * 40, Path(sys.argv[2]))
+except KeyboardInterrupt:
+    sys.exit(3)
+sys.exit(4)
+'''
+
 
 class World:
     """正本・写しを持つ Repository・gh の代わりを、 一時の dir に作る。"""
@@ -159,6 +195,9 @@ class World:
         self.remotes.mkdir()
         self.state = base / "state"
         self.work = base / "w"                  # 検査の作業の置き場（--work-dir）
+        self.proc = base / "proc"               # process の一覧の代わり（空なら、 作業の場所を使う process は無い）
+        self.proc.mkdir()
+        self.next_pid = 4000
         self.bin = base / "bin"
         self.bin.mkdir()
         gh = self.bin / "gh"
@@ -262,6 +301,18 @@ class World:
         self.db = json.loads(self.db_path.read_text(encoding="utf-8"))
         return self.db
 
+    # ---- process の一覧の代わり（#432）
+    def process(self, argv: list, cwd: "Path | None" = None) -> None:
+        self.next_pid += 1
+        d = self.proc / str(self.next_pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+        (d / "cwd").symlink_to(cwd or self.base)
+
+    def clear_processes(self) -> None:
+        shutil.rmtree(self.proc)
+        self.proc.mkdir()
+
     # ---- 検査の代わり
     def rv(self, wt: Path, head: str, work: Path):
         assert work.is_dir() and not any(work.iterdir()), "検査の道具には空の作業の置き場を渡す"
@@ -297,7 +348,7 @@ class World:
         # 試験の一時の場所の道の長さは、 流す所（検査の job の一時の場所など）で変わる。 作業の置き場の道の長さの
         # 確かめは、 決めた道で照らす試験（SocketPathTest と real_limit）に任せ、 ほかの試験では上限を外す
         limit = contextlib.nullcontext() if real_limit else mock.patch.object(S, "SOCKET_PATH_MAX", 10 ** 6)
-        with mock.patch.dict(os.environ, env, clear=True), limit, \
+        with mock.patch.dict(os.environ, env, clear=True), limit, mock.patch.object(S, "PROC", str(self.proc)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = S.main([*argv, "--state-dir", str(self.state), "--work-dir", str(self.work),
                            "--canonical", str(self.canon)],
@@ -1843,6 +1894,83 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
         self.assertIn("merge されずに閉じた（作業ツリーと作業 Branch は触らない）", out)
+
+    def _merged_pdm_work(self) -> Path:
+        """merge した同期の、 検査の作業の場所。"""
+        self._merged_pdm()
+        (name,) = self._rv_work("pdm")
+        return self.w.work / name
+
+    def test_cleanup_keeps_rv_work_that_a_check_still_uses(self) -> None:
+        # 同期の道具の親だけが止まると、 子の検査の道具が流れ続けうるので、 その作業の場所を消さない（#432）
+        work = self._merged_pdm_work()
+        (work / "job-01").mkdir()
+        tool = "/somewhere/scripts/ci/run_required_verification.py"
+        for argv, cwd in (([sys.executable, tool, "/wt", "--head", "0" * 40, "--work", str(work)], None),
+                          ([sys.executable, tool, "/wt", f"--work={work}"], None),
+                          (["python3", "-m", "pytest"], work / "job-01")):       # 検査の道具が止まった後も流れる段
+            with self.subTest(argv=argv):
+                self.w.process(argv, cwd=cwd)
+                code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+                self.assertEqual(code, 1, out)
+                self.assertIn("まだ流れている検査が使っています", out)
+                self.assertTrue(work.is_dir())
+                self.assertEqual(self._rv_work("pdm"), [work.name], "片付けていない名前を状態から消さない")
+                self.w.clear_processes()
+        # ほかの作業の場所で流れている検査と、 検査の道具でない process は止めない
+        self.w.process([sys.executable, tool, "/wt", "--work", str(self.w.work / "zzzz")])
+        self.w.process(["less", str(work / "logs" / "summary.json")])
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(work.exists())
+
+    def test_cleanup_keeps_rv_work_when_processes_cannot_be_read(self) -> None:
+        work = self._merged_pdm_work()
+        shutil.rmtree(self.w.proc)
+        code, out = self.w.main("cleanup", "--source", "97", "--only", "pdm")
+        self.assertEqual(code, 1, out)
+        self.assertIn("確かめられません", out)
+        self.assertTrue(work.is_dir())
+
+    def test_the_real_process_list_is_read(self) -> None:
+        # 本物の process の一覧で、 今の dir が作業の場所の下の process を見つける（自分の process は数えない）
+        work = self.w.base / "rv-work-y"
+        work.mkdir()
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=work)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(S.work_in_use(work))
+        p.kill()
+        p.wait()
+        self.assertFalse(S.work_in_use(work))
+
+    def test_ctrl_c_waits_for_the_check_to_clean_up(self) -> None:
+        # Ctrl-C で止めたとき、 子の検査の道具の後始末を強く止めない（subprocess.run は子をすぐ SIGKILL した。 #432）。
+        # 端末の Ctrl-C（組の全部）と、 親だけに送った合図（子へは SIGTERM を送る）の両方
+        root = self.w.base / "fake-canon"
+        (root / "scripts" / "ci").mkdir(parents=True)
+        (root / "scripts" / "ci" / "run_required_verification.py").write_text(FAKE_SLOW_RV, encoding="utf-8")
+        harness = self.w.base / "harness.py"
+        harness.write_text(HARNESS.format(tool=str(TOOL)), encoding="utf-8")
+        for whole_group in (True, False):
+            with self.subTest(whole_group=whole_group):
+                work = self.w.base / f"rv-work-{whole_group}"
+                work.mkdir()
+                p = subprocess.Popen([sys.executable, str(harness), str(root), str(work)], start_new_session=True,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(lambda p=p: p.poll() is None and os.killpg(p.pid, 9))
+                for _ in range(200):
+                    if (work / "started").exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue((work / "started").exists())
+                if whole_group:
+                    os.killpg(p.pid, signal.SIGINT)
+                else:
+                    os.kill(p.pid, signal.SIGINT)
+                self.assertEqual(p.wait(timeout=60), 3, "子が終わってから KeyboardInterrupt で止まる")
+                self.assertTrue((work / "cleaned").exists(), "子の後始末が終わっている")
+                self.assertFalse((work / "job-01").exists())
 
     def test_cleanup_keeps_rv_work_of_an_open_sync(self) -> None:
         # 開いている同期（まだ merge されていない）の置き場は、 今までどおり消さない

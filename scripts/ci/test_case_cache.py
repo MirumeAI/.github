@@ -6,6 +6,12 @@
   ・消してよい記録は、 head の Pull Request が merge された物と、 開いた Pull Request の今の head でない物だけ。
     開いた Pull Request の今の head・閉じただけの Pull Request（実物の GitHub は空の答えを返す）・Pull Request が
     見つからない・gh が使えない・gh の答えの形が違う・頭が読めない記録は残す
+  ・GitHub に無い head の記録（gh が HTTP 422 を返す。 #449）は、 終わりの行があり、 案件のフォルダの直下の、 origin が
+    記録の Repository（大文字小文字を問わない）の clone が 1 つ以上あって、 そのどれでも、 どの ref・reflog（作業ツリー
+    ごとの HEAD の reflog も）からも辿れず（ref の先頭・reflog にある物とその祖先は残す）、 UNPUSHED_DAYS 日より古い
+    物だけを消す（名指しする作業の場所も一緒に）。 clone が無い（origin が違う・見ない置き場の中・symlink の先しか
+    無いときも）・git で読めない・新しい・終わりの行が無い記録と、 422 でない誤りの記録は残す。 受け継いだ GIT_DIR が
+    指すほかの Repository を読まない
   ・作業の場所は、 利用者の cache の下の `mirumeai/w/<数>`・`mirumeai/sw/<名前>` の、 この利用者の dir で、
     中の `logs/summary.json` が記録と合うときだけ消す。 残す記録も名指しする場所は消さない
   ・symlink を辿らない（`logs/summary.json` も）。 この利用者の物でない物を消さない。 Required Verification が
@@ -36,11 +42,19 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
+# ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く。 #449 から git を使う）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("case_cache", HERE / "case_cache.py")
@@ -156,17 +170,50 @@ class World:
     def answer(self, head: str, ans, slug: str = SLUG) -> None:
         self.db["answers"][f"repos/{slug}/commits/{head}/pulls"] = ans
 
-    def run(self, *argv, path: "str | None" = None, cache: "Path | None" = None) -> "tuple[int, str, str]":
+    def run(self, *argv, path: "str | None" = None, cache: "Path | None" = None,
+            extra: "dict | None" = None) -> "tuple[int, str, str]":
         self.db_path.write_text(json.dumps(self.db), encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         env = {"PATH": path if path is not None else f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                "FAKE_GH_DB": str(self.db_path), "XDG_CACHE_HOME": str(cache or self.cache), "HOME": str(self.base / "home"),
-               "LANG": "C.UTF-8"}
+               "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", **(extra or {})}
         with mock.patch.dict(os.environ, env, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = C.main([str(x) for x in argv], running=lambda: self.running)
         self.db = json.loads(self.db_path.read_text(encoding="utf-8"))
         return code, out.getvalue(), err.getvalue()
+
+    # ---- GitHub に無い head の記録（#449）のための clone
+    def git(self, where, *args: str) -> str:
+        """試験の clone で git を流す（流す人の git の設定と変数を使わない）。"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_NOSYSTEM="1", HOME=str(self.base / "home"))
+        p = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, env=env,
+                           stdin=subprocess.DEVNULL)
+        if p.returncode:
+            raise AssertionError(f"git {args}: {p.stderr}")
+        return p.stdout.strip()
+
+    def clone(self, where: Path, url: str = f"https://github.com/{SLUG}.git", first: str = "first") -> Path:
+        """origin が url の clone（commit 1 つ）。 commit の文は clone ごとに変える（同じ秒の同じ文の commit は、
+        別の clone でも同じ名前になる）。"""
+        where.parent.mkdir(parents=True, exist_ok=True)
+        self.git(where.parent, "init", "-q", "-b", "main", where.name)
+        self.git(where, "remote", "add", "origin", url)
+        self.commit(where, first)
+        return where
+
+    def commit(self, where: Path, msg: str) -> str:
+        self.git(where, "commit", "-q", "--allow-empty", "-m", msg)
+        return self.git(where, "rev-parse", "HEAD")
+
+    @staticmethod
+    def age(p: Path, days: float) -> Path:
+        """記録のファイルを days 日前に書いた形にする（mtime）。"""
+        t = time.time() - days * 86400
+        os.utime(p, (t, t))
+        return p
 
     def snapshot(self) -> dict:
         """一時の dir の中の、 gh の記録のほかのすべての道と中身（symlink は先を辿らない）。"""
@@ -514,6 +561,156 @@ class DecideTest(Base):
         rc, out, err = self.w.run(self.w.case)
         self.assertEqual(rc, 0, err)
         self.assertIn("a\\u000ab.log", out)
+
+
+class UnpushedTest(Base):
+    """GitHub に無い head（gh が HTTP 422 を返す）の記録（#449）。 終わりの行があり、 案件のフォルダの直下の、 記録の
+    Repository の clone のどれでも、 どの ref・reflog からも辿れず、 UNPUSHED_DAYS 日より古い物だけを消す。"""
+
+    OLD = C.UNPUSHED_DAYS + 1
+    WHY = "GitHub にこの head が無い（push していない・消えた head）。 "
+
+    def old_log(self, name: str, head: str, days: float = OLD, **kw) -> Path:
+        return self.w.age(self.w.log(name, head, **kw), days)
+
+    def test_an_old_log_nothing_reaches_goes_with_its_work(self) -> None:
+        c = self.w.clone(self.w.case / "clone-q7")
+        self.w.git(c, "checkout", "-q", "-b", "feature/1-x")
+        lost = self.w.commit(c, "lost")
+        self.w.git(c, "reset", "-q", "--hard", "HEAD~1")
+        self.w.git(c, "reflog", "expire", "--expire=now", "--all")     # object は残り、 どこからも辿れない
+        self.assertEqual(self.w.git(c, "cat-file", "-t", lost), "commit")
+        never = sha(7)                                                  # clone に無い head
+        work = self.w.work("3", lost)
+        l1 = self.old_log("lost.log", lost, work=work)
+        l2 = self.old_log("never.log", never)
+        rc, out, err = self.w.run(self.w.case)                          # 見るだけ
+        self.assertEqual(rc, 0, err)
+        self.assertKept(l1, l2, work)
+        self.assertIn(f"lost.log（付属 .jobs）: head {lost[:12]}・{self.WHY}手元の clone のどの Branch・reflog からも"
+                      f"辿れず、 記録が {C.UNPUSHED_DAYS} 日より古い", out)
+        self.assertIn("検査の記録（.cache/rv-logs/）: 記録 2・消せる 2・残す 0", out)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertGone(l1, l2, work)
+        self.assertIn("消しました: 5 個（記録 2・付属のファイル 2・作業の場所 1）", out)
+        for hidden in ("clone-q7", str(self.w.base), SLUG):
+            self.assertNotIn(hidden, out + err)
+
+    def test_logs_a_branch_or_a_reflog_still_reaches_are_kept(self) -> None:
+        # clone A: reflog を消した。 Branch の先頭と、 その祖先（先頭でも reflog にも無い）
+        a = self.w.clone(self.w.case / "clone-a", first="a-first")
+        ancestor = self.w.git(a, "rev-parse", "HEAD")
+        tip = self.w.commit(a, "a-tip")
+        self.w.git(a, "reflog", "expire", "--expire=now", "--all")
+        # clone B: Branch の reflog にだけある（amend の前）・作業ツリーの HEAD の reflog にだけある（detached で作った）
+        b = self.w.clone(self.w.case / "clone-b", first="b-first")
+        self.w.git(b, "checkout", "-q", "-b", "feature/2-y")
+        amended = self.w.commit(b, "b-before")
+        self.w.git(b, "commit", "-q", "--allow-empty", "--amend", "-m", "b-after")
+        wt = self.w.case / "wt-r5"
+        self.w.git(b, "worktree", "add", "-q", str(wt), "-b", "feature/3-z")
+        self.w.git(wt, "checkout", "-q", "--detach")
+        detached = self.w.commit(wt, "b-detached")
+        self.w.git(wt, "checkout", "-q", "feature/3-z")
+        self.assertNotIn(detached, self.w.git(b, "log", "-g", "--format=%H", "HEAD").split(),
+                         "clone の HEAD の reflog には無い（作業ツリーの HEAD の reflog にだけある）")
+        logs = {n: self.old_log(f"{n}.log", h) for n, h in
+                (("tip", tip), ("ancestor", ancestor), ("amended", amended), ("detached", detached))}
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(*logs.values())
+        for n in logs:
+            self.assertIn(f"{n}.log: head", out)
+        self.assertEqual(out.count("手元の clone の Branch か reflog から辿れる（push する前の head の見込み。"
+                                   " 使う物として残す）"), 4, out)
+        self.assertIn("消しました: 0 個", out)
+
+    def test_logs_are_kept_when_no_clone_of_the_repository_can_be_asked(self) -> None:
+        h = sha(1)
+        log = self.old_log("a.log", h)
+        # どれも数えない clone: origin がほかの Repository・見ない置き場（作業ルート・.tools）・symlink の先
+        self.w.clone(self.w.case / "clone-other", url="https://github.com/ExampleOrg/tool-b.git")
+        self.w.clone(self.w.case / "x_data", first="data")
+        self.w.clone(self.w.case / ".tools", first="tools")
+        outside = self.w.clone(self.w.base / "outside-clone", first="outside")
+        (self.w.case / "linked").symlink_to(outside)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(log)
+        self.assertIn(f"a.log: head {h[:12]}・{self.WHY}案件のフォルダにこの Repository の clone が無い"
+                      "（手元で辿れるかを確かめられないので残す）", out)
+
+    def test_young_logs_are_kept(self) -> None:
+        self.w.clone(self.w.case / "clone-q7")
+        log = self.old_log("a.log", sha(1), days=C.UNPUSHED_DAYS - 1)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(log)
+        self.assertIn(f"{self.WHY}手元の clone のどの Branch・reflog からも辿れないが、 記録が {C.UNPUSHED_DAYS} 日より"
+                      "新しい（残す）", out)
+
+    def test_a_dir_whose_origin_git_cannot_read_keeps_the_logs(self) -> None:
+        self.w.clone(self.w.case / "clone-q7")
+        broken = self.w.case / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /nonexistent-for-the-test\n", encoding="utf-8")
+        log = self.old_log("a.log", sha(1))
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(log)
+        self.assertIn(f"{self.WHY}案件のフォルダの直下に、 git で origin を読めない clone がある（手元で辿れるかを"
+                      "確かめられないので残す）", out)
+
+    def test_a_clone_git_cannot_walk_keeps_the_logs(self) -> None:
+        c = self.w.clone(self.w.case / "clone-q7")
+        (c / ".git" / "refs" / "heads" / "broken").write_text("1" * 40 + "\n", encoding="utf-8")
+        log = self.old_log("a.log", sha(1))
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(log)
+        self.assertIn(f"{self.WHY}手元の clone を読めない（git rev-list を読めない。 残す）", out)
+
+    def test_only_github_saying_there_is_no_such_head_counts(self) -> None:
+        self.w.clone(self.w.case / "clone-q7")
+        logs = []
+        for i, error in enumerate(("gh: Not Found (HTTP 404)", "gh: Something (HTTP 500)")):
+            logs.append(self.old_log(f"{i}.log", sha(i)))
+            self.w.answer(sha(i), {"error": error})
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(*logs)
+        self.assertIn("Repository かこの head を読めない（HTTP 404）", out)
+        self.assertIn("gh が誤りを返した（終了コード 1）", out)
+
+    def test_a_log_without_an_end_line_is_kept(self) -> None:
+        self.w.clone(self.w.case / "clone-q7")
+        self.w.running = False
+        log = self.old_log("a.log", sha(1), finished=False)
+        rc, out, err = self.w.run(self.w.case, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertKept(log)
+        self.assertIn(f"{self.WHY}終わりの行が無い（GitHub に無い head の記録は、 終わりの行のある物だけを消す）", out)
+
+    def test_inherited_git_variables_do_not_move_the_question(self) -> None:
+        """流す人の環境の GIT_DIR（hook などから受け継ぐ）が指すほかの Repository を読まない。"""
+        elsewhere = self.w.clone(self.w.base / "elsewhere", first="elsewhere")
+        h = self.w.commit(elsewhere, "only-elsewhere")
+        self.w.clone(self.w.case / "clone-q7")
+        log = self.old_log("a.log", h)
+        rc, out, err = self.w.run(self.w.case, "--apply", extra={"GIT_DIR": str(elsewhere / ".git")})
+        self.assertEqual(rc, 0, err)
+        self.assertGone(log)
+
+    def test_the_origin_is_compared_without_case_and_in_any_github_form(self) -> None:
+        for i, url in enumerate(("https://github.com/exampleorg/TOOL-A.git", "git@github.com:ExampleOrg/tool-a.git")):
+            with self.subTest(url=url):
+                c = self.w.clone(self.w.case / f"clone-{i}", url=url, first=f"first-{i}")
+                log = self.old_log("a.log", sha(i))
+                rc, out, err = self.w.run(self.w.case, "--apply")
+                self.assertEqual(rc, 0, err)
+                self.assertGone(log)
+                shutil.rmtree(c)
 
 
 class WorkTest(Base):

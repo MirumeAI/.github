@@ -137,7 +137,7 @@ jobs:
         run: python scripts/ci/test_secret_scan.py
 
   copies:
-    name: 写しの照合と同期・共通の command・作業の置き場・据え付け・開発の機体の venv・先に流す検査の道具
+    name: 写しの照合と同期・共通の command・作業の置き場・評価の記録の型・据え付け・開発の機体の venv・先に流す検査の道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -176,6 +176,14 @@ jobs:
       # 番号と種類だけを出す）を、 一時の origin と案件のフォルダで確かめる（守りを 1 つずつ壊すと落ちることも確かめた）。
       - name: 作業の置き場を作る道具
         run: python .claude/scripts/test_work_setup.py
+
+      # **評価の記録の型の検査**（#457）。 再利用 workflow の入力 `run-evaluation-record-check` で、 顧客 Repository の
+      # Pull Request が足した・変えた `evaluation/` の記録を、 上の道具の照らし（`check_record`）と同じ 1 つの実装で照らす。
+      # 変えていない記録・消した記録・置き場の説明を読まないこと・基準が先に進んでも基準の側を数えないこと・GitHub の浅い
+      # merge の commit の checkout で段の命令そのものが基準を取って照らすこと・照らせないときに合格と言わないことを、 一時の
+      # Repository で確かめる（守りを 1 つずつ外した写しで試験が落ちることは、 #457 の Pull Request で確かめた）
+      - name: 評価の記録の型の検査
+        run: python scripts/ci/test_evaluation_record.py
 
       # **据え付けの道具（案件の写しの正本。 `deploy/bundle/`）。** 機体へ wheel を hash で入れる・
       # 製品の束を作る・機体へ運ぶ一式を作って照らす（#237）。 案件に依る所は案件の根の

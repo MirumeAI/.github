@@ -31,6 +31,8 @@
 - 機体とその中の機器（カメラなど）の IP・製造番号（この案件の物も。機体は、配置と検証の記録と同じ中立の機体の記号で書く。記号と実物の対応は `deploy/README.md`）
 - ほかの案件の値
 
+記録の型（名前・見出しの並びと中身・データの版・結論の値と、書かない物の一部）は、Required Verification が Pull Request の足した・変えたファイルに照らします（再利用 workflow の入力 `run-evaluation-record-check`。既定で照らす。変えていない記録は照らさない）（`MirumeAI/.github` の `scripts/ci/evaluation_record_check.py`。照らしは `/experiment` の道具と同じ）。この置き場のファイルは、この README のほかは全部、記録として照らします。
+
 上の顧客データなど・機体の IP と製造番号・ほかの案件の値は混入の検査が照らさないので、`evaluation/` を変える Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見ます。
 
 正本: `MirumeAI/development-docs` の `01_getting_started/development_standard.md` の 2 章、`03_customer_development/data_and_models.md` と `customer_specific_development.md` の「顧客 Repository での開発」

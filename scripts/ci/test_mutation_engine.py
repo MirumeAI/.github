@@ -546,7 +546,7 @@ class FlushTest(_Repo, unittest.TestCase):
 #: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
     "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cleanup.py", "scripts/ci/test_copy_sync.py",
-    "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py",
+    "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py", "scripts/ci/test_evaluation_record.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
     "scripts/ci/test_scoped_check.py", "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py",
@@ -562,7 +562,8 @@ GIT_USE = re.compile(r"""["'](?:[\w./-]*/)?git["']|"""
                      r"""(?:\$\{?GIT\}?["']?|(?<![\w.-])(?:[\w.-]*/)*git)[ \t]+(?:-|[a-z"'$\\])""")
 #: Repository の場所の git の変数を外す正本の道具（人と Agent が流し、 git に書き込むか git で読む物。 #292）
 GIT_LOCATION_TOOLS = ("scripts/ci/sync_copies.py", "scripts/ci/new_customer_repo.py", "scripts/ci/gate_record.py",
-                      "scripts/ci/run_required_verification.py", "scripts/ci/case_cleanup.py")
+                      "scripts/ci/run_required_verification.py", "scripts/ci/case_cleanup.py",
+                      "scripts/ci/evaluation_record_check.py")
 
 
 def _is_canonical(root: Path) -> bool:

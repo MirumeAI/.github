@@ -90,6 +90,10 @@ Pull Request（`#<番号>`・`PR <番号>` など）と今の head（12 桁以�
 Agent が head を別の欄に書いて、 人が名指ししたことにする道は作らない。
 道具が別の head と見分ける短い並びは、 a〜f を含む 7〜11 桁だけ。 数字だけの並びと 6 桁以下の
 並びは、 Agent が言葉を読んで確かめる。
+言葉を断るときは、 言葉の中に見つけた物（番号〔`#<数>`〕・Repository・head の頭 12 桁・短い head）を断りの文に添える
+（#447。 直す所をすぐ分かるように）。 言葉そのものは写さない。 Repository は、 名前を出してよい物（`KNOWN`）だけ名前を出し、
+ほかは「顧客 Repository の名前」とだけ出す。 この Pull Request の owner でない owner も名前を出さない（「別の owner」）。
+head が合わないときは、 merge する head の頭 12 桁も添える。 通す・断るは変えない。
 
 人の判断が Pull Request のコメントの形（`Human Adjudication: MERGE APPROVED` と対象の head）の
 ときも、 この道具の外（決まりの形で手で書く）。 言葉が番号（`#<番号>` など）を含まないので `gate` が止まる。
@@ -1100,42 +1104,87 @@ def named_head(ctx: Ctx, words: str, prev: "str | None" = None) -> str:
                     nums.add(int(more[2]))
                     end = more.end()
                 pos = end
-    # URL の番号は、 URL の Repository がこの Pull Request の Repository と同じときだけ（別の Repository の判断は引かない）
+    # 照らす前に、 言葉の中に見つけた物（番号・Repository・head）を全部集める。 断るときは、 見つけた物を断りの文に添える
+    # （#447。 直す所をすぐ分かるように。 言葉そのものは写さず、 顧客 Repository の名前は名前を出さない。 `_found`）。
+    # 照らしの条件と順は前と同じ（集めるだけで、 通す・断るは変えない）
     owner, repo = ctx.slug.split("/", 1)
-    for t in texts:
-        for o, n in _pull_slugs(t):
-            if (f"{o}/{n}" if o else n).casefold() != (ctx.slug if o else repo).casefold():
-                raise Stop("人の判断の言葉が、別の Repository を名指ししています（URL の Repository が違います）")
+    # URL の `<owner>/<名前>/pull/<番号>` の Repository
+    urls = [p for t in texts for p in _pull_slugs(t)]
     # 略した書き方（`<owner>/<名前>#7`）と、 この Pull Request の owner の下の名前（`MirumeAI/<名前>`・`MirumeAI / <名前>`・
-    # `MirumeAI の <名前>`・`MirumeAI: <名前>`・`MirumeAI <名前> #7`・`MirumeAI <名前> PR 7`）も同じ
+    # `MirumeAI の <名前>`・`MirumeAI: <名前>`・`MirumeAI <名前> #7`・`MirumeAI <名前> PR 7`）
     at_owner = rf"(?<![\w.-]){re.escape(owner)}"
+    named = []
     for t in texts:
         # 数字だけの owner と名前（`10/28 #7` の日付）と、 コメントの位置の付いた URL の `/pull/7#` は、 Repository と読まない
-        named = [f"{m[1]}/{m[2]}" for m in SLUG_NUMBER.finditer(t)
-                 if not re.fullmatch(r"[0-9._-]+", m[1] + m[2]) and not PULL_ANCHOR.match(t, m.start(1) - 1)]
-        named += [f"{owner}/{n}" for n in re.findall(at_owner + r"\s*/\s*([A-Za-z0-9_.-]+)", t, re.ASCII | re.I)]
-        named += [f"{owner}/{n}" for n in re.findall(
+        named += [(m[1], m[2]) for m in SLUG_NUMBER.finditer(t)
+                  if not re.fullmatch(r"[0-9._-]+", m[1] + m[2]) and not PULL_ANCHOR.match(t, m.start(1) - 1)]
+        named += [(owner, n) for n in re.findall(at_owner + r"\s*/\s*([A-Za-z0-9_.-]+)", t, re.ASCII | re.I)]
+        named += [(owner, n) for n in re.findall(
             at_owner + r"(?:\s*[:の]\s*|\s+(?=[A-Za-z0-9_.-]+\s*(?::\s*)?(?:の\s*)?" + PR_WORDS + r"))([A-Za-z0-9_.-]+)",
             t, re.ASCII | re.I) if not NOT_A_NAME.fullmatch(n)]
-        if any(s.rstrip(".").casefold() != ctx.slug.casefold() for s in named):
-            raise Stop("人の判断の言葉が、別の Repository を名指ししています（`owner/名前` の Repository が違います）")
+    # 名前を出してよい Repository の名前（この Pull Request の Repository も。 照らすのはほかの名前だけ）
+    names = [n for n in sorted(KNOWN) if any(_names_repository(t, n) for t in texts)]
+    heads = sorted({h for t in texts for h in HEX_TOKEN.findall(t.lower())})
+    shorts = list(dict.fromkeys(s for t in texts for s in SHORT_HEX.findall(t.lower()) if re.search("[a-f]", s)))
+    found = _found(nums, [*urls, *named, *(("", n) for n in names)], heads, shorts, owner)
+
+    # URL の番号は、 URL の Repository がこの Pull Request の Repository と同じときだけ（別の Repository の判断は引かない）
+    if any((f"{o}/{n}" if o else n).casefold() != (ctx.slug if o else repo).casefold() for o, n in urls):
+        raise Stop("人の判断の言葉が、別の Repository を名指ししています（URL の Repository が違います）" + found)
+    if any(f"{o}/{n}".rstrip(".").casefold() != ctx.slug.casefold() for o, n in named):
+        raise Stop("人の判断の言葉が、別の Repository を名指ししています（`owner/名前` の Repository が違います）" + found)
     if nums != {ctx.number}:
         raise Stop("人の判断の言葉が、この Pull Request（#番号）だけを名指ししていません（番号だけの答え・別の Pull Request の判断は引かない。"
-                   "Pull Request のコメントの形の人の判断は、この道具の外なので決まりの形で手で書く）")
-    if any(_names_repository(t, n) for n in KNOWN - {repo} for t in texts):
-        raise Stop("人の判断の言葉が、別の Repository を名指ししています")
-    heads = sorted({h for t in texts for h in HEX_TOKEN.findall(t.lower())})
+                   "Pull Request のコメントの形の人の判断は、この道具の外なので決まりの形で手で書く）" + found)
+    if any(n != repo for n in names):
+        raise Stop("人の判断の言葉が、別の Repository を名指ししています" + found)
     if not heads:
-        raise Stop("人の判断の言葉に head（12 桁以上）がありません")
+        raise Stop("人の判断の言葉に head（12 桁以上）がありません" + found)
     target = next((t for t in (ctx.head, prev) if t and all(t.startswith(h) for h in heads)), None)
+    merge_head = f"（merge する head は `{ctx.head[:12]}`）"
     if target is None:
         if prev and all(ctx.head.startswith(h) or prev.startswith(h) for h in heads):
             raise Stop("人の判断の言葉が、merge する head と、その前の head の両方を名指ししています（1 つの言葉で名指しするのは"
-                       "1 つの head）")
-        raise Stop("人の判断の言葉が名指しした head が、merge する head と違います（判断の後に head が変わったら、人の判断を取り直してください）")
-    if any(re.search("[a-f]", s) and not target.startswith(s) for t in texts for s in SHORT_HEX.findall(t.lower())):
-        raise Stop("人の判断の言葉に、merge する head の先頭と違う短い head（7〜11 桁）があります（別の head を並べた言葉は引かない）")
+                       "1 つの head）" + found + merge_head)
+        raise Stop("人の判断の言葉が名指しした head が、merge する head と違います（判断の後に head が変わったら、人の判断を取り直してください）"
+                   + found + merge_head)
+    if any(not target.startswith(s) for s in shorts):
+        raise Stop("人の判断の言葉に、merge する head の先頭と違う短い head（7〜11 桁）があります（別の head を並べた言葉は引かない）"
+                   + found + merge_head)
     return max(heads, key=len)
+
+
+def _repo_shown(o: str, n: str, owner: str) -> str:
+    """断りの文に出す Repository（#447）。 名前を出してよい Repository（`KNOWN`）は今の綴りで出し、 ほかは
+    「顧客 Repository の名前」とだけ出す（顧客 Repository として扱う物の名前を出さない）。 owner は、 この Pull Request の
+    owner と同じときだけ出し、 ほかの owner は名前を出さない（顧客の名前かもしれないため）。"""
+    known = next((k for k in sorted(KNOWN) if k.casefold() == n.rstrip(".").casefold()), None)
+    if known is None:
+        return "顧客 Repository の名前"
+    if not o:
+        return known
+    return f"{owner}/{known}" if o.casefold() == owner.casefold() else f"別の owner の {known}"
+
+
+def _found(nums: set, repos: list, heads: list, shorts: list, owner: str) -> str:
+    """人の判断の言葉を断る文に添える、 言葉の中に見つけた物（#447）。 番号（`#<数>`）・Repository（`_repo_shown`）・head の頭
+    （12 桁）・短い head（a〜f を含む 7〜11 桁）を並べる。 言葉そのものは写さない。 それぞれ `SHOW_MAX` 個まで。"""
+    def cut(items: list) -> str:
+        items = list(dict.fromkeys(items))
+        if not items:
+            return "なし"
+        more = f" ほか {len(items) - SHOW_MAX} 個" if len(items) > SHOW_MAX else ""
+        return "・".join(items[:SHOW_MAX]) + more
+
+    shown = list(dict.fromkeys(_repo_shown(o, n, owner) for o, n in repos))
+    # 名前だけの物は、 同じ名前を owner 付きで出すなら重ねない（URL の中の名前も、 名前として見つかるため）
+    shown = [s for s in shown if "/" in s or " " in s or not any(x.endswith((f"/{s}", f" {s}")) for x in shown)]
+    parts = [f"番号 {cut([f'#{x}' for x in sorted(nums)])}",
+             f"Repository {cut(shown)}",
+             f"head {cut([f'`{h[:12]}`' for h in heads])}"]
+    if shorts:
+        parts.append(f"短い head {cut([f'`{s}`' for s in shorts])}")
+    return "。言葉の中に見つけた物（言葉そのものは写さない）: " + "、".join(parts)
 
 
 def _cell(x: "dict | None") -> str:

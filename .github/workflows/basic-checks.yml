@@ -203,7 +203,8 @@ jobs:
         run: python -I -B -m unittest discover -s deploy/bundle -p 'test_*.py' -v
 
       # **開発の機体の venv の道具（案件の写しの正本。 `dev/`）。** 開発の機体の案件のフォルダに、
-      # Core の作業ツリーと venv を作る（#237）。 案件に依る所は案件の根の `pyproject.toml` から
+      # venv を作る（#237。 組は今ある Core の作業ツリーから入れ、 作業ツリーを新しく作らない。 管理者の試しの
+      # venv は、 照らした試しの束と Product Release の束から入れる。 #470）。 案件に依る所は案件の根の `pyproject.toml` から
       # 読む。 偽の案件の配布物と Git の Repository で照らし、 pip は流さない。 読み手が据え付けの
       # 道具と同じ形かも照らす。 案件の Repository の物を照らす試験は、 正本では飛ぶ
       - name: 開発の機体の venv の道具
@@ -295,8 +296,10 @@ jobs:
 
       # **混入の検査の守りを 1 つずつ壊すと、 上の試験が落ちること**（#509）。 前は両 Core の変異の表が Core の
       # 写しに当てていた。 Core が写しを持たなくなると当てる先が無いので、 ここで正本に当てる（#406 の段 2）。
+      # 開発の venv の道具（dev/make_venvs.py）の試しの venv と組の作業ツリーの守りを壊す行も、 同じ表に置く（#470。
+      # 試験は dev/test_make_venvs.py で、 偽の束と命令で流れ、 pip を流さない）。
       # 表は scripts/ci/mutation_check.py（形は Core の表と同じ。 仕組み自身を壊す行は mutation_self の job）
-      - name: 混入の検査の守りを壊す変異
+      - name: 混入の検査と venv の道具の守りを壊す変異
         run: python scripts/ci/mutation_check.py
 
       # **顧客の間の混入の検査そのもの。** 顧客 Repository の最初の登録で、
@@ -327,7 +330,8 @@ jobs:
       # 管理者の試しの venv に入れる束を作る手元の道具。 #470）。** 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、
       # この Repository の検査だけが流す。 作り物の Core の木と注釈つきのタグを一時の git に作り、 作る前の照らしを 1 つずつ
       # 外すと何も作らずに止まること・束の形・SHA256SUMS・try.json・撮像側の lock の写し・書き込みの権限を外すこと・
-      # 出す 3 行を照らす（組み立ての venv は作らず、 index に行かない。 守りを 1 つずつ外した写しで試験が落ちるかは、
+      # 出す 3 行と、 作った束を開発の venv の道具の --try が照らして置いて入れる往復を照らす（組み立ての venv は作らず、
+      # index に行かない。 守りを 1 つずつ外した写しで試験が落ちるかは、
       # 道具を変える PR で確かめ、 確かめた範囲を PR の本文に書く）
       - name: 試しの束を作る道具
         run: python -I -B -m unittest discover -s scripts/platform -p 'test_*.py' -v

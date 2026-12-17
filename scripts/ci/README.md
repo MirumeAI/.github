@@ -20,7 +20,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。 |
 | `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406。Core は写しを持たずに読める。下の「変異の確かめの仕組みを正本から読む」）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |
-| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り。前は両 Core の表が Core の写しに当てていた。#509）。この Repository の CI が流す。 |
+| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り〔前は両 Core の表が Core の写しに当てていた。#509〕と、開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーの守り〔#470〕）。この Repository の CI が流す。 |
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true。`evaluation/` を持たない Repository では照らす物が無い〕で流す。#457）。 |
@@ -28,7 +28,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 
-この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。使い方は道具の冒頭の説明にあります。
+この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。試しの束を案件のフォルダへ照らして写し、試しの venv に入れるのは、案件のセッションが流す開発の venv の道具の `--try`（`dev/make_venvs.py`。`--try-sums <Core の鍵>=<束の SHA256SUMS の sha256>`・`--try-from <束の置き場>`）で、作った束をその道具が受ける往復は `scripts/platform/test_try_round_trip.py` が照らします（`dev/` の試験は `scripts/platform/` を読みません）。使い方は道具の冒頭の説明にあります。
 
 ## merge の前の検査（`run_required_verification.py`）
 

@@ -10,7 +10,7 @@
   ・照らしは `/experiment` の道具（`.claude/scripts/work-setup.py` の `check_record`）と同じ 1 つの実装で、 出す物も同じ
   ・記録の中身を出さない（道と行の番号と種類だけ）。 道の制御文字で行を偽らせない
   ・基準を読めない・引数の誤り・照らしの道具が無いときは、 合格と言わない（終了コード 2）
-  ・再利用 workflow の入力（既定 false）と段の形（式を run の中に書かない・基準が無いときだけ取る・ガードの回帰テストの段より
+  ・再利用 workflow の入力（既定 true）と段の形（式を run の中に書かない・基準が無いときだけ取る・ガードの回帰テストの段より
     前）。 段の命令そのものを、 浅い merge の commit の checkout で流しても照らす
 
 本物の Repository には触れない（一時フォルダに Repository を作って流す）。 書いてはいけない物の見本は、 この Repository が
@@ -331,18 +331,19 @@ def _run_block(step: str) -> str:
 
 
 class ItIsWiredIntoTheReusableWorkflowTest(unittest.TestCase):
-    """再利用 workflow の入力（既定 false。 呼び出し側が選ぶ）と、 段の形。 #459 の入力と同じ形。"""
+    """再利用 workflow の入力（既定 true。 evaluation/ を持たない Repository では照らす物が無い。 止めるときは呼び出し側が
+    false を渡す）と、 段の形。 2026-12-17 の利用者の決定（#457 の Pull Request の問い C の 1）。"""
 
     def setUp(self) -> None:
         self.text = REUSABLE.read_text(encoding="utf-8")
 
-    def test_the_input_is_off_by_default(self) -> None:
+    def test_the_input_is_on_by_default(self) -> None:
         m = re.search(rf"^      {INPUT}:\n((?:        .*\n)+)", self.text, re.M)
         self.assertIsNotNone(m, f"入力 {INPUT} の宣言")
         block = m.group(1)
         self.assertIn("        type: boolean\n", block)
         self.assertIn("        required: false\n", block)
-        self.assertIn("        default: false\n", block)
+        self.assertIn("        default: true\n", block)
 
     def test_the_step(self) -> None:
         step = _step(self.text)

@@ -49,10 +49,10 @@ on:
         required: false
         default: false
       run-evaluation-record-check:
-        description: "Pull Request が足した・変えた評価の記録（evaluation/ の下）が、 開発の標準の 2 章の型に合うかを照らすか。 evaluation/ を持つ顧客 Repository で true にする。 変えていない記録は照らさない。 #457"
+        description: "Pull Request が足した・変えた評価の記録（evaluation/ の下）が、 開発の標準の 2 章の型に合うかを照らすか。 既定で照らす（evaluation/ を持たない Repository では照らす物が無い）。 変えていない記録は照らさない。 #457"
         type: boolean
         required: false
-        default: false
+        default: true
 
 permissions:
   contents: read

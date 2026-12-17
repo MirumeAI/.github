@@ -83,7 +83,7 @@ python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題> --date <YYYY-
 python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 ```
 
-- 再利用 workflow の入力 `run-evaluation-record-check` を true にした顧客 Repository では、Required Verification も同じ照らし（`scripts/ci/evaluation_record_check.py`）を、Pull Request が足した・変えた `evaluation/` の下のファイルに流し、型から外れると落ちる（変えていない記録は照らさない。MirumeAI/.github#457）。
+- 共通の検査を使う Repository では、Required Verification も同じ照らし（`scripts/ci/evaluation_record_check.py`）を、Pull Request が足した・変えた `evaluation/` の下のファイルに流し、型から外れると落ちる（変えていない記録は照らさない。再利用 workflow の入力 `run-evaluation-record-check` で、既定で照らす。MirumeAI/.github#457）。
 - この照らしが見つけるのは、型（名前・見出しの並び・中身・データの版・結論の値）と、書かない物の一部（IPv4・決まった頭の手元の絶対の道・作業ルートの道・manifest の行）だけ。製造番号・顧客の名前・ほかの案件の値・機体の名前・IPv6・ネットワークの置き場の道（`\\host\share`・`//host/share`・`smb://`・`file:///`）・決まった頭でない絶対の道は見つけられない。混入の検査も `evaluation/` を照らさないので、記録の Pull Request は作成者（Reviewer B を立てたときは Reviewer B も）が見る。
 
 ## 8. 終わり

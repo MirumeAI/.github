@@ -2,9 +2,14 @@
 """変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（MirumeAI/development-docs#1031）。
 
 **これは Required Verification ではない。** 正本の検査（`run_required_verification.py`）の代わりにならず、 門の記録にも
-使わない（merge の門は、 今までどおり正本の検査の全部の結果で見る）。 Core の正本の検査は 1 回に長くかかる（大半は変異の
+使わない（merge の門は、 正本の検査の結果で見る）。 Core の正本の検査は 1 回に長くかかる（大半は変異の
 確かめ）ので、 その前に、 変えた所に関わる物だけを流して、 落ちる所を早く見つけるための手元の道具。 ここで全部が通っても、
 merge の前には正本の検査を流す。 出力の終わりにも、 そう出す。
+
+**選び方の関数は、 正本の検査も読む**（#514）。 正本の検査は、 Pull Request の head の検査で変異の行を、 ここの関数
+（`unselectable`・`workflow_change`・`dump_rows`・`base_rows`・`select_rows`・`split_rows`。 試験の選び方は使わない）で選んで
+絞り、 門の記録の道具（`gate_record.py`）は `unselectable` で照らし直す。 この file を変えると正本の検査の結果が変わる
+（正本の検査が読む物。 `gate_record.CANON_NOT_READ` に入れない。 検査の道具の記録の行の「正本と同じ」にも入る）。
 
     python3 <.github の clone>/scripts/ci/scoped_check.py <作業ツリー> [--base origin/main] [--venv <道>]
         [--python 版=道] [--all-tests] [--no-mutations] [--fail-fast] [--jobs N] [--timeout 秒] [--nice N] [--list] [--keep]

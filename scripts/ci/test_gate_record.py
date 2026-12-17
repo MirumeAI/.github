@@ -126,6 +126,9 @@ def author_only(applies: bool, author: bool, words: "str | None" = None) -> dict
     return hr
 
 
+#: 変異の確かめを絞っていない記録（「変異 全部」か、 その項の無い前の版の記録）の門の記録の行（#514）
+ALL_MUTATIONS = "- 変異の確かめ: 全部（検査が変異の表の全部の行を流した）"
+
 #: Reviewer を立てていない記録の項（#477）
 NOT_ASKED = {"reviews": "not_requested", "rounds": DROP, "summary": "文書を直し、試験を足した。"}
 
@@ -172,9 +175,12 @@ class World:
         return git("rev-parse", "HEAD", cwd=self.wt)
 
     def line(self, head: str, base: "str | None" = None, has: str = "はい", same: str = "正本と同じ",
-             slug: "str | None" = None, skipped: int = 0) -> str:
+             slug: "str | None" = None, skipped: int = 0, mutations: "str | None" = None) -> str:
+        """検査の記録の行。 mutations は変異の確かめの項（`変異 全部`・`変異 選んだ N 行／全 M 行`。 #514）。 渡さなければ、
+        その項の無い前の版の道具の形。"""
+        mut = f"・{mutations}" if mutations else ""
         return (f"{G.RECORD_PASS}（{slug or self.slug} head {head[:12]}・基準 origin/main {(base or self.base_sha)[:12]}"
-                f" を含む: {has}・正本の道具 MirumeAI/.github origin/main {self.canon[:12]}・道具 {'b' * 12}（{same}）"
+                f" を含む: {has}・正本の道具 MirumeAI/.github origin/main {self.canon[:12]}・道具 {'b' * 12}（{same}）{mut}"
                 f"・workflow 1・job 2・段 13・試験 320 件・飛ばした試験 {skipped} 件・19 秒）")
 
     def file(self, text: str, suffix: str = ".txt") -> Path:
@@ -583,7 +589,7 @@ class GateTest(Base):
         self.assertEqual(out, "\n".join([
             "## Merge の門の記録（AUTO MERGE Gate）", "",
             f"- merge する head: `{h}`（基準 origin/main `{self.w.base_sha[:12]}` を含む）",
-            f"- Required Verification: {self.w.line(h)}", "",
+            f"- Required Verification: {self.w.line(h)}", ALL_MUTATIONS, "",
             "### Reviewer", "",
             "| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |",
             "|---|---|---|---|",
@@ -1285,7 +1291,7 @@ class GateTest(Base):
         self.assertStops(self.w.gate(rv=rv), "飛ばした試験が 3 件")
         rc, out, err = self.w.gate(rv=self.w.rv(skipped=3), skipped_reason="PyYAML の無い段の 3 件。試験の中身は別の段で流れた")
         self.assertEqual(rc, 0, err)
-        self.assertIn(f"- Required Verification: {self.w.line(self.w.head, skipped=3)}\n"
+        self.assertIn(f"- Required Verification: {self.w.line(self.w.head, skipped=3)}\n{ALL_MUTATIONS}\n"
                       "- 飛ばした試験 3 件の理由（Agent が確かめた）: PyYAML の無い段の 3 件。試験の中身は別の段で流れた\n", out)
         self.assertStops(self.w.gate(skipped_reason="理由"), "0 件なのに", 2)
         self.assertStops(self.w.gate(rv=self.w.rv(skipped=1), skipped_reason="1 行目\n2 行目"), "1 行", 2)
@@ -1424,7 +1430,7 @@ class NoReviewTest(Base):
         self.assertEqual(out, "\n".join([
             "## Merge の門の記録（AUTO MERGE Gate）", "",
             f"- merge する head: `{h}`（基準 origin/main `{self.w.base_sha[:12]}` を含む）",
-            f"- Required Verification: {self.w.line(h)}", "",
+            f"- Required Verification: {self.w.line(h)}", ALL_MUTATIONS, "",
             "### Reviewer", "",
             "Reviewer: 立てていない（既定。人が頼んでいない）", "",
             "文書を直し、試験を足した。", "",
@@ -1564,6 +1570,63 @@ class NoReviewTest(Base):
         self.assertNotIn("Reviewer", got[2])
         # 頼まれた記録は、 今までどおり確かめ直しも頼む
         self.assertStops(w.gate(), "（main を取り込み、検査を流し直し、Reviewer に確かめ直してもらってください）")
+
+
+class MutationGateTest(Base):
+    """変異の確かめを絞った記録（#514。 2026-12-17 の利用者の決定「変異は 1」）。 Pull Request の差に選べない変更
+    （`scoped_check.unselectable`）が無ければ受けて、 絞ったことと選んだ行の数を門の記録に書く。 あれば止まる（門の記録の
+    道具が自分で照らし直す）。 全部を流した記録と、 項の無い前の版の記録は、 全部として書く。"""
+
+    def gate(self, w: "World | None" = None, mutations: "str | None" = None, **kw) -> "tuple[int, str, str]":
+        w = w or self.w
+        return w.gate(rv=w.rv(mutations=mutations), **{**NOT_ASKED, "human_required": author_only(False, False), **kw})
+
+    def test_a_narrowed_record_is_taken_and_written(self) -> None:
+        rc, out, err = self.gate(mutations="変異 選んだ 12 行／全 2859 行")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"- Required Verification: {self.w.line(self.w.head, mutations='変異 選んだ 12 行／全 2859 行')}\n"
+                      "- 変異の確かめ: Pull Request の差から選んだ行だけ（選んだ 12 行／全 2859 行。選ばなかった 2847 行。"
+                      "選び方は `scripts/ci/scoped_check.py`。Pull Request の差に選べない変更"
+                      "〔`scoped_check.UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`〕が無いことを門の記録の道具が照らし直した。"
+                      "選び漏れは main の 1 日 1 回の全部の検査が見る。#514）\n", out)
+        for mutations in ("変異 全部", None):
+            with self.subTest(mutations=mutations):
+                rc, out, err = self.gate(mutations=mutations)
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"{self.w.line(self.w.head, mutations=mutations)}\n{ALL_MUTATIONS}\n", out)
+
+    def test_a_narrowed_record_with_an_unselectable_change_stops(self) -> None:
+        for name in ("requirements.txt", "sub/constraints-dev.txt", "scripts/ci/mutation_engine.py", ".claude/settings.json",
+                     ".claude/hooks/guard-main.sh", "versions.yaml", ".ci-ignore", ".github/actions/x/action.yml"):
+            with self.subTest(name=name):
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                w = World(Path(td.name))
+                (w.wt / name).parent.mkdir(parents=True, exist_ok=True)
+                w.head = w.commit(name, "x\n")
+                w.pr()["headRefOid"] = w.head
+                rc, out, err = self.gate(w, mutations="変異 選んだ 3 行／全 2859 行")
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn(f"Pull Request の差に選べない変更（`{name}`）（scoped_check の UNSELECTABLE_DIRS・"
+                              "UNSELECTABLE_NAMES）があるのに、検査は変異の行を絞っています（選んだ 3 行／全 2859 行）", err)
+                # 全部を流した記録なら、 同じ差でも受ける
+                rc, out, err = self.gate(w, mutations="変異 全部")
+                self.assertEqual(rc, 0, err)
+                self.assertIn(ALL_MUTATIONS, out)
+
+    def test_customer_paths_are_not_shown(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(Path(td.name), repo=SECRET, wt_name=f"{SECRET}-wt")
+        (w.wt / SECRET).mkdir()
+        w.head = w.commit(f"{SECRET}/requirements.txt", "x\n")
+        w.pr()["headRefOid"] = w.head
+        rv = w.rv(mutations="変異 選んだ 1 行／全 10 行")
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", rv, "--record",
+                             w.record(**NOT_ASKED, human_required=author_only(False, False)), "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("Pull Request の差に選べない変更（scoped_check の", err)
+        self.assertNotIn(SECRET, err)
 
 
 class MergedAndBodyTest(Base):
@@ -1958,7 +2021,7 @@ class SyncGateTest(unittest.TestCase):
         h = w.head
         self.assertTrue(out.startswith("## Merge の門の記録（AUTO MERGE Gate・写しの同期）\n\n"
                                        f"- merge する head: `{h}`（基準 origin/main `{w.base_sha[:12]}` を含む）\n"
-                                       f"- Required Verification: {w.line(h)}\n\n"
+                                       f"- Required Verification: {w.line(h)}\n{ALL_MUTATIONS}\n\n"
                                        "### 写しの同期の照らし（道具が確かめた）\n\n"), out)
         for line in (f"- 正本: `MirumeAI/.github` の main `{w.canon}`（",
                      f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し `{CMD}`\n",
@@ -2210,7 +2273,7 @@ class SyncGateTest(unittest.TestCase):
         self.assertIn("理由を確かめて、--skipped-reason に書いてください", err)
         rc, out, err = w.sync("--skipped-reason", "GPU の無い機体で飛ばす 2 件", rv=w.rv(skipped=2))
         self.assertEqual(rc, 0, err)
-        self.assertIn(f"- Required Verification: {w.line(w.head, skipped=2)}\n"
+        self.assertIn(f"- Required Verification: {w.line(w.head, skipped=2)}\n{ALL_MUTATIONS}\n"
                       "- 飛ばした試験 2 件の理由（Agent が確かめた）: GPU の無い機体で飛ばす 2 件\n", out)
         self.assertEqual(w.sync("--skipped-reason", "x")[0], 2, "0 件なのに理由がある")
         rc, out, err = w.sync("--skipped-reason", "Human Adjudication: x", rv=w.rv(skipped=1))
@@ -2979,6 +3042,8 @@ CANON_READ = (
     # Core の workflow が正本を checkout して流す物: 版の記録の検査（撮像側の Core の `dev-pins-canonical`）は上にある。
     # 変異の確かめの仕組み（#406 の段 2 で、 Core の変異の job が写しの代わりに正本から読む。 それまでは写しの照合の対象）
     "scripts/ci/mutation_engine.py",
+    # 変異の行の選び方の道具（検査の道具が Pull Request の変異の行を絞るときに読み込む。 #514）
+    "scripts/ci/scoped_check.py",
 )
 #: 再利用 workflow が試験を探し出す置き場（`unittest discover -s validators/<置き場>`）。 名前で名指しせずに下の物を全部流す
 DISCOVER = re.compile(r"discover\s+-s\s+['\"]?validators/([A-Za-z0-9_./-]+?)/?['\"]?(?:\s|$)", re.M)

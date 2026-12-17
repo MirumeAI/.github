@@ -54,7 +54,10 @@ commit）がある・作業ツリーごとの git dir に読めない物か syml
 Pull Request ができる前に止まった同期と、 merge されずに閉じた同期は、 検査の作業の置き場
 だけを片付ける（作業ツリーと作業 Branch は、 続きや見直しに使うので触らない）。
 同じ `--source` の `apply` と `cleanup` は、 同時に流せない（状態の置き場の錠。 流れている
-検査の置き場を消さない）。
+検査の置き場を消さない）。 `cleanup` は、 検査の作業の置き場を消す前に、 その置き場を使う process（同期の道具の親だけが
+止まって流れ続ける検査の道具〔引数にその置き場がある〕と、 その段〔今の dir がその置き場の下〕）が無いことを確かめ、
+あるか確かめられなければ消さずに止まる（流し直すと続きから。 #432）。 `apply` を Ctrl-C で止めたときは、 子の検査の
+道具が後始末（段の process の組を止め、 job の clone・venv を消す）を終えるまで待ってから止まる（強く止めない。 #432）。
 
 守ること:
 
@@ -116,6 +119,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -151,6 +155,9 @@ DEFAULT_STATE = Path.home() / ".cache" / "mirumeai" / "sync-copies"
 DEFAULT_WORK = Path.home() / ".cache" / "mirumeai" / "sw"
 DEFAULT_SUBJECT = "共通のファイルの写しを正本に合わせる"
 RETRY_SLEEP = 8
+#: process の一覧の置き場（試験で差し替える）と、 検査の道具の名前（片付けの前に、 作業の場所を使う process を見る。 #432）
+PROC = "/proc"
+RV_TOOL = "run_required_verification.py"
 
 #: 名前を出してよい Repository（顧客の名前ではない）と、 その別名。
 #: **ここに無い Repository は名前を伏せる**（`customer-` で始まるものは顧客 Repository）。 両 Core の別名（pdm・ia）は
@@ -1063,11 +1070,38 @@ def default_rv(canon_root: Path):
     def rv(wt: Path, head: str, work: Path) -> "tuple[int, str]":
         # 出力はファイルに書かずに受け取る（伏せる前の出力をディスクに残さない）。 検査の道具の段ごとの
         # 記録（伏せていない）は、 検査の作業の置き場の下の work に書かせる（システムの一時の場所に残さない）
-        r = subprocess.run([sys.executable, str(tool), str(wt), "--head", head, "--work", str(work)],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           env=dict(os.environ, PYTHONUNBUFFERED="1"))
-        return r.returncode, r.stdout.decode("utf-8", "replace")
+        p = subprocess.Popen([sys.executable, str(tool), str(wt), "--head", head, "--work", str(work)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, PYTHONUNBUFFERED="1"))
+        try:
+            out, _ = p.communicate()
+        except BaseException:
+            wait_for_cleanup(p)
+            raise
+        return p.returncode, out.decode("utf-8", "replace")
     return rv
+
+
+def wait_for_cleanup(p: subprocess.Popen) -> None:
+    """止められたとき（Ctrl-C）に、 子の検査の道具が後始末（段の process の組を止め、 job の clone・venv を消す）を
+    終えるまで待つ（#432。 development-docs#1022 の Reviewer A の Backlog）。 `subprocess.run` は止められると子を
+    すぐ強く止め（SIGKILL）、 後始末が途中で切られて、 段の process の組と job の物が残る。 端末の Ctrl-C は子にも
+    届くが、 親だけに送られたときのために SIGTERM も送る（検査の道具は、 止められた後の合図を受けない）。 待つ間の
+    Ctrl-C でも待ち続け（出力は読み捨てて、 子が管で止まらないようにする）、 子が終わったら呼ぶ側が止まる。"""
+    if p.poll() is None:
+        with contextlib.suppress(OSError):
+            p.send_signal(signal.SIGTERM)
+    while True:
+        try:
+            # communicate は、 止められた後に呼び直すと閉じた管を読みうるので、 管を自分で読み切る
+            if p.stdout is not None and not p.stdout.closed:
+                while p.stdout.read(65536):
+                    pass
+                p.stdout.close()
+            p.wait()
+            return
+        except KeyboardInterrupt:
+            print("検査の道具の後始末を待っています（終わってから止まります）", file=sys.stderr, flush=True)
 
 
 def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
@@ -1166,10 +1200,51 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
             f"Required Verification PASS（{st['rv_summary']}）{gate}")
 
 
+def work_in_use(d: Path) -> "bool | None":
+    """作業の場所 d を、 この利用者の process が使っているか（#432。 development-docs#1022 の Reviewer B の MINOR-2）。
+    同期の道具の親だけが止まると、 子の検査の道具（と、 その段の process の組）が流れ続けうるので、 片付ける前に見る。
+    使っているのは、 検査の道具（引数に道具の名前そのものがある process）で、 引数に d かその下の道（`--work=<道>` も）
+    がある物と、 今の dir が d かその下の物（検査の道具が強く止められた後も流れ続ける段の process）。 process の
+    一覧を読めなければ None（消さない）。 自分の process は数えない。 命令の行は出さない。"""
+    me, uid = os.getpid(), os.getuid()
+    top = os.path.realpath(d)
+
+    def inside(path: str) -> bool:
+        return path == top or path.startswith(top + os.sep)
+    try:
+        pids = [n for n in os.listdir(PROC) if n.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        if int(pid) == me:
+            continue
+        base = os.path.join(PROC, pid)
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            with open(os.path.join(base, "cmdline"), "rb") as f:
+                argv = [os.fsdecode(x) for x in f.read().split(b"\0") if x]
+        except OSError:
+            continue                            # 終わった process・読めない process
+        if any(os.path.basename(x) == RV_TOOL for x in argv):
+            for x in argv:
+                v = x[len("--work="):] if x.startswith("--work=") else x
+                if os.path.isabs(v) and inside(os.path.realpath(v)):
+                    return True
+        try:
+            cwd = os.readlink(os.path.join(base, "cwd"))
+        except OSError:
+            continue
+        if inside(cwd):
+            return True
+    return False
+
+
 def remove_rv_work(ctx: Ctx, st: dict, done: str) -> None:
     """検査の作業の置き場（伏せていない段ごとの記録）は、 道具が作った名前のものだけを消す。
     置き場の根も、 消す dir も、 リンクならたどらない（外を消さない）。 `done` は、 止まったときに済んだことの文。
-    名前は --work-dir の下と、 #226 より前の版が作業の場所を作った状態の置き場の `w/` の下で探す。"""
+    名前は --work-dir の下と、 #226 より前の版が作業の場所を作った状態の置き場の `w/` の下で探す。
+    消す前に、 その作業の場所を使う process（流れ続けている検査の道具と、 その段）が無いことを確かめる（#432）。"""
     roots = (ctx.work_root, ctx.run_dir.parents[1] / "w")
     for name in st.get("rv_work", []):
         if not (isinstance(name, str) and name == Path(name).name and name not in ("", ".", "..")):
@@ -1178,6 +1253,13 @@ def remove_rv_work(ctx: Ctx, st: dict, done: str) -> None:
             d = work_root / name
             if work_root.is_symlink() or d.is_symlink() or not d.is_dir():
                 continue
+            using = work_in_use(d)
+            if using is not False:
+                raise Stop(("検査の作業の置き場を、 まだ流れている検査が使っています（同期の道具の親だけが止まった見込み）。"
+                            " 検査が終わってから" if using else
+                            "検査の作業の置き場を使う process があるかを確かめられません（process の一覧を読めない）。"
+                            " 確かめられる所で")
+                           + f"同じ命令で続けてください（消していません。{done}）")
             try:
                 shutil.rmtree(d)
             except OSError as e:

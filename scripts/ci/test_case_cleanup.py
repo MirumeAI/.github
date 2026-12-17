@@ -27,6 +27,7 @@ GitHub は gh の代わりの小さな道具でまねる（実際の GitHub に�
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -1054,6 +1055,448 @@ class ListFileTest(Base):
         self.assertEqual(self.w.run(self.w.case, "--remove", "")[0], 2)
         self.assertEqual(self.w.run()[0], 2)
         self.assertEqual(self.w.run(self.w.case, "--no-such")[0], 2)
+
+
+class LeftoverTest(unittest.TestCase):
+    """名指しの承認で消す物の控えと照らし（`--count-leftovers`・`--remove-leftovers`。 #432）。
+
+    守ること: 数えるときは何も消さず、 控えは本人だけが読める形に書き、 標準出力に前の形の物の名前を出さない。 消すのは、
+    控えの時刻・数・番号が渡した物と合い、 流れている検査（process と錠）が無いときの、 控えた物と同一性が同じ物だけ。
+    控えは 1 回で使い切る。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.base = Path(td.name)
+        self.tmp = self.base / "tmp"
+        self.tmp.mkdir()
+        self.ucache = self.base / "ucache"
+        self.wdir = self.ucache / "mirumeai" / "w"
+        self.wdir.mkdir(parents=True)
+        self.case = self.base / "case-a"
+        self.case.mkdir()
+        (self.base / "home").mkdir()
+        self.proc = self.base / "proc"          # process の一覧の代わり（空なら、 流れている検査は無い）
+        self.proc.mkdir()
+        self.note = self.case / ".cache" / K.NOTE_NAME
+        self.readonly: list = []
+        self.addCleanup(self._writable)
+
+    def _writable(self) -> None:
+        for d in self.readonly:
+            if d.exists():
+                d.chmod(0o755)
+
+    # ---------------------------------------------------------- 作る
+    def old(self, name: str = "mirume-rv-abcd1234") -> Path:
+        """前の版の検査の道具が残した形（clone・venv。 書けない dir も）。"""
+        d = self.tmp / name
+        ro = d / "job-01" / "venv" / "lib"
+        ro.mkdir(parents=True)
+        (ro / "x.py").write_text("x\n", encoding="utf-8")
+        ro.chmod(0o555)
+        self.readonly.append(ro)
+        return d
+
+    def stopped(self, n: str, logs: bool = True, summary: bool = False) -> Path:
+        d = self.wdir / n
+        d.mkdir()
+        if logs:
+            (d / "logs" / "01-checks").mkdir(parents=True)
+            (d / "logs" / "01-checks" / "01.log").write_text("ok\n", encoding="utf-8")
+        if summary:
+            (d / "logs" / "summary.json").write_text("{}", encoding="utf-8")
+        (d / "job-01" / "clone").mkdir(parents=True)
+        return d
+
+    def process(self, *argv: str, pid: int = 4242) -> None:
+        d = self.proc / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+
+    def lock(self, rel: str) -> int:
+        """錠を作って持つ（試験の終わりに外す）。 fd を返す。"""
+        p = self.ucache / "mirumeai" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.parent.chmod(0o700)
+        fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    # ---------------------------------------------------------- 流す
+    def go(self, *argv) -> "tuple[int, str, str]":
+        out, err = io.StringIO(), io.StringIO()
+        env = {"PATH": os.environ["PATH"], "TMPDIR": str(self.tmp), "XDG_CACHE_HOME": str(self.ucache),
+               "HOME": str(self.base / "home"), "LANG": "C.UTF-8"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(C, "PROC", str(self.proc)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = K.main([str(self.case), *map(str, argv)])
+        return code, out.getvalue(), err.getvalue()
+
+    def count(self) -> "tuple[str, str]":
+        rc, out, err = self.go("--count-leftovers")
+        self.assertEqual(rc, 0, err)
+        when = next(ln.split(": ", 1)[1] for ln in out.splitlines() if ln.startswith("数えた時刻: "))
+        return when, out
+
+    def noted(self) -> dict:
+        return json.loads(self.note.read_text(encoding="utf-8").split("\n")[2])
+
+    def tree(self) -> set:
+        got = set()
+        for top in (self.tmp, self.ucache / "mirumeai"):
+            for d, dirs, files in os.walk(top):
+                for n in dirs + files:
+                    got.add(str((Path(d) / n).relative_to(self.base)))
+        return got
+
+    def fixture(self) -> None:
+        self.old("mirume-rv-abcd1234")
+        self.old("mirume-rv-q1w2e3r4")
+        (self.tmp / "mirume-rv-zz").mkdir()                             # 名前の形が違う
+        (self.tmp / "elsewhere").mkdir()
+        (self.tmp / "mirume-rv-link0000").symlink_to(self.tmp / "elsewhere")   # symlink
+        (self.tmp / "mirume-rv-file0000").write_text("f\n", encoding="utf-8")  # dir でない
+        (self.tmp / "other").mkdir()
+        self.stopped("1", summary=True)                                 # 終わった検査の物
+        self.stopped("2")                                               # 段ごとの記録だけ（Ctrl-C）
+        self.stopped("3", logs=False)                                   # 記録も無い（SIGKILL）
+        (self.wdir / "x").mkdir()                                       # 番号でない
+
+    # ---------------------------------------------------------- 数える
+    def test_counting_writes_a_private_note_and_shows_only_counts(self) -> None:
+        self.fixture()
+        before = self.tree()
+        when, out = self.count()
+        self.assertEqual(self.tree(), before, "数えるときは何も消さない")
+        self.assertEqual(stat.S_IMODE(self.note.stat().st_mode), 0o600)
+        note = self.noted()
+        self.assertEqual(note["when"], when)
+        self.assertEqual(sorted(x[0] for x in note["tmp"]), ["mirume-rv-abcd1234", "mirume-rv-q1w2e3r4"])
+        self.assertEqual([x[0] for x in note["w"]], ["2", "3"])
+        for x in note["tmp"] + note["w"]:
+            self.assertIn(x[3], ("birth", "ctime"))
+        self.assertIn("mirume-rv-* の dir）: 2 個", out)
+        self.assertIn("ほかの利用者の物 3", out)
+        self.assertIn("2 個（w/2・w/3）。 終わった検査の物 1", out)
+        self.assertIn(f"--remove-leftovers {when} --tmp 2 --w 2 --w 3", out)
+        self.assertIn(f"{when} に数えた 2 個を", out)
+        for hidden in ("abcd1234", "q1w2e3r4", "link0000", str(self.base)):
+            self.assertNotIn(hidden, out, hidden)
+
+    def test_the_case_cache_tool_knows_the_note(self) -> None:
+        self.assertIn(K.NOTE_NAME, C.KNOWN)
+
+    def test_a_recount_in_the_same_second_waits_for_the_next(self) -> None:
+        self.old()
+        with mock.patch.object(K, "_now", side_effect=["2026-01-02T03:04:05+09:00"] * 3 + ["2026-01-02T03:04:06+09:00"]), \
+                mock.patch.object(K.time, "sleep"):
+            self.count()
+            when, _ = self.count()
+        self.assertEqual(when, "2026-01-02T03:04:06+09:00", "同じ時刻の控えを 2 つ作らない")
+
+    def test_other_users_and_links_are_not_counted(self) -> None:
+        self.old()
+        self.stopped("2")
+        lo = K.Leftovers(when="", tmp_root=str(self.tmp), w_root=str(self.wdir))
+        with mock.patch.object(C, "_uid", return_value=os.getuid() + 1):
+            K.count_tmp(lo)
+            K.count_w(lo)
+        self.assertEqual((lo.tmp, lo.tmp_odd, lo.w), ([], 1, []))
+        self.assertIn("この利用者の物でない", lo.w_why)
+        # 置き場の w/ が symlink なら見ない
+        real = self.base / "real-w"
+        self.wdir.rename(real)
+        self.wdir.symlink_to(real)
+        lo = K.Leftovers(when="", tmp_root=str(self.tmp), w_root=str(self.wdir))
+        K.count_w(lo)
+        self.assertEqual(lo.w, [])
+        self.assertIn("symlink", lo.w_why)
+
+    # ---------------------------------------------------------- 同一性
+    def test_birth_that_cannot_be_read_falls_back_to_ctime(self) -> None:
+        # 作られた時刻が取れない所の `stat` の答えは作りで違う（GNU の coreutils は 0.000000000、 ubuntu-26.04 の runner の
+        # `stat` は小数の無い形か `-`。 #528 の GitHub の検査で、 小数の無い形を読む試験が落ちた）。 `秒.9 桁` で 0 でない形の
+        # ほかは、 どれも取れないとして lstat の ctime を使う。 0 は字でなく数として見る
+        d = self.old()
+        st = d.lstat()
+        for birth in ("0.000000000", "0000.000000000", "0", "-", "", "?", "1797502582", "1797502582.12", "1797502582,123456789",
+                      " 5.000000001", "5.000000001 "):
+            with self.subTest(birth=birth), \
+                    mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino}:{birth}\n"):
+                self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "ctime", st.st_ctime_ns])
+        for line in (None, "", "garbage\n", f"{st.st_dev}:{st.st_ino}\n"):        # 流せない・形の違う答え
+            with self.subTest(line=line), mock.patch.object(K, "_stat_line", return_value=line):
+                self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "ctime", st.st_ctime_ns])
+        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino}:5.000000001\n"):
+            self.assertEqual(K.identity(str(d)), [st.st_dev, st.st_ino, "birth", 5 * 10 ** 9 + 1])
+        with mock.patch.object(K, "_stat_line", return_value=f"{st.st_dev}:{st.st_ino + 1}:5.000000001\n"):
+            self.assertIsNone(K.identity(str(d)), "stat の答えの inode が lstat と違えば読めない")
+        real = K.identity(str(d))
+        self.assertEqual(real[:2], [st.st_dev, st.st_ino], "本物の stat の答え")
+        self.assertIn(real[2], ("birth", "ctime"))
+
+    def test_a_stat_without_a_dot_still_counts_and_removes(self) -> None:
+        # runner の `stat` の形（作られた時刻に小数が無い）でも、 数える・控えで消すが通る（ctime で控えて照らす）
+        for birth in ("0", "-"):
+            with self.subTest(birth=birth):
+                d = self.old()
+                with mock.patch.object(K, "_stat_line", side_effect=lambda path, b=birth: (
+                        f"{os.lstat(path).st_dev}:{os.lstat(path).st_ino}:{b}\n")):
+                    when, _ = self.count()
+                    self.assertEqual(self.noted()["tmp"][0][3], "ctime")
+                    rc, out, err = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 0, out + err)
+                self.assertFalse(d.exists())
+
+    def test_a_place_made_again_is_kept(self) -> None:
+        a, b = self.old("mirume-rv-abcd1234"), self.old("mirume-rv-q1w2e3r4")
+        w2 = self.stopped("2")
+        when, _ = self.count()
+        for d in (a, w2):
+            self._writable()
+            shutil.rmtree(d)
+        self.old("mirume-rv-abcd1234")
+        self.stopped("2")
+        rc, out, err = self.go("--remove-leftovers", when, "--tmp", 2, "--w", 2)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("消した物: 前の形の検査の作業の場所 1・止めた検査の残り 0", out)
+        self.assertIn("消さなかった物: 2（同一性が変わった 2）", out)
+        self.assertTrue(a.is_dir() and w2.is_dir(), "作り直した物は消さない")
+        self.assertFalse(b.exists())
+
+    def test_same_inode_and_name_with_another_birth_in_nanoseconds_is_kept(self) -> None:
+        # 作られた時刻が同じ秒でナノ秒だけ違う物（同じ名前と inode で作り直した物）は消さない。 作られた時刻は、 流す所の
+        # file system と `stat` の作りによらないよう、 偽の答えで渡す
+        d = self.old()
+        ns = {"now": 1}
+
+        def fake(path: str) -> str:
+            st = os.lstat(path)
+            return f"{st.st_dev}:{st.st_ino}:1797502582.{ns['now']:09d}\n"
+        with mock.patch.object(K, "_stat_line", side_effect=fake):
+            when, _ = self.count()
+            self.assertEqual(self.noted()["tmp"][0][3:], ["birth", 1797502582 * 10 ** 9 + 1])
+            ns["now"] = 2
+            rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 1)
+        self.assertEqual(rc, 1)
+        self.assertIn("同一性が変わった 1", out)
+        self.assertTrue(d.is_dir())
+
+    def test_without_birth_a_changed_ctime_is_kept(self) -> None:
+        d = self.old()
+        for birth in ("0.000000000", "-"):
+            with self.subTest(birth=birth), mock.patch.object(K, "_stat_line", side_effect=lambda path, b=birth: (
+                    f"{os.lstat(path).st_dev}:{os.lstat(path).st_ino}:{b}\n")):
+                when, _ = self.count()
+                self.assertEqual(self.noted()["tmp"][0][3], "ctime")
+                d.chmod(0o700 if birth == "-" else 0o755)       # ctime が変わる
+                rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 1)
+                self.assertIn("同一性が変わった 1", out)
+                self.assertTrue(d.is_dir())
+
+    # ---------------------------------------------------------- 消す
+    def test_only_what_was_counted_and_approved_is_removed(self) -> None:
+        self.fixture()
+        when, _ = self.count()
+        self.old("mirume-rv-new00000")                          # 数えた後に増えた物
+        self.stopped("4")
+        rc, out, err = self.go("--remove-leftovers", when, "--tmp", 2, "--w", 3, "--w", 2)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("消した物: 前の形の検査の作業の場所 2・止めた検査の残り 2", out)
+        self.assertIn("消さなかった物: 0", out)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["elsewhere", "mirume-rv-file0000", "mirume-rv-link0000",
+                                                         "mirume-rv-new00000", "mirume-rv-zz", "other"])
+        self.assertEqual(sorted(os.listdir(self.wdir)), ["1", "4", "x"])
+        self.assertFalse(self.note.exists(), "控えは使い切る")
+        for hidden in ("abcd1234", "q1w2e3r4", str(self.base)):
+            self.assertNotIn(hidden, out + err, hidden)
+        # 同じ承認でもう一度は消さない
+        self.old("mirume-rv-abcd1234")
+        rc, out, err = self.go("--remove-leftovers", when, "--tmp", 2)
+        self.assertEqual(rc, 2)
+        self.assertIn("控えが無い", err)
+        self.assertTrue((self.tmp / "mirume-rv-abcd1234").is_dir())
+
+    def test_a_partial_approval_uses_up_the_note(self) -> None:
+        self.fixture()
+        when, _ = self.count()
+        rc, out, _ = self.go("--remove-leftovers", when, "--w", 2)
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(os.listdir(self.wdir)), ["1", "3", "x"])
+        self.assertTrue((self.tmp / "mirume-rv-abcd1234").is_dir(), "承認していない種類は消さない")
+        self.assertFalse(self.note.exists())
+
+    def test_mismatches_remove_nothing_and_keep_the_note(self) -> None:
+        self.fixture()
+        when, _ = self.count()
+        other = "2000-01-02T03:04:05+00:00"
+        before = self.tree()
+        for argv, why in ((("--remove-leftovers", other, "--tmp", 2), "数えた時刻が、 渡した時刻と違います"),
+                          (("--remove-leftovers", when, "--tmp", 3), "数が、 控えの数と違います"),
+                          (("--remove-leftovers", when, "--tmp", 1), "数が、 控えの数と違います"),
+                          (("--remove-leftovers", when, "--w", 1), "控えに無い物"),
+                          (("--remove-leftovers", when, "--w", 2, "--w", 9), "控えに無い物")):
+            with self.subTest(argv=argv):
+                rc, _, err = self.go(*argv)
+                self.assertEqual(rc, 2)
+                self.assertIn(why, err)
+                self.assertEqual(self.tree(), before)
+                self.assertTrue(self.note.exists())
+        moved = self.base / "tmp2"
+        self.tmp.rename(moved)
+        self.tmp.mkdir()
+        self.tmp = moved                        # TMPDIR を替えて流す
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 2)
+        self.assertEqual(rc, 2)
+        self.assertIn("置き場（TMPDIR・XDG_CACHE_HOME）が違います", err)
+
+    def test_the_note_must_be_the_tools_own(self) -> None:
+        self.old()
+        when, _ = self.count()
+        real = self.base / "note"
+        self.note.rename(real)
+        self.note.symlink_to(real)
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 1)
+        self.assertEqual(rc, 2)
+        self.assertIn("控えが使えない（symlink）", err)
+        self.note.unlink()
+        other = "# ほかの物\n" + real.read_text(encoding="utf-8").split("\n", 1)[1]     # 中身は控えと同じで、 頭が違う
+        self.note.write_text(other, encoding="utf-8")
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 1)
+        self.assertEqual(rc, 2)
+        self.assertIn("控えの形でない（この道具の控えでない）", err)
+        rc, _, err = self.go("--count-leftovers")
+        self.assertEqual(rc, 2, "この道具の控えでないファイルは置き換えない")
+        self.assertEqual(self.note.read_text(encoding="utf-8"), other)
+        self.assertTrue((self.tmp / "mirume-rv-abcd1234").is_dir())
+
+    def test_a_place_whose_check_finished_is_kept(self) -> None:
+        w2 = self.stopped("2")
+        when, _ = self.count()
+        (w2 / "logs" / "summary.json").write_text("{}", encoding="utf-8")
+        rc, out, _ = self.go("--remove-leftovers", when, "--w", 2)
+        self.assertEqual(rc, 1)
+        self.assertIn("止めた検査の残りでない 1", out)
+        self.assertTrue(w2.is_dir())
+
+    def test_a_place_with_a_closed_dir_is_kept_whole(self) -> None:
+        a, b = self.old("mirume-rv-abcd1234"), self.old("mirume-rv-q1w2e3r4")
+        when, _ = self.count()
+        shut = a / "job-01" / "shut"
+        shut.mkdir()
+        (a / "job-01" / "keep.txt").write_text("k\n", encoding="utf-8")
+        shut.chmod(0)
+        self.readonly.append(shut)
+        rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 2)
+        self.assertEqual(rc, 1)
+        self.assertIn("中に消せない物がある 1", out)
+        self.assertTrue((a / "job-01" / "keep.txt").is_file(), "中を何も消さない")
+        self.assertFalse(b.exists())
+
+    # ---------------------------------------------------------- 流れている検査
+    def test_a_running_check_process_stops_everything(self) -> None:
+        self.fixture()
+        self.process(sys.executable, "/somewhere/scripts/ci/run_required_verification.py", "/repo", "--head", "x")
+        when, out = self.count()
+        self.assertIn("検査の道具の process あり", out)
+        self.assertIn("数えない（流れている検査がある", out)
+        self.assertEqual(self.noted()["w"], [], "流れている間は止めた検査の残りを数えない")
+        before = self.tree()
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 2)
+        self.assertEqual(rc, 1)
+        self.assertIn("流れている検査があります", err)
+        self.assertEqual(self.tree(), before)
+        self.assertTrue(self.note.exists(), "控えは残す（終わってから流し直す）")
+        # 終わったら、 同じ控えで消せる
+        shutil.rmtree(self.proc / "4242")
+        rc, out, err = self.go("--remove-leftovers", when, "--tmp", 2)
+        self.assertEqual(rc, 0, out + err)
+
+    def test_stopped_places_are_counted_only_with_no_check_before_and_after(self) -> None:
+        # 数え始めに流れていた検査（数える間に終わった）も、 数える間に始まった検査も、 その物を止めた検査の残りと読まない
+        self.stopped("2")
+        for states in (((True, "a"), (False, "b")), ((False, "a"), (True, "b")), ((False, "a"), (None, "b"))):
+            with self.subTest(states=states), mock.patch.object(K, "running_now", side_effect=list(states)):
+                _, out = self.count()
+                self.assertEqual(self.noted()["w"], [])
+                self.assertIn("止めた検査の残り（利用者の cache の mirumeai/w/ の、 logs/summary.json の無い本人の dir）: 数えない", out)
+        with mock.patch.object(K, "running_now", side_effect=[(False, "a"), (False, "b")]):
+            self.count()
+        self.assertEqual([x[0] for x in self.noted()["w"]], ["2"])
+
+    def test_the_checking_shell_itself_is_not_counted(self) -> None:
+        self.old()
+        # 確かめる shell の命令の行は 1 つの引数なので、 道具の名前そのものの引数にならない（道具の記録を読む物も）。
+        # 引数に道具の名前そのものがある物（`pgrep -f` の型など）は、 安全な側に流れているものと読む
+        self.process("bash", "-c", "pgrep -af run_required_verification.py; python3 run_required_verification.py x")
+        self.process("less", "/x/run_required_verification.py.log", pid=4343)
+        when, out = self.count()
+        self.assertIn("検査の道具の process なし・持たれている錠 0", out)
+        self.assertEqual(self.go("--remove-leftovers", when, "--tmp", 1)[0], 0)
+
+    def test_held_locks_stop_everything(self) -> None:
+        for rel in ("rv-locks/required-verification-repo-0123456789abcdef.lock", "rv-locks/required-verification-slot-0.lock",
+                    "rv-locks/required-verification-queue.lock",
+                    "rv-locks/required-verification-ticket-00000000000000000001-7.lock",
+                    "rv-locks/.required-verification-ticket-00000000000000000001-7.lock.tmp",
+                    "required-verification.lock"):
+            with self.subTest(rel=rel):
+                d = self.old()
+                when, _ = self.count()
+                fd = self.lock(rel)
+                rc, _, err = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 1)
+                self.assertIn("持たれている錠 1", err)
+                self.assertTrue(d.is_dir())
+                fcntl.flock(fd, fcntl.LOCK_UN)          # 外れた錠のファイルは残っても止めない
+                rc, out, err = self.go("--remove-leftovers", when, "--tmp", 1)
+                self.assertEqual(rc, 0, out + err)
+                self.assertFalse(d.exists())
+
+    def test_unknown_running_state_stops_everything(self) -> None:
+        self.old()
+        when, _ = self.count()
+        shutil.rmtree(self.proc)                          # process の一覧を読めない
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 1)
+        self.assertEqual(rc, 1)
+        self.assertIn("あるか確かめられません", err)
+        self.proc.mkdir()
+        locks = self.ucache / "mirumeai" / "rv-locks"
+        real = self.base / "locks"
+        real.mkdir()
+        locks.symlink_to(real)                            # 錠の置き場が symlink
+        rc, _, err = self.go("--remove-leftovers", when, "--tmp", 1)
+        self.assertEqual(rc, 1)
+        self.assertIn("錠の置き場（rv-locks/）が使えない（symlink）", err)
+        self.assertTrue((self.tmp / "mirume-rv-abcd1234").is_dir())
+
+    def test_a_check_starting_midway_stops_the_rest(self) -> None:
+        for n in ("abcd1234", "q1w2e3r4", "z9y8x7w6"):
+            self.old(f"mirume-rv-{n}")
+        when, _ = self.count()
+        states = iter([(False, "")] * 2 + [(True, "")] * 5)
+        with mock.patch.object(K, "running_now", side_effect=lambda: next(states)):
+            rc, out, _ = self.go("--remove-leftovers", when, "--tmp", 3)
+        self.assertEqual(rc, 1)
+        self.assertIn("消した物: 前の形の検査の作業の場所 1", out)
+        self.assertIn("流れている検査が始まった 2", out)
+        self.assertEqual(len(os.listdir(self.tmp)), 2)
+        self.assertFalse(self.note.exists(), "消し始めた控えは使い切る")
+
+    # ---------------------------------------------------------- 引数
+    def test_bad_arguments(self) -> None:
+        when = "2026-01-02T03:04:05+09:00"
+        for argv in (("--tmp", 1), ("--w", 1), ("--remove-leftovers", when), ("--remove-leftovers", "yesterday", "--tmp", 1),
+                     ("--remove-leftovers", when, "--tmp", 0), ("--remove-leftovers", when, "--tmp", "x"),
+                     ("--remove-leftovers", when, "--w", "x"), ("--remove-leftovers", when, "--w", "../1"),
+                     ("--count-leftovers", "--remove-leftovers", when, "--tmp", 1), ("--count-leftovers", "--remove", "wt:x"),
+                     ("--count-leftovers", "--out", self.base / "o.txt")):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.go(*argv)[0], 2)
+        self.assertFalse(self.note.exists())
 
 
 if __name__ == "__main__":

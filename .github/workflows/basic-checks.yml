@@ -264,9 +264,9 @@ jobs:
         run: python scripts/ci/test_new_customer_repo.py
 
   # 版と Release の 3 段は、 #499 で tools から移した（軽い job に足す。 上の注釈）。 試しの束を作る道具の段（#470）も
-  # Core の版の道具なので、 軽いこの job に足した。
+  # Core の版の道具なので、 軽いこの job に足した。 同じ置き場の物差しを数える道具の試験（#518）も、 同じ段で流れる。
   isolation:
-    name: 混入の検査・版と Release・試しの束
+    name: 混入の検査・版と Release・プラットフォームのセッションの道具
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -328,8 +328,13 @@ jobs:
       # この Repository の検査だけが流す。 作り物の Core の木と注釈つきのタグを一時の git に作り、 作る前の照らしを 1 つずつ
       # 外すと何も作らずに止まること・束の形・SHA256SUMS・try.json・撮像側の lock の写し・書き込みの権限を外すこと・
       # 出す 3 行を照らす（組み立ての venv は作らず、 index に行かない。 守りを 1 つずつ外した写しで試験が落ちるかは、
-      # 道具を変える PR で確かめ、 確かめた範囲を PR の本文に書く）
-      - name: 試しの束を作る道具
+      # 道具を変える PR で確かめ、 確かめた範囲を PR の本文に書く）。
+      # **同じ置き場の、 開発の標準の 8 章の物差しを数える道具（`standard_metrics.py`。 #518・development-docs#967）の
+      # 試験も、 この段が探し出して流す。** GitHub の答えを作り物の JSON に差し替え（ネットワークを使わない）、 物差しごとの
+      # 数え方・期間の境・顧客 Repository の名前と題・Branch の名前・記録の名前を出さないこと・記号を付けないこと・数えられない
+      # 物差しを推し量らないこと・`gh api <道>` だけで読むことを照らす（守りを 1 つずつ外した写しで落ちることは #518 の PR で
+      # 確かめた）
+      - name: プラットフォームのセッションの道具（試しの束・物差し）
         run: python -I -B -m unittest discover -s scripts/platform -p 'test_*.py' -v
 
   # 段は 1 つだけ（上の注釈。 #499。 前は tools の段）。 前の段の結果に頼らない。 入れる物は元の job（tools）と同じ。

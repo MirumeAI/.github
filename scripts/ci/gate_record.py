@@ -173,7 +173,10 @@ Reviewer A・B と人の判断の代わりに、 道具の照らしで門に通�
 門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の照らし）」と書き、 head を固定した merge の命令を
 作る（Required Verification の PASS は今のまま要る）。 Reviewer を立てた写しの同期の Pull Request は、 この形に当たらず、
 `--record` で立てた Reviewer の結果を照らす（development-docs#1067。 道具は見分けないので、 門の記録の「道具が見ない
-条件」に入れる）。 1 つでも外れたら文を作らずに止まり、 省かずに今の門
+条件」に入れる）。 揺らぎで流し直した Required Verification の PASS の記録しか無いときも、 照らしが通ってもこの形を使わず、
+今の門（`--record`）へ戻し、 写しの部分も中身で「人の判断が要る変更」の表に当てはめて人の判断を省かない（development-docs#984
+の同期の行。 道具は記録の行から流し直しを見分けないので、 同じく「道具が見ない条件」に入れる。 `SYNC_FLAKY`。 #418）。
+1 つでも外れたら文を作らずに止まり、 省かずに今の門
 （`--record`。 Reviewer A・B と、 その中身による人の判断）へ戻すと出す。 ガードの写し（`.claude/hooks/` とその
 回帰テスト）も決定 5 のとおり省くが、 門の記録に前と後の中身の hash（記録と同期の後の確かめのため）と、 merge の
 後に手元のガードの hash と回帰テストを確かめることを書き添える。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
@@ -432,6 +435,11 @@ CANONICAL_ROOT = HERE.parents[1]
 SYNC_TOOLS = ("scripts/ci/gate_record.py", "scripts/ci/copy_sync_check.py", "scripts/ci/sync_copies.py")
 #: 照らしが通ったときに、 門の記録に書く Reviewer A・B と人の判断の扱い（development-docs#972）
 SYNC_SKIP = "省く（写しの同期・道具の照らし）"
+#: 照らしが通った写しの同期の門の記録の「道具が見ない条件」に書く、 揺らぎで流し直した検査の扱い（development-docs#984 の
+#: 同期の行。 道具は記録の行から流し直しを見分けないので、 Agent が確かめる。 #418）
+SYNC_FLAKY = ("揺らぎで流し直した Required Verification の PASS の記録しか無いときでないか〔そのときは照らしが通っても"
+              "この形を使わず、今の門（`gate --record`）へ戻す。写しの部分も、照らしが外れたときと同じく中身で「人の判断が"
+              "要る変更」の表に当てはめ、人の判断を省かない。道具は流し直しを見分けない。development-docs#984〕")
 #: 門の記録に、 前と後の中身の hash と merge の後の確かめを書き添える写しの種類（`sync_copies.KINDS` の名前。
 #: 決定 5 のとおり省く。 development-docs#972）
 GUARD_KINDS = ("ガード", "ガードの回帰テスト")
@@ -1406,7 +1414,8 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・写しの同期の照らし〔(a)〜(d)〕）は満たす。"
             "道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
             "Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、`--record` で立てた Reviewer の"
-            "結果を照らす。development-docs#1067〕・Product Release の手順の間でないか・Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
+            "結果を照らす。development-docs#1067〕・" + SYNC_FLAKY + "・Product Release の手順の間でないか・"
+            "Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
             "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
             "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
     return "\n".join(out) + "\n"

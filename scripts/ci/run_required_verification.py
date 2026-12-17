@@ -9,7 +9,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 
     python3 <.github の clone>/scripts/ci/run_required_verification.py <検査する Repository の clone>
         [--head <commit>] [--base origin/main] [--python 3.10=<道>] [--jobs N] [--no-wait] [--wait-limit 秒]
-        [--nice N] [--work <道>] [--list] [--keep]
+        [--nice N] [--work <道>] [--all-mutations] [--list] [--keep]
 
 引数を渡さなければ、 低い優先度（nice 10）で、 利用者の cache の下の短い作業の場所（`mirumeai/w/<番号>`）で流す
 （#415）。 案件のセッションは、 優先度と作業の場所のための包み（shell の script）を持たずに、 この道具を直に流せる。
@@ -99,10 +99,29 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     段が終わったら、 後ろで動き続ける子の process も止める
   ・**知らない書き方は、 流す前に止める。** 知らない action・式・値・matrix・
     defaults などを黙って飛ばすと、 段の抜けた「PASS」になる
+  ・**Pull Request の head の検査では、 変異の確かめを、 変えた所に関わる行に絞る**（#514。 2026-12-17 の利用者の決定
+    「変異は 1」。 Core の検査の約 8 割が変異の確かめで、 何を変えても表の全部の行を流していた）。 基準が main で、 head が
+    main の commit でない（head が基準に含まれず、 head の枝の名前が main でない）とき、 workflow の変異の行
+    （`python <置き場>/mutation_check.py [--part K/N]`・`python <置き場>/mutation_engine.py self`）の表を、 先に流す道具
+    （`scoped_check.py`）と同じ選び方で選んだ行だけにして流す。 選び方は `scoped_check.py` の関数を読み込んで使い、
+    ここに二重に書かない（選べない変更 `unselectable`・workflow の変更 `workflow_change`・表を読む `dump_rows`・
+    `base_rows`・行を選ぶ `select_rows`・分ける `split_rows`）。 選んだ行は、 同じ表を流す変異の行に分けて渡し
+    （段の命令を、 選んだ行だけの表で仕組みの main を流す命令に替える。 `RUN_SELECTED`。 組の数は、 元の分け方の 1 つの
+    job の行の数を超えない最も少ない数。 `_shares`）、 渡す行の無い変異の job
+    （段が install の行と変異の行だけの job）は流さずに PASS とする（後の job の needs と、 まとめの job の判定のため）。
+    **全部を流す**のは、 `--all-mutations`・基準が main でない・head が main の commit・選べない変更がある・workflow の
+    変更が試験の行のほかに及ぶ・変異の行を書き換えられない形（行の継ぎ・前の環境変数・引数・`working-directory`・
+    再利用 workflow の中）・表を読めない・表を変えたのに基準の版の表を読めない・選ぶ途中の思わぬ誤りのとき（そのときは
+    段をそのまま流す）。 記録の行に「変異 全部」か「変異 選んだ N 行／全 M 行」を入れ、 門の記録の道具が読む。
+    選び漏れは、 各 Core の main で 1 日 1 回、 全部を流して見つける（`--all-mutations`。 scripts/ci/README.md）。
+    選ぶときは、 head の新しい clone（と、 写しを持たない Core の表には正本の新しい clone）を作業の場所の
+    `job-mutation-select/` に作り、 表の file を動かして行を読む（PR のコードを動かす）。 選んだ行は
+    `job-mutation-rows/` に置き、 終わったら job の物と同じく消す
 
 結果は段ごとの終了コード・試験の件数・飛ばした試験の件数で、 PASS のときは
 PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
-流した道具の版（正本と同じか）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
+流した道具の版（正本と同じか。 選び方の道具 `scoped_check.py` も正本と同じときだけ「正本と同じ」）・
+変異の確かめの形（全部か、 選んだ行の数）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
 `--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない・既定の作業の場所が使えない〔道が
 長すぎるなど〕・`--nice` が 0 から 19 でない）。
@@ -120,6 +139,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -149,6 +169,8 @@ except ImportError:
 
 HERE = Path(__file__).resolve().parent
 TOOL_REL = "scripts/ci/run_required_verification.py"
+#: 変異の行の選び方の道具（#514）。 検査の道具の版の照らし（記録の行の「正本と同じ」）にも入れる
+SCOPE_REL = "scripts/ci/scoped_check.py"
 CANONICAL_SLUG = "MirumeAI/.github"
 EVENT = "pull_request"
 RECORD_PASS = "GitHub Actions unavailable — canonical verification PASS"
@@ -221,6 +243,46 @@ SOCKET_TAIL = "/job-01/temp/tmpxxxxxxxx/site_fakepkg_stop2/fakepkg_stop2/sub/s"
 #: 超えて落ちる（案件の包みが短い道を `--work` に渡していた理由。 #415）。 既定の作業の場所の道が超えるときは、 何も
 #: 流さずに止める（`--work` で渡した道は照らさない。 今までどおり）
 WORK_PATH_MAX = SOCKET_PATH_MAX - len(SOCKET_TAIL.encode("utf-8"))
+
+#: 変異の行を選ぶ置き場（head と正本の新しい clone）と、 選んだ行を置く置き場（作業の場所の下。 名前が `job-` で始まるので、
+#: job の clone と同じく、 終わったとき・止めたときに消す。 `--keep` なら残す。 #514）
+MUTATION_SELECT_DIR = "job-mutation-select"
+MUTATION_ROWS_DIR = "job-mutation-rows"
+#: 選んだ変異の行を、 出力に並べる数の上限（多いときは数だけ）
+MUTATION_SHOW = 40
+#: 変異の行の `--part K/N`（変異の仕組みの `parse_part` と同じ形）
+_PART = r"[1-9][0-9]*/[1-9][0-9]*"
+#: 絞った変異の行を流す段の命令が流す script（#514）。 workflow の変異の行を、 これを流す命令に替える。 表を workflow の
+#: 行と同じ形で読み（Core の表は段の `MIRUMEAI_DOT_GITHUB` で正本の仕組みを読む）、 選んだ時と表の行の数と、 渡された行の
+#: 中身が同じことを照らしてから（違えば流さずに 2 で落ちる）、 渡された行だけの表で仕組みの main を流す（`scoped_check.RUN_ROWS`
+#: と同じ形。 表の部分〔`--part`〕は、 検査の道具が選んだ行を変異の行ごとに分けて渡すので使わない）
+RUN_SELECTED = r'''
+import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    spec = json.load(f)
+sys.path.insert(0, os.path.abspath(spec["dir"]))
+if spec["kind"] == "self":
+    import mutation_engine as e
+    t = e.self_table()
+else:
+    import mutation_check as m           # 表が仕組みを読む（置き場の写しか、 MIRUMEAI_DOT_GITHUB の正本）
+    import mutation_engine as e          # 表が読んだ仕組み（同じ module）
+    t = m.TABLE
+rows = [[str(x) for x in r] for r in t.rows]
+if len(rows) != spec["total"]:
+    print(f"変異の表の行の数が、 検査の道具が選んだ時と違います（{len(rows)} と {spec['total']}）。 流しません")
+    sys.exit(2)
+for i, want in spec["rows"]:
+    if not 0 <= i < len(rows) or rows[i] != want:
+        print(f"変異の表の {i + 1} 行目が、 検査の道具が選んだ時と違います。 流しません")
+        sys.exit(2)
+print(f"検査の道具が Pull Request の差から選んだ変異の行だけを流します（この段 {len(spec['rows'])} 行・選んだ行 "
+      f"{spec['picked']} 行・表の全部 {spec['total']} 行。 選び方は scripts/ci/scoped_check.py と同じ。 #514）", flush=True)
+if not spec["rows"]:
+    print("この段で流す行はありません")
+    sys.exit(0)
+sys.exit(e.main([], t._replace(rows=tuple(t.rows[i] for i, _w in spec["rows"]))))
+'''
 
 #: 出力の行を崩しうる字の種類（制御・書式・行の区切り・段落の区切り。 U+0085 は Cc）。
 #: 名前にあると、 出力に記録の行に似た独立した行を作れる・文字の向きを変えて見せかけを作れる（#77）
@@ -1938,6 +2000,240 @@ def _head_ref(target: Path, head: str, head_sha: str) -> str:
     return f"pr-{head_sha[:12]}"
 
 
+# ------------------------------------------------------------------ 変異の確かめを絞る（#514）
+class MutationScope:
+    """変異の確かめの流し方。 narrowed が False なら、 workflow の段のまま全部を流す（why が理由）。"""
+
+    def __init__(self, why: str, narrowed: bool = False, picked: int = 0, total: int = 0, tables: list | None = None,
+                 skipped_jobs: int = 0):
+        self.why, self.narrowed, self.picked, self.total = why, narrowed, picked, total
+        self.tables = tables or []          # [(表の file, 全部の行の数, {行の番号: 理由}, 行)]
+        self.skipped_jobs = skipped_jobs
+
+    def note(self) -> str:
+        """記録の行に入れる形（門の記録の道具 `gate_record.MUTATIONS` が読む）。"""
+        return f"変異 選んだ {self.picked} 行／全 {self.total} 行" if self.narrowed else "変異 全部"
+
+    def summary(self) -> dict:
+        return {"all": not self.narrowed, "why": self.why, "picked": self.picked, "total": self.total}
+
+
+def _scope_module():
+    """変異の行の選び方の道具（`scoped_check.py`。 この道具と同じ置き場）。 選ぶときだけ読み込む（その道具が、 この道具を
+    読み込むので、 頭では読み込まない）。"""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import scoped_check
+    return scoped_check
+
+
+def _strict_mutation(line: str, sc) -> tuple | None:
+    """書き換えられる変異の行なら (python の言葉, 表の種類, 置き場)。 `python <置き場>/mutation_check.py`（`--part K/N` か
+    `--part=K/N` だけを足せる）と `python <置き場>/mutation_engine.py self` の形だけを受ける（前の環境変数・python の引数・
+    ほかの引数・式・つないだ命令は受けない。 受けない形は全部を流す）。"""
+    got = sc.parse_line(line)
+    if got["kind"] != "mutation" or "${{" in line:
+        return None
+    try:
+        toks = shlex.split(line, comments=True)
+    except ValueError:
+        return None
+    if len(toks) < 2 or not sc._PY.match(toks[0]):
+        return None
+    name, args = Path(toks[1]).name, toks[2:]
+    if got["table"] == "self":
+        ok = name == "mutation_engine.py" and args == ["self"]
+    else:
+        ok = name == "mutation_check.py" and (
+            not args or (len(args) == 2 and args[0] == "--part" and re.fullmatch(_PART, args[1]) is not None)
+            or (len(args) == 1 and re.fullmatch("--part=" + _PART, args[0]) is not None))
+    return (toks[0], got["table"], got["dir"]) if ok else None
+
+
+def _job_python(j: dict) -> str | None:
+    """job の setup-python の版（無ければ None）。"""
+    ver = None
+    for s in j["spec"]["steps"]:
+        if str(s.get("uses", "")).split("@")[0] == "actions/setup-python":
+            ver = _subst(str(s["with"]["python-version"]), Expr({"inputs": j["inputs"], "env": {}}))
+    return ver
+
+
+def _mutation_lines(jobs: list, sc) -> tuple:
+    """job の段の変異の行（書き換えられる物）と、 書き換えられない理由。 (行の並び, 理由の並び)。
+    行は {job, step（段の番号）, line（段の run の中の行の番号）, indent, py, kind, dir, ver}。"""
+    found, bad = [], []
+    for j in jobs:
+        where = f"{_show(j['workflow'])} の job {_show(j['name'])}"
+        for si, s in enumerate(j["spec"]["steps"]):
+            if "run" not in s:
+                continue
+            text = str(s["run"])
+            want = [ln for ln in sc.logical_lines(text) if sc.parse_line(ln)["kind"] == "mutation"]
+            if not want:
+                continue
+            if j.get("called"):
+                bad.append(f"{where} の段 {si + 1}（再利用 workflow の中）")
+                continue
+            if s.get("working-directory"):
+                bad.append(f"{where} の段 {si + 1}（working-directory）")
+                continue
+            hits, cont = [], False
+            for pi, raw in enumerate(text.split("\n")):
+                was, cont = cont, raw.endswith("\\")       # 行の継ぎ（`scoped_check.logical_lines` と同じ読み）
+                if was or cont:
+                    continue
+                got = _strict_mutation(raw.strip(), sc)
+                if got:
+                    hits.append({"job": j, "step": si, "line": pi, "indent": raw[:len(raw) - len(raw.lstrip())],
+                                 "py": got[0], "kind": got[1], "dir": got[2], "ver": _job_python(j)})
+            if len(hits) != len(want):
+                bad.append(f"{where} の段 {si + 1}（書き換えられない形の変異の行）")
+                continue
+            found += hits
+    return found, bad
+
+
+def _only_mutations(j: dict, sc) -> bool:
+    """job の段の命令が、 install の行と変異の行だけか（渡す行が無ければ、 job ごと流さなくてよい）。"""
+    for s in j["spec"]["steps"]:
+        if "run" in s and any(sc.parse_line(ln)["kind"] not in ("install", "mutation")
+                              for ln in sc.logical_lines(str(s["run"]))):
+            return False
+    return True
+
+
+def _shares(sc, rows: list, picked, lines: int) -> list:
+    """選んだ行を、 変異の行（lines 個）ごとの組に分ける。 組の数は、 元の分け方の 1 つの変異の行の行の数（表の全部の行 ÷
+    変異の行の数）を超えない最も少ない数（変異の job は 1 つごとに clone・venv・install の行で 20 秒ほどかかるので、 少しの
+    行を多くの job に散らすと、 機械を無駄に使う。 1 つの組の行は、 元の 1 つの job の行より多くしない）。 同じ検査の行は
+    同じ組にまとめる（`scoped_check.split_rows`）。 長さ lines の並び（行を渡さない変異の行は空）。"""
+    per = max(1, len(rows) // max(1, lines))
+    parts = sc.split_rows(rows, sorted(picked), min(lines, max(1, -(-len(picked) // per)))) if picked else []
+    return [parts[k] if k < len(parts) else [] for k in range(lines)]
+
+
+def _select_mutations(a: argparse.Namespace, plan: Plan, changed: list, merge_base: str, base_branch: str,
+                      work: Path, real_cache: Path, pythons: dict) -> MutationScope:
+    """変異の確かめの流し方を決め、 絞るときは job の段を書き換える（#514）。 決められないときは全部を流す。"""
+    if a.all_mutations:
+        return MutationScope("--all-mutations")
+    if base_branch != "main":
+        return MutationScope(f"基準が main でない（{_show(base_branch)}）")
+    if merge_base == a.head_sha or a.head_ref == "main":
+        return MutationScope("head が main の commit。 main の全部の検査")
+    try:
+        return _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons)
+    except Exception as e:      # 選ぶ途中の思わぬ誤りでは絞らない（全部を流す）
+        return MutationScope(f"選ぶ途中で止まった（{type(e).__name__}: {_show(str(e).splitlines()[0] if str(e) else '')}）")
+
+
+def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons) -> MutationScope:
+    sc = _scope_module()
+    found, bad = _mutation_lines(plan.jobs, sc)
+    if not found and not bad:
+        return MutationScope("変異の表を流す段が無い")
+    if bad:
+        return MutationScope(f"変異の行を書き換えられない: {bad[0]}" + (f" ほか {len(bad) - 1}" if len(bad) > 1 else ""))
+    stop = sc.unselectable(changed)
+    if stop:
+        shown = "・".join(f"{_show(p)}〔{w}〕" for p, w in stop[:3])
+        return MutationScope(f"選べない変更がある: {shown}" + (f" ほか {len(stop) - 3}" if len(stop) > 3 else ""))
+    sel = work / MUTATION_SELECT_DIR
+    root = sel / "repo"
+    _clone(a.target, a.head_sha, root, a.origin_url)
+    files = set(sc.tree_files(root))
+    version = sorted(plan.pythons)[0] if plan.pythons else f"{sys.version_info[0]}.{sys.version_info[1]}"
+    if any(p.startswith(sc.WORKFLOWS) for p in changed):
+        try:
+            base_plan = plan_for(a.target, merge_base, a.canonical, a.canonical_sha, base_branch, changed,
+                                 a.target_slug)
+        except Unsupported as e:
+            return MutationScope(f"基準の版の workflow を読めない（{_show(e)}）")
+        got, _tests = sc.workflow_change(root, changed, plan, base_plan, files, version)
+        if got:
+            return MutationScope(f"workflow の変更が試験の行のほかに及ぶ: {_show(got[0][0])}〔{got[0][1]}〕")
+    for d in ("home", "temp"):
+        (sel / d).mkdir(parents=True, exist_ok=True)
+    env = dict(_base_env(real_cache), HOME=str(sel / "home"), TMPDIR=str(sel / "temp"), PYTHONDONTWRITEBYTECODE="1")
+    tables, canon_root = {}, None
+    for kind, d in sorted({(x["kind"], x["dir"]) for x in found}):
+        table_file = f"{d}/mutation_check.py" if kind == "core" else f"{d}/mutation_engine.py"
+        if table_file not in files:
+            return MutationScope(f"変異の表 {_show(table_file)} が無い")
+        tenv = dict(env)
+        if f"{d}/mutation_engine.py" not in files:
+            if not sc.reads_canonical((root / table_file).read_text(encoding="utf-8", errors="replace")):
+                return MutationScope(f"変異の表 {_show(table_file)} が、 仕組みを分ける前の形")
+            if canon_root is None:      # 写しを持たない Core の表は、 段と同じく正本の新しい clone の仕組みを読む
+                canon_root = sel / "dot-github"
+                _clone(a.canonical, a.canonical_sha, canon_root, "https://github.com/MirumeAI/.github.git")
+            tenv[sc.DOT_GITHUB] = str(canon_root)
+        ver = next((x["ver"] for x in found if (x["kind"], x["dir"]) == (kind, d) and x["ver"]), None)
+        py = pythons.get(ver) or sys.executable
+        try:
+            rows = sc.dump_rows(py, root, kind, d, tenv)
+        except (sc.Stop, subprocess.TimeoutExpired) as e:
+            return MutationScope(f"変異の表 {_show(table_file)} を読めない（{_show(str(e).splitlines()[0])}）")
+        before = None                   # 表の file を変えていなければ、 足した・直した行は無い
+        if table_file in changed:
+            before = sc.base_rows(py, root, merge_base, kind, d, tenv)
+            if before is None:
+                return MutationScope(f"表 {_show(table_file)} を変えたのに、 基準の版の表を読めない")
+        tables[(kind, d)] = (table_file, rows, sc.select_rows(rows, before, set(changed), files))
+    # 選んだ行を、 同じ表を流す変異の行に分ける（同じ検査の行をまとめる。 どの行もちょうど 1 度。 組の数は `_shares`）
+    rows_dir = work / MUTATION_ROWS_DIR
+    rows_dir.mkdir()
+    helper = rows_dir / "run_selected.py"
+    helper.write_text(RUN_SELECTED, encoding="utf-8")
+    texts: dict = {}                    # (id(job), 段の番号) → 書き換えた行の並び
+    given: dict = {}                    # id(job) → 渡した行の数
+    for (kind, d), (table_file, rows, picked) in tables.items():
+        mine = [x for x in found if (x["kind"], x["dir"]) == (kind, d)]
+        shares = _shares(sc, rows, picked, len(mine))
+        if sorted(i for s in shares for i in s) != sorted(picked):
+            return MutationScope(f"選んだ行を分けられない（{_show(table_file)}）")
+        for x, share in zip(mine, shares):
+            spec_file = rows_dir / f"rows-{len(list(rows_dir.glob('rows-*.json'))) + 1:03d}.json"
+            spec_file.write_text(json.dumps({"dir": d, "kind": kind, "total": len(rows), "picked": len(picked),
+                                             "rows": [[i, rows[i]] for i in share]}, ensure_ascii=False),
+                                 encoding="utf-8")
+            key = (id(x["job"]), x["step"])
+            if key not in texts:
+                texts[key] = str(x["job"]["spec"]["steps"][x["step"]]["run"]).split("\n")
+            texts[key][x["line"]] = f"{x['indent']}{x['py']} {shlex.quote(str(helper))} {shlex.quote(str(spec_file))}"
+            given[id(x["job"])] = given.get(id(x["job"]), 0) + len(share)
+    skipped = 0
+    for j in plan.jobs:
+        steps = [dict(s, run="\n".join(texts[(id(j), si)])) if (id(j), si) in texts else s
+                 for si, s in enumerate(j["spec"]["steps"])]
+        if any((id(j), si) in texts for si in range(len(steps))):
+            if not given.get(id(j)) and _only_mutations(j, sc):
+                j["mutation_skip"] = True
+                skipped += 1
+            j["spec"] = dict(j["spec"], steps=steps)
+    picked_n = sum(len(p) for _f, _r, p in tables.values())
+    total_n = sum(len(r) for _f, r, _p in tables.values())
+    return MutationScope("Pull Request の差から選んだ", narrowed=True, picked=picked_n, total=total_n,
+                         tables=[(f, len(r), p, r) for f, r, p in tables.values()], skipped_jobs=skipped)
+
+
+def _show_scope(scope: MutationScope) -> None:
+    if not scope.narrowed:
+        print(f"変異の確かめ: 全部を流します（{scope.why}）", flush=True)
+        return
+    print(f"変異の確かめ: Pull Request の差から選んだ行だけを流します（選んだ {scope.picked} 行／全 {scope.total} 行。"
+          f" 選び方は scripts/ci/scoped_check.py と同じ。 渡す行の無い変異の job {scope.skipped_jobs} は流さない。"
+          " 選び漏れは main の 1 日 1 回の全部の検査〔--all-mutations〕が見る。 #514）")
+    for table_file, total, picked, rows in scope.tables:
+        print(f"  表 {_show(table_file)}: 全部 {total} 行・選んだ行 {len(picked)}")
+        for i in sorted(picked)[:MUTATION_SHOW]:
+            print(f"    行 {i + 1}: {_show(rows[i][0])[:120]}（{_show('・'.join(picked[i]))[:160]}）")
+        if len(picked) > MUTATION_SHOW:
+            print(f"    ほか {len(picked) - MUTATION_SHOW} 行")
+    sys.stdout.flush()
+
+
 # ------------------------------------------------------------------ main
 def main(argv: list | None = None) -> int:
     """捕まえていない誤りも、 traceback で落とさず、 行を崩さない 1 行で止める（#121）。 PASS の記録の行は出さない。
@@ -1985,6 +2281,9 @@ def _main(argv: list | None, state: dict) -> int:
     ap.add_argument("--wait-limit", type=int, default=None, metavar="秒",
                     help="ほかの検査を待つ時間の上限（同じ Repository・順番・枠の 3 つの待ちの合計。 1 以上の整数）。 超えたら"
                          " 何も流さずに止める（終了コード 2）。 既定は上限なし。 --no-wait と一緒なら --no-wait が先（待たずに止める）")
+    ap.add_argument("--all-mutations", action="store_true",
+                    help="変異の確かめを絞らずに、 表の全部の行を流す（main の全部の検査。 既定では Pull Request の head の検査は"
+                         " 変えた所に関わる行に絞る。 #514）")
     ap.add_argument("--list", action="store_true", help="流す workflow・job・段を出すだけ")
     ap.add_argument("--keep", action="store_true", help="clone・venv・仮の HOME を消さずに残す")
     a = ap.parse_args(argv)
@@ -2040,7 +2339,12 @@ def _main(argv: list | None, state: dict) -> int:
     has_base = merge_base == base_sha
     tool_blob = _blob_sha(Path(__file__).resolve().read_bytes())
     canon_blob = _git(a.canonical, "rev-parse", f"{a.canonical_sha}:{TOOL_REL}", check=False)
-    tool_note = f"道具 {tool_blob[:12]}（{'正本と同じ' if tool_blob == canon_blob else '正本と違う'}）"
+    # 変異の行の選び方の道具も、 正本と同じときだけ「正本と同じ」（選び方が検査の結果に効く。 #514）
+    scope_path = HERE / Path(SCOPE_REL).name
+    scope_same = scope_path.is_file() and _blob_sha(scope_path.read_bytes()) == _git(
+        a.canonical, "rev-parse", f"{a.canonical_sha}:{SCOPE_REL}", check=False)
+    tool_same = tool_blob == canon_blob and scope_same
+    tool_note = f"道具 {tool_blob[:12]}（{'正本と同じ' if tool_same else '正本と違う'}）"
     base_note = f"基準 {a.base} {base_sha[:12]} を含む: {'はい' if has_base else 'いいえ'}"
     canon_note = f"正本の道具 {CANONICAL_SLUG} {a.canonical_ref} {a.canonical_sha[:12]}"
     # github.head_ref は入れない（手元では分からない値を、 違う値で評価しない）
@@ -2099,12 +2403,15 @@ def _main(argv: list | None, state: dict) -> int:
               " merge の前に main を取り込んで流し直してください")
     for wf, why in plan.skipped:
         print(f"対象外: {_show(wf)}（{_show(why)}）")
+    if not scope_same:
+        print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {a.canonical_ref} と違います（記録の行は「正本と違う」）")
     if a.list:
         decide_jobs()                   # 今の機械で決めた数を出す（流すときは、 ロックを取った後に決め直す）
         decide_threads()
         for j in jobs:
             print(f"  {_show(j['workflow'])} の job {_show(j['name'])}: 段 {len(j['spec']['steps'])}"
                   + (f"・needs {', '.join(_show(n) for n in j['needs'])}" if j["needs"] else ""))
+        print("変異の確かめ: 流すときに、 Pull Request の差から行を選ぶか全部を流すかを決めます（--list では選びません。 #514）")
         return 0
 
     if a.nice_now != a.nice_before:
@@ -2216,6 +2523,11 @@ def _main(argv: list | None, state: dict) -> int:
             print(blocks.pop(shown[0]), flush=True)
 
     try:
+        # 変異の確かめを、 Pull Request の差から選んだ行に絞るか（#514）。 止めたときは、 選ぶ置き場も job の物と消す
+        scope = _select_mutations(a, plan, changed, merge_base, base_branch, work, real_cache, pythons)
+        _show_scope(scope)
+        if not a.keep and (work / MUTATION_SELECT_DIR).exists():
+            _rmtree(work / MUTATION_SELECT_DIR)
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             try:
                 pending = dict(enumerate(jobs, 1))
@@ -2267,6 +2579,13 @@ def _main(argv: list | None, state: dict) -> int:
                             if not run_it:
                                 outcome[key] = "skipped"
                                 blocks[idx] = f"\n{label}: {whys[status]}"
+                                continue
+                            if j.get("mutation_skip"):
+                                # 変異の確かめを絞り、 この job に渡す行が 0（段は install の行と変異の行だけ）。 流さずに
+                                # 通った物とする（後の job の needs と、 まとめの job の判定は success を見る。 #514）
+                                outcome[key] = "success"
+                                blocks[idx] = (f"\n{label}: PASS（流さない。 変異の確かめを Pull Request の差から選んだ行に"
+                                               "絞り、 この job に渡す行が 0。 #514）")
                                 continue
                             jlog = logs / f"{idx:02d}-{Path(j['workflow']).stem}-{j['name'].replace('/', '-')}"
                             jlog.mkdir(parents=True)
@@ -2331,7 +2650,7 @@ def _main(argv: list | None, state: dict) -> int:
     summary = {"repository": a.target_slug, "head": a.head_sha, "head_ref": a.head_ref,
                "base": base_sha, "merge_base": merge_base, "head_has_base": has_base,
                "canonical_ref": a.canonical_ref, "canonical": a.canonical_sha,
-               "tool_blob": tool_blob, "tool_same_as_canonical": tool_blob == canon_blob,
+               "tool_blob": tool_blob, "tool_same_as_canonical": tool_same, "mutations": scope.summary(),
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
                "skipped_workflows": plan.skipped}
     # 名前に孤立した surrogate があっても落ちずに書く（JSON の文字列の中で \udXXX の escape になる。 #121）
@@ -2339,7 +2658,7 @@ def _main(argv: list | None, state: dict) -> int:
     (logs / "summary.json").write_bytes(
         json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace"))
     wfs = len({j["workflow"] for j in jobs})
-    detail = (f"{a.target_slug} head {a.head_sha[:12]}・{base_note}・{canon_note}・{tool_note}・"
+    detail = (f"{a.target_slug} head {a.head_sha[:12]}・{base_note}・{canon_note}・{tool_note}・{scope.note()}・"
               f"workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・飛ばした試験 {n_skip} 件・"
               f"{time.monotonic() - t_all:.0f} 秒")
     print()

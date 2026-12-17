@@ -9,7 +9,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | 道具 | 役目（冒頭の説明の初めの文） |
 |---|---|
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す。 |
-| `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（Required Verification ではなく、 門の記録にも使わない）。 |
+| `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（Required Verification ではなく、 門の記録にも使わない。選び方の関数は、正本の検査が PR の変異の行を絞るのに読む。#514）。 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の記録の行を、Required Verification の記録と git・Pull Request の状態から作る。 |
 | `basic_checks.py` | Pull Request の機械チェック。 |
 | `import_check.py` | import しているのに宣言していない依存を見つける。 |
@@ -53,9 +53,34 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
 - `--work` で渡した道が無ければ、足りない上のフォルダとともに本人だけが読める形（700）で作り、既にあれば、この利用者の、空の、グループと others の権限が無い dir のときだけ使います。使えないとき（読めずに空と確かめられないときも）は何も流さずに終了コード 2 で止まり、既にある物を空にしたり権限を変えたりしません。道具は既にある上のフォルダを照らさないので、置き場の条件（作業の場所と、道の上のどのフォルダの名前も、ほかの人が替えられない所。案件のフォルダの中は渡さない）を満たす所の、空の本人だけの dir か無い道を渡します。条件の正本は development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」です
 - **PR のコードを手元で動かします。** 中身を読んでから流してください。仮の HOME と環境変数の取り除きは、悪意のあるコードを閉じ込める箱ではありません
 
+### 変異の確かめを絞る（PR）と、main の全部の検査（#514）
+
+PR の head の検査では、変異の確かめ（Core の変異の表と、この Repository の `mutation_engine.py self` の行）を、PR が変えた所に関わる行だけに絞ります。各 Core の main では、1 日 1 回、表の全部を流して選び漏れを見つけます（2026-12-17 の利用者の決定「変異は 1」。Core の検査の約 8 割が変異の確かめで、何を変えても表の全部の行を流していました）。
+
+- 絞るのは、基準が main で、head が main の commit でない（head が基準に含まれず、head の枝の名前が main でない）ときです。選び方は先に流す道具（`scoped_check.py`）と同じで、その関数を読み込んで使います（変えたファイルを壊す行・変えた試験が捉える行・表に足した・直した行）。選んだ行は、同じ表を流す変異の行に分けて渡し（組の数は、元の分け方の 1 つの job の行の数〔表の全部の行 ÷ 変異の行の数〕を超えない最も少ない数。変異の job は 1 つごとに clone・venv・install で 20 秒ほどかかるので、少しの行を多くの job に散らしません）、段の命令を、選んだ行だけの表で仕組みを流す命令に替えます（表の行の数と中身が選んだ時と違えば、段は流さずに落ちます）。渡す行の無い変異の job（段が install の行と変異の行だけの job）は流さずに PASS とします（後の job の `needs` と、まとめの job の判定のため）
+- 全部を流すのは、`--all-mutations`・基準が main でない・head が main の commit・選べない変更（`scoped_check.py` の `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`）がある・workflow の変更が試験の行のほかに及ぶ・変異の行が書き換えられない形（行の継ぎ・前の環境変数・ほかの引数・`working-directory`・再利用 workflow の中）・表を読めない・表を変えたのに基準の版の表を読めない・選ぶ途中の思わぬ誤りのときです。出力に、全部を流す理由か、選んだ行と理由を出します
+- 記録の行に「変異 全部」か「変異 選んだ N 行／全 M 行」が入ります。門の記録の道具（`gate_record.py gate`）は、絞った記録を、PR の差に選べない変更が無いことを自分で照らし直してから受け、門の記録に絞ったことと選んだ行の数を書きます（あれば止まります。今の道具で流し直すと全部を流します）
+- 選び方の道具（`scoped_check.py`）も正本の検査が読む物です（`gate_record.CANON_NOT_READ` に入れません）。記録の行の「正本と同じ」は、検査の道具と選び方の道具の両方が正本と同じときだけです
+- **選び漏れの形**: 変異の行の検査が名指しする試験の file のほか（試験が読み込む手伝いの module・`conftest.py`・試験が読む決まりの file など）を変えても、その行は選びません。変えたファイルを壊す行でも変えた試験が捉える行でもないからです。こうした選び漏れは、main の全部の検査が見つけます
+
+**main の全部の検査**（変異の表を流す Core。今は判定側と撮像側の 2 つ。この Repository は GitHub Actions が PR ごとに全部を流します）: プラットフォームのセッションが、1 日 1 回、その日の最初の Core の merge の前に、各 Core の `origin/main` の commit で流します。2 つの Core の検査は重ねず、1 つずつ流します。
+
+```bash
+git -C <この Repository の clone> pull --ff-only
+git -C <Core の clone> fetch origin
+python3 <この Repository の clone>/scripts/ci/run_required_verification.py <Core の clone> \
+    --head <Core の origin/main の 40 桁> --all-mutations \
+    > ~/.cache/mirumeai/rv-logs/main-full-<Core の名前>-<YYYYMMDD>.log 2>&1
+```
+
+- 検査する clone は、読み込み元の clone でかまいません（道具は clone の作業ツリー・ref・設定を変えず、head の新しい clone で流します）。head が main の commit なら `--all-mutations` が無くても全部を流しますが、入口をそろえるため付けます
+- 記録は `~/.cache/mirumeai/rv-logs/` に、1 回ごとに新しいファイルで置きます（PR の検査の記録と同じ置き場。重ねて書きません）
+- PASS なら、記録の行を作業の報告に書きます（PR は無いので、PR には書きません）
+- FAIL なら、その Core に Bug の Issue を作ります（落ちた job と段・通ってしまった行の説明と検査・main の commit。顧客の名前と値・手元の道は書きません）。直す PR は、直したことを確かめるため `--all-mutations` で流します。時間の上限で止まった段も、Bug の Issue にします（同じ head で流し直すかは、PR の揺らぎの決まりに倣って Issue に書きます）
+
 ## 先に流す検査（`scoped_check.py`）
 
-**Required Verification ではありません。** 正本の検査の代わりにならず、門の記録にも使いません。正本の検査の前に、変えた所に関わる試験と変異の行だけを手元で流して、落ちる所を早く見つけるための道具です（MirumeAI/development-docs#1031）。ここで全部が通っても、merge の前には上の正本の検査を流します。出力の終わりにもそう出し、正本の検査の記録の行は出しません。
+**Required Verification ではありません。** 正本の検査の代わりにならず、門の記録にも使いません（選び方の関数は、正本の検査が PR の変異の行を絞るのに読みます。上の「変異の確かめを絞る」）。正本の検査の前に、変えた所に関わる試験と変異の行だけを手元で流して、落ちる所を早く見つけるための道具です（MirumeAI/development-docs#1031）。ここで全部が通っても、merge の前には上の正本の検査を流します。出力の終わりにもそう出し、正本の検査の記録の行は出しません。
 
 ```bash
 python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --list   # 選ぶ物と理由を出すだけ

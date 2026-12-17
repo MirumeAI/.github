@@ -106,7 +106,7 @@ DOCS_GITIGNORE = "docs/マニュアル_仕様書/.gitignore"
 #: なり、 片方だけが直る。 すべて照合の対象（`copy_sync_check.SHARED`）
 #: なので、 写した後のずれは新しい Repository の正本の検査（Required Verification）が見つける。
 #: 共通の command は写さない（照合の対象でもない。 各自の個人の設定に、 正本へのリンクで置く。
-#: `.claude/scripts/install-org-commands.py`。 #405）。 Issue Form の道具も同じく写さない（`NOT_FOR_CUSTOMER`）。
+#: `.claude/scripts/install-org-commands.py`。 #405）。 Issue Form の道具も同じく写さない（照合の対象でもない）。
 #: 検査の道具も写さない（再利用 workflow と Required Verification が正本から流し、 手元も `.github` の clone から
 #: 流す。 #406）。 写すのはガードとその試験と、 Repository の中に要るファイルだけ
 FROM_CANONICAL = (
@@ -119,28 +119,12 @@ FROM_CANONICAL = (
 #: 対象を足したら、 写すか（`FROM_CANONICAL`）ここかを決める（テストが
 #: 確かめる）。
 NOT_FOR_CUSTOMER = {
-    # 検査の道具（#406）。 照合の対象に残すのは、 今ある Repository の写しと、 設定の確認なしに流す許可の行を消すまで
-    # （許可の行が残るうちは、 その道に置いた物を照合が見る）
-    "scripts/ci/basic_checks.py":
-        "検査の道具。 再利用 workflow と Required Verification が正本から流し、 手元も .github の clone から流す（#406）",
-    "scripts/ci/import_check.py":
-        "検査の道具。 上と同じく、 正本から流す（#406）",
+    # 版の記録の検査（#406）。 照合の対象に残すのは、 今ある案件の写しを消すまで（撮像側の Core の起動の土台が開発の版の
+    # 読み方を自分で持つ直しが Product Release に入り、 案件が乗せ替えるまで。 #406 の利用者の決定 3）
     "scripts/ci/release_record_check.py":
-        "検査の道具。 上と同じく、 正本から流す（venv の道具の試験も、 正本の試験が正本の物を読む。 #406）",
-    ".claude/scripts/issue-form.sh":
-        "Issue Form の道具。 各自の個人の設定に、 正本へのリンクで置く（#405）。 照合するのは、 今ある"
-        "Repository の写しを消すまで",
-    "scripts/ci/customer_data_check.py":
-        "顧客案件の config/ には PLC の接続先が正当に入る"
-        "（再利用 workflow の入力 run-customer-data-check は Core だけが true にし、 Core も写さない。 #406）",
-    "scripts/ci/test_customer_data.py":
-        "上の検査の試験。 検査を写さない顧客案件には要らない"
-        "（試験はその Repository の木で検査を流すので、 顧客案件では毎回 NG になる）",
-    "scripts/ci/mutation_engine.py":
-        "変異の確かめの仕組み。 変異の表と変異の job を持つ Core だけが使う"
-        "（顧客案件には表も job も無い。 Core も写さず、 正本から読む。 #406）",
-    "scripts/ci/test_mutation_engine.py":
-        "変異の確かめの仕組みの試験。 仕組みと同じく Core だけが使う",
+        "版の記録の検査。 再利用 workflow と Required Verification が正本から流し、 手元も .github の clone から流す"
+        "（起動の土台が --dev-pin で流す写しは、 撮像側の Core が開発の版の読み方を自分で持つ直しで要らなくなる。"
+        " #406 の利用者の決定 3）",
     # 据え付けの道具（#237）。 据え付けの計画のある案件が、 自分の Pull Request で写す（写した後は
     # 照合が見る）。 雛形から作ったばかりの案件は、 まだ機体も Core の版の選択も無く、 雛形の製品の
     # パッケージには道具が doctor を呼ぶ `python -m` の入口（`__main__.py`）も無い
@@ -154,16 +138,6 @@ NOT_FOR_CUSTOMER = {
         "据え付けの道具の試験。 道具と一緒に写す",
     "deploy/bundle/test_install_set.py":
         "据え付けの道具の試験。 道具と一緒に写す",
-    # 開発の機体の venv の道具（#237）。 案件へ写さず、 Core の版を選び、 案件のフォルダに Core の配布物を置いた
-    # 案件が、 正本の clone から流し、 試験を再利用 workflow の入力で流す（#406）。 雛形から作ったばかりの案件は、
-    # versions.yaml の Core の commit が null で、 製品のパッケージに doctor を呼ぶ `python -m` の
-    # 入口（`__main__.py`）も無い
-    "dev/make_venvs.py":
-        "開発の機体の venv の道具。 案件へ写さず、 正本の clone から --repo で流す（#406。 雛形は Core の版が null で、"
-        " python -m の入口も無いので、 Core の版を選ぶまでは流せない）",
-    "dev/test_make_venvs.py":
-        "開発の機体の venv の道具の試験。 Core の版を選んだ案件が、 再利用 workflow の入力 run-dev-venv-test で正本の"
-        "試験を流す（#406）",
 }
 
 #: `.claude/settings.json` は**正本から作る**。 顧客案件はライセンス
@@ -389,10 +363,12 @@ _RUN_RULE = re.compile(r"Bash\((?:bash|python3?) ([^ :()]+):\*\)")
 
 
 def unwritten_tool_rule(rule: str) -> bool:
-    """顧客案件へ写さない照合の対象の道具を、 確認なしに流す許可の行か（#406）。 写さない道に後から物を置くと、 確認なしに
-    流れる。 正本の設定（この Repository の写しを流す行）から、 顧客案件の設定へは持ち込まない。"""
+    """顧客案件へ写さない道具を、 確認なしに流す許可の行か（#406）。 写す物（`FROM_CANONICAL`）のほかの道を名指しする行は
+    どれも当たる（照合の対象で写さない道具も、 照合の対象から外した正本から流す道具〔検査の道具・Issue Form の道具など〕も）。
+    写さない道に後から物を置くと、 確認なしに流れ、 照合の対象でない道は何も照らさない。 正本の設定（この Repository の
+    正本の道具を流す行）から、 顧客案件の設定へは持ち込まない。"""
     m = _RUN_RULE.fullmatch(rule)
-    return bool(m) and m.group(1) in NOT_FOR_CUSTOMER
+    return bool(m) and m.group(1) not in FROM_CANONICAL
 
 
 def customer_settings(canonical: bytes) -> bytes:

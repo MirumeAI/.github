@@ -6,22 +6,24 @@
 外しても試験が 6/6 合格していた（別の守りが 400 を返すため）。 ここでは「守りを 1 つ壊したら
 試験が落ちること」を確かめる。 落ちなければ、 その試験はその守りを検証していない。
 
-**この file は写し。** 正本は `MirumeAI/.github` の `scripts/ci/mutation_engine.py`。 各 Core で
-直さず、 正本を直して同期の Pull Request で合わせる（写しの照合 `copy_sync_check.py` の `SHARED`。
-MirumeAI/.github#206）。 前は各 Core が `scripts/ci/mutation_check.py` に同じ仕組みを手で写して持ち、
-直しが片方にだけ入るずれが起きえた。
+**この file は `MirumeAI/.github` にだけ置く。** 各 Core は写しを持たず、 Core の変異の表
+（`scripts/ci/mutation_check.py`）が、 環境の変数 `MIRUMEAI_DOT_GITHUB` で渡した正本の clone から読む
+（MirumeAI/.github#406 の段 2。 #509。 `scripts/ci/README.md` の「変異の確かめの仕組みを正本から読む」）。
+前は各 Core が `scripts/ci/mutation_check.py` に同じ仕組みを手で写して持ち、 直しが片方にだけ入るずれが
+起きえた（その後、 写しの照合の対象の写しにした。 MirumeAI/.github#206）。
 
 各 Core の `scripts/ci/mutation_check.py` には、 Core に固有のもの（変異の表 `MUTATIONS`・括弧の
-確かめの読み方 `Brackets`・写しの予備の除外）と入口だけを置く:
+確かめの読み方 `Brackets`・写しの予備の除外）と入口だけを置く。 仕組み自身を壊す行（`ENGINE_MUTATIONS`）は
+Core の表に足さず、 この Repository の CI が `python scripts/ci/mutation_engine.py self` で流す:
 
-    TABLE = mutation_engine.Table(rows=(*MUTATIONS, *mutation_engine.ENGINE_MUTATIONS), root=ROOT,
+    TABLE = mutation_engine.Table(rows=MUTATIONS, root=ROOT,
                                   seconds=HERE / "mutation_seconds.json", brackets=..., fallback_ignore=...)
     sys.exit(mutation_engine.main(sys.argv[1:], TABLE))
 
-使い方（各 Core で）:
-    python scripts/ci/mutation_check.py               # 表の全部
-    python scripts/ci/mutation_check.py --part K/N    # 表を N に分けた K 番目（CI は job ごとに分けて流す）
-    python scripts/ci/mutation_engine.py seconds [--out <道>] <変異の job の記録>...   # 秒の表を作り直す
+使い方（各 Core で。 `<.github の clone>` は正本の clone の根）:
+    MIRUMEAI_DOT_GITHUB=<.github の clone> python scripts/ci/mutation_check.py               # 表の全部
+    MIRUMEAI_DOT_GITHUB=<.github の clone> python scripts/ci/mutation_check.py --part K/N    # 表を N に分けた K 番目（CI は job ごとに分けて流す）
+    python <.github の clone>/scripts/ci/mutation_engine.py seconds --out scripts/ci/mutation_seconds.json <変異の job の記録>...   # 秒の表を作り直す
 
 表の行は `(説明, 対象ファイル, 置換前, 置換後, 落ちるべき検査)`。 検査は `python -m unittest` の名前
 （空白区切りで複数書ける）か、 `script:<根からの道>`（`.sh` は bash、 ほかは python で流す）。
@@ -1001,7 +1003,7 @@ def workflow_problems(wf: str) -> "list[str]":
 # ---------------------------------------------------------------- 仕組み自身を壊す行
 #: 仕組み自身を壊す行（壊す先はこの file、 照らすのは共通の試験 `scripts/ci/test_mutation_engine.py`）。
 #: 正本の CI の job が `python scripts/ci/mutation_engine.py self` で流す（#406。 Core は仕組みを写さず正本から読むので、
-#: Core の変異の job では当てる先が無い。 写しを消すまでは、 各 Core も表〔`Table.rows`〕に足して自分の写しに当てる）。
+#: Core の変異の job では当てる先が無い。 Core の表〔`Table.rows`〕には足さない）。
 #: 共通の試験が、 どの行も壊す先を見つけ、 当てても読め、 照らす試験があることも確かめる。 前は各 Core が同じ行を
 #: 自分の写しに向けて持っていた（PDM 44 行・撮像側 57 行）。
 _T = ENGINE_TESTS

@@ -405,7 +405,7 @@ class SyncTest(unittest.TestCase):
         # 顧客 Repository 1: もう正本と同じ（差が無い）
         self.w.add_repo(SECRET[0], {**new, "CLAUDE.md": claude_md(257)})
         # 顧客 Repository 2: 1 つを意図して違えている（.ci-copy-allow）
-        allow_rel = "scripts/ci/import_check.py"
+        allow_rel = "deploy/bundle/install_set.py"
         self.allow_rel = allow_rel
         self.w.add_repo(SECRET[1], {**old, allow_rel: b"# hand-tuned\n", "CLAUDE.md": claude_md(178),
                                      S.ALLOW_FILE: f"{allow_rel}  # この案件だけの理由\n".encode()})
@@ -1206,17 +1206,16 @@ class SyncTest(unittest.TestCase):
         bodies = {n: self.w.db["prs"][f"{S.ORG}/{n}"][0]["body"] for n in ("development-docs", "GDM-inspection")}
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード）。",
                       bodies["GDM-inspection"])
-        self.assertIn("## 影響範囲\n\nこの Repository の写し（検査の道具・ガードの回帰テスト・ガード・"
-                      "Issue Form の道具・据え付けの道具・開発の venv の道具・納品書類の作業場所）。",
+        self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・検査の道具・"
+                      "据え付けの道具・納品書類の作業場所）。",
                       bodies["development-docs"])
-        a = S.Analysis("x", files=[(".claude/scripts/issue-form.sh", "old")])
-        self.assertEqual(S.scope(a), "この Repository の写し（Issue Form の道具）。")
-        # 共通の command は写しでない（個人の設定にリンクで置く。 #405）
-        self.assertFalse([rel for rel in S.SHARED if rel.startswith(".claude/commands/")])
+        a = S.Analysis("x", files=[("scripts/ci/release_record_check.py", "old")])
+        self.assertEqual(S.scope(a), "この Repository の写し（検査の道具）。")
+        # 共通の command と Issue Form の道具は写しでない（個人の設定にリンクで置く。 #405）。 開発の機体の venv の道具も
+        # 写しでない（正本から流す。 #406）
+        self.assertFalse([rel for rel in S.SHARED if rel.startswith((".claude/commands/", ".claude/scripts/", "dev/"))])
         a = S.Analysis("x", files=[("deploy/bundle/install_set.py", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（据え付けの道具）。")
-        a = S.Analysis("x", files=[("dev/make_venvs.py", "old")])
-        self.assertEqual(S.scope(a), "この Repository の写し（開発の venv の道具）。")
         a = S.Analysis("x", files=[("docs/マニュアル_仕様書/.gitignore", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（納品書類の作業場所）。")
         # どの写しも、 種類の名前が決まっている（「共通のファイル」に落ちない）

@@ -14,9 +14,10 @@ Pull Request を、 まとめて作る。
 作っていた（#93・#95・#97 の同期）。 顧客 Repository の名前を出さない扱い・途中で
 止まったときの続き・本文の形を毎回作り直していて、 漏れが起きやすかった。
 
-共通の command は、 写しでなく、 各自の個人の設定に正本へのリンクで置くので（`.claude/scripts/install-org-commands.py`。
-#405）、 この道具では扱わない。 Issue Form の道具も個人の設定に置くが、 各 Repository に残る写しは、 消すまで照合し、
-この道具で合わせる（#409 の Reviewer B の B-1）。
+共通の command と Issue Form の道具は、 写しでなく、 各自の個人の設定に正本へのリンクで置くので
+（`.claude/scripts/install-org-commands.py`。 #405）、 この道具では扱わない。 検査の道具と開発の機体の venv の道具も、
+写さずに正本から流すので扱わない（各 Repository の写しは段 2 で消した。 #406）。 扱うのは、 照合の対象（ガードとその
+回帰テスト・据え付けの道具・納品書類の作業場所の `.gitignore`・消すまでの間の版の記録の検査）の写しだけ。
 
 対象は Organization のアーカイブしていない Repository（正本を除く）。 GitHub が「空」（commit も
 Branch も無い）と返し、 remote の ref も 1 つも無い Repository は、 写す物が無いので clone せず、
@@ -178,15 +179,14 @@ PR_HEADINGS = ("関連Issue", "変更目的", "変更内容", "確認結果", "�
 
 WORK_BRANCH = re.compile(r"^feature/[0-9]+-[a-z0-9][a-z0-9-]*$")
 
-#: 写しの種類（Pull Request の本文の「影響範囲」に書く）。 上から順に、 道の先頭で決める。 共通の command は写しでない
-#: （個人の設定にリンクで置く。 #405）
+#: 写しの種類（Pull Request の本文の「影響範囲」に書く）。 上から順に、 道の先頭で決める。 共通の command・Issue Form の
+#: 道具（個人の設定にリンクで置く。 #405）と、 開発の機体の venv の道具（正本から流す。 #406）は写しでない。 「検査の道具」は、
+#: 消すまでの間の版の記録の検査の写し（#406）
 KINDS = (
     ("ガード", ".claude/hooks/"),
     ("ガードの回帰テスト", "scripts/ci/test_guard_main.sh"),
     ("検査の道具", "scripts/ci/"),
-    ("Issue Form の道具", ".claude/scripts/"),
     ("据え付けの道具", "deploy/bundle/"),
-    ("開発の venv の道具", "dev/"),
     ("納品書類の作業場所", "docs/マニュアル_仕様書/"),
 )
 RECORD = "GitHub Actions unavailable — canonical verification PASS"

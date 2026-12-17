@@ -546,7 +546,6 @@ class FlushTest(_Repo, unittest.TestCase):
 #: 試験の置き場（`GIT_TEST_DIRS`）の試験で git を字で書く物が、 どれもここにあることを照らす（#292）
 GIT_WRITING_TESTS = (
     "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cache.py", "scripts/ci/test_case_cleanup.py",
-    "scripts/ci/test_copy_sync.py",
     "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py", "scripts/ci/test_evaluation_record.py",
     "scripts/ci/test_standard_layout.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
@@ -1278,7 +1277,7 @@ class WorkflowTest(unittest.TestCase):
 
 class EngineRowsTest(unittest.TestCase):
     """仕組み自身を壊す行（`ENGINE_MUTATIONS`）。 行が古びていないことをここで見る（行で試験が落ちることは、 正本の
-    CI の段 `python scripts/ci/mutation_engine.py self` が確かめる。 #406。 写しを消すまでは各 Core の変異の job も）。"""
+    CI の段 `python scripts/ci/mutation_engine.py self` が確かめる。 #406）。"""
 
     ROOT = HERE.parents[1]
 

@@ -39,8 +39,9 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
 
 **merge はしない。** 門は Pull Request ごとに通す。 門の記録の道具（`gate_record.py gate --sync`）で照らし、 通れば
 Reviewer A・B と人の判断を省く（development-docs#966 の利用者の決定 5。 development-docs#972）。 照らしが外れたら
-（写しのほかの差・正本と違う中身・`.ci-copy-allow` の写し・出どころを辿れない写しなど）、 今の門（Reviewer A・B と、
-その中身による人の判断）で通す。
+（写しのほかの差・正本と違う中身・`.ci-copy-allow` の写し・出どころを辿れない写しなど）、 人の判断を省かずに今の門
+（`gate --record`。 写しの部分も中身で「人の判断が要る変更」の表に当てはめ、 当たるときは人の判断を取る。 Reviewer A・B は
+人が頼んだときだけ立てる。 development-docs#1066。 #532）で通す。
 
 `cleanup` は、 merge された同期の Pull Request の作業ツリーとローカルの作業 Branch と、
 その同期の検査の作業の場所（検査の作業の置き場〔`--work-dir`〕の下に道具が作った dir）を片付ける（merge されていない・
@@ -633,6 +634,11 @@ CLAUDE_MARK = "Generated with [Claude Code]"
 MARK_NOTICE = (f"知らせ: Pull Request の本文の終わりの行に、 Claude Code の印（`{CLAUDE_MARK}`）がありません。"
                " Agent が流すときは、 --pr-footer で渡してください（状態に残り、 流し直しでも消えません。"
                " 既にできた Pull Request の本文は書き換えないので、 その本文には手で足してください）")
+#: `apply` の終わりに出す次の段の案内。 照らしが外れたときの今の門は、 Reviewer A・B を既定で立てない形
+#: （development-docs#1066。 #532）
+NEXT_STEP = ("次: Pull Request ごとに門を通す（`gate_record.py gate --sync` で照らす。外れたら人の判断を省かずに今の門"
+             "〔`gate --record`。写しの部分も中身で「人の判断が要る変更」の表に当てはめる。Reviewer A・B は人が頼んだときだけ〕。"
+             "この道具は merge しない）")
 
 
 # ---------------------------------------------------------------- 1 つの Repository を進める
@@ -1483,8 +1489,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     if args.cmd == "apply":
         if CLAUDE_MARK not in ctx.footer:
             say(MARK_NOTICE)                    # 検査の長い出力の後でも見落とさないよう、 終わりにも出す
-        say("次: Pull Request ごとに門を通す（`gate_record.py gate --sync` で照らす。外れたら Reviewer A・B と今の門。"
-            "この道具は merge しない）")
+        say(NEXT_STEP)
     return 1 if failed else 0
 
 

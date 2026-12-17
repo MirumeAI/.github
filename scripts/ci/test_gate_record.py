@@ -1917,6 +1917,56 @@ class CoreNamesTest(unittest.TestCase):
         self.assertIn("dev-portal", G.KNOWN)
 
 
+def _flat(text: str) -> str:
+    """空白と改行を外す（説明の文の折り返しと、 argparse の help の折り返しによらずに照らす）。"""
+    return re.sub(r"\s+", "", text)
+
+
+class CurrentGateTextsTest(unittest.TestCase):
+    """冒頭の説明・`gate --help`・README の門の記録の節が、 今の正本の門を書く（#532）。 Reviewer A・B は既定で立てない
+    （development-docs#1066）。 人の判断の言葉の名指しは、 道具が見分ける形だけを断り、 見分けない形は Agent が確かめる
+    （development-docs#1131）。 止める文は `SyncGateTest` が照らす。"""
+
+    #: Reviewer A・B をいつも立てる前の門の言い方と、 道具がすべての名指しの外れを断るように読める言い方
+    OLD = ("Reviewer A・B と、その中身による人の判断", "Reviewer A・B と人の判断を省か",
+           "Reviewer A・B と人の判断の代わりに", "Reviewer と人の判断の代わりに", "今の門（Reviewer の確かめ直しと",
+           "今の門（確かめ直しと", "だけを名指ししていなければ止まる")
+
+    def texts(self) -> dict:
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            G.main(["gate", "--help"])
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        section = readme.split("\n## 門の記録と頼みの文（`gate_record.py`）\n", 1)[1].split("\n## ", 1)[0]
+        return {"冒頭の説明": _flat(G.__doc__), "gate --help": _flat(out.getvalue()), "README": _flat(section)}
+
+    def test_no_text_keeps_the_former_gate(self) -> None:
+        for name, text in self.texts().items():
+            for old in self.OLD:
+                with self.subTest(name=name, old=old):
+                    self.assertNotIn(_flat(old), text)
+
+    def test_texts_name_the_current_gate(self) -> None:
+        t = self.texts()
+        for name, want in (
+                # 写しの同期の照らしが外れたときの今の門
+                ("冒頭の説明", "人の判断を省かずに今の門（`--record`。 写しの部分も中身で「人の判断が要る変更」の表に当てはめ、"
+                              " 当たるときは人の判断を取る。 Reviewer A・B は人が頼んだときだけ立てる。"),
+                ("README", "人の判断を省かずに今の門（`--record`。写しの部分も中身で「人の判断が要る変更」の表に当てはめ、"
+                           "当たるときは人の判断を取る。Reviewer A・B は人が頼んだときだけ立てる。"),
+                ("gate --help", "Reviewer の結果と人の判断の記録（--record）の代わりに道具の照らしで通す"),
+                # 取り込みだけの head の変化の引き継ぎが外れたときの今の門
+                ("冒頭の説明", "今の門（Reviewer を立てたときは Reviewer の確かめ直しと、 merge する head を名指しした人の判断）"),
+                ("README", "今の門（Reviewer を立てたときは確かめ直しと、merge する head を名指しした人の判断）"),
+                # 人の判断の言葉の名指し: 道具が見分けて断る形と、 見分けずに Agent が確かめる形
+                ("冒頭の説明", "**次の形だけを見分けて断る**"),
+                ("冒頭の説明", "**見分けない形は通る**ので、 Agent が言葉を読んで確かめる"),
+                ("冒頭の説明", "いくつかの Pull Request を名指しした送信から切り出した 1 行でないか"),
+                ("README", "人の判断の言葉のほかの物の名指しは、道具が見分ける形だけを断ります。"),
+                ("README", "は通るので、Agent が言葉を読んで確かめます。")):
+            with self.subTest(name=name, want=want):
+                self.assertIn(_flat(want), t[name])
+
+
 class CustomerRepositoryTest(unittest.TestCase):
     """顧客 Repository の名前を画面に出さない。"""
 
@@ -2252,8 +2302,10 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual(out, "", "止まったときは文を作らない")
         self.assertIn("写しの同期の照らしが通りません: ", err)
         self.assertIn(word, err)
-        self.assertIn("Reviewer A・B と人の判断を省かず、今の門（`gate --record`。Reviewer A・B と、その中身による人の判断）へ"
-                      "戻してください", err)
+        # 今の門は、 Reviewer A・B を既定で立てない形（development-docs#1066。 #532）
+        self.assertIn("人の判断を省かず、今の門（`gate --record`。写しの部分も中身で「人の判断が要る変更」の表に当てはめ、"
+                      "当たるときは人の判断を取る。Reviewer A・B は人が頼んだときだけ立てる）へ戻してください", err)
+        self.assertNotIn("Reviewer A・B と人の判断を省かず", err)
         self.assertNotIn("gh pr merge", err)
 
     def test_a_sync_pull_request_skips_the_reviewers_and_pins_the_merge(self) -> None:
@@ -2460,7 +2512,7 @@ class SyncGateTest(unittest.TestCase):
         rc, out, err = w.sync()
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("gh で正本の Pull Request `MirumeAI/.github#14` を読めません", err)
-        self.assertIn("今の門〔`gate --record`〕へ戻してください", err)
+        self.assertIn("読めないままなら、人の判断を省かず、今の門〔`gate --record`〕へ戻してください", err)
 
     def test_gate_comments_count_only_from_members(self) -> None:
         # 「門の記録あり」は、 owner・member・collaborator が書いたコメントだけ。 ほかは辿った跡にとどめる。 どちらも省く
@@ -2500,13 +2552,14 @@ class SyncGateTest(unittest.TestCase):
         rc, out, err = w.sync()
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("照らしの道具（`scripts/ci/copy_sync_check.py`）が正本の main と違います", err)
-        self.assertIn("照らせないまま Reviewer A・B と人の判断を省きません", err)
+        self.assertIn("照らせないまま人の判断を省きません", err)
         # 今の正本の main の commit が、 道具の置き場の clone に無い（fetch もできない）
         w = self.world("missing")
         w.canon = w.db["canonical"] = "f" * 40
         rc, out, err = w.sync()
         self.assertEqual((rc, out), (1, ""), err)
         self.assertIn("この道具の置き場の clone にありません", err)
+        self.assertIn("照らせないまま人の判断を省きません", err)
 
     def test_sync_takes_the_place_of_the_record(self) -> None:
         w = self.w

@@ -662,6 +662,18 @@ class SyncTest(unittest.TestCase):
         # 差の説明で門の記録に代えない（#353 の Reviewer B の MAJOR 1）
         self.assertNotIn("その commit の差が説明できる", reviewer)
 
+    def test_the_gate_after_a_miss_is_the_current_gate(self) -> None:
+        # 照らしが外れたときの今の門は、 Reviewer A・B を既定で立てない形（development-docs#1066。 #532）。 冒頭の説明と、
+        # `apply` の終わりの案内の両方
+        flat = lambda s: "".join(s.split())
+        for name, text in (("冒頭の説明", S.__doc__), ("案内", S.NEXT_STEP)):
+            with self.subTest(name=name):
+                self.assertNotIn(flat("Reviewer A・B と、その中身による人の判断"), flat(text))
+                self.assertNotIn(flat("外れたら Reviewer A・B と今の門"), flat(text))
+                self.assertIn(flat("人の判断を省かずに今の門"), flat(text))
+                self.assertIn(flat("写しの部分も中身で「人の判断が要る変更」の表に当てはめ"), flat(text))
+                self.assertIn(flat("Reviewer A・B は人が頼んだときだけ"), flat(text))
+
     def test_reviewer_points_name_the_source_apart_from_the_content(self) -> None:
         # `--source` が写しの中身に触れていないとき、 「中身を入れた」と書かない（#323。 #321 の Reviewer A の MINOR 2）
         canon = SimpleNamespace(commit="c" * 40)

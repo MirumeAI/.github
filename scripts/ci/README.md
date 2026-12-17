@@ -19,7 +19,8 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `sync_copies.py` | 写しを持つ Repository へ、正本（この Repository）の共通のファイルを合わせる Pull Request を、まとめて作る。 |
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。 |
-| `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |
+| `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406。Core は写しを持たずに読める。下の「変異の確かめの仕組みを正本から読む」）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |
+| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り。前は両 Core の表が Core の写しに当てていた。#509）。この Repository の CI が流す。 |
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
@@ -64,7 +65,33 @@ python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリ�
 - venv は、`--venv` で渡した物をそのまま使うか、workflow の Python の版と install の行で作り、利用者の cache の下（`mirumeai/scoped-check/`）に置いて使い回します。試験と変異は作業ツリーの写しの中で流し、作業ツリーでは何も動かしません
 - 同時に流す数は、ほかの正本の検査が使っている枠を除いた数です（正本の検査の枠は取りません）。`--fail-fast` で、落ちた物が出たら残りを始めません
 - 終了コードは 0 が選んだ物の全部が通った、1 が落ちた物がある、2 が流せない、3 が選べない変更です。引数の細部は道具の冒頭と `--help` にあります
+- 写しを持たない Core の変異の表（下の「変異の確かめの仕組みを正本から読む」）は、仕組みをこの道具を置いた clone の物で読み、試験と変異の行を流す環境に、この clone の根を `MIRUMEAI_DOT_GITHUB` で渡します（ほかの段の `env:` は使いません。#509）。仕組みの写しも `MIRUMEAI_DOT_GITHUB` の読み方も無い表（仕組みを分ける前の形の古い版）は、変異の行を選びません
 - **作業ツリーのコードを手元で動かします。** 中身を読んでから流してください
+
+## 変異の確かめの仕組みを正本から読む（`MIRUMEAI_DOT_GITHUB`）
+
+Core は変異の確かめの仕組み（`mutation_engine.py`）を写さず、正本（この Repository）の clone から読めます（#406 の段 2。#509）。
+
+- `MIRUMEAI_DOT_GITHUB` は、正本の clone の根（この Repository を取った dir）です。Core の変異の表（Core の `scripts/ci/mutation_check.py`）は、`$MIRUMEAI_DOT_GITHUB/scripts/ci/mutation_engine.py` を module の名前 `mutation_engine` で読み（`sys.modules` に置く）、渡されない・そこに仕組みが無いときは表を読まずに止まります（黙ってほかの仕組みで流しません）。表の置き場に仕組みの写しを置かず、表の file に `MIRUMEAI_DOT_GITHUB` の名前を書きます（先に流す道具は、写しが無く、この名前を書いた表を、写しを持たない表として読みます）
+- Core の workflow: 変異の job と、表を読む試験の段で、正本を取って渡します。取る所は Core の木の中の別の git にすると、変異の写し（`mutation_engine.copy_repo` は git の一覧を写す）に入りません
+
+  ```yaml
+      - uses: actions/checkout@v4
+        with:
+          repository: MirumeAI/.github
+          path: .mirumeai-dot-github
+      ...
+      - name: 守りを壊してテストが落ちるか（表の 1/11）
+        env:
+          MIRUMEAI_DOT_GITHUB: ${{ github.workspace }}/.mirumeai-dot-github
+        run: python scripts/ci/mutation_check.py --part 1/11
+  ```
+
+  手元の正本の検査（`run_required_verification.py`）は、この checkout を、記録の行の正本の ref の新しい clone に置き換えて流します
+- 手元: 正本の clone の根を渡します（`MIRUMEAI_DOT_GITHUB=<この Repository の clone> python scripts/ci/mutation_check.py --part K/N`）。先に流す道具は、自分を置いた clone の根を渡します（上の「先に流す検査」）
+- 仕組み自身を壊す行（`ENGINE_MUTATIONS`）は、写しを持たない Core の表には足しません（Core に当てる先が無い）。この Repository の CI が `python scripts/ci/mutation_engine.py self` で流します。Core の表から外れたこの Repository の道具の守りを壊す行は、この Repository の表（`scripts/ci/mutation_check.py`）に置きます
+- 秒の表を作り直すときは、出力の置き場を渡します（`python <この Repository の clone>/scripts/ci/mutation_engine.py seconds --out <Core の clone>/scripts/ci/mutation_seconds.json <変異の job の記録>...`）。渡さないと、仕組みと並ぶ置き場（この Repository の clone の中）に書きます
+- `mutation_engine.py` の頭の説明は、写しを持つ形（「この file は写し」）のままです。両 Core が写しを持つ間に中身を変えると、写しの照合（`copy_sync_check.py`）で両 Core の検査が落ちるので、写しを全部消した後（`SHARED` を縮める Pull Request）で直します
 
 ## 門の記録と頼みの文（`gate_record.py`）
 

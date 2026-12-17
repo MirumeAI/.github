@@ -13,6 +13,9 @@
   ・出力の終わりは、 Required Verification ではないという文。 正本の検査の記録の行（`RECORD_PASS`）は出さない
   ・作業ツリーを変えない（git の状態と、 `__pycache__` を作らない）
   ・venv は workflow の install の行で作って使い回し、 行が読むファイルが変われば作り直して前の物を消す
+  ・写しを持たない Core の表（仕組みを `MIRUMEAI_DOT_GITHUB` の正本の clone から読む。 #509）も、 変異の行を選んで流し、
+    試験と変異の行に、 この道具の clone の根を渡す。 表に足した行も選ぶ。 写しも読み方の名前も無い表（仕組みを分ける前の
+    形）は、 今までどおり選ばない。 写しのある表には渡さない
 
 試しの Repository は一時の dir の架空の物（名前はどれも架空）。 venv は試験を流す Python から作る（pip は入れない。
 install の行の試験だけ pip を入れ、 手元の物だけを使う〔`--no-index`〕）。
@@ -102,6 +105,35 @@ TABLE = engine.Table(rows=tuple(MUTATIONS), root=ROOT, seconds=HERE / "mutation_
 if __name__ == "__main__":
     sys.exit(engine.main(sys.argv[1:], TABLE))
 '''
+
+#: 写しを持たない Core の表（#509）。 仕組みを `MIRUMEAI_DOT_GITHUB` の正本の clone から、 module の名前 `mutation_engine` で読む
+TABLE_CANONICAL = TABLE.replace("import sys\n", "import importlib.util\nimport os\nimport sys\n", 1).replace(
+    "sys.path.insert(0, str(HERE))\n\nimport mutation_engine as engine  # noqa: E402\n",
+    "_path = Path(os.environ[\"MIRUMEAI_DOT_GITHUB\"]) / \"scripts\" / \"ci\" / \"mutation_engine.py\"\n"
+    "_spec = importlib.util.spec_from_file_location(\"mutation_engine\", _path)\n"
+    "engine = importlib.util.module_from_spec(_spec)\n"
+    "sys.modules[\"mutation_engine\"] = engine\n"
+    "_spec.loader.exec_module(engine)\n")
+
+#: 写しを持たない表の試験（Core の表の試験の形。 渡された正本の clone の根が、 この道具の clone の根か〔@CANONICAL@ を置き換える〕）
+TEST_TABLE = textwrap.dedent("""\
+    import os
+    import sys
+    import unittest
+    from pathlib import Path
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+
+    class T(unittest.TestCase):
+        def test_the_table_reads_the_canonical_engine(self):
+            self.assertEqual(os.environ["MIRUMEAI_DOT_GITHUB"], @CANONICAL@)
+            sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+            import mutation_check
+            self.assertEqual(len(mutation_check.TABLE.rows), 3)
+            self.assertEqual(Path(mutation_check.engine.__file__).resolve(),
+                             Path(@CANONICAL@, "scripts", "ci", "mutation_engine.py").resolve())
+    """)
 
 FILES = {
     ".github/workflows/checks.yml": WORKFLOW,
@@ -351,6 +383,61 @@ class SelectTest(Base):
         self.assertIn("結果: 流す物がありません", text)
 
 
+class CanonicalEngineTest(Base):
+    """写しを持たない Core の表（#509）。 main の版から、 表の置き場に仕組みの写しを置かず、 表が `MIRUMEAI_DOT_GITHUB` で
+    正本の仕組みを読む。 道具は、 仕組みを自分の clone の物で読み、 試験と変異の行に自分の clone の根を渡す。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        git(self.root, "checkout", "-q", "main")
+        (self.root / "scripts/ci/mutation_engine.py").unlink()
+        self.write("scripts/ci/mutation_check.py", TABLE_CANONICAL)
+        self.write("tests/test_table.py", TEST_TABLE.replace("@CANONICAL@", repr(str(HERE.parents[1]))))
+        line = "          python -m unittest tests.test_loader\n"
+        self.write(".github/workflows/checks.yml", WORKFLOW.replace(line, line + "          python -m unittest tests.test_table\n"))
+        self.commit()
+        git(self.root, "checkout", "-q", "-B", "work")
+
+    def test_the_rows_run_with_the_tools_engine(self) -> None:
+        self.write("src/pkg/core.py", FILES["src/pkg/core.py"] + "\n# 直した\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertIn("写しを持たないので、 この道具の clone の物を読みます", text)
+        self.assertNotIn("仕組みを分ける前の形", text)
+        self.assertEqual(self.rows(text), {"核の守り"}, text)
+        self.assertIn("変異の行 1（scripts/ci の表。 組 1/1）", text)
+        self.assertIn("結果: PASS（先に流した範囲だけ）（試験 2 のうち落ちた 0・変異の組 1 のうち落ちた 0）", text)
+        self.assertFalse((self.root / "scripts/ci/mutation_engine.py").exists())     # 作業ツリーに仕組みを置かない
+
+    def test_the_table_test_gets_the_tools_clone(self) -> None:
+        self.write("tests/test_table.py", (self.root / "tests/test_table.py").read_text(encoding="utf-8") + "# 直した\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), {"tests/test_table.py"}, text)
+        self.assertIn("python -m unittest tests.test_table", text)
+        self.assertIn("結果: PASS（先に流した範囲だけ）（試験 1 のうち落ちた 0", text)
+
+    def test_a_row_added_to_the_table_is_selected(self) -> None:
+        table = TABLE_CANONICAL.replace('    ("ほかの値",', '    ("足した行", "src/pkg/core.py", "return a + b",'
+                                        ' "return a - b", "tests.test_core"),\n    ("ほかの値",')
+        self.write("scripts/ci/mutation_check.py", table)
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.rows(text), {"足した行"}, text)
+        self.assertIn("表に足した・直した行", text)
+        self.assertNotIn("基準の版の変異の表", text)
+
+    def test_a_table_without_the_copy_or_the_name_is_not_read(self) -> None:
+        """仕組みの写しも `MIRUMEAI_DOT_GITHUB` の読み方も無い表（仕組みを分ける前の形）は、 今までどおり選ばない。"""
+        self.write("scripts/ci/mutation_check.py", TABLE)
+        self.write("src/pkg/core.py", FILES["src/pkg/core.py"] + "\n# 直した\n")
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertIn("仕組みを分ける前の形", text)
+        self.assertNotIn("写しを持たないので", text)
+        self.assertEqual(self.rows(text), set(), text)
+
+
 class UnselectableTest(Base):
     def test_unselectable_changes_stop_before_running(self) -> None:
         for rel in (".github/workflows/checks.yml", "requirements.txt", "scripts/ci/constraints.txt",
@@ -454,6 +541,7 @@ class RunTest(Base):
         self.assertIn("変異の行 1（scripts/ci の表。 組 1/1）", text)
         self.assertIn("結果: PASS（先に流した範囲だけ）（試験 2 のうち落ちた 0・変異の組 1 のうち落ちた 0）", text)
         self.assertNotIn("わざと落ちる", text)                # 選ばなかった落ちる試験は流さない
+        self.assertNotIn("写しを持たないので", text)          # 写しのある表には MIRUMEAI_DOT_GITHUB を渡さない（#509）
         self.assertEqual(self.status(), before)              # 作業ツリーを変えない
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
 

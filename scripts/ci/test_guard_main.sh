@@ -232,7 +232,8 @@ import json,sys
 t,c=sys.argv[1],sys.argv[2]
 key={"NotebookEdit":"notebook_path"}.get(t, "file_path" if t in ("Edit","Write","MultiEdit") else "command")
 print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
-  ( cd "$cwd" && printf '%s' "$payload" | bash "$HOOK" >/dev/null 2>&1 )
+  # GUARD_HOME があれば、 家の道をそれにして流す（Core の置き場の試験。 ほかの試験は家の道を変えない）
+  ( cd "$cwd" && printf '%s' "$payload" | HOME="${GUARD_HOME:-$HOME}" bash "$HOOK" >/dev/null 2>&1 )
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 
@@ -1368,6 +1369,139 @@ t DENY  "gh repo sync --branch main MirumeAI/x"
 t ALLOW "gh repo sync"
 t ALLOW "gh repo sync --branch main"
 t ALLOW "gh repo view MirumeAI/x"
+
+echo "== Core の置き場（development-docs#1064）=="
+# 家の下の MirumeAI/（共通ルールの clone の隣）と、 その外の案件のフォルダに見立てた所。 URL は形だけで、 網には出ない
+H="$WORK/home"; mkdir -p "$H/MirumeAI" "$H/case"
+setup_with_origin() { setup_repo "$1" "$2"; git -C "$1" remote add origin "$3"; }
+setup_with_origin "$H/MirumeAI/GDM-inspection" feature/1-x https://github.com/MirumeAI/GDM-inspection.git
+git -C "$H/MirumeAI/GDM-inspection" worktree add -q -b feature/9-x "$H/MirumeAI/GDM-inspection-9"
+setup_with_origin "$H/case/GDM-inspection" feature/1-x https://github.com/MirumeAI/GDM-inspection.git
+setup_with_origin "$H/case/GDM-inspection-engine" feature/1-x git@github.com:MirumeAI/GDM-inspection-engine.git
+setup_with_origin "$H/case/GDM-machine-vision" feature/1-x https://github.com/MirumeAI/GDM-machine-vision.git
+setup_with_origin "$H/case/customer-x" feature/1-x https://github.com/MirumeAI/customer-x.git
+# 外の clone の作業ツリーを MirumeAI/ の下に置いた物と、 外の clone を指すリンク（どちらも外の扱い）
+git -C "$H/case/GDM-inspection" worktree add -q -b feature/10-y "$H/MirumeAI/GDM-inspection-10"
+ln -s "$H/case/GDM-inspection" "$H/MirumeAI/link-core"
+# pushurl だけが Core を指す Repository
+setup_with_origin "$H/case/push-only" feature/1-x https://github.com/MirumeAI/customer-y.git
+git -C "$H/case/push-only" config remote.origin.pushurl https://github.com/MirumeAI/GDM-inspection.git
+tc() { GUARD_HOME="$H" t "$@"; }
+
+# 外の Core の Repository の commit を作る・送る・取る
+for c in "git commit -m x" "git commit --allow-empty -m x" "git fetch" "git fetch origin" "git pull" \
+         "git push origin feature/1-x" "git merge x" "git rebase main" "git cherry-pick x" "git revert x" \
+         "git am x" "git remote update"; do
+  tc DENY "$c" "$H/case/GDM-inspection"
+done
+tc DENY  "git fetch origin"                              "$H/case/GDM-inspection-engine"
+tc DENY  "git -C $H/case/GDM-inspection fetch"          "$H"
+tc DENY  "cd $H/case/GDM-inspection && git fetch"       "$H"
+tc DENY  "git fetch"                                     "$H/MirumeAI/GDM-inspection-10"
+tc DENY  "git fetch"                                     "$H/MirumeAI/link-core"
+tc DENY  "git commit -m x"                               "$H/case/push-only"
+tc DENY  "git push https://github.com/MirumeAI/GDM-inspection feature/1-x" "$H/case/customer-x"
+# Core の作業ツリーを作る・動かす
+tc DENY  "git worktree add ../GDM-inspection-11 -b feature/11-z"              "$H/case/GDM-inspection"
+tc DENY  "git worktree add $H/MirumeAI/GDM-inspection-12 -b feature/12-w"     "$H/case/GDM-inspection"
+tc DENY  "git worktree add $H/case/GDM-inspection-13 -b feature/13-v"         "$H/MirumeAI/GDM-inspection"
+tc DENY  "git worktree move $H/MirumeAI/GDM-inspection-9 $H/case/moved"       "$H/MirumeAI/GDM-inspection"
+tc DENY  "git worktree add --weird ../GDM-inspection-14"                      "$H/MirumeAI/GDM-inspection"
+tc DENY  "git worktree add \$D -b feature/15-u"                               "$H/MirumeAI/GDM-inspection"
+# Core の clone を作る
+tc DENY  "git clone https://github.com/MirumeAI/GDM-inspection"                "$H/case"
+tc DENY  "git clone https://GitHub.com/MirumeAI/GDM-Inspection.git/ x"         "$H/case"
+tc DENY  "git clone git@github.com:MirumeAI/GDM-inspection-engine.git"         "$H/case"
+tc DENY  "git clone -b main --depth 1 https://github.com/MirumeAI/GDM-inspection $H/case/y" "$H/MirumeAI"
+tc DENY  "git clone https://github.com/MirumeAI/GDM-inspection ~/case/q"       "$H/MirumeAI"
+tc DENY  "git clone --separate-git-dir $H/case/g https://github.com/MirumeAI/GDM-inspection" "$H/MirumeAI"
+tc DENY  "git clone $H/case/GDM-inspection z"                                  "$H/case"
+tc DENY  "git clone --weird https://github.com/MirumeAI/GDM-inspection"        "$H/MirumeAI"
+tc DENY  "git clone https://github.com/MirumeAI/GDM-inspection \$D"            "$H/MirumeAI"
+tc DENY  "gh repo clone MirumeAI/GDM-inspection"                               "$H/case"
+tc DENY  "gh repo clone MirumeAI/GDM-inspection-engine x -- -q"                "$H/case"
+tc DENY  "cd $H/case && gh repo clone MirumeAI/GDM-inspection"                 "$H/MirumeAI"
+
+# 共通ルールの clone の隣の中の Core の作業は通す
+for c in "git commit -m x" "git fetch" "git pull" "git push origin feature/1-x" "git status"; do
+  tc ALLOW "$c" "$H/MirumeAI/GDM-inspection"
+done
+tc ALLOW "git fetch"                                                 "$H/MirumeAI/GDM-inspection-9"
+tc ALLOW "git worktree add ../GDM-inspection-16 -b feature/16-t"    "$H/MirumeAI/GDM-inspection"
+tc ALLOW "git clone https://github.com/MirumeAI/GDM-inspection"      "$H/MirumeAI"
+tc ALLOW "git clone -q https://github.com/MirumeAI/GDM-inspection-engine ~/MirumeAI/GDM-inspection-engine" "$H/case"
+tc ALLOW "gh repo clone MirumeAI/GDM-inspection-engine"              "$H/MirumeAI"
+# 外の Core でも、 読むだけ・片付け・Issue と Pull Request の操作は通す
+for c in "git status" "git log --oneline -1" "git diff" "git show HEAD" "git worktree list" "git worktree prune"; do
+  tc ALLOW "$c" "$H/case/GDM-inspection"
+done
+tc ALLOW "gh issue create --repo MirumeAI/GDM-inspection --title x --body y"     "$H/case/customer-x"
+tc ALLOW "gh issue comment 5 --repo MirumeAI/GDM-inspection-engine --body y"     "$H/case/customer-x"
+tc ALLOW "gh pr view 5 --repo MirumeAI/GDM-inspection"                           "$H/case/customer-x"
+# マシンビジョンの Core（#1064 の決定の外）と、 案件の顧客 Repository は止めない
+for c in "git commit -m x" "git fetch" "git push origin feature/1-x"; do
+  tc ALLOW "$c" "$H/case/GDM-machine-vision"
+  tc ALLOW "$c" "$H/case/customer-x"
+done
+tc ALLOW "git clone https://github.com/MirumeAI/GDM-machine-vision"   "$H/case"
+tc ALLOW "git clone https://github.com/MirumeAI/customer-x"           "$H/case"
+# -C・cd の先と作る先の `~` は家の道として読む
+setup_with_origin "$H/case/PDM" feature/1-x https://github.com/MirumeAI/PDM.git
+tc DENY  "git -C ~/case/GDM-inspection fetch"                                     "$H"
+tc DENY  "cd ~/case/GDM-inspection && git commit -m x"                            "$H"
+tc DENY  "cd ~ && cd case/GDM-inspection-engine && git fetch"                     "$H"
+tc DENY  "git -C ~/MirumeAI/GDM-inspection worktree add ~/case/wt -b feature/17-s" "$H"
+tc DENY  "cd ~/case && git clone https://github.com/MirumeAI/GDM-inspection"      "$H/MirumeAI"
+tc DENY  "cd ~/case && gh repo clone MirumeAI/GDM-inspection-engine"              "$H/MirumeAI"
+tc ALLOW "git -C ~/MirumeAI/GDM-inspection fetch"                                 "$H/case"
+tc ALLOW "cd ~/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection"  "$H/case"
+# 頭の `$HOME`・`${HOME}`（とその下）も家の道として読む（#471 の Reviewer B の 2 回目の MINOR-1）
+tc DENY  "git -C \$HOME/case/GDM-inspection fetch"                                 "$H"
+tc DENY  "git -C \"\$HOME/case/GDM-inspection\" pull 2>&1 | tail -3"                "$H"
+tc DENY  "git -C \$HOME/case/GDM-inspection pull | cat"                             "$H"
+tc DENY  "cd \"\${HOME}/case/GDM-inspection\" && git fetch 2>&1 | tail -3"          "$H"
+tc DENY  "git -C \${HOME}/case/GDM-inspection fetch | cat"                          "$H"
+tc DENY  "{ git -C \${HOME}/case/GDM-inspection-engine fetch; } | cat"              "$H"
+tc DENY  "git -C \"\$HOME/MirumeAI/GDM-inspection\" worktree add ../../case/wt3 2>&1 | tail -1" "$H"
+tc DENY  "cd \$HOME/case && gh repo clone MirumeAI/GDM-inspection 2>&1 | tail -1"  "$H/MirumeAI"
+tc ALLOW "git -C \"\$HOME/MirumeAI/GDM-inspection\" fetch 2>&1 | tail -1"           "$H/case"
+tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection 2>&1 | tail -1" "$H/case"
+tc ALLOW "cd \${HOME}/MirumeAI && git clone https://github.com/MirumeAI/GDM-inspection" "$H/case"
+# 作る先の頭の `$HOME`・`${HOME}` も家の道として読む（place_of。 読まないと、 作る先が読めずに隣の中でも止める）
+tc ALLOW "git worktree add \$HOME/MirumeAI/GDM-inspection-18 -b feature/18-r"     "$H/MirumeAI/GDM-inspection"
+tc ALLOW "git worktree add \"\${HOME}/MirumeAI/GDM-inspection-19\" -b feature/19-q" "$H/MirumeAI/GDM-inspection"
+tc ALLOW "git clone https://github.com/MirumeAI/GDM-inspection \$HOME/MirumeAI/GDM-inspection-x" "$H/case"
+tc ALLOW "gh repo clone MirumeAI/GDM-inspection \${HOME}/MirumeAI/GDM-inspection-y" "$H/case"
+tc DENY  "git worktree add \$HOME/case/wt4 -b feature/20-p"                       "$H/MirumeAI/GDM-inspection"
+tc DENY  "git clone https://github.com/MirumeAI/GDM-inspection \${HOME}/case/z"    "$H/MirumeAI"
+# Core の照らしは、 前の読み方（raw）と #472 の後の合わさった読み方（joined）の両方で流れる。 片方の読み方だけが
+# 止める形も置き、 どちらかが抜けたら気づけるようにする（#471 の Reviewer A の 2 回目の MINOR-1・B の 2 回目の MINOR-2）
+# 管のある形（読めない形。 fetch・pull・clone は #472 の書き込みに数えないので、 raw の読み方が止める）
+tc DENY  "cd ~/case/GDM-inspection && git fetch 2>&1 | tail -1"                   "$H"
+tc DENY  "git -C ~/case/GDM-inspection pull 2>&1 | tail -1"                       "$H"
+tc DENY  "git -C $H/case/GDM-inspection-engine fetch | cat"                       "$H"
+tc DENY  "cd ~/case && gh repo clone MirumeAI/GDM-inspection 2>&1 | tail -1"      "$H/MirumeAI"
+tc ALLOW "git -C ~/MirumeAI/GDM-inspection fetch 2>&1 | tail -1"                  "$H/case"
+# 続けた cd・pushd・`;`・別名（joined の読み方が止める）
+tc DENY  "cd $H/case && cd GDM-inspection && git fetch"                           "$H"
+tc DENY  "cd $H/case/GDM-inspection; git fetch"                                   "$H"
+tc DENY  "pushd $H/case/GDM-inspection && git fetch"                              "$H"
+tc DENY  "git -c alias.zz=fetch zz"                                               "$H/case/GDM-inspection"
+# Core の前の名前（GitHub が今の Core へ転送する）も Core と読む
+tc DENY  "git clone https://github.com/MirumeAI/PDM"                              "$H/case"
+tc DENY  "git clone git@github.com:MirumeAI/Image-Acquisition-PDM.git"            "$H/case"
+tc DENY  "gh repo clone MirumeAI/Image-Acquisition-PDM"                           "$H/case"
+tc DENY  "git fetch"                                                              "$H/case/PDM"
+# remote の旗を飛ばして子命令を読む・--git-dir で別の Repository を指す remote と worktree は止める
+tc DENY  "git remote -v update"                                                   "$H/case/GDM-inspection"
+tc DENY  "git --git-dir=$H/case/GDM-inspection/.git remote update"                "$H"
+tc DENY  "git --git-dir=$H/case/GDM-inspection/.git worktree add $H/case/wt2"     "$H"
+tc ALLOW "git remote -v"                                                          "$H/case/GDM-inspection"
+# -C の先が読めない（ほかの $ のある道）ときは、 Core かを決められないので、 Core の照らしは通して決まりの文に
+# 任せる（そのような場所の commit は、 Branch の照らしが Branch を読めずに止める）
+tc ALLOW "git -C \$X fetch"                                           "$H/case"
+tc ALLOW "git -C \$HOMEX/case/GDM-inspection fetch"                   "$H"
+tc DENY  "git -C \$X commit -m x"                                     "$H/case"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

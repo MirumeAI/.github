@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import io
@@ -23,7 +24,6 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "ci"))
 
 import standard_metrics as M  # noqa: E402
 
@@ -259,9 +259,11 @@ class RowsTest(unittest.TestCase):
         self.assertIn(7, M.NOT_COUNTED)
 
     def test_shown_names_are_the_names_the_sync_tool_shows(self):
-        """名前を出してよい Repository は、 写しの同期の道具が名前を出す物（`KNOWN`）と正本だけ。"""
-        import sync_copies
-        self.assertEqual(set(M.CORES) | set(M.INFRA), set(sync_copies.KNOWN) | {".github"})
+        """名前を出してよい Repository は、 写しの同期の道具が名前を出す物（`KNOWN`）と正本だけ（道具は読み込まず、 字から読む）。"""
+        tree = ast.parse((HERE.parent / "ci" / "sync_copies.py").read_text(encoding="utf-8"))
+        known = next(ast.literal_eval(n.value) for n in tree.body
+                     if isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["KNOWN"])
+        self.assertEqual(set(M.CORES) | set(M.INFRA), set(known) | {".github"})
 
 
 class ClassifyTest(unittest.TestCase):

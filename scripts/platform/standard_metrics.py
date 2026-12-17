@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import base64
 import calendar
+import importlib.util
 import json
 import re
 import subprocess
@@ -49,10 +50,23 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "ci"))
 
-import evaluation_record_check as ERC  # noqa: E402  評価の記録の型の検査（照らしは work-setup.py の check_record）
-import standard_layout_check as SLC  # noqa: E402  標準の置き場と生成物の検査（数の 1 行の JSON）
+
+def _load(name: str):
+    """この Repository の `scripts/ci/` の検査を道で読み込む（名前の import にしない。 依存の宣言漏れの検査は、 同じ置き場の
+    物のほかを外の依存と読むため。 評価の記録の型の検査が `work-setup.py` を読む形と同じ）。"""
+    spec = importlib.util.spec_from_file_location(f"_{name}_for_standard_metrics", HERE.parent / "ci" / f"{name}.py")
+    if spec is None or spec.loader is None:
+        raise ImportError(name)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+#: 評価の記録の型の検査（照らしは `work-setup.py` の `check_record`）と、 標準の置き場と生成物の検査（数の 1 行の JSON）
+ERC = _load("evaluation_record_check")
+SLC = _load("standard_layout_check")
 
 ORG = "MirumeAI"
 #: 出す JSON の形の版（形を変えたら上げる）

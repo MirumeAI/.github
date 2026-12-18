@@ -2027,6 +2027,7 @@ class MainTest(unittest.TestCase):
                 ({}, {"listen": {"host": "192.0.2.1", "ui_port": c0.ui_port(), "gdm_port": self.gk.port}},
                  "待ち受けがこの機械"),
                 ({}, {"pids": {"ui": MARKED["ui"], "gdm": MARKED["plain"]}}, "gdm が動いていません"),
+                ({}, {"pids": {"ui": MARKED["ui"], "gdm": MARKED["ui"]}}, "gdm が動いていません"),   # PID の印と違う
                 ({}, {"pids": {}}, "pids"),
                 ({"run_id": "20261211T000000Z-2"}, {}, "今の起動の記録の組でない"),
                 (lambda c: {"record": str(c.home / "runs" / "other.json")}, {}, "今の起動の記録でない"),

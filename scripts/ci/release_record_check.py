@@ -31,6 +31,9 @@ schema 4 は、 製品が使う Core の組（`core_set`）を宣言し、 そ�
     versions.yaml     schema_version が字のままの版の数字でない（YAML が同じ数と読む別の書き方も。 #276）
                       写しの道具の strict の読み方で読めない行がある（引用符・`?` の鍵・流れの形・
                       複数行の値・違う字下げ・同じ鍵の 2 度書きなど。 古い形の 1 も。 #306）
+                      schema 3 で、 撮像側の Core の起動の土台（launch_base/cores.py の _LINE）の読み方で
+                      読めない行がある（引用符で囲んだ値・`:` の後の 2 つ以上の空白・行の終わりの空白など。
+                      strict の読み方は受けるが、 起動の土台は組を起こす前に断る。 #538）
                       選択のほかの項目（配置・検証・移行の経緯。 前の鍵も）がある
                       tag と commit の片方だけ・形の違う値（未選択は両方 null）
                       撮像側を選ばずに PDM だけを選んでいる
@@ -463,6 +466,27 @@ def _strict_problem(name: str, text: str, heads: tuple, nested: bool) -> "str | 
 #: versions.yaml の節の見出しになる鍵（値を書かない行。 どの形の版の Core の鍵も、 段 6 で外した前の鍵も）
 _VERSIONS_HEADS = tuple(dict.fromkeys([*VERSIONS_CORES, *(k for c in CORE_SETS.values() for k in c), *FORMER_KEYS]))
 
+#: 撮像側の Core の製品の起動の土台（`mirumeai_gdm_inspection_engine/launch_base/cores.py` の `read_versions` の `_LINE`。
+#: v0.19.0 と同じ字）が、 形の版 3 の versions.yaml の行（空白だけの行と注釈の行のほか）に求める形: 一番上の鍵か、 2 つの空白で
+#: 字下げした 1 段。 鍵は英小文字か `_` で始まる。 値は**引用符で囲まない字のまま**で、 `:` の後の空白は 1 つ。 後ろには空白と
+#: 注釈だけを置ける（行の終わりの空白は置けない）。 strict の読み方（`_strict_line`。 写しの道具と同じ）は、 同じ行で閉じた
+#: 引用符の値・`:` の後の 2 つ以上の空白・行の終わりの空白も受けるが、 起動の土台は断り、 組を起こす前の照らしで初めて
+#: 止まった（#538）。 起動の土台を緩めず、 この検査が同じ形を求める（開発の venv の道具の `--release` の `LAUNCH_LINE` と同じ
+#: 字。 試験が比べる）。 起動の土台は形の版 3 のほかを断るので、 照らすのは形の版 3 だけ
+_LAUNCH_LINE = re.compile(r"(?P<indent>(?:  )?)(?P<key>[a-z_][a-z0-9_]*):(?: (?P<value>[A-Za-z0-9_./+~-]+))?(?: +#.*)?")
+
+
+def _launch_problem(name: str, text: str) -> "str | None":
+    """形の版 3 の versions.yaml の行を、 撮像側の Core の起動の土台の読み方（`_LAUNCH_LINE`）で照らす。 読み飛ばす行は起動の
+    土台と同じ（空白だけの行と、 前に ASCII の空白を置いてよい注釈の行）。 合わなければ最初の理由、 合えば None。"""
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        if not _LAUNCH_LINE.fullmatch(line):
+            return (f"{name} の {n} 行目: 撮像側の Core の起動の土台が読めない形です（値は引用符で囲まずに字のまま書き、"
+                    " `:` の後の空白は 1 つにし、 行の終わりに空白を置かない。 起動の土台は、 組を起こす前の照らしで止まる。 #538）")
+    return None
+
 
 def _count(v, least: int) -> bool:
     """ファイルの数・大きさ（整数。 真偽は数として読まない）。"""
@@ -828,6 +852,12 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         errors.append(f"versions.yaml: schema_version の {v!r} は知らない形式です"
                       f"（知っているのは {', '.join(map(str, VERSIONS_SCHEMAS))}）{hint}")
         return
+    if _is_version(v, (3,)):
+        # 起動の土台が読む形の版 3 は、 起動の土台の行の形も求める（strict の読み方より狭い。 #538）。 YAML の読みは strict の
+        # 照らしを通って道具と同じなので、 ほかの照らしは続けて、 直す所をまとめて出す
+        why = _launch_problem("versions.yaml", p.read_text(encoding="utf-8"))
+        if why:
+            errors.append(why)
     cores, top = VERSIONS_CORES, ("schema_version",)
     if _is_version(v, (4,)):
         core_set = d.get("core_set")

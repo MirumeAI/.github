@@ -180,14 +180,20 @@ MUTATIONS = [
      "        if False:",
      "dev.test_make_venvs.GroupTrees.test_a_missing_tree_is_not_made"),
     # ---- 開発の venv の道具の組の venv を配布物から入れる形（--release。 #520） ----
-    # 壊すのは「versions.yaml の値が無ければ入れない」「束と本体の wheel を versions.yaml の値と照らす」「印に配布物から入れた
-    # 組と書く」「作業ツリーから入れた組から移る前に人に聞くよう言って止まる」「配布物から入れた組を作業ツリーの形へ戻さない」
+    # 壊すのは「versions.yaml の値が無ければ入れない」「versions.yaml の行を起動の土台の形で照らす（#538）」「束と本体の wheel を
+    # versions.yaml の値と照らす」「印に配布物から入れた組と書く」「作業ツリーから入れた組から移る前に人に聞くよう言って止まる」
+    # 「配布物から入れた組を作業ツリーの形へ戻さない」
     # 「組の 2 つの venv の入れ方をそろえる」の守り。 束の組合せと作る直前の照らし直しは、 上の試しの行が両方の試験で照らす
     ("venv の道具: --release で versions.yaml の sha256sums_sha256・wheel_sha256 が無くても入れる",
      "dev/make_venvs.py",
      "            if not HEX64.fullmatch(sel[f]):",
      "            if False:",
      "dev.test_make_venvs.ReleaseGroup.test_the_releases_are_checked"),
+    ("venv の道具: --release で versions.yaml の行を撮像側の Core の起動の土台の形で照らさない（#538）",
+     "dev/make_venvs.py",
+     "    launch_lines(path)\n",
+     "\n",
+     "dev.test_make_venvs.ReleaseGroup.test_the_lines_are_read_as_the_launch_base_reads_them"),
     ("venv の道具: --release で束の release.json の commit を versions.yaml と照らさない",
      "dev/make_venvs.py",
      '    if data["tag"] != sel["tag"] or data["commit"] != sel["commit"]:',

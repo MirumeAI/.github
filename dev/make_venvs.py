@@ -107,9 +107,12 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
 フォルダの Product Release の束（`wheelhouse/<Core の置き場>/<タグ>/`）から editable でなく入れる。 Core の作業ツリー・`.venvs/src/`・
 案件のフォルダの Core の clone は、 読まず（git を流さない）・作らず・変えず・消さない。
   - 版: versions.yaml の各 Core の節の tag・commit・sha256sums_sha256・wheel_sha256（どれかが無い・形が違えば止める。 照らさずに
-    入れる形は作らない）。 versions.dev.yaml は読まない（組は Release の版だけを使う。 目標の形）。 流した木に versions.dev.yaml が
-    在れば知らせる（撮像側の起動の土台は、 versions.dev.yaml で選んだ Core が配布物のときは試しの束から入れた物だけを受ける
-    ので、 その木から起こすと、 選んだ Core の照らしで断る。 MirumeAI/GDM-inspection-engine#1068）
+    入れる形は作らない）。 versions.yaml のすべての行は、 strict の読み方に加えて、 撮像側の Core の起動の土台の行の形
+    （LAUNCH_LINE。 値を引用符で囲まない字のまま・`:` の後の空白は 1 つ・行の終わりに空白を置かない）でなければ止める（起動の
+    土台が組を起こす前に断る形で、 組を作らない。 MirumeAI/.github#538）。 versions.dev.yaml は読まない（組は Release の版だけを
+    使う。 目標の形）。 流した木に versions.dev.yaml が在れば知らせる（撮像側の起動の土台は、 versions.dev.yaml で選んだ Core が
+    配布物のときは試しの束から入れた物だけを受けるので、 その木から起こすと、 選んだ Core の照らしで断る。
+    MirumeAI/GDM-inspection-engine#1068）
   - 照らし（据え付けの道具 deploy/bundle/install_venvs.py と同じ形。 どれか外れたら何も作らずに止める。 --check でも照らす）:
     束がタグの置き場に 1 つだけ在る（前の名前と新しい名前の両方に在れば止める）・release.json の tag・commit が versions.yaml と
     同じ・SHA256SUMS の sha256 が sha256sums_sha256 と同じ・束の全部のファイルが SHA256SUMS に載って sha256 が合う（余分・
@@ -2389,6 +2392,13 @@ def make_from_bundles(opts, p: dict, repo: Path, only: "tuple[str, ...]", venv_s
 INSTALL_KEY, RELEASE_INSTALL = "install", "release"
 #: versions.yaml の Core の節で --release が要る値（据え付けの道具の read_versions と同じ）
 RELEASE_FIELDS = ("tag", "commit", "sha256sums_sha256", "wheel_sha256")
+#: 撮像側の Core の製品の起動の土台（`mirumeai_gdm_inspection_engine/launch_base/cores.py` の `read_versions` の `_LINE`。 v0.19.0 と
+#: 同じ字）が versions.yaml の行（空白だけの行と注釈の行のほか）に求める形: 一番上の鍵か、 2 つの空白で字下げした 1 段。 値は
+#: 引用符で囲まない字のままで、 `:` の後の空白は 1 つ。 後ろには空白と注釈だけを置ける。 strict の読み方（strict_line）は同じ行で
+#: 閉じた引用符の値・`:` の後の 2 つ以上の空白・行の終わりの空白も受けるが、 起動の土台は断るので、 --release で組を作っても起こす
+#: 前の照らしで止まる（MirumeAI/.github#538）。 --release は、 何も作る前にこの形も求める（記録の検査の `_LAUNCH_LINE` と同じ字。
+#: 試験が比べる。 strict_line は据え付けの道具と同じ形のまま変えない）
+LAUNCH_LINE = re.compile(r"(?P<indent>(?:  )?)(?P<key>[a-z_][a-z0-9_]*):(?: (?P<value>[A-Za-z0-9_./+~-]+))?(?: +#.*)?")
 #: 作業ツリーから editable で入れた今の組から、 配布物から入れる組へ移るときの案内（目標構造の「移る順」の 4。 頭の説明の
 #: 「移り方」）
 MOVE_TO_RELEASE = ("今の組は、 Core を .venvs/src/ の作業ツリーから editable で入れた形です。 配布物から入れ直すのは目標構造の"
@@ -2411,6 +2421,18 @@ def release_marked(venv: Path) -> "bool | None":
     return _read_mark(venv).get(INSTALL_KEY) == RELEASE_INSTALL
 
 
+def launch_lines(path: Path) -> None:
+    """versions.yaml のすべての行が、 撮像側の Core の起動の土台の行の形（LAUNCH_LINE）か。 読み飛ばす行は起動の土台と同じ
+    （空白だけの行と、 前に ASCII の空白を置いてよい注釈の行）。 違えば、 行の番号を言って止める（MirumeAI/.github#538）。"""
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        if not LAUNCH_LINE.fullmatch(line):
+            raise Stop(f"versions.yaml の {n} 行目: 撮像側の Core の起動の土台が読めない形です（値は引用符で囲まずに字のまま"
+                       "書き、 `:` の後の空白は 1 つにし、 行の終わりに空白を置かない。 --release で組を作っても、 起動の土台が"
+                       "組を起こす前の照らしで止まる。 MirumeAI/.github#538）")
+
+
 def release_pins(repo: Path) -> "dict[str, dict[str, str]]":
     """versions.yaml の各 Core の節の tag・commit・sha256sums_sha256・wheel_sha256（道具の中の Core の名前 → 値）。 無い・形が
     違えば止める（照らさずに入れる形は作らない）。 versions.dev.yaml は読まない。"""
@@ -2418,6 +2440,7 @@ def release_pins(repo: Path) -> "dict[str, dict[str, str]]":
     if not path.is_file():
         raise Stop("versions.yaml がありません（--release は versions.yaml の Release の版の配布物から入れる）")
     sections = _versions_yaml_sections(path)
+    launch_lines(path)
     out = {}
     for key in CORES:
         sel = {f: (sections.get(key, {}).get(f) or "").split("#", 1)[0].strip().strip("'\"") for f in RELEASE_FIELDS}

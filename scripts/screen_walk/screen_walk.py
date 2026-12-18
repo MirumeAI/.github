@@ -68,12 +68,22 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 - 写し・記録・一時の置き場は本人だけのもの（流す間は umask 077）。写しと結果（`walk.json`）は作業ルートの
   `app_run/screen_walk/<時刻>-<PID>/` に置く（顧客のデータ）。写しの見出しの利用者の名前は伏せる
 - 組: 画面の段が決めた組を、道具自身が照らし直す（口がこの機械の http の口〔`http://127.0.0.1:<番号>`〕で、
-  起動の記録が作業ルートの今の記録で、開発の機体のデモの組で、口の番号が記録の待ち受けの番号に入り、記録の
-  どの役の処理も PID の印と合って組の印を持つ）。外れたら始める前に止める。照らした組は写し取って固め（変えられない
-  形）、門・直の要求・ログイン・記録はその写しを使う
-- 作業ルート・合言葉のファイル・起動の記録の設定の置き場所は、案件のフォルダ（画面の段のファイルがある Git の
-  作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る。ブラウザの一時の置き場とログインの
-  失敗の印は、案件のフォルダの `.cache/screen-walk/` に置く
+  起動の記録が今の記録で、開発の機体の組で、記録の作業ルートが渡した作業ルートと同じで、口の番号が記録の待ち受けの
+  番号に入り、記録のどの役の処理も PID の印と合って組の印を持つ）。外れたら始める前に止める。照らした組は写し取って
+  固め（変えられない形）、門・直の要求・ログイン・記録はその写しを使う。読む起動の記録は 2 つの形（どちらも同じ照らしを
+  通し、形ごとの照らしを足す。MirumeAI/.github#539）:
+  - 撮像側の Core の製品の起動の土台（`mirumeai_gdm_inspection_engine.product_launch`。MirumeAI/GDM-inspection-engine#1021）
+    の記録: 画面の段が組の `config_root`（設定の置き場所）を渡し、その親の `.state/serve/` の `state/run_id`・
+    `state/<役>.pid`・`runs/<run_id>.json`。記録の形の版は 1（撮像側の v0.19.0）と 2（`paths` に `repo` と `machine` を
+    足した形。MirumeAI/GDM-inspection-engine#1094）だけを読み、`mode` が `dev`・`usable_as_validation` が偽・記録の
+    `run_id` が状態の印と同じ・`paths` の `config_root` と `serve_home` が渡した設定の置き場所とその serve の置き場と
+    同じことを照らす（版 1 は `repo`・`machine` を持たず、版 2 は両方を絶対の道で持つ）
+  - 前の案件の起動の命令の記録: 作業ルートの `app_run/state/run_id`・`app_run/state/<役>.pid`・
+    `app_run/runs/<run_id>.json`。`dev` が真で `mode` が `demo`（開発の機体のデモの組）であることを照らす
+- 作業ルート・合言葉のファイル・起動の記録の設定の置き場所と起動の土台の serve の置き場は、案件のフォルダ（画面の段の
+  ファイルがある Git の作業ツリーの 1 つ上。引数では動かせない。印を避けて流し直せないように）の中に限る（設定の置き場所と
+  serve の置き場は、記録を読む前に照らす）。ブラウザの一時の置き場とログインの失敗の印は、案件のフォルダの
+  `.cache/screen-walk/` に置く
 
 道具が照らさない前提（流す人が守る。外れた機体では流さない）:
 
@@ -142,6 +152,11 @@ USER_BADGE = '[data-hdr="user"]'
 SECRET_FIELDS = "#p, input[type=password], input[autocomplete$=password]"
 #: 起動の皮が組の処理に渡す印
 RUN_MARK = "MIRUME_APP_RUN_ID"
+#: 撮像側の Core の製品の起動の土台の serve の置き場（設定の置き場所の親の下。撮像側の `product_launch` の `SERVE_HOME`）
+SERVE_HOME = (".state", "serve")
+#: 読む起動の土台の記録の形の版 → `paths` に要る道の鍵（1 は撮像側の v0.19.0。2 は `repo` と `machine` を足した形。
+#: MirumeAI/GDM-inspection-engine#1094）。ここに無い版は読まずに止める。どれかの版が要る鍵は、要らない版の記録にあっても止める
+SERVE_SCHEMAS: "Mapping[int, tuple[str, ...]]" = MappingProxyType({1: (), 2: ("repo", "machine")})
 #: ログインが通らなかった印（キャッシュの置き場の screen-walk/ の下。人が確かめて消す）
 LOGIN_FAILED = "LOGIN_FAILED"
 LOGIN_PATH = "/auth/login"
@@ -255,8 +270,11 @@ def read_secret(path: Path) -> Secret:
 class Group:
     """画面を開く組。origins は役の名前 → 口（`http://127.0.0.1:<番号>`）。login はログインする口（どれかの役の口）。
 
-    config_root は、流す前と後に照らす設定の置き場所（起動の記録にあれば）。info は画面の段が記録に残す値（commit など）。
-    画面の段の find_group は dict で渡す。道具が照らした後の組は、origins と info を変えられない形に写し取った物。
+    record は起動の記録の道（起動の土台の組は `<config_root の親>/.state/serve/runs/<run_id>.json`、前の起動の命令の組は
+    `<作業ルート>/app_run/runs/<run_id>.json`）。config_root は起動の記録の設定の置き場所（絶対の道。起動の土台の組では
+    要る: 道具は serve の置き場をここから決める。前の起動の命令の組では、記録にあれば渡す）。info は画面の段が記録に残す値
+    （commit など）。画面の段の find_group は dict で渡す。道具が照らした後の組は、origins と info を変えられない形に
+    写し取った物。
     """
     run_id: str
     record: Path
@@ -268,12 +286,14 @@ class Group:
 
 @dataclass(frozen=True)
 class RunRecord:
-    """起動の記録を読んで、共通の照らしを通した物（画面の段が自分の照らしを足す）。"""
+    """起動の記録を読んで、共通の照らしを通した物（画面の段が自分の照らしを足す）。config_root は、起動の土台の記録を
+    読んだときに渡した設定の置き場所（前の起動の命令の記録では None）。"""
     run_id: str
     path: Path
     rec: "dict[str, Any]"
     origins: "dict[str, str]"
     pids: "dict[str, int]"
+    config_root: "Path | None" = None
 
 
 def run_marked(pid: int, run_id: str) -> bool:
@@ -299,16 +319,65 @@ def _int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def read_run_record(work_root: Path, *, roles: "dict[str, str]", alive=run_marked,
-                    start_hint: str = "先に起動の命令で組を起こしてください") -> RunRecord:
-    """作業ルートの起動の記録（`app_run/state/run_id` と `app_run/runs/<run_id>.json`）を読み、共通の照らしを流す。
+def serve_home(config_root: Path) -> Path:
+    """起動の土台の serve の置き場（設定の置き場所の親の `.state/serve/`。作業ルートの外）。"""
+    return config_root.parent.joinpath(*SERVE_HOME)
 
-    roles は役の名前 → 記録の `listen` の口の番号の鍵（例 `{"ui": "ui_port", "gdm": "gdm_port"}`）。照らすこと:
-    記録の名前の形・「起動した」で終わっていない・開発の機体のデモ（`dev` が真・`mode` が demo）・記録の作業ルートが
-    渡した作業ルートと同じ・役ごとの PID が PID の印（`app_run/state/<役>.pid`）と合い、組の印を持つ・待ち受けが
-    この機械の口・口の番号が役ごとに違う。
+
+def check_record(rec: Any, record: Path, run_id: str, work_root: Path, config_root: "Path | None") -> None:
+    """起動の記録の中身の照らし（read_run_record と道具の照らし直しが同じに流す）。外れたら Stop。
+
+    どちらの形でも: 「起動した」で終わっていない・記録の作業ルートが渡した作業ルートと同じ。config_root が None なら
+    前の起動の命令の記録で、開発の機体のデモの組（`dev` が真・`mode` が demo）。config_root があれば起動の土台の記録で、
+    形の版が `SERVE_SCHEMAS` の物・記録の `run_id` が状態の印と同じ・開発の機体の組（`mode` が dev・
+    `usable_as_validation` が偽）・`paths` の `config_root` と `serve_home` が渡した設定の置き場所とその serve の置き場と
+    同じ・版で決まる道（`repo`・`machine`）が、その版なら絶対の道であり、その版でなければ無い。
     """
-    run = work_root / "app_run"
+    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
+        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {record}")
+    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
+    if config_root is None:
+        if rec.get("dev") is not True or rec.get("mode") != "demo":
+            raise Stop(f"開発の機体のデモの組でない（前の起動の命令の組は、開発の機体のデモの組だけを相手にする）: {record}")
+    else:
+        version = rec.get("schema_version")
+        want = SERVE_SCHEMAS.get(version) if _int(version) else None
+        if want is None:
+            raise Stop(f"起動の土台の記録の形の版が違う（{'・'.join(map(str, SERVE_SCHEMAS))} だけを読む）: {record}")
+        if rec.get("run_id") != run_id:
+            raise Stop(f"起動の土台の記録の組の名前が、状態の印（state/run_id）と合わない: {record}")
+        if rec.get("mode") != "dev" or rec.get("usable_as_validation") is not False:
+            raise Stop(f"開発の機体の組でない（起動の土台の組は、mode が dev の組だけを相手にする）: {record}")
+        if paths.get("config_root") != str(config_root) or paths.get("serve_home") != str(serve_home(config_root)):
+            raise Stop(f"起動の土台の記録の設定の置き場所が、画面の段が決めた設定の置き場所と違う: {record}")
+        for key in sorted({k for keys in SERVE_SCHEMAS.values() for k in keys}):
+            have = paths.get(key)
+            if key in want and not (isinstance(have, str) and os.path.isabs(have)):
+                raise Stop(f"起動の土台の記録（形の版 {version}）の paths に {key} の絶対の道が無い: {record}")
+            if key not in want and key in paths:
+                raise Stop(f"起動の土台の記録（形の版 {version}）の paths に、その版に無い {key} がある: {record}")
+    if paths.get("work_root") != str(work_root):
+        raise Stop(f"起動の記録の作業ルートが違う: {record}")
+
+
+def read_run_record(work_root: Path, *, roles: "dict[str, str]", alive=run_marked,
+                    start_hint: str = "先に起動の命令で組を起こしてください",
+                    config_root: "Path | None" = None) -> RunRecord:
+    """組の起動の記録を読み、共通の照らしを流す。
+
+    config_root（設定の置き場所の絶対の道）を渡すと、撮像側の Core の製品の起動の土台の記録（設定の置き場所の親の
+    `.state/serve/` の `state/run_id` と `runs/<run_id>.json`。PID の印は `state/<役>.pid`）を読む。渡さなければ、前の
+    起動の命令の記録（作業ルートの `app_run/state/run_id` と `app_run/runs/<run_id>.json`。PID の印は
+    `app_run/state/<役>.pid`）を読む。roles は役の名前 → 記録の `listen` の口の番号の鍵（例
+    `{"ui": "ui_port", "gdm": "gdm_port"}`）。照らすこと: 記録の名前の形・記録の中身（`check_record`）・役ごとの PID が
+    PID の印と合い、組の印を持つ・待ち受けがこの機械の口・口の番号が役ごとに違う。
+    """
+    if config_root is None:
+        run = work_root / "app_run"
+    elif not isinstance(config_root, Path) or not config_root.is_absolute():
+        raise Stop(f"設定の置き場所は絶対の道（Path）で渡してください: {config_root}")
+    else:
+        run = serve_home(config_root)
     try:
         run_id = (run / "state" / "run_id").read_text(encoding="utf-8").strip()
     except OSError:
@@ -320,13 +389,7 @@ def read_run_record(work_root: Path, *, roles: "dict[str, str]", alive=run_marke
         rec = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         raise Stop(f"起動の記録を読めません: {path}") from None
-    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
-        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {path}")
-    if rec.get("dev") is not True or rec.get("mode") != "demo":
-        raise Stop(f"開発の機体のデモの組でない（この道具は開発の機体のデモの組だけを相手にする）: {path}")
-    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
-    if paths.get("work_root") != str(work_root):
-        raise Stop(f"起動の記録の作業ルートが違う: {path}")
+    check_record(rec, path, run_id, work_root, config_root)
     pids_rec = rec.get("pids") if isinstance(rec.get("pids"), dict) else {}
     pids: "dict[str, int]" = {}
     for name in roles:
@@ -350,7 +413,7 @@ def read_run_record(work_root: Path, *, roles: "dict[str, str]", alive=run_marke
         origins[name] = f"http://{host}:{p}"
     if len(set(origins.values())) != len(origins):
         raise Stop("起動の記録の組の口が重なっています")
-    return RunRecord(run_id, path, rec, origins, pids)
+    return RunRecord(run_id, path, rec, origins, pids, config_root)
 
 
 # ------------------------------------------------------------------ 環境・口・確かめ
@@ -1109,7 +1172,9 @@ class CaseTool:
     - description: `--help` の説明
     - steps: 段の名前の並び（`--steps` で名指しできる。`login` は道具の名前なので使えない）
     - find_group(work_root) -> Group: 起動の記録から組を決める（`read_run_record` で共通の照らしを流し、案件の照らしを足す）。
-      道具が照らし直し、写し取って固めた組を、ほかの hook と `run.group` に渡す
+      起動の土台の組は、`read_run_record` に設定の置き場所（`config_root`）を渡し、組の `record` と `config_root` に
+      読んだ記録の道と同じ設定の置き場所を入れる（`RunRecord.path`・`RunRecord.config_root`）。道具が照らし直し、写し
+      取って固めた組を、ほかの hook と `run.group` に渡す
     - walk(run: Run): 画面を押す（`run.new_context`・`run.login`・`run.step`・`run.close` を使う。`run.login` は
       1 つの流れで 1 度だけ。ログインの前に `run.close(ctx, logout=True)` を呼ぶと、その流れのセッションを終えた
       扱いになり、その後の `run.login` は送らずに止まる。ログアウトつきで閉じるのは、ログインの後にする）
@@ -1578,21 +1643,27 @@ def _hook(name: str, fn, *args):
 ROLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
-def check_group(work_root: Path, group: "Group", *, _alive=run_marked) -> "Group":
+def check_group(work_root: Path, group: "Group", *, case: Path, _alive=run_marked, _check=check_record) -> "Group":
     """画面の段が決めた組を、道具自身が照らし直し、照らした組を写し取って固めた物を返す。
 
     画面の段の find_group の誤りで、外の口や別の組へ行かないように照らす: 口がどれも `http://127.0.0.1:<番号>` の形・
-    ログインする口が組の口・起動の記録が作業ルートの今の記録（`app_run/runs/<app_run/state/run_id>.json`）・記録が
-    「起動した」で終わっていない開発の機体のデモの組で、作業ルートが同じ・記録のどの役の処理も PID の印
-    （`app_run/state/<役>.pid`）と合い、組の印を持つ・待ち受けがこの機械の口・口の番号が記録の待ち受けの番号に入る。
+    ログインする口が組の口・設定の置き場所（あれば）が案件のフォルダ（case）の中・起動の記録が今の記録（起動の土台の
+    組は `<config_root の親>/.state/serve/runs/<state/run_id>.json` で、serve の置き場も案件のフォルダの中。前の起動の
+    命令の組は `<作業ルート>/app_run/runs/<app_run/state/run_id>.json`。どちらの形かは画面の段が決めた記録の道で
+    分け、どちらでもなければ止める）・記録の中身（`check_record`。「起動した」で終わっていない開発の機体の組で、作業
+    ルートが同じなど）・記録のどの役の処理も PID の印（同じ置き場の `state/<役>.pid`）と合い、組の印を持つ・待ち受けが
+    この機械の口・口の番号が記録の待ち受けの番号に入る。
     返す組の origins と info は変えられない形（照らした後に画面の段の hook が変えても、門・直の要求・記録は変わらない）。
-    _alive は組の印の照らし（定義の時に決まる。画面の段が module の関数を差し替えても変わらない）。
+    _alive は組の印の照らし、_check は記録の中身の照らし（定義の時に決まる。画面の段が module の関数を差し替えても
+    変わらない）。
     """
     if not isinstance(group, Group) or not isinstance(group.origins, dict) or not group.origins \
             or not isinstance(group.info, dict) or not isinstance(group.run_id, str) \
             or not isinstance(group.login, str) or not isinstance(group.record, Path) \
-            or not (group.config_root is None or isinstance(group.config_root, Path)):
-        raise Stop("画面の段の find_group が組（Group。record と config_root は Path、origins と info は dict）を返しません")
+            or not (group.config_root is None
+                    or (isinstance(group.config_root, Path) and group.config_root.is_absolute())):
+        raise Stop("画面の段の find_group が組（Group。record と config_root は Path〔config_root は絶対の道〕、"
+                   "origins と info は dict）を返しません")
     origins = dict(group.origins)
     ports = []
     for name, origin in origins.items():
@@ -1604,27 +1675,31 @@ def check_group(work_root: Path, group: "Group", *, _alive=run_marked) -> "Group
         raise Stop("組の口が重なっています")
     if group.login not in origins.values():
         raise Stop("ログインする口が、組の口でない")
-    run = work_root / "app_run"
+    if group.config_root is not None:         # 記録を読む前に照らす（起動の土台の組は、ここから serve の置き場を決める）
+        inside(group.config_root, case, "起動の記録の設定の置き場所")
+    if group.record.parent == work_root / "app_run" / "runs":
+        run, config_root = work_root / "app_run", None
+    elif group.config_root is not None and group.record.parent == serve_home(group.config_root) / "runs":
+        run, config_root = serve_home(group.config_root), group.config_root
+        inside(run, case, "起動の土台の serve の置き場")
+    else:
+        raise Stop("画面の段が決めた起動の記録が、今の起動の記録でない（作業ルートの前の起動の命令の記録〔app_run/runs/〕"
+                   "でも、設定の置き場所の起動の土台の記録〔設定の置き場所の親の .state/serve/runs/〕でもない。起動の土台の"
+                   "組は、画面の段が組の config_root に設定の置き場所を入れる）")
     try:
         run_id = (run / "state" / "run_id").read_text(encoding="utf-8").strip()
     except OSError:
         raise Stop(f"組が動いていません（{run}/state/run_id が無い）") from None
     if not RUN_ID.fullmatch(run_id) or group.run_id != run_id:
-        raise Stop("画面の段が決めた組が、作業ルートの今の起動の記録の組でない")
+        raise Stop("画面の段が決めた組が、今の起動の記録の組でない")
     record = run / "runs" / f"{run_id}.json"
     if group.record != record:
-        raise Stop("画面の段が決めた起動の記録が、作業ルートの今の起動の記録でない")
+        raise Stop("画面の段が決めた起動の記録が、今の起動の記録でない")
     try:
         rec = json.loads(record.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         raise Stop(f"起動の記録を読めません: {record}") from None
-    if not isinstance(rec, dict) or rec.get("result") != "started" or "ended" in rec:
-        raise Stop(f"起動の記録が「起動した」でない（終わっている）: {record}")
-    if rec.get("dev") is not True or rec.get("mode") != "demo":
-        raise Stop(f"開発の機体のデモの組でない（この道具は開発の機体のデモの組だけを相手にする）: {record}")
-    paths = rec.get("paths") if isinstance(rec.get("paths"), dict) else {}
-    if paths.get("work_root") != str(work_root):
-        raise Stop(f"起動の記録の作業ルートが違う: {record}")
+    _check(rec, record, run_id, work_root, config_root)
     pids = rec.get("pids")
     if not isinstance(pids, dict) or not pids:
         raise Stop(f"起動の記録に組の処理（pids）がありません: {record}")
@@ -1692,9 +1767,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
         if not cache.is_dir() or cache.is_symlink():
             raise Stop(f"捨ててよい物の置き場がありません（リンクを含む）: {cache}")
         fail_mark = cache / "screen-walk" / LOGIN_FAILED
-        group = check_group(work_root, _hook("find_group", tool.find_group, work_root))   # 以後は照らした写し
-        if group.config_root is not None:
-            inside(group.config_root, case, "起動の記録の設定の置き場所")
+        group = check_group(work_root, _hook("find_group", tool.find_group, work_root), case=case)   # 以後は照らした写し
         if tool.preflight is not None:
             _hook("preflight", tool.preflight, args, work_root, group, steps)
         needs_login = bool(_hook("needs_login", tool.needs_login, steps))

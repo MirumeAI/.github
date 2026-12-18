@@ -25,9 +25,18 @@
       頭の手元の絶対の道・作業ルートの道・manifest の行）が無いかを照らす。 当たった所は行の番号と種類だけを出し、
       中身は出さない。 製造番号・顧客の名前・ほかの案件の値などは見つけられない（記録の Pull Request は作成者〔Reviewer B
       を立てたときは Reviewer B も〕が見る）。
+  remove-check <作業ツリーの根>
+      Issue ごとの作業ツリーを `git worktree remove` で外す前の 4 つの確かめ（development-docs の開発の手順
+      `02_github_workflow/github_rules.md` の 7 章「片付ける」の 1〜4）を、 1 つの命令で流す（#534）。 7 章の確かめは
+      `;`・`for`・管・`$( )` でつないだ形で、 ガードが Agent の命令として止める形を含むため、 同じ命令をこの道具が
+      shell を通さずに流す。 当たった物を確かめの番号ごとに出し、 どれにも当たらず、 どの命令も標準エラーに何も
+      出さず、 思わぬ終了コードで終わらなかったときだけ「外してよい」と出す。 **読むだけで、 作業ツリーも Branch も
+      消さない・外さない**（外すのは人か Agent が別の命令で。 index も書かない。 fsmonitor の hook を流さない）。
+      clone（主の作業ツリー）・作業ツリーの根でない所・`.venvs/` の下では、 何も流さずに止まる。 7 章の確かめに無い物
+      （origin に送っていない commit・stash など）は見ない。
 
-`worktree`・`experiment-dir`・`record` は、 今いる checkout か元の clone が `.venvs/` の下（組の venv が読む物）なら、
-何もせずに止まる。
+`worktree`・`experiment-dir`・`record`・`remove-check` は、 今いる checkout（`remove-check` は渡した作業ツリー）か元の
+clone が `.venvs/` の下（組の venv が読む物）なら、 何もせずに止まる。
 
 **Core の作業ツリーは、 共通ルールの clone の隣（`~/MirumeAI/`）でだけ作る。** `worktree` は、 元の clone の remote が外観検査の
 2 つの Core（`MirumeAI/GDM-inspection`・`MirumeAI/GDM-inspection-engine` と、 その前の名前。 CORE_REPOS）なら、 その clone が `~/MirumeAI/` の
@@ -40,7 +49,8 @@
 **消さない・動かさない。** どの子の命令も、 既にある物を消す・動かす・上書きすることはしない。 あれば止まるか、
 そのまま使う。 作業ルートのデータには触らない（`experiments/` の下に Issue 番号のフォルダを作るだけ）。
 
-終了コード: 0 は OK、 1 は止めた（番号・説明・題・日付の形の誤りと、 照らしの NG を含む）、 2 は引数の並びの誤り
+終了コード: 0 は OK（`remove-check` は外してよい）、 1 は止めた（番号・説明・題・日付の形の誤りと、 照らしの NG と、
+`remove-check` の当たり・標準エラー・思わぬ終了コードを含む）、 2 は引数の並びの誤り
 （子の命令や Branch の頭が無い・知らない引数・`-` で始まる値など、 引数の読み取りが受けない物）。
 
 このリポジトリは **Public**。 ここに顧客名・社内 URL・IP アドレスを書かない。
@@ -357,6 +367,243 @@ def check_record(path: Path) -> "list[str]":
     return out
 
 
+# ------------------------------------------------------------------ remove-check
+
+#: 途中で止まった操作の印（7 章の確かめの 4。 作業ツリーごとの git dir に置かれ、 `git worktree remove` が消す）
+IN_PROGRESS = ("rebase-apply", "rebase-merge", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+               "BISECT_START", "BISECT_LOG", "sequencer", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF")
+#: 作業ツリーだけの ref の置き場（7 章の確かめの 4）
+WORKTREE_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
+#: 変更を status に出さなくする印（assume-unchanged は小文字・skip-worktree は S。 7 章の確かめの 2 の grep と同じ）
+MARK_RE = re.compile(r"^([a-z]|S) ")
+#: 1 つの所に並べる行の数の上限（印は `core.ignoreStat=true` の下で全部のファイルに付く）。 1 の行は全部出す
+SHOW_MAX = 20
+#: 命令 1 つの時間の上限（秒）。 過ぎたら流せなかったとして止まる
+PROBE_TIMEOUT = 300
+
+
+class Probe:
+    """7 章の確かめの命令を shell を通さずに流し、 標準エラーと思わぬ終了コードを集める（読むだけ）。
+
+    git には index を書かせず（`GIT_OPTIONAL_LOCKS=0`）、 fsmonitor の hook と daemon を動かさない
+    （`-c core.fsmonitor=false`。 fsmonitor を使うかは、 上書きせずに config を読んで確かめの 3 で見る。 上書きで git は
+    全部を見て回るので、 変更を知らせない hook の下の変更も 1 に出る）。"""
+
+    def __init__(self, wt: str) -> None:
+        self.wt = wt
+        self.errors: "list[str]" = []
+        self.env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+
+    def run(self, what: str, cmd: "list[str]", ok: "tuple[int, ...]" = (0,), feed: "str | None" = None) -> "str | None":
+        """流した標準出力。 標準エラーに出た・思わぬ終了コード・流せないときは errors に書き、 None を返す。"""
+        try:
+            r = subprocess.run(cmd, capture_output=True, env=self.env, timeout=PROBE_TIMEOUT,
+                               input=None if feed is None else os.fsencode(feed),
+                               stdin=subprocess.DEVNULL if feed is None else None)
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            self.errors.append(f"{what}: 流せない（{type(ex).__name__}）")
+            return None
+        err = os.fsdecode(r.stderr).splitlines()
+        bad = False
+        if any(ln.strip() for ln in err):
+            shown = [ln for ln in err if ln.strip()]
+            self.errors.append(f"{what}: 標準エラーに {len(shown)} 行")
+            self.errors += [f"    {ln}" for ln in shown[:SHOW_MAX]]
+            if len(shown) > SHOW_MAX:
+                self.errors.append(f"    ほか {len(shown) - SHOW_MAX} 行")
+            bad = True
+        if r.returncode not in ok:
+            self.errors.append(f"{what}: 終了コード {r.returncode}")
+            bad = True
+        return None if bad else os.fsdecode(r.stdout)
+
+    def git(self, what: str, *args: str, ok: "tuple[int, ...]" = (0,), feed: "str | None" = None,
+            raw_config: bool = False) -> "str | None":
+        pre = [] if raw_config else ["-c", "core.fsmonitor=false"]
+        return self.run(what, ["git", "-C", self.wt, *pre, *args], ok=ok, feed=feed)
+
+
+def _venvs_in(*paths: str) -> bool:
+    return any(".venvs" in Path(p).parts for p in paths)
+
+
+def remove_target(cwd: Path, given: str) -> "tuple[str, str]":
+    """渡した道が、 外してよいかを確かめる作業ツリー（clone から作った作業ツリーの根）か。 (作業ツリー, git dir)。"""
+    p = Path(given)
+    wt = os.path.abspath(p if p.is_absolute() else cwd / p)
+    if _venvs_in(wt, os.path.realpath(wt)):
+        raise Stop("組の venv が読む物（`.venvs/` の下）では流しません。 人に聞く（開発の手順の 7 章・2 章の注）")
+    if not os.path.isdir(wt):
+        raise Stop(f"フォルダではありません: {wt}")
+    rc, inside = _git(Path(wt), "rev-parse", "--is-inside-work-tree")
+    if rc != 0 or inside != "true":
+        raise Stop(f"git の作業ツリーではありません: {wt}")
+    rc, top = _git(Path(wt), "rev-parse", "--show-toplevel")
+    if rc != 0 or not top or os.path.realpath(top) != os.path.realpath(wt):
+        raise Stop(f"作業ツリーの根を渡します（中の dir では、 確かめの 2 と 3 が作業ツリーの一部しか見ない）: {wt}")
+    rc, gd = _git(Path(wt), "rev-parse", "--absolute-git-dir")
+    rc2, common = _git(Path(wt), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc != 0 or rc2 != 0 or not gd or not common:
+        raise Stop("この作業ツリーの git dir を読めません（人に聞く）")
+    if os.path.realpath(gd) == os.path.realpath(common):
+        raise Stop("clone（主の作業ツリー）です。 この子の命令は、 clone から作った作業ツリーを `git worktree remove` で"
+                   "外す前の確かめだけを流します（clone は `git worktree remove` で外せない）")
+    clone = Path(common).parent if Path(common).name == ".git" else Path(common)
+    if _venvs_in(str(clone), os.path.realpath(clone)):
+        raise Stop("組の venv が読む clone（`.venvs/` の下）の作業ツリーでは流しません。 人に聞く（開発の手順の 7 章・2 章の注）")
+    return wt, gd
+
+
+def _listed(lines: "list[str]", limit: "int | None") -> "list[str]":
+    shown = lines if limit is None else lines[:limit]
+    out = [f"    {ln}" for ln in shown]
+    if len(lines) > len(shown):
+        out.append(f"    ほか {len(lines) - len(shown)} 行")
+    return out
+
+
+def remove_check(cwd: Path, given: str) -> "tuple[list[str], bool]":
+    """開発の手順の 7 章の、 作業ツリーを外す前の 4 つの確かめを流す。 (出す行, 外してよいか)。 読むだけ。"""
+    wt, gd = remove_target(cwd, given)
+    pr = Probe(wt)
+    out = [f"作業ツリー: {wt}（手元の道。 ここに出る道と名前は、 報告・引き継ぎ・Issue と Pull Request に写さない）"]
+    hits: "list[str]" = []
+
+    # 1. Git の外の物と commit していない変更
+    st = pr.git("1 の git status", "status", "--porcelain", "--ignored", "--untracked-files=normal")
+    lines = [ln for ln in (st or "").splitlines() if ln]
+    if lines:
+        hits.append("1")
+        ign = sum(1 for ln in lines if ln.startswith("!! "))
+        unt = sum(1 for ln in lines if ln.startswith("?? "))
+        out.append(f"1. Git の外の物と commit していない変更: {len(lines)} 行（`!!` Git で外した物 {ign}・"
+                   f"`??` 追跡していない物 {unt}・commit していない変更 {len(lines) - ign - unt}）")
+        out += _listed(lines, None)
+    else:
+        out.append("1. Git の外の物と commit していない変更: なし" if st is not None else
+                   "1. Git の外の物と commit していない変更: 読めない（下の標準エラー）")
+
+    # 2. 変更を status に出さなくする印（assume-unchanged・skip-worktree）
+    lv = pr.git("2 の git ls-files -v", "ls-files", "-v")
+    marked = [ln for ln in (lv or "").splitlines() if MARK_RE.match(ln)]
+    if marked:
+        hits.append("2")
+        out.append(f"2. 変更を status に出さなくする印の付いたファイル: {len(marked)} 個（印は外さず、 中は開かない）")
+        out += _listed(marked, SHOW_MAX)
+    else:
+        out.append("2. 変更を status に出さなくする印の付いたファイル: なし" if lv is not None else
+                   "2. 変更を status に出さなくする印の付いたファイル: 読めない（下の標準エラー）")
+
+    # 3. 作業ツリーの形（detached HEAD・submodule・fsmonitor・根より下の .git）
+    shape: "list[str]" = []
+    head = pr.git("3 の git symbolic-ref", "symbolic-ref", "-q", "HEAD", ok=(0, 1))
+    if head is not None and not head.strip():
+        shape.append("detached HEAD（その上の commit は、 外すとどの Branch からも辿れなくなる）")
+    ls = pr.git("3 の git ls-files -s", "ls-files", "-s")
+    subs = [ln for ln in (ls or "").splitlines() if ln.startswith("160000 ")]
+    if subs:
+        shape.append(f"submodule {len(subs)} 個")
+    fsm = pr.git("3 の git config core.fsmonitor", "config", "--get", "--type=bool", "core.fsmonitor", ok=(0, 1),
+                 raw_config=True)
+    if fsm is not None and fsm.strip() not in ("", "false"):
+        shape.append("fsmonitor を使う（変更を知らせない hook の下の変更は 1 にも 2 にも出ない）")
+    for what, args, found in (
+            ("3 の find（根より下の .git）", ["-mindepth", "2", "-iname", ".git"], "根より下の `.git`（名前は出さない）"),
+            ("3 の find（根の直下の .git の大文字小文字違い）",
+             ["-mindepth", "1", "-maxdepth", "1", "-iname", ".git", "!", "-name", ".git"],
+             "根の直下の、 大文字小文字だけが違う `.git`（名前は出さない）")):
+        f = pr.run(what, ["find", "-H", wt, *args, "-printf", ".git がある\n", "-quit"])
+        if f and f.strip():
+            shape.append(found)
+    if shape:
+        hits.append("3")
+        out.append("3. 作業ツリーの形: " + "・".join(shape))
+        out += _listed(subs, SHOW_MAX)
+    else:
+        rest = "（下の標準エラーで読めなかった物がある）" if pr.errors else ""
+        out.append(f"3. 作業ツリーの形: Branch の上（{(head or '').strip() or '読めない'}）・submodule なし・fsmonitor なし・"
+                   f"根より下の .git なし{rest}")
+
+    # 4. 作業ツリーだけが持つ Git の記録
+    recs: "list[str]" = []
+    f = pr.run("4 の find（git dir の読めない物と symlink）",
+               ["find", "-H", gd, "(", "!", "-readable", "-o", "-type", "d", "!", "-executable", "-o", "-type", "l", ")",
+                "-printf", "読めない物がある\n", "-quit"])
+    if f and f.strip():
+        recs.append("作業ツリーごとの git dir に読めない物か symlink がある（中は開かない。 読めない reflog や ref は、"
+                    " 下の確かめに黙って出ない）")
+    refs = pr.git("4 の git for-each-ref（作業ツリーだけの ref）", "for-each-ref", "--format=%(refname)", *WORKTREE_REFS)
+    names = [ln for ln in (refs or "").splitlines() if ln]
+    if names:
+        recs.append(f"作業ツリーだけの ref {len(names)} 個（消さない）")
+    paths = pr.git("4 の git rev-parse --git-path", "rev-parse", "--path-format=absolute",
+                   *[a for p in IN_PROGRESS for a in ("--git-path", p)])
+    if paths is not None:
+        marks = paths.splitlines()
+        if len(marks) != len(IN_PROGRESS):
+            pr.errors.append("4 の git rev-parse --git-path: 印の道の数が合わない")
+        else:
+            ops = [p for p, m in zip(IN_PROGRESS, marks) if os.path.lexists(m)]
+            if ops:
+                recs.append(f"途中で止まった操作の印 {'・'.join(ops)}（--abort や bisect reset を流さない）")
+    count = lost_commits(pr)
+    if count is not None and count != 0:
+        recs.append(f"作業ツリーの HEAD の reflog にだけある commit {count} 個（ref と reflog を消さない）")
+    if recs:
+        hits.append("4")
+        out.append("4. 作業ツリーだけが持つ Git の記録: " + "・".join(recs))
+        out += _listed(names, SHOW_MAX)
+    else:
+        shown = "読めない" if count is None else str(count)
+        out.append(f"4. 作業ツリーだけが持つ Git の記録: 読めない物と symlink なし・作業ツリーだけの ref なし・途中で止まった操作なし・"
+                   f"HEAD の reflog にだけある commit {shown}")
+
+    if pr.errors:
+        out.append("標準エラー・思わぬ終了コード（その確かめは読めていない。 読めない・入れない dir の中は 1 にも 3 にも出ない）:")
+        out += [ln if ln.startswith("    ") else f"  {ln}" for ln in pr.errors]
+    else:
+        out.append("標準エラー: なし")
+
+    if not hits and not pr.errors:
+        out.append(f"判定: 当たる物はありません。 `git worktree remove {wt}` で外してよい（--force は付けない。"
+                   " この道具は外さない）")
+        return out, True
+    which = "・".join(hits + (["標準エラー"] if pr.errors else []))
+    out.append(f"判定: 外さずに止まる（当たった所: {which}。 開発の手順の 7 章）")
+    if "1" in hits:
+        out.append("  - 1: commit していない変更は戻さず、 commit するか人に聞く。 `!!`・`??` の物は名前で確かめ（ファイルは"
+                   "開かない）、 自分が作ったと記録で確かめられる一時の物だけを消してから、 流し直す。 組み上がった文書・"
+                   "顧客のデータとその写し・ほかの物は消さずに人に聞く")
+    if set(hits) - {"1"} or pr.errors:
+        out.append("  - 2・3・4・標準エラー: 外すかは人が決める。 人の答えの前に外さない（印は外さず、 権限も変えず、 印の"
+                   "付いたファイルと読めない dir の中は開かない。 途中の操作をやめず、 ref と reflog を消さない）")
+    return out, False
+
+
+def lost_commits(pr: Probe) -> "int | None":
+    """作業ツリーの HEAD の reflog にだけあり、 Branch の reflog と ref から辿れない commit の数（7 章の確かめの 4 の
+    最後の命令と同じ: HEAD の reflog の commit から、 Branch ごとの reflog と全部の ref を除いて数える）。 読めなければ None。"""
+    head = pr.git("4 の git log -g HEAD", "log", "-g", "--format=%H", "HEAD")
+    heads = pr.git("4 の git for-each-ref refs/heads", "for-each-ref", "--format=%(refname)", "refs/heads")
+    every = pr.git("4 の git for-each-ref", "for-each-ref", "--format=^%(objectname)")
+    if head is None or heads is None or every is None:
+        return None
+    feed = [head]
+    for ref in heads.split():
+        logs = pr.git("4 の git log -g（Branch の reflog）", "log", "-g", "--format=^%H", ref)
+        if logs is None:
+            return None
+        feed.append(logs)
+    feed.append(every)
+    text = "".join(x if not x or x.endswith("\n") else x + "\n" for x in feed)
+    n = pr.git("4 の git rev-list --count", "rev-list", "--count", "--ignore-missing", "--stdin", feed=text)
+    if n is None or not n.strip().isdigit():
+        if n is not None:
+            pr.errors.append("4 の git rev-list --count: 数でない")
+        return None
+    return int(n.strip())
+
+
 # ------------------------------------------------------------------ main
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -375,6 +622,13 @@ def main(argv: "list[str] | None" = None) -> int:
     r.add_argument("--date")
     c = sub.add_parser("check", help="評価の記録が型に合うかを照らす")
     c.add_argument("files", nargs="+")
+    x = sub.add_parser("remove-check",
+                       help="作業ツリーを外す前の 4 つの確かめ（開発の手順の 7 章）を 1 つの命令で流す（読むだけ。 外さない）",
+                       description="作業ツリーを `git worktree remove` で外す前の 4 つの確かめ（development-docs の開発の"
+                                   "手順の 7 章「片付ける」）を流し、 当たった物を確かめの番号ごとに出す。 当たる物が無く、"
+                                   " どの命令も標準エラーに何も出さないときだけ、 外してよいと出す（終了コード 0。 当たれば 1）。"
+                                   " 読むだけで、 作業ツリーも Branch も消さない。")
+    x.add_argument("worktree", help="外す前に確かめる作業ツリーの根（clone から作った物。 clone そのものは受けない）")
     a = ap.parse_args(argv)
     cwd = Path.cwd()
     try:
@@ -391,6 +645,10 @@ def main(argv: "list[str] | None" = None) -> int:
         elif a.cmd == "record":
             path = make_record(cwd, a.issue, a.title, a.date)
             print(f"評価の記録の骨組み: evaluation/{path.name}（「{PLACEHOLDER}」の所を書き、 check で確かめる）")
+        elif a.cmd == "remove-check":
+            lines, removable = remove_check(cwd, a.worktree)
+            print("\n".join(lines))
+            return 0 if removable else 1
         else:
             bad = 0
             for f in a.files:

@@ -41,7 +41,7 @@ python3 ~/.claude/scripts/work-setup.py worktree <Issue番号> <feature|fix|expe
 
 - Pull Request を merge した時: 作業ツリー・手元の Branch・`.cache/` の検査の記録（remote の Branch は merge で消える）
 - 取りやめた時（Pull Request を merge せずに閉じた・Issue を計画しないで閉じた）: 同じ物と remote の Branch。Pull Request の無い Branch は、残す物が無いことを人が確かめてから消す
-- 外す前に、開発の手順（development-docs の `02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめをすべて行う。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
+- 外す前に、開発の手順（development-docs の `02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめをすべて行う。作業ツリーを外す前の 4 つの確かめは `python3 ~/.claude/scripts/work-setup.py remove-check <作業ツリーの絶対の道>` が 1 つの命令で流す（読むだけで外さない。「外してよい」と出たときだけ、`--force` なしの `git worktree remove` を別の命令で流す。当たったら 7 章のとおり止まる）。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
 
 ## 注意
 

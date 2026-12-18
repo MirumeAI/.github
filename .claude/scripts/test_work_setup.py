@@ -14,6 +14,12 @@
     既にある記録・題と日付の形の誤りでは止まり、 既にある物を上書きしない
   ・check: 名前・見出しの並び・中身・データの版・結論の値と、 書かない物（IP・手元の絶対の道・作業ルートの道・
     manifest の行）を照らし、 当たった所は行の番号と種類だけを出す（中身を出さない）
+  ・remove-check: 開発の手順の 7 章の、 作業ツリーを外す前の 4 つの確かめ（1 Git の外の物と commit していない変更・
+    2 status に出さなくする印・3 detached HEAD・submodule・fsmonitor・根より下の .git・4 git dir の読めない物と
+    symlink・作業ツリーだけの ref・途中で止まった操作・HEAD の reflog にだけある commit）の、 どの形に当たっても、
+    どの命令が標準エラーに出しても・思わぬ終了コードで終わっても、 外してよいと言わずに止まる（終了コード 1）。
+    当たらないときだけ終了コード 0 で外してよいと言う。 読むだけで、 作業ツリー・Branch・index・ref を変えず、
+    fsmonitor の hook を流さない。 clone・作業ツリーの根でない所・`.venvs/` の下では何も流さずに止まる
 
 本物の clone と作業ルートには触れない（一時フォルダに origin・案件のフォルダ・clone を作って流す）。
 """
@@ -24,6 +30,7 @@ import os
 for _name in [n for n in os.environ if n.startswith("GIT_")]:
     os.environ.pop(_name, None)
 
+import shutil                                               # noqa: E402
 import subprocess                                           # noqa: E402
 import sys                                                  # noqa: E402
 import tempfile                                             # noqa: E402
@@ -568,6 +575,248 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("OK: 2026-12-11_a.md", r.stdout)
         self.assertIn("NG: 2026-12-11_b.md", r.stdout)
+
+
+class RemoveCheckTest(Base):
+    """remove-check: 開発の手順の 7 章の、 作業ツリーを外す前の 4 つの確かめ（#534）。"""
+
+    BRANCH = "feature/7-x"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.wt = self.case / "repo-7"
+        git(self.clone, "worktree", "add", "-q", "-b", self.BRANCH, str(self.wt), "origin/main")
+        self.gd = Path(git(self.wt, "rev-parse", "--absolute-git-dir"))
+
+    def check(self, path: "Path | str | None" = None, cwd: "Path | None" = None) -> subprocess.CompletedProcess:
+        return self.run_tool("remove-check", str(self.wt if path is None else path), cwd=cwd)
+
+    def refs(self) -> str:
+        return git(self.clone, "for-each-ref", "--format=%(refname) %(objectname)")
+
+    def assert_stops(self, r: subprocess.CompletedProcess, where: str, *texts: str) -> None:
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("判定: 外さずに止まる", r.stdout)
+        self.assertNotIn("外してよい", r.stdout)
+        self.assertRegex(r.stdout, rf"当たった所: [^)]*{where}")
+        for t in texts:
+            self.assertIn(t, r.stdout)
+        # 読むだけ: 作業ツリーも Branch も残る
+        self.assertTrue(self.wt.is_dir())
+        self.assertIn(str(self.wt), git(self.clone, "worktree", "list", "--porcelain"))
+        self.assertTrue(git(self.clone, "rev-parse", "--verify", "-q", f"refs/heads/{self.BRANCH}"))
+
+    # ---- 当たらないとき
+
+    def test_a_clean_worktree_may_be_removed_and_nothing_is_written(self) -> None:
+        # 中身は同じで時刻だけが変わったファイル: index を書く git status なら、 ここで index を書き直す
+        app = self.wt / "src" / "app.py"
+        os.utime(app, (app.stat().st_atime + 100, app.stat().st_mtime + 100))
+        index = self.gd / "index"
+        before = (index.read_bytes(), index.stat().st_mtime_ns, self.refs(), sorted(p.name for p in self.gd.iterdir()))
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("1. Git の外の物と commit していない変更: なし", r.stdout)
+        self.assertIn("2. 変更を status に出さなくする印の付いたファイル: なし", r.stdout)
+        self.assertIn(f"3. 作業ツリーの形: Branch の上（refs/heads/{self.BRANCH}）", r.stdout)
+        self.assertIn("HEAD の reflog にだけある commit 0", r.stdout)
+        self.assertIn("標準エラー: なし", r.stdout)
+        self.assertIn(f"判定: 当たる物はありません。 `git worktree remove {self.wt}` で外してよい（--force は付けない", r.stdout)
+        after = (index.read_bytes(), index.stat().st_mtime_ns, self.refs(), sorted(p.name for p in self.gd.iterdir()))
+        self.assertEqual(after, before, "読むだけのはずが、 index・ref・作業ツリーの git dir を変えた")
+        self.assertTrue(self.wt.is_dir())
+
+    def test_a_relative_path_is_read_from_where_it_runs(self) -> None:
+        r = self.check("repo-7", cwd=self.case)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"git worktree remove {self.wt}", r.stdout)
+
+    def test_an_amended_commit_kept_in_the_branch_reflog_is_not_a_lost_commit(self) -> None:
+        """amend や reset の前の commit は Branch の reflog に残るので数えない（7 章の 4 の最後の命令と同じ読み）。"""
+        (self.wt / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+        git(self.wt, "commit", "-q", "-a", "-m", "one")
+        git(self.wt, "commit", "-q", "--amend", "-m", "one again")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    # ---- 1. Git の外の物と commit していない変更
+
+    def test_1_changes_and_untracked_files(self) -> None:
+        (self.wt / "src" / "app.py").write_text("x = 4\n", encoding="utf-8")
+        (self.wt / "new.txt").write_text("新しい物\n", encoding="utf-8")
+        r = self.check()
+        self.assert_stops(r, "1", "1. Git の外の物と commit していない変更: 2 行", " M src/app.py", "?? new.txt",
+                          "`??` 追跡していない物 1・commit していない変更 1")
+
+    def test_1_ignored_files_even_when_untracked_files_are_hidden_by_config(self) -> None:
+        """`git worktree remove` は .gitignore で外した物を黙って消す。 untracked を出さなくする設定があっても出す。"""
+        exclude = self.clone / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("*.log\n", encoding="utf-8")
+        git(self.clone, "config", "status.showUntrackedFiles", "no")
+        (self.wt / "run.log").write_text("記録\n", encoding="utf-8")
+        (self.wt / "note.txt").write_text("書きかけ\n", encoding="utf-8")
+        r = self.check()
+        self.assert_stops(r, "1", "!! run.log", "?? note.txt", "`!!` Git で外した物 1")
+
+    # ---- 2. 変更を status に出さなくする印
+
+    def test_2_assume_unchanged_and_skip_worktree(self) -> None:
+        for flag, mark in (("--assume-unchanged", "h src/app.py"), ("--skip-worktree", "S src/app.py")):
+            with self.subTest(flag=flag):
+                git(self.wt, "update-index", flag, "src/app.py")
+                (self.wt / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+                r = self.check()
+                self.assert_stops(r, "2", "2. 変更を status に出さなくする印の付いたファイル: 1 個", mark)
+                self.assertIn("1. Git の外の物と commit していない変更: なし", r.stdout)
+                git(self.wt, "update-index", flag.replace("--", "--no-"), "src/app.py")
+                git(self.wt, "checkout", "-q", "--", "src/app.py")
+
+    # ---- 3. 作業ツリーの形
+
+    def test_3_detached_head(self) -> None:
+        git(self.wt, "checkout", "-q", "--detach")
+        self.assert_stops(self.check(), "3", "detached HEAD")
+
+    def test_3_submodule(self) -> None:
+        head = git(self.wt, "rev-parse", "HEAD")
+        git(self.wt, "update-index", "--add", "--cacheinfo", f"160000,{head},vendored")
+        self.assert_stops(self.check(), "3", "submodule 1 個", f"160000 {head} 0\tvendored")
+
+    def test_3_fsmonitor(self) -> None:
+        git(self.wt, "config", "core.fsmonitor", "true")
+        r = self.check()
+        self.assert_stops(r, "3", "fsmonitor を使う")
+        self.assertIn("標準エラー: なし", r.stdout)
+
+    def test_3_an_fsmonitor_hook_is_not_run_and_its_error_stops(self) -> None:
+        """hook の道の fsmonitor は、 真偽で読めずに標準エラーに出るので止まる。 道具は hook を流さない（読むだけ）。"""
+        mark = self.dir / "hook-ran"
+        hook = self.dir / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch '{mark}'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        git(self.wt, "config", "core.fsmonitor", str(hook))
+        r = self.check()
+        self.assert_stops(r, "標準エラー", "3 の git config core.fsmonitor: 標準エラーに")
+        self.assertNotIn("当たった所: 1", r.stdout)
+        self.assertFalse(mark.exists(), "fsmonitor の hook を流した")
+
+    def test_3_a_git_below_the_root_and_a_case_variant_at_the_root(self) -> None:
+        sub = self.wt / "sub"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: どこにも無い\n", encoding="utf-8")
+        self.assert_stops(self.check(), "3", "根より下の `.git`")
+        (sub / ".git").unlink()
+        sub.rmdir()
+        (self.wt / ".GIT").mkdir()
+        r = self.check()
+        self.assert_stops(r, "3", "根の直下の、 大文字小文字だけが違う `.git`")
+        self.assertIn("1. Git の外の物と commit していない変更: なし", r.stdout)
+
+    # ---- 4. 作業ツリーだけが持つ Git の記録
+
+    @unittest.skipIf(os.geteuid() == 0, "root は読めない物も読める")
+    def test_4_something_unreadable_in_the_git_dir(self) -> None:
+        odd = self.gd / "odd"
+        odd.write_text("x\n", encoding="utf-8")
+        odd.chmod(0)
+        self.addCleanup(odd.chmod, 0o644)
+        self.assert_stops(self.check(), "4", "作業ツリーごとの git dir に読めない物か symlink がある")
+
+    def test_4_a_symlink_in_the_git_dir(self) -> None:
+        os.symlink(self.dir, self.gd / "link")
+        self.assert_stops(self.check(), "4", "作業ツリーごとの git dir に読めない物か symlink がある")
+
+    def test_4_refs_of_the_worktree_only(self) -> None:
+        for ref in ("refs/worktree/keep", "refs/bisect/bad"):
+            with self.subTest(ref=ref):
+                git(self.wt, "update-ref", ref, "HEAD")
+                self.assert_stops(self.check(), "4", "作業ツリーだけの ref 1 個", ref)
+                git(self.wt, "update-ref", "-d", ref)
+
+    def test_4_operations_stopped_halfway(self) -> None:
+        head = git(self.wt, "rev-parse", "HEAD")
+        for name in ("MERGE_HEAD", "rebase-merge", "BISECT_LOG"):
+            with self.subTest(name=name):
+                p = self.gd / name
+                if name == "rebase-merge":
+                    p.mkdir()
+                else:
+                    p.write_text(head + "\n", encoding="utf-8")
+                self.assert_stops(self.check(), "4", f"途中で止まった操作の印 {name}")
+                p.rmdir() if p.is_dir() else p.unlink()
+
+    def test_4_a_commit_only_in_the_reflog_of_the_worktree_head(self) -> None:
+        """detached HEAD で作り、 Branch に戻った後の commit は、 外すとどこからも辿れなくなる。"""
+        git(self.wt, "checkout", "-q", "--detach")
+        (self.wt / "src" / "app.py").write_text("x = 6\n", encoding="utf-8")
+        git(self.wt, "commit", "-q", "-a", "-m", "lost")
+        git(self.wt, "checkout", "-q", self.BRANCH)
+        r = self.check()
+        self.assert_stops(r, "4", "作業ツリーの HEAD の reflog にだけある commit 1 個")
+        self.assertIn("1. Git の外の物と commit していない変更: なし", r.stdout)
+
+    # ---- 標準エラーと終了コード
+
+    @unittest.skipIf(os.geteuid() == 0, "root は読めない物も読める")
+    def test_a_warning_on_standard_error_stops(self) -> None:
+        """読めない・入れない dir の中は 1 にも 3 にも出ないので、 標準エラーに出たら止まる。"""
+        locked = self.wt / "locked"
+        locked.mkdir()
+        (locked / "f").write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        r = self.check()
+        self.assert_stops(r, "標準エラー", "標準エラーに", "外すかは人が決める")
+
+    def test_an_unexpected_exit_code_without_a_message_stops(self) -> None:
+        real = shutil.which("git")
+        assert real is not None
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "git"
+        fake.write_text("#!/bin/sh\n"
+                        "for a in \"$@\"; do [ \"$a\" = ls-files ] && l=1; [ \"$a\" = -v ] && v=1; done\n"
+                        "[ -n \"$l\" ] && [ -n \"$v\" ] && exit 5\n"
+                        f"exec '{real}' \"$@\"\n", encoding="utf-8")
+        fake.chmod(0o755)
+        env = dict(ENV, PATH=f"{bin_dir}{os.pathsep}{ENV.get('PATH', '')}")
+        r = subprocess.run([sys.executable, str(TOOL), "remove-check", str(self.wt)], capture_output=True, text=True,
+                           cwd=str(self.clone), env=env)
+        self.assert_stops(r, "標準エラー", "2 の git ls-files -v: 終了コード 5")
+
+    # ---- 流さずに止まる所
+
+    def test_it_stops_without_checking_outside_a_worktree_root(self) -> None:
+        for path, text in ((self.clone, "clone（主の作業ツリー）"), (self.wt / "src", "作業ツリーの根を渡します"),
+                           (self.case, "git の作業ツリーではありません"), (self.case / "nothing", "フォルダではありません")):
+            with self.subTest(path=path.name):
+                r = self.check(path)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(text, r.stderr)
+                self.assertNotIn("外してよい", r.stdout)
+
+    def test_it_does_not_check_what_the_venvs_read(self) -> None:
+        in_venvs = self.case / ".venvs" / "src" / "repo-0123456789ab"
+        in_venvs.parent.mkdir(parents=True)
+        git(self.clone, "worktree", "add", "-q", "-b", "fix/8-a", str(in_venvs), "origin/main")
+        core = self.case / ".venvs" / "src" / "core"
+        git(self.dir, "clone", "-q", str(self.origin), str(core))
+        outside = self.case / "core-9"
+        git(core, "worktree", "add", "-q", "-b", "fix/9-a", str(outside), "origin/main")
+        for path in (in_venvs, outside):
+            with self.subTest(path=path.name):
+                r = self.check(path)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(".venvs", r.stderr)
+                self.assertNotIn("外してよい", r.stdout)
+
+    def test_help_and_argument_errors(self) -> None:
+        r = self.run_tool("remove-check", "-h")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("「片付ける」", r.stdout)
+        self.assertEqual(self.run_tool("remove-check").returncode, 2)
+        self.assertEqual(self.run_tool("remove-check", "-x").returncode, 2)
 
 
 if __name__ == "__main__":

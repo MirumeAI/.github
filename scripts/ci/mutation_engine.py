@@ -135,11 +135,12 @@ def git_free_env() -> "dict[str, str]":
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT) -> "tuple[bool, str]":
+def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | None" = None) -> "tuple[bool, str]":
     """`(その検査が通ったか, 出力の末尾)`。 tmp（写し）を作業の場所にして流す。
 
     **通ってしまったときに何が起きたのかを出す**ため、 出力の末尾を返す（手元で再現しない環境
-    〔CI でだけ通る〕では、 これが無いと追いようがない）。
+    〔CI でだけ通る〕では、 これが無いと追いようがない）。 names（list）を渡すと、 出力の全部から、 unittest が
+    落ちた試験の一覧に出した行（`failed_tests()`）を足す（末尾には入らないことが多い。 #388）。
 
     **limit 秒を過ぎたら、 検査の処理の組（子の子も）を止め、 通らなかったとして、 出力の末尾の先頭に `STOPPED` を
     付ける**（#475。 止めた検査は、 守りを確かめていない）。 検査は自分の session（処理の組）で流し、 時間で止めたとき
@@ -188,6 +189,8 @@ def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT) -> "tuple[bool, str]"
         result = _read_result(result_file) if result_file is not None else None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    if names is not None:
+        names.extend(failed_tests(text))
     tail = text.strip().splitlines()[-6:]
     if stopped:
         return False, "\n".join([STOPPED] + tail)
@@ -202,6 +205,25 @@ def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT) -> "tuple[bool, str]"
 def _text(path: Path) -> str:
     """検査の出力（壊れた文字は置き換えて読む）。"""
     return path.read_bytes().decode("utf-8", errors="replace")
+
+
+#: unittest が、 落ちた試験の一覧で試験ごとの頭に置く区切りの行（`unittest.TextTestResult.separator1`）
+UNITTEST_SEPARATOR = "=" * 70
+
+#: 落ちた試験の一覧の、 試験ごとの頭の行の、 試験の名前まで（`FAIL: test_x (pkg.mod.Class.test_x)`。 Python 3.10
+#: までは括弧の中がクラスまで。 subTest の言葉と値〔`[…]`・`(i=1)`〕は、 その後ろに付く）
+_FAILED_TEST = re.compile(r"(?:FAIL|ERROR): \S+(?: \([^()\s]+\))?")
+
+
+def failed_tests(text: str) -> "list[str]":
+    """unittest の出力から、 落ちた試験（`FAIL: <試験>`・`ERROR: <試験>`）を、 出た順に重ねずに返す（#388）。
+
+    unittest が区切り（`UNITTEST_SEPARATOR`）の次に置いた行だけを読む（試験が自分で出した `FAIL:` などの行を
+    取り違えない）。 返すのは試験の名前までで、 subTest の言葉と値は落とす（試験の中の値を出さない）。"""
+    lines = text.splitlines()
+    got = [m.group(0) for prev, ln in zip(lines, lines[1:])
+           if prev == UNITTEST_SEPARATOR and (m := _FAILED_TEST.match(ln))]
+    return list(dict.fromkeys(got))
 
 
 #: 検査の処理の組を止めるとき、 SIGTERM の後に SIGKILL を送るまで待つ秒と、 SIGKILL の後に組が消えるのを待つ秒
@@ -647,7 +669,9 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
     まとめて 1 回回す（1 つずつ回すと CI で 2 分ほど延びる）。 落ちたか時間で止めたときだけ 1 つずつ回して、 どれが
     落ちたか・止まったかを示す。 **検査 1 つ（`script:` の検査も）は limit 秒で、 まとめて流す 1 回は、 limit を検査の
     数だけ足した秒で止める**（1 つずつ流すより厳しくしない。 #475）。 時間で止めた検査は、 通ることを確かめていない
-    ので、 壊す前から落ちる検査と分けて返す（どちらがあっても、 壊さずに止める）。
+    ので、 壊す前から落ちる検査と分けて返す（どちらがあっても、 壊さずに止める）。 まとめて流すと落ちて 1 つずつなら
+    通ったときは、 まとめた実行で落ちた試験（`failed_tests()`）を名指しする（揺らぎの試験を特定し、 流し直しの根拠に
+    する。 合否は変えない。 #388）。
     """
     checks = sorted({check for *_, check in rows})
     units = [c for c in checks if not c.startswith("script:")]
@@ -663,7 +687,8 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
             bad.append(f"{c}: 壊す前から落ちる\n" + tail)
 
     if units:
-        ok, tail = run(src, " ".join(units), limit * len(units))
+        together: "list[str]" = []
+        ok, tail = run(src, " ".join(units), limit * len(units), together)
         if not ok:
             for c in units:
                 one(c)
@@ -671,10 +696,18 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
                 stopped.append(f"まとめて回すと {limit * len(units):g} 秒を過ぎて止まった（1 つずつなら通る。 "
                                "テスト同士の混ざり方を見てください）")
             elif not bad and not stopped:
-                bad.append("まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）")
+                bad.append("まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）"
+                           + _failed_together(together))
     for c in scripts:
         one(c)
     return bad, stopped
+
+
+def _failed_together(names: "list[str]") -> str:
+    """まとめて流すと落ちて 1 つずつなら通ったときに足す文（#388）。 名前は、 次の行から 1 行に 1 つ。"""
+    if not names:
+        return "。 まとめた実行の出力に、 落ちた試験の行（FAIL:・ERROR:）が無い"
+    return f"。 まとめた実行で落ちた試験（{len(names)} 件）:\n" + "\n".join(names)
 
 
 #: 時間のかかった行を、 遅い順に何件まで出すか
@@ -1126,9 +1159,21 @@ ENGINE_MUTATIONS = (
      ENGINE_FILE, '        if halted:\n            _say("\\n合格にしません: ', '        if False:\n            _say("\\n合格にしません: ',
      f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
     ("変異の仕組み（#475）: まとめて流す壊す前の確かめに、 上限を渡さない",
-     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units))\n',
-     '        ok, tail = run(src, " ".join(units))\n',
+     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units), together)\n',
+     '        ok, tail = run(src, " ".join(units), names=together)\n',
      f"{_T}.StopTest.test_checks_that_hang_only_together_are_stopped"),
+    # ---- まとめて流すと落ちて 1 つずつなら通るときの、 落ちた試験の名前（#388）
+    ("変異の仕組み（#388）: まとめて流すと落ちて 1 つずつなら通るときに、 まとめた実行で落ちた試験の名前を出さない",
+     ENGINE_FILE, "        names.extend(failed_tests(text))\n", "        names.extend([])\n",
+     f"{_T}.BaselineTest.test_checks_that_fail_only_together_name_the_failed_tests"),
+    ("変異の仕組み（#388）: 試験が自分で出した FAIL: の行を、 落ちた試験の名前と取り違える",
+     ENGINE_FILE, "           if prev == UNITTEST_SEPARATOR and (m := _FAILED_TEST.match(ln))]\n",
+     "           if (m := _FAILED_TEST.match(ln))]\n",
+     f"{_T}.BaselineTest.test_checks_that_fail_only_together_name_the_failed_tests"),
+    ("変異の仕組み（#388）: 落ちた試験の名前に、 subTest の値も付けて出す",
+     ENGINE_FILE, "    got = [m.group(0) for prev, ln in zip(lines, lines[1:])\n",
+     "    got = [ln for prev, ln in zip(lines, lines[1:])\n",
+     f"{_T}.BaselineTest.test_checks_that_fail_only_together_name_the_failed_tests"),
     ("変異の仕組み（#475）: まとめて流すと止まり 1 つずつなら通る検査を、 時間で止めたと分けない",
      ENGINE_FILE, "            if not bad and not stopped and tail.startswith(STOPPED):\n",
      "            if False:\n",

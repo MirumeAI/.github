@@ -7,7 +7,8 @@ Verification と各 Core の試験の段で流し、 各 Core の変異の job �
 秒の表）は、 各 Core の試験（`tests/ci/test_mutation_baseline.py`）が見る（MirumeAI/.github#206）。
 
 守ること（小さな偽のリポジトリで確かめる）:
-  ・壊す前から落ちる検査があれば、 壊さずに失敗を返し、 どれが落ちたかを言う。 通る検査なら壊して確かめる
+  ・壊す前から落ちる検査があれば、 壊さずに失敗を返し、 どれが落ちたかを言う。 通る検査なら壊して確かめる。
+    まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前を出す（subTest の値は出さない。 #388）
   ・通ってしまった行・壊す対象が見つからない行・壊す先のファイルが無い行は失敗。 通ってしまった行は、 何が
     起きたのか（出力の末尾）を出す。 行ごとに写しを元へ戻す。 検査ごとの一時の作業ルートを渡して消し、
     バイトコードを書かせない。 `script:` の `.sh` は bash で流す
@@ -144,6 +145,36 @@ class BaselineTest(_Repo, unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("script:tool.py: 壊す前から落ちる", out)
         self.assertNotIn("は落ちた", out)
+
+    def test_checks_that_fail_only_together_name_the_failed_tests(self) -> None:
+        """まとめて流すと落ち、 1 つずつなら通る検査は、 今のとおり壊さずに止め、 まとめた実行で落ちた試験を名指しする
+        （#388）。 試験が自分で出した `FAIL:` の行は名前と取り違えず、 subTest の値は出さない。"""
+        self.write("test_pair_a.py", "import builtins\nimport unittest\n\n\nclass A(unittest.TestCase):\n"
+                                     "    def test_a(self):\n        builtins.mirume_pair = True\n")
+        self.write("test_pair_b.py", "import builtins\nimport unittest\n\n\nclass B(unittest.TestCase):\n"
+                                     "    def test_b(self):\n"
+                                     "        print('\\nFAIL: not_a_test_name')\n"
+                                     "        with self.subTest(value='value_of_the_test'):\n"
+                                     "            self.assertFalse(getattr(builtins, 'mirume_pair', False))\n\n"
+                                     "    def test_c(self):\n"
+                                     "        if getattr(builtins, 'mirume_pair', False):\n"
+                                     "            raise RuntimeError('mixed')\n")
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_a"),
+                ("守り 2: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_b")]
+        # Python 3.11 から、 unittest は試験の名前の括弧の中に、 クラスでなく試験まで書く
+        name = (lambda m: f"{m} (test_pair_b.B.{m})") if sys.version_info >= (3, 11) else (lambda m: f"{m} (test_pair_b.B)")
+        code, out = self.main(rows=rows)
+        self.assertEqual(code, 1, out)
+        self.assertIn("NG: 壊す前から落ちる検査があります（1 件）", out)
+        self.assertNotRegex(out, r"(?m)^  (?:OK |NG |TO ) ", "壊す前の確かめで落ちたのに、 壊して流した")
+        self.assertIn("  まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）。 "
+                      "まとめた実行で落ちた試験（2 件）:\n"
+                      f"      | ERROR: {name('test_c')}\n      | FAIL: {name('test_b')}\n", out,
+                      "まとめた実行で落ちた試験を名指ししていない")
+        self.assertNotIn("not_a_test_name", out, "試験が出した行を、 落ちた試験の名前と取り違えた")
+        self.assertNotIn("value_of_the_test", out, "subTest の値を出した")
+        # 名前の行が無ければ、 無いと言う（合否は変えない）
+        self.assertIn("落ちた試験の行（FAIL:・ERROR:）が無い", E._failed_together([]))
 
     def test_a_check_that_passes_is_still_used_to_break(self) -> None:
         code, out = self.main("test_guard")

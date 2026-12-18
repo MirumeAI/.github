@@ -11,6 +11,8 @@
   ・同じ名前で、 この道具が置いた物でない物（自分のファイル・別の所を指すリンク）があれば、 何も置かない
   ・--uninstall は、 この道具が置いた物だけを外す。 --dry-run は何も変えない。 個人の設定のほかの物に触れない
   ・正本の command は、 道具を置いた道（`~/.claude/scripts/issue-form.sh`・`~/.claude/scripts/work-setup.py`）で呼ぶ
+  ・--check は何も書き換えず、 古い写し・先が正本でないリンク・置かれていない物・この道具の置いた物でない物を、 名前と
+    理由で出して終了コード 1。 無ければ 0。 正本に無い物の写しとリンクは知らせるだけ。 clone が main でなければ止まる（#417）
 
 本物の個人の設定には触れない（一時の HOME と --claude-dir で流す）。 道具は自分の clone が main であることを
 確かめるので、 一時フォルダに main の Repository を作り、 そこへ写して流す。
@@ -363,6 +365,91 @@ class InstallOrgCommandsTest(unittest.TestCase):
         r = self.run_tool("--uninstall", "--dry-run")
         self.assertIn("外します", r.stdout)
         self.assert_links()
+
+    # ---- 照らすだけ（#417）
+    def snapshot(self) -> dict:
+        """個人の設定の中の全部（リンクの先・中身・mode・更新の時刻）。"""
+        out = {}
+        if self.claude.exists():
+            for p in sorted(self.claude.rglob("*")):
+                st = p.lstat()
+                body = os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+                out[p.relative_to(self.claude).as_posix()] = (body, st.st_mode, st.st_mtime_ns)
+        return out
+
+    def check(self, *args: str) -> subprocess.CompletedProcess:
+        """--check を流し、 個人の設定を何も書き換えていないことを確かめる。"""
+        before = self.snapshot()
+        r = self.run_tool("--check", *args)
+        self.assertEqual(self.snapshot(), before, "--check が個人の設定を書き換えた")
+        return r
+
+    def test_check_finds_stale_copies_and_missing_ones_and_changes_nothing(self) -> None:
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertFalse(self.claude.exists(), "--check が個人の設定の置き場を作った")
+        for name, sub in (("command issue.md", "commands"), ("command pr.md", "commands"),
+                          ("道具 issue-form.sh", "scripts"), ("道具 work-setup.py", "scripts")):
+            self.assertIn(f"  {name}: 置かれていない: {self.claude / sub / name.split()[1]}\n", r.stdout)
+        # リンクで置いた後と、 写しで置いた後は、 同じ
+        for args in ((), ("--copy",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_tool(*args).returncode, 0)
+                r = self.check()
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertIn("正本の今の中身と同じです（4 件。", r.stdout)
+        # 正本が新しくなったのに、 写しを流し直していない
+        (self.cmd / "pr.md").write_text("新しい /pr\n", encoding="utf-8")
+        self.commit()
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("違う物があります（1 件／4 件。", r.stdout)
+        self.assertIn(f"  command pr.md: 写しが正本の今の中身と違う（古い）: {self.claude / 'commands' / 'pr.md'}\n",
+                      r.stdout)
+        self.assertNotIn("issue.md", r.stdout)
+        self.assertIn("--copy", r.stdout)
+        self.assertEqual(self.run_tool("--copy").returncode, 0)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_check_finds_links_elsewhere_and_what_it_did_not_place(self) -> None:
+        self.assertEqual(self.run_tool().returncode, 0)
+        tool = self.claude / "scripts" / "work-setup.py"
+        moved = self.dir / "moved-away" / ".claude" / "scripts" / "work-setup.py"
+        tool.unlink()
+        os.symlink(moved, tool)                       # clone を動かす前のリンク（先が無い）
+        mine = self.claude / "commands" / "issue.md"
+        mine.unlink()
+        mine.write_text("自分の /issue\n", encoding="utf-8")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("違う物があります（2 件／4 件。", r.stdout)
+        self.assertIn(f"  道具 work-setup.py: リンクの先が正本でない（先: {moved}）: {tool}\n", r.stdout)
+        self.assertIn(f"  command issue.md: この道具の置いた物でない物が、 同じ名前にある: {mine}\n", r.stdout)
+        self.assertNotIn("pr.md", r.stdout)
+        self.assertNotIn("issue-form.sh", r.stdout)
+
+    def test_check_only_reports_leftovers_and_needs_the_clone_on_main(self) -> None:
+        # 正本から消えた command のリンクと写しは、 置くときと同じく知らせるだけ（終了コードに数えない）
+        self.assertEqual(self.run_tool().returncode, 0)
+        git(self.gh, "rm", "-q", ".claude/commands/pr.md")
+        self.commit("remove pr")
+        old = self.claude / "commands" / "old.md"
+        old.write_bytes(b"old\n" + T.mark_line(old.name))
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("正本の今の中身と同じです（3 件。", r.stdout)
+        self.assertIn(f"正本に無い物のリンクが残っています（流し直すと外します）: {self.claude / 'commands' / 'pr.md'}",
+                      r.stdout)
+        self.assertIn(f"clone に無い物の写しが残っています（要らなければ消してください）: {old}", r.stdout)
+        # 読み込み元の clone が main でなければ、 置くときと同じく止まる
+        git(self.gh, "switch", "-q", "-c", "feature/4-w")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("main ではありません", r.stderr)
+        # 置く・外す形とは一緒に渡せない
+        for other in ("--copy", "--uninstall"):
+            with self.subTest(other=other):
+                self.assertEqual(self.check(other).returncode, 2)
 
 
 class TheCanonicalCommandsTest(unittest.TestCase):

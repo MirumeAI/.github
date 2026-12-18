@@ -34,10 +34,17 @@ clone から消えた command のリンクは、 流し直すと外す（写し�
 だけを外す（写しは、 この clone にある名前の物だけ。 ほかは知らせる）。 一時のファイルは、 ほかの物と重ならない名前で
 作り、 既にある物は消さない。
 
+**`--check` は照らすだけ（何も書き換えない）**（#417）。 この clone の正本の追跡している物ごとに、 個人の設定に
+同じ形で置かれているかを見る。 写しが正本の今の中身と違う（pull の後に `--copy` で流し直していない）・リンクの先が
+正本でない（clone を動かした・別の所を指す）・置かれていない・この道具の置いた物でない物が同じ名前にある、 のどれかが
+あれば、 名前と理由を出して終了コード 1、 無ければ 0。 正本に無い物の写しとリンクは、 置くときと同じく知らせるだけ
+（終了コードに数えない）。 読み込み元の clone が main でない・変更があるときは、 置くときと同じく止まる（終了コード 1）。
+
     python3 .claude/scripts/install-org-commands.py              # 置く（リンク）
     python3 .claude/scripts/install-org-commands.py --copy       # 写しで置く（リンクが読まれないとき）
     python3 .claude/scripts/install-org-commands.py --dry-run    # 置く・外す物を見せるだけ
     python3 .claude/scripts/install-org-commands.py --uninstall  # 置いた物を外す
+    python3 .claude/scripts/install-org-commands.py --check      # 置いた物が正本の今の中身と同じかを照らすだけ
 
 clone を動かしたら入れ直す。 共通ルールと Reviewer の定義は development-docs の `install-org-rules.py`、 ガードは
 `install-user-hooks.py` が入れる。
@@ -201,6 +208,47 @@ def make_plan(claude_dir: Path, install: bool, copy: bool) -> "tuple[list, list]
     return plan, stale
 
 
+def check(claude_dir: Path) -> "tuple[list[str], list[str], int]":
+    """`--check`: 個人の設定に置いた物が、 この clone の正本の今の中身と同じ形か（**何も書き換えない**。 #417）。
+    `(違う物, 知らせるだけの物, 照らした数)` を返す。 違う物は「呼び名 名前: 理由: 道」の形。
+
+    同じ形は、 置くときに「変えるものはありません」となる形（リンクは正本を同じ道の文字で指す。 写しは正本の今の中身に
+    印の行を付けた物）。 写しとリンクのどちらで置いたかは、 物ごとに見る。"""
+    problems: "list[str]" = []
+    notes: "list[str]" = []
+    count = 0
+    for kind, src_dir, sub, names in KINDS:
+        dst_dir = claude_dir / sub
+        srcs = tracked(src_dir, names)
+        if names and len(srcs) != len(names):
+            raise Stop(f"この clone に、 置く道具がありません（{', '.join(names)}）: {src_dir}")
+        known = {src.name for src in srcs}
+        for src in srcs:
+            if src.is_symlink() or not src.is_file():
+                raise Stop(f"この clone の正本が、 普通のファイルではないので、 照らしません: {src}")
+            count += 1
+            dst = dst_dir / src.name
+            if dst.is_symlink():
+                target = os.readlink(dst)
+                why = None if target == str(src) else f"リンクの先が正本でない（先: {target}）"
+            elif not dst.exists():
+                why = "置かれていない"
+            elif our_copy(dst):
+                why = None if dst.read_bytes() == copy_bytes(src) else "写しが正本の今の中身と違う（古い）"
+            else:
+                why = "この道具の置いた物でない物が、 同じ名前にある"
+            if why:
+                problems.append(f"{kind} {src.name}: {why}: {dst}")
+        for dst in candidates(dst_dir, names):
+            if dst.name in known:
+                continue
+            if our_link(dst, src_dir, known):
+                notes.append(f"正本に無い物のリンクが残っています（流し直すと外します）: {dst}")
+            elif our_copy(dst):
+                notes.append(f"clone に無い物の写しが残っています（要らなければ消してください）: {dst}")
+    return problems, notes, count
+
+
 def _make_temp(dst: Path, make) -> Path:
     """dst と同じフォルダに、 ほかの物と重ならない一時の名前（`.<名前>.<乱数>.tmp`。 `*.md` に当たらない）で作る。
     **既にある物は消さない**（持ち主を確かめられないため。 重なれば別の名前で作り直す）。"""
@@ -258,6 +306,8 @@ def main(argv: "list[str] | None" = None) -> int:
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--copy", action="store_true", help="リンクでなく写しで置く（リンクが読まれないとき）")
     how.add_argument("--uninstall", action="store_true", help="この道具が置いた物を外す")
+    how.add_argument("--check", action="store_true",
+                     help="置いた物が正本の今の中身と同じかを照らすだけ（何も書き換えない。 違えば終了コード 1）")
     ap.add_argument("--dry-run", action="store_true", help="置く・外す物を見せるだけ")
     args = ap.parse_args(argv)
     claude_dir = Path(args.claude_dir).expanduser()
@@ -265,6 +315,8 @@ def main(argv: "list[str] | None" = None) -> int:
         check_clone()
         if not args.uninstall:
             check_main_and_clean()
+        if args.check:
+            return say_check(claude_dir, *check(claude_dir))
         plan, stale = make_plan(claude_dir, not args.uninstall, args.copy)
     except Stop as e:
         print(e, file=sys.stderr)
@@ -289,6 +341,21 @@ def main(argv: "list[str] | None" = None) -> int:
         print("Claude Code の新しいセッションを開き、 / を打って /issue などが出ることを確かめてください。 出なければ、 "
               "--copy で流し直して写しに替えます（写しは clone を pull したら流し直す）")
     return 0
+
+
+def say_check(claude_dir: Path, problems: "list[str]", notes: "list[str]", count: int) -> int:
+    """`--check` の結果を出す。 違う物があれば 1、 無ければ 0。"""
+    if problems:
+        print(f"個人の設定に置いた物に、 正本の今の中身と違う物があります（{len(problems)} 件／{count} 件。 {claude_dir}）:")
+        for p in problems:
+            print(f"  {p}")
+        print("直すには、 この clone（main）で install-org-commands.py を流し直してください（写しで置いたなら --copy を"
+              "付ける）。 この道具の置いた物でない物は、 名前を変えるか外してから流し直します")
+    else:
+        print(f"個人の設定に置いた物は、 正本の今の中身と同じです（{count} 件。 {claude_dir}）")
+    for n in notes:
+        print(n)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

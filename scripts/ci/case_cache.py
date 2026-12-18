@@ -114,9 +114,12 @@ from pathlib import Path
 #: 消す時機と消す人は development-docs の目標構造（customer_repository_structure.md）の `docs-build/` の行のとおりで、
 #: この道具は消さない。 development-docs#832。 #376。 case-cleanup.txt は、 片付けの一覧の道具〔case_cleanup.py〕が
 #: 書く一覧〔作業ツリー・Branch の名前が入る。 本人だけが読める 600〕。 次の一覧で置き換わる。 #402。 rv-leftovers.txt は、
-#: 同じ道具が書く、 名指しの承認で消す物の控え〔名前と同一性。 本人だけが読める 600〕。 消す操作で使い切る。 #432）
+#: 同じ道具が書く、 名指しの承認で消す物の控え〔名前と同一性。 本人だけが読める 600〕。 消す操作で使い切る。 #432。
+#: serve は、 開発サーバで起動の土台に乗せた組を端末から切り離して起こすときの、 起動の命令の標準出力と標準エラーの
+#: 日ごとのファイル〔起こす shell が向ける先〕。 消す時機と消す人は目標構造の `serve/` の行のとおりで、 この道具は消さない。
+#: development-docs#1032 の 2026-12-18 の利用者の決定 2。 #536）
 KNOWN = ("rv-logs", "rv.lock", "nas", "screen-walk", "make_venvs", "install_venvs", "docs-build", "case-cleanup.txt",
-         "rv-leftovers.txt")
+         "rv-leftovers.txt", "serve")
 #: 顧客データの写しを置くので、 案件のフォルダの中の本当の dir でなければならない物。 symlink・別の file system・dir でない
 #: 物なら知らせ、 中の走りの dir（強制終了・電源断の残りかもしれない物）の数だけを知らせる。 中に git や仮想環境があっても
 #: 数だけを知らせる（どの知らせでも、 中の物の名前と中身は出さない。 #376）

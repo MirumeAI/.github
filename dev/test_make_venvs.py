@@ -3154,6 +3154,31 @@ class ReleaseGroup(ReleaseCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn(".venvs/ai の確かめ: 合う", out)
 
+    def test_the_lines_are_read_as_the_launch_base_reads_them(self):
+        """versions.yaml の行が撮像側の Core の起動の土台の形（LAUNCH_LINE）でなければ、 作るときも --check でも、 何も作らずに
+        止まる（MirumeAI/.github#538）。 どれも strict の読み方は受け、 引用符と空白を外した値は束と合う（この照らしが無ければ
+        組を作り、 起動の土台が起こす前に断る）形。"""
+        self.release_case()
+        ia, pdm = NEW["ia_key"], NEW["pdm_key"]
+        for label, change in (("二重の引用符", lambda s: s[ia].update(sha256sums_sha256=f'"{s[ia]["sha256sums_sha256"]}"')),
+                              ("一重の引用符と注釈",
+                               lambda s: s[pdm].update(wheel_sha256=f"'{s[pdm]['wheel_sha256']}'  # 本体の wheel")),
+                              ("引用符の tag", lambda s: s[ia].update(tag=f'"{s[ia]["tag"]}"')),
+                              ("`:` の後の 2 つの空白", lambda s: s[pdm].update(commit=" " + s[pdm]["commit"])),
+                              ("行の終わりの空白", lambda s: s[ia].update(wheel_sha256=s[ia]["wheel_sha256"] + " "))):
+            with self.subTest(label=label):
+                self.release_versions(change)
+                with self.assertRaisesRegex(MV.Stop, "撮像側の Core の起動の土台が読めない形"):
+                    MV.release_pins(self.repo)
+                self.stops_before_making("撮像側の Core の起動の土台が読めない形")
+        # 今の形（字のままの値・注釈・空の行・字下げした注釈）は受ける
+        self.release_versions()
+        path = self.repo / "versions.yaml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text("# 版の選び\n\n" + text.replace("  tag: ", "  # 注釈\n  tag: ", 1).replace("\n", "  # 注釈\n", 1),
+                        encoding="utf-8")
+        self.assertEqual(MV.release_pins(self.repo), self.sels)
+
     def test_the_releases_are_checked(self):
         """versions.yaml の値・束・本体の wheel・組合せを 1 つずつ外すと、 作るときも --check でも、 何も作らずに止まる。"""
         self.release_case()

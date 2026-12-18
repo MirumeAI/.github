@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -510,9 +511,11 @@ class VersionsYamlTest(unittest.TestCase):
     def test_the_bundle_and_wheel_hashes_are_optional_and_checked(self) -> None:
         """Core の節の配布物の束の hash（sha256sums_sha256）と本体の wheel の sha256（wheel_sha256）は任意。 書くなら 64 桁の
         小文字の 16 進で、 選んだ Core にだけ書ける（#204）。"""
-        h1, h2 = "1" * 64, "f" * 64
+        # 引用符で囲まない字のまま書く（撮像側の Core の起動の土台が読む形。 #538）。 数字だけの 64 桁は YAML が数と読むので、
+        # 16 進の字を混ぜる
+        h1, h2 = "1" * 63 + "a", "f" * 64
         ok = _more(_more(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)), self.A40,
-                         f", sha256sums_sha256: '{h1}', wheel_sha256: '{h2}'"), self.B40, f", sha256sums_sha256: '{h2}'")
+                         f", sha256sums_sha256: {h1}, wheel_sha256: {h2}"), self.B40, f", sha256sums_sha256: {h2}")
         self.assertIn("sha256sums_sha256", ok)
         code, out = self._run(ok)
         self.assertEqual(code, 0, out)
@@ -526,16 +529,16 @@ class VersionsYamlTest(unittest.TestCase):
         }
         for label, value in bad.items():
             with self.subTest(value=label):
-                v = "null" if value is None else (value if label == "数として読まれる" else f"'{value}'")
+                v = "null" if value is None else value
                 text = _more(_versions(("v1.2.3", self.A40)), self.A40, f", wheel_sha256: {v}")
                 code, out = self._run(text)
                 self.assertEqual(code, 1, out)
                 self.assertIn("gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進", out)
         code, out = self._run(VERSIONS_UNSELECTED.replace(
-            "commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: '{h1}'\ngdm_inspection:"))
+            "commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: {h1}\ngdm_inspection:"))
         self.assertEqual(code, 1, out)
         self.assertIn("未選択の gdm_inspection_engine に sha256sums_sha256 は書けません", out)
-        code, out = self._run(_more(_versions(("v1.2.3", self.A40)), self.A40, f", bundle_sha256: '{h1}'"))
+        code, out = self._run(_more(_versions(("v1.2.3", self.A40)), self.A40, f", bundle_sha256: {h1}"))
         self.assertEqual(code, 1, out)
         self.assertIn("知らない項目", out)
 
@@ -570,10 +573,15 @@ class VersionsYamlTest(unittest.TestCase):
         書き方・2 度書き（YAML は黙って後の値を読む）・流れの形は、 写しの道具（字のまま読む）が止めるので、 記録の検査も
         受けない（#276。 古い形の 1 も同じ。 #230）。"""
         chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
-        for line in ("schema_version: 3  # 形の版\n", "schema_version:   3\n", "schema_version: 3 # 注釈 # 2 つ\n"):
+        for line in ("schema_version: 3  # 形の版\n", "schema_version: 3 # 注釈 # 2 つ\n"):
             with self.subTest(ok=line):
                 code, out = self._run(chosen.replace("schema_version: 3\n", line))
                 self.assertEqual(code, 0, out)
+        # `:` の後の 2 つ以上の空白は、 字のままの版の照らしは通るが、 撮像側の Core の起動の土台の形で断る（#538）
+        code, out = self._run(chosen.replace("schema_version: 3\n", "schema_version:   3\n"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("versions.yaml の 1 行目: 撮像側の Core の起動の土台が読めない形です", out)
+        self.assertNotIn("字のままの 3 で書きます", out)
         for written in ("0x3", "+3", "03", "3_", "!!int 3", "!!int '3'", "&v 3"):
             with self.subTest(written=written):
                 code, out = self._run(chosen.replace("schema_version: 3\n", f"schema_version: {written}\n"))
@@ -659,14 +667,55 @@ class VersionsYamlTest(unittest.TestCase):
         for label, needle in named.items():
             with self.subTest(named=label):
                 self.assertIn(needle, self._run(cases[label])[1])
-        # 注釈・空の行・引用符で閉じた値・値の後の注釈は受ける（道具と同じ）
-        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: 'v1.2.3'  # 版\n")
+        # 注釈・空の行・値の後の注釈は受ける（道具と同じ。 引用符で閉じた値は、 道具の strict の読み方は受けるが、 形の版 3 では
+        # 撮像側の Core の起動の土台の形で断る。 下の test_the_lines_are_read_as_the_launch_base_reads_them。 #538）
+        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: v1.2.3  # 版\n")
               .replace("\ngdm_inspection:\n", "\ngdm_inspection:  # GDM\n"))
         code, out = self._run(ok)
         self.assertEqual(code, 0, out)
 
+    def test_the_lines_are_read_as_the_launch_base_reads_them(self) -> None:
+        """形の版 3 の行は、 strict の読み方に加えて、 撮像側の Core の起動の土台の行の形（`_LAUNCH_LINE`）でなければ断る。
+        引用符で囲んだ値・`:` の後の 2 つ以上の空白・行の終わりの空白は、 strict の読み方と YAML は受けるが、 起動の土台は
+        組を起こす前に断る（#538）。 どれも、 ほかの照らしは通る（この照らしだけが断る）形で並べる。"""
+        h = "0123456789abcdef" * 4
+        chosen = _more(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)), self.A40, f", sha256sums_sha256: {h}")
+        sums = f"  sha256sums_sha256: {h}\n"
+        self.assertEqual(chosen.count(sums), 1)
+        n = chosen.splitlines().index(sums.rstrip("\n")) + 1
+        tag_n = chosen.splitlines().index("  tag: v1.2.3") + 1
+        head_n = chosen.splitlines().index("gdm_inspection:") + 1
+        cases = {
+            "二重の引用符の hash": (chosen.replace(sums, f'  sha256sums_sha256: "{h}"\n'), n),
+            "引用符の hash と注釈": (chosen.replace(sums, f"  sha256sums_sha256: '{h}'  # 束\n"), n),
+            "引用符の tag": (chosen.replace("  tag: v1.2.3\n", "  tag: 'v1.2.3'\n"), tag_n),
+            "`:` の後の 2 つの空白": (chosen.replace(sums, f"  sha256sums_sha256:  {h}\n"), n),
+            "行の終わりの空白": (chosen.replace(sums, f"  sha256sums_sha256: {h} \n"), n),
+            "見出しの行の終わりの空白": (chosen.replace("\ngdm_inspection:\n", "\ngdm_inspection: \n"), head_n),
+        }
+        for label, (text, line) in cases.items():
+            with self.subTest(label=label):
+                self.assertNotEqual(text, chosen)
+                code, out = self._run(text)
+                self.assertEqual(code, 1, (label, out))
+                self.assertIn(f"versions.yaml の {line} 行目: 撮像側の Core の起動の土台が読めない形です", out)
+                # ほかの照らしは通る形（この照らしだけが断る）
+                self.assertIn("NG: 1 件", out)
+        # 今の形（字のままの値・注釈・空の行・空白だけの行・字下げした注釈・見出しの行の注釈）は受ける
+        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: v1.2.3  # 版\n  # 節の中の注釈\n   \n")
+              .replace("\ngdm_inspection:\n", "\ngdm_inspection:  # GDM\n"))
+        code, out = self._run(ok)
+        self.assertEqual(code, 0, out)
+        # 起動の土台が読まない形の版（古い形の 1・マシンビジョンの組の 4）は、 今までどおり strict の読み方だけで照らす
+        for label, text in (("形の版 1", "schema_version: 1\npdm:\n  repository: 'MirumeAI/PDM'\n"),
+                            ("形の版 4", _mv("v1.0.0", self.A40, f", wheel_sha256: '{h}'"))):
+            with self.subTest(label=label):
+                code, out = self._run(text)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("起動の土台", out)
+
     def test_bad_selections_are_rejected(self) -> None:
-        h1 = "1" * 64
+        h1 = "1" * 63 + "a"
         cases = {
             "schema_version: 5\n": "知らない形式",   # 4 は schema 4（#317）
             # 等しいだけの版は受けない（版 1 として選択を確かめずに通す・版 3 として読む のどちらも。 #230）
@@ -689,9 +738,9 @@ class VersionsYamlTest(unittest.TestCase):
                 "gdm_inspection.repository は",
             _versions().replace("commit: null\ngdm_inspection:", "commit: null\n  ref: main\ngdm_inspection:"):
                 "gdm_inspection_engine に知らない項目",
-            _more(_versions(("v1.2.3", self.A40)), self.A40, ", wheel_sha256: 'x'"):
+            _more(_versions(("v1.2.3", self.A40)), self.A40, ", wheel_sha256: x"):
                 "gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進",
-            _versions().replace("commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: '{h1}'\ngdm_inspection:"):
+            _versions().replace("commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: {h1}\ngdm_inspection:"):
                 "未選択の gdm_inspection_engine に sha256sums_sha256 は書けません",
         }
         for text, needle in cases.items():
@@ -1157,11 +1206,12 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         return self.commit(root, f"releases/{tag}.json", body + "\n")
 
     def with_hashes(self, ia: "dict | None" = None, pdm: "dict | None" = None) -> str:
-        """撮像側 v0.3.0・GDM v1.2.3 を選び、 Core の節に配布物の hash を書いた versions.yaml。"""
+        """撮像側 v0.3.0・GDM v1.2.3 を選び、 Core の節に配布物の hash を書いた versions.yaml（値は引用符で囲まない。 撮像側の
+        Core の起動の土台が読む形。 #538）。"""
         text = _versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))
         for commit, hs in ((self.i3, ia), (self.p1, pdm)):
             if hs:
-                text = _more(text, commit, "".join(f", {k}: '{v}'" for k, v in hs.items()))
+                text = _more(text, commit, "".join(f", {k}: {v}" for k, v in hs.items()))
         return text
 
     def test_the_hashes_are_checked_against_the_core_records(self) -> None:
@@ -1923,6 +1973,54 @@ class StrictReadingMatchesTheCopyToolsTest(unittest.TestCase):
                     except mod.Stop:
                         tool_ok = False
                     self.assertEqual(rrc._strict_line("v", 1, line, section, self.HEADS) is None, tool_ok)
+
+
+#: 撮像側の Core の製品の起動の土台（`mirumeai_gdm_inspection_engine/launch_base/cores.py`）の `_LINE` の字（v0.19.0。 #538）。
+#: Core は Private なので、 試験は Core を読まずに字を凍らせる。 起動の土台の形が変わったら、 Core の Release に合わせてここと
+#: 記録の検査の `_LAUNCH_LINE`・開発の venv の道具の `LAUNCH_LINE` を同じ時に直す
+LAUNCH_BASE_LINE = r"(?P<indent>(?:  )?)(?P<key>[a-z_][a-z0-9_]*):(?: (?P<value>[A-Za-z0-9_./+~-]+))?(?: +#.*)?"
+
+
+class LaunchLineMatchesTheLaunchBaseTest(unittest.TestCase):
+    """**形の版 3 の versions.yaml の行を、 撮像側の Core の起動の土台と同じ形で照らす**（#538）。 記録の検査の `_LAUNCH_LINE` と、
+    開発の venv の道具（ある Repository だけ）の `--release` の `LAUNCH_LINE` が、 起動の土台の `_LINE` と同じ字で、 同じ行を
+    同じに断る。"""
+
+    LINES = ["schema_version: 3", "schema_version: 3  # 版", "gdm_inspection:", "gdm_inspection:  # GDM",
+             "  tag: v1.2.3", "  tag: v1.2.3 # x", "  tag: null", "  commit: ~", "  repository: MirumeAI/GDM-inspection",
+             "  tag: 'v1.2.3'", '  tag: "v1.2.3"', "  tag:  v1.2.3", "  tag: v1.2.3 ", "gdm_inspection: ", "  tag:",
+             "  tag: v1.2.3#x", "   tag: v1", " tag: v1", "\ttag: v1", "  tag:\tv1", "  0tag: v1", "Tag: v1", "  tag: a b",
+             "  tag: a:b", "  tag: é", "---", "  # 注釈", "   ", ""]
+
+    def test_the_form_is_the_launch_base_form(self) -> None:
+        rrc = _checker()
+        self.assertEqual(rrc._LAUNCH_LINE.pattern, LAUNCH_BASE_LINE)
+        mod = _tool("dev/make_venvs.py")
+        if mod is not None:
+            self.assertEqual(mod.LAUNCH_LINE.pattern, rrc._LAUNCH_LINE.pattern)
+
+    def test_the_same_lines_are_refused(self) -> None:
+        rrc = _checker()
+        base = re.compile(LAUNCH_BASE_LINE)
+        mod = _tool("dev/make_venvs.py")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "versions.yaml"
+            for line in self.LINES:
+                with self.subTest(line=line):
+                    # 起動の土台の読み方（`read_versions`）: 空白だけの行と注釈の行を読み飛ばし、 ほかは `_LINE` に合うか
+                    want = not line.strip() or line.lstrip(" ").startswith("#") or bool(base.fullmatch(line))
+                    self.assertEqual(rrc._launch_problem("v", line) is None, want)
+                    if mod is not None:
+                        path.write_text(line + "\n", encoding="utf-8")
+                        try:
+                            mod.launch_lines(path)
+                            tool_ok = True
+                        except mod.Stop:
+                            tool_ok = False
+                        self.assertEqual(tool_ok, want)
+        # 引用符の値は、 strict の読み方は受けるが、 起動の土台の形では断る（#538 の食い違い）
+        self.assertIsNone(rrc._strict_line("v", 1, "  tag: 'v1.2.3'", "gdm_inspection", ("gdm_inspection",)))
+        self.assertIsNotNone(rrc._launch_problem("v", "  tag: 'v1.2.3'"))
 
 
 class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):

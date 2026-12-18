@@ -34,6 +34,8 @@ import screen_walk as sw
 USER = "agent-user-q7Zx"
 PASSWORD = "pw-Secret-9fK2mR"
 RUN = "20261211T000000Z-1"
+#: 記録から鍵を外す印（Case.write_record の change に渡す）
+DROP = object()
 
 #: 組の印を持つ処理（役 → PID）と、印を持たない処理。道具が記録の PID と組の印を照らすので、本物の処理を起こす
 MARKED: "dict[str, int]" = {}
@@ -440,6 +442,20 @@ def case_tool(sw):
             record = None if CFG.get("record") == "none" else Path(CFG.get("record", record))
             return sw.Group(CFG.get("run_id", run_id), record, CFG["origins"], CFG["login"],
                             config_root=CFG.get("raw_config_root"), info=CFG.get("info", {}))
+        if mode == "manual_serve":                # 起動の土台の記録を、照らさずに組にする（道具の照らし直しを試す）
+            root = Path(CFG["serve_config_root"])
+            home = root.parent / ".state" / "serve"
+            run_id = CFG.get("run_id") or (home / "state" / "run_id").read_text(encoding="utf-8").strip()
+            record = Path(CFG.get("record", home / "runs" / f"{run_id}.json"))
+            given = CFG.get("given_config_root", str(root))
+            return sw.Group(run_id, record, CFG["origins"], CFG["login"],
+                            config_root=None if given is None else Path(given), info={})
+        if mode == "serve":                       # 起動の土台の記録を読む（組の印は照らさない形）
+            rr = sw.read_run_record(work_root, roles={"ui": "ui_port", "gdm": "gdm_port"}, alive=lambda pid, rid: True,
+                                    config_root=Path(CFG["serve_config_root"]))
+            KEPT["origins"], KEPT["info"] = rr.origins, {"commit": "abc"}
+            return sw.Group(rr.run_id, rr.path, rr.origins, rr.origins["gdm"], config_root=rr.config_root,
+                            info=KEPT["info"])
         rr = sw.read_run_record(work_root, roles={"ui": "ui_port", "gdm": "gdm_port"}, alive=lambda pid, rid: True)
         root = Path(CFG["config_root"]) if CFG.get("config_root") else None
         KEPT["origins"], KEPT["info"] = rr.origins, {"commit": "abc"}
@@ -621,12 +637,22 @@ def case_tool(sw):
 
 
 class Case:
-    """案件のフォルダの形（顧客 Repository・作業ルート・合言葉・.cache・Playwright の置き場）を一時の場所に作る。"""
+    """案件のフォルダの形（顧客 Repository・作業ルート・合言葉・.cache・Playwright の置き場）を一時の場所に作る。
 
-    def __init__(self, gk, cfg=None):
+    serve が無ければ、前の起動の命令の組の記録（作業ルートの app_run/）を作る。serve に記録の形の版（1・2）を渡すと、
+    撮像側の Core の製品の起動の土台の組の記録（設定の置き場所 `config/` の親の `.state/serve/`）を作り、作業ルートの
+    app_run/ は作らない（画面の段は既定で起動の土台の記録を読む）。
+    """
+
+    def __init__(self, gk, cfg=None, serve=None):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.case = root / "case"
+        self.serve = serve
+        self.config_root = self.case / "config"
+        self.home = self.case / ".state" / "serve"
+        if serve is not None:
+            cfg = {"find_group": "serve", "serve_config_root": str(self.config_root), **(cfg or {})}
         self.repo = self.case / "customer-repo"
         (self.repo / ".git").mkdir(parents=True)
         (self.repo / "dev").mkdir()
@@ -649,21 +675,55 @@ class Case:
         (self.pw / "browsers").mkdir(parents=True)
         (self.pw / "fonts.conf").write_text("<fontconfig/>", encoding="utf-8")
         self.work = self.case / "work"
-        st = self.work / "app_run" / "state"
+        self.make_state()
+        self.write_record({})
+        (self.work / "data.txt").write_text("data", encoding="utf-8")
+
+    def make_state(self):
+        """状態の印（run_id と役ごとの PID の印）と、記録の置き場を作る。"""
+        if self.serve is None:
+            st = self.work / "app_run" / "state"
+        else:
+            self.work.mkdir(parents=True, exist_ok=True)
+            self.config_root.mkdir(parents=True, exist_ok=True)
+            st = self.home / "state"
         st.mkdir(parents=True)
         (st / "run_id").write_text(RUN + "\n", encoding="utf-8")
         for role, pid in self.pids.items():
             (st / f"{role}.pid").write_text(f"{pid}\n", encoding="utf-8")
-        (self.work / "app_run" / "runs").mkdir()
-        self.write_record({})
-        (self.work / "data.txt").write_text("data", encoding="utf-8")
+        if self.serve is not None:
+            (st / "serve.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        (st.parent / "runs").mkdir()
+
+    def serve_paths(self, **change):
+        """起動の土台の記録の paths（形の版 2 は repo と machine を持つ）。"""
+        paths = {"config_root": str(self.config_root), "work_root": str(self.work), "serve_home": str(self.home)}
+        if self.serve == 2:
+            paths.update(repo=str(self.repo), machine=str(self.case / "machines" / "dev.yaml"))
+        paths.update(change)
+        return {k: v for k, v in paths.items() if v is not None}
+
+    def record_path(self):
+        if self.serve is None:
+            return self.work / "app_run" / "runs" / f"{RUN}.json"
+        return self.home / "runs" / f"{RUN}.json"
 
     def write_record(self, change):
-        rec = {"result": "started", "dev": True, "mode": "demo", "paths": {"work_root": str(self.work)},
-               "pids": dict(self.pids),
-               "listen": {"host": "127.0.0.1", "ui_port": self.ui_port(), "gdm_port": self.gk_port}}
+        listen = {"host": "127.0.0.1", "ui_port": self.ui_port(), "gdm_port": self.gk_port}
+        if self.serve is None:
+            rec = {"result": "started", "dev": True, "mode": "demo", "paths": {"work_root": str(self.work)},
+                   "pids": dict(self.pids), "listen": listen}
+        else:                                    # 撮像側の launch_base/children.py の Supervisor.write_record の形
+            rec = {"schema_version": self.serve, "run_id": RUN, "started_at": "2026-12-11T00:00:00Z",
+                   "result": "started", "launcher": "product-x", "mode": "dev", "usable_as_validation": False,
+                   "core": {}, "config_env": "MIRUME_DEV_CONFIG", "dev_license_pubkey": True, "listen": listen,
+                   "product_app": None, "product": {}, "env_not_passed": [], "paths": self.serve_paths(),
+                   "notes": [], "pids": dict(self.pids), "serve_pid": os.getpid(),
+                   "logs": {r: str(self.home / "logs" / f"{RUN}.{r}.log") for r in ("ui", "gdm")},
+                   "cwd": str(self.home / "cwd" / RUN)}
         rec.update(change)
-        (self.work / "app_run" / "runs" / f"{RUN}.json").write_text(json.dumps(rec), encoding="utf-8")
+        rec = {k: v for k, v in rec.items() if v is not DROP}
+        self.record_path().write_text(json.dumps(rec), encoding="utf-8")
 
     gk_port = 0
     pids = {"ui": 111, "gdm": 222}
@@ -677,7 +737,7 @@ class Case:
 
     def all_text(self) -> str:
         out = []
-        for base in (self.work / "app_run", self.case / ".cache"):
+        for base in (self.work / "app_run", self.home, self.case / ".cache"):
             for p in base.rglob("*"):
                 if p.is_file():
                     out.append(p.read_bytes().decode("utf-8", "replace"))
@@ -1139,6 +1199,7 @@ class RunRecordTest(unittest.TestCase):
         self.c = Case.__new__(Case)
         self.c.gk_port = self.gk_port
         self.c.pids = {"ui": 111, "gdm": 222}
+        self.c.serve = None
         self.tmp = tempfile.TemporaryDirectory()
         self.c.work = Path(self.tmp.name) / "work"
         st = self.c.work / "app_run" / "state"
@@ -1189,6 +1250,111 @@ class RunRecordTest(unittest.TestCase):
         (self.c.work / "app_run" / "runs" / f"{RUN}.json").write_text("[" * 100000, encoding="utf-8")
         with self.assertRaises(sw.Stop):
             sw.read_run_record(self.c.work, roles=self.roles, alive=lambda pid, rid: True)
+
+
+class ServeRecordTest(unittest.TestCase):
+    """撮像側の Core の製品の起動の土台の記録（設定の置き場所の親の .state/serve/。形の版 1・2）を読む（#539）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.roles = {"ui": "ui_port", "gdm": "gdm_port"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def case(self, version) -> Case:
+        c = Case.__new__(Case)
+        c.gk_port, c.pids, c.serve = 18100, {"ui": 111, "gdm": 222}, version
+        c.case = Path(tempfile.mkdtemp(dir=self.tmp.name)) / "case"
+        c.work, c.repo = c.case / "work", c.case / "customer-repo"
+        c.config_root, c.home = c.case / "config", c.case / ".state" / "serve"
+        c.make_state()
+        c.write_record({})
+        return c
+
+    def read(self, c, change=None, alive=lambda pid, rid: True, **kw):
+        if change is not None:
+            c.write_record(change)
+        return sw.read_run_record(c.work, roles=self.roles, alive=alive, config_root=kw.get("config_root", c.config_root))
+
+    def test_reads_versions_1_and_2(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                c = self.case(version)
+                rr = self.read(c)
+                self.assertEqual(rr.origins, {"ui": "http://127.0.0.1:18101", "gdm": "http://127.0.0.1:18100"})
+                self.assertEqual(rr.pids, {"ui": 111, "gdm": 222})
+                self.assertEqual(rr.path, c.home / "runs" / f"{RUN}.json")
+                self.assertEqual(rr.config_root, c.config_root)
+                self.assertFalse((c.work / "app_run").exists())
+
+    def test_refuses(self):
+        for version in (1, 2):
+            other = 2 if version == 1 else 1
+            c = self.case(version)
+            bad = [
+                ({"schema_version": 3}, "形の版が違う"),
+                ({"schema_version": DROP}, "形の版が違う"),
+                ({"schema_version": True}, "形の版が違う"),
+                ({"schema_version": str(version)}, "形の版が違う"),
+                ({"schema_version": other}, f"形の版 {other}"),     # 版と paths の形が合わない
+                ({"run_id": "20261211T000000Z-2"}, "状態の印"),
+                ({"mode": "demo"}, "開発の機体の組でない"),
+                ({"mode": DROP}, "開発の機体の組でない"),
+                ({"usable_as_validation": True}, "開発の機体の組でない"),
+                ({"usable_as_validation": DROP}, "開発の機体の組でない"),
+                ({"paths": c.serve_paths(config_root=str(c.case / "other"))}, "設定の置き場所"),
+                ({"paths": c.serve_paths(serve_home=str(c.case / "other"))}, "設定の置き場所"),
+                ({"paths": c.serve_paths(work_root="/elsewhere")}, "作業ルートが違う"),
+                ({"paths": DROP}, "設定の置き場所"),
+                ({"result": "starting"}, "起動した"),
+                ({"ended": {"reason": "signal:SIGTERM"}}, "起動した"),
+                ({"pids": {"ui": 111, "gdm": 999}}, "gdm が動いていません"),
+                ({"listen": {"host": "192.0.2.1", "ui_port": 1, "gdm_port": 2}}, "この機械の口"),
+                ({"listen": {"host": "127.0.0.1", "ui_port": 5, "gdm_port": 5}}, "重なって"),
+            ]
+            if version == 2:
+                bad += [({"paths": c.serve_paths(repo=None)}, "repo の絶対の道が無い"),
+                        ({"paths": c.serve_paths(machine="machines/dev.yaml")}, "machine の絶対の道が無い"),
+                        ({"paths": c.serve_paths(machine=7)}, "machine の絶対の道が無い")]
+            else:
+                bad += [({"paths": c.serve_paths(repo=str(c.repo))}, "その版に無い repo"),
+                        ({"paths": c.serve_paths(machine=str(c.case / "m.yaml"))}, "その版に無い machine")]
+            for change, why in bad:
+                with self.subTest(version=version, change=change):
+                    with self.assertRaises(sw.Stop) as cm:
+                        self.read(c, change)
+                    self.assertIn(why, str(cm.exception))
+            with self.subTest(version=version, alive=False):
+                with self.assertRaises(sw.Stop) as cm:
+                    self.read(c, {}, alive=lambda pid, rid: False)
+                self.assertIn("動いていません", str(cm.exception))
+
+    def test_refuses_missing_record_and_odd_places(self):
+        checks = [
+            (lambda c: (c.home / "state" / "gdm.pid").write_text("333", encoding="utf-8"), "gdm が動いていません"),
+            (lambda c: (c.home / "state" / "run_id").write_text("../x", encoding="utf-8"), "名前が読めません"),
+            (lambda c: (c.home / "runs" / f"{RUN}.json").write_text("[" * 100000, encoding="utf-8"), "読めません"),
+            (lambda c: (c.home / "runs" / f"{RUN}.json").unlink(), "読めません"),
+            (lambda c: (c.home / "state" / "run_id").unlink(), "組が動いていません"),
+        ]
+        for spoil, why in checks:
+            with self.subTest(why=why):
+                c = self.case(2)
+                spoil(c)
+                with self.assertRaises(sw.Stop) as cm:
+                    self.read(c)
+                self.assertIn(why, str(cm.exception))
+        c = self.case(2)
+        for root, why in ((Path("config"), "絶対の道"), (str(c.config_root), "絶対の道"),
+                          (c.case / "other" / "config", "組が動いていません")):
+            with self.subTest(root=root):
+                with self.assertRaises(sw.Stop) as cm:
+                    self.read(c, config_root=root)
+                self.assertIn(why, str(cm.exception))
+        with self.assertRaises(sw.Stop) as cm:          # 設定の置き場所を渡さなければ、前の形の置き場だけを読む
+            sw.read_run_record(c.work, roles=self.roles, alive=lambda pid, rid: True)
+        self.assertIn("app_run", str(cm.exception))
 
 
 class SessionTest(unittest.TestCase):
@@ -1814,6 +1980,120 @@ class MainTest(unittest.TestCase):
         code, out, err, browser = run_main(c, self.gk)
         self.assertEqual(code, 2, out + err)
         self.assertIn("gdm が動いていません", err)
+        self.assertEqual(browser.contexts, [])
+
+    # ---- 撮像側の Core の製品の起動の土台の組（#539）
+
+    def serve_case(self, version, cfg=None) -> Case:
+        c = Case(self.gk, cfg, serve=version)
+        self.cases.append(c)
+        return c
+
+    def test_serve_group_passes(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                c = self.serve_case(version)
+                code, out, err, browser = run_main(c, self.gk)
+                self.assertEqual(code, 0, out + err)
+                rec = c.walk_json()
+                self.assertEqual(rec["result"], "passed")
+                self.assertEqual(rec["logout"], "confirmed")
+                self.assertEqual(rec["run_record"], str(c.home / "runs" / f"{RUN}.json"))
+                self.assertEqual(rec["origins"], [f"http://127.0.0.1:{c.ui_port()}", self.gk.origin])
+                self.assertFalse((c.work / "app_run" / "state").exists())   # 前の形の記録は無くてよい
+                self.assert_no_secret(c, out, err)
+
+    def test_tool_checks_serve_group_itself(self):
+        def paths(**change):
+            return lambda c: {"paths": c.serve_paths(**change)}
+
+        for version in (1, 2):
+            other = 2 if version == 1 else 1
+            c0 = self.serve_case(version)
+            good = {"ui": f"http://127.0.0.1:{c0.ui_port()}", "gdm": self.gk.origin}
+            bad = [
+                ({}, {"schema_version": 3}, "形の版が違う"),
+                ({}, {"schema_version": DROP}, "形の版が違う"),
+                ({}, {"schema_version": other}, f"形の版 {other}"),
+                ({}, {"run_id": "20261211T000000Z-2"}, "状態の印"),
+                ({}, {"mode": "demo"}, "開発の機体の組でない"),
+                ({}, {"usable_as_validation": True}, "開発の機体の組でない"),
+                ({}, {"ended": {"reason": "signal:SIGTERM"}}, "起動した"),
+                ({}, {"result": "failed"}, "起動した"),
+                ({}, paths(work_root="/elsewhere"), "作業ルートが違う"),
+                ({}, paths(config_root="/elsewhere/config"), "設定の置き場所"),
+                ({}, paths(serve_home="/elsewhere/.state/serve"), "設定の置き場所"),
+                ({}, {"listen": {"host": "127.0.0.1", "ui_port": c0.ui_port(), "gdm_port": 9}}, "待ち受けの番号"),
+                ({}, {"listen": {"host": "192.0.2.1", "ui_port": c0.ui_port(), "gdm_port": self.gk.port}},
+                 "待ち受けがこの機械"),
+                ({}, {"pids": {"ui": MARKED["ui"], "gdm": MARKED["plain"]}}, "gdm が動いていません"),
+                ({}, {"pids": {"ui": MARKED["ui"], "gdm": MARKED["ui"]}}, "gdm が動いていません"),   # PID の印と違う
+                ({}, {"pids": {}}, "pids"),
+                ({"run_id": "20261211T000000Z-2"}, {}, "今の起動の記録の組でない"),
+                (lambda c: {"record": str(c.home / "runs" / "other.json")}, {}, "今の起動の記録でない"),
+                ({"given_config_root": None}, {}, "今の起動の記録でない"),
+                (lambda c: {"given_config_root": str(c.case / "other" / "config")}, {}, "今の起動の記録でない"),
+                ({"given_config_root": "config"}, {}, "find_group が組"),
+                (lambda c: {"given_config_root": str(c.case),       # serve の置き場が案件のフォルダの外
+                            "record": str(c.case.parent / ".state" / "serve" / "runs" / f"{RUN}.json")},
+                 {}, "serve の置き場"),
+            ]
+            if version == 2:
+                bad += [({}, paths(machine=None), "machine の絶対の道が無い")]
+            else:
+                bad += [({}, paths(repo="/elsewhere/repo"), "その版に無い repo")]
+            for cfg, rec_change, why in bad:
+                with self.subTest(version=version, why=why, cfg=cfg):
+                    c = self.serve_case(version, {"find_group": "manual_serve", "origins": good, "login": good["gdm"]})
+                    if callable(cfg):
+                        (c.repo / "dev" / "steps.json").write_text(json.dumps(
+                            {**json.loads((c.repo / "dev" / "steps.json").read_text(encoding="utf-8")), **cfg(c)}),
+                            encoding="utf-8")
+                    elif cfg:
+                        (c.repo / "dev" / "steps.json").write_text(json.dumps(
+                            {**json.loads((c.repo / "dev" / "steps.json").read_text(encoding="utf-8")), **cfg}),
+                            encoding="utf-8")
+                    c.write_record(rec_change(c) if callable(rec_change) else rec_change)
+                    code, out, err, browser = run_main(c, self.gk)
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn(why, err)
+                    self.assertEqual(browser.contexts, [])
+            c = self.serve_case(version, {"find_group": "manual_serve", "origins": good, "login": good["gdm"]})
+            code, out, err, _ = run_main(c, self.gk)
+            self.assertEqual(code, 0, out + err)
+
+    def test_tool_checks_serve_record_is_there(self):
+        c0 = self.serve_case(2)
+        good = {"ui": f"http://127.0.0.1:{c0.ui_port()}", "gdm": self.gk.origin}
+        cfg = {"find_group": "manual_serve", "origins": good, "login": good["gdm"], "run_id": RUN}
+        for name, why in (("state/run_id", "組が動いていません"), (f"runs/{RUN}.json", "起動の記録を読めません"),
+                          ("state/gdm.pid", "gdm の PID の印")):
+            with self.subTest(name=name):
+                c = self.serve_case(2, cfg)
+                (c.home / name).unlink()
+                code, out, err, browser = run_main(c, self.gk)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(why, err)
+                self.assertEqual(browser.contexts, [])
+
+    def test_tool_checks_serve_group_processes_itself(self):
+        c = self.serve_case(2)                  # 画面の段の read_run_record は組の印を照らさない形
+        (c.home / "state" / "gdm.pid").write_text(f"{MARKED['plain']}\n", encoding="utf-8")
+        c.write_record({"pids": {"ui": MARKED["ui"], "gdm": MARKED["plain"]}})
+        code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("gdm が動いていません", err)
+        self.assertEqual(browser.contexts, [])
+
+    def test_serve_config_root_must_be_inside_case(self):
+        with tempfile.TemporaryDirectory() as t:     # 設定の置き場所がリンクで外を指す（serve の置き場は中）
+            c = self.serve_case(2)
+            (c.case / "config").rmdir()
+            (c.case / "config").symlink_to(t, target_is_directory=True)
+            code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("設定の置き場所", err)
+        self.assertIn("案件のフォルダ", err)
         self.assertEqual(browser.contexts, [])
 
     def test_checked_group_is_fixed(self):

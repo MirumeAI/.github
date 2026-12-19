@@ -881,8 +881,8 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             # 雛形の守りの試験がそろっている（外すと、 どの案件にも当てはまる守りが抜ける）
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
-                             ["test_doctor.py", "test_guard_policy_sample.py", "test_launch.py", "test_main.py",
-                              "test_no_core_import.py", "test_pyproject.py"])
+                             ["test_doctor.py", "test_guard_policy_sample.py", "test_guard_policy_source.py",
+                              "test_launch.py", "test_main.py", "test_no_core_import.py", "test_pyproject.py"])
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版・上限が次の 2 つ目の数かも照らす**（#246）。

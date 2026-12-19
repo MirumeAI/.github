@@ -10,8 +10,10 @@
     <案件の名前> status --config-root <設定の置き場所>
 
 - `cli.py` は、 この 3 つの命令のときだけ、 このモジュールを読み込む（`doctor` は Core を読み込まない）
-- 雛形の宣言は、 土台に要る 4 つ（名前・機体の設定の読み方・組み立て器・組める Core の版の範囲）だけ。 土台が受け持つのは
-  開発の機体（`kind: dev`）だけになる（据え付けた機体の照らしの口 `installed_check` が無いため）
+- 雛形の宣言は、 土台に要る 4 つ（名前・機体の設定の読み方・組み立て器・組める Core の版の範囲）と、 起動の前の確かめ
+  （`precheck`。 門番の設定の元を、 この Repository の見本と比べる `guard_policy.py`。 土台は元の形を照らすが、 見本とは
+  比べないため。 MirumeAI/.github#559）。 土台が受け持つのは開発の機体（`kind: dev`）だけになる（据え付けた機体の照らしの
+  口 `installed_check` が無いため）
 - 製品アプリ（`ui_app`）・子に受け継がせる名前（`pass_env`）・据え付けた機体の照らしの口（`installed_check`）は、 入口と
   守りに触れる。 足す・変える Pull Request では、 人の判断が要る変更（守りの境）かを決まりの表で読む
 - 土台がまだ持たない照らし（撮像側の `docs/public_api.md` の「この版の土台が持たない守り」）が要る案件は、 案件の起動の前の
@@ -26,16 +28,18 @@ import os
 
 from mirumeai_gdm_inspection_engine import product_launch
 
-from case_package import assembly, cores
+from case_package import assembly, cores, guard_policy
 from case_package.cli import PROG
 
 #: 製品の宣言と差し込みの口（名前は `pyproject.toml` の `[project] name`。 組める Core の版の範囲は `cores.py` の表を
-#: そのまま渡す）
+#: そのまま渡す。 起動の前の確かめは、 門番の設定の元と見本の照らし。 案件だけの照らしを足すときは、 これを外さずに
+#: 並べて呼ぶ）
 PRODUCT = product_launch.Product(
     name=PROG,
     read_machine=assembly.read_machine,
     assemble=assembly.assemble,
     core_ranges=cores.RANGES,
+    precheck=guard_policy.precheck,
 )
 
 

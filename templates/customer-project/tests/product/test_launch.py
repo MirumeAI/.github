@@ -53,6 +53,9 @@ class DeclarationTest(unittest.TestCase):
             self.assertIs(product.assemble, assembly.assemble)
             # 組める版の範囲は `cores.py` の表そのもの（`doctor` と土台で同じ表を照らす。 2 つに分けない）
             self.assertIs(product.core_ranges, cores.RANGES)
+            # 起動の前の確かめは、 門番の設定の元を見本と比べる物（外すと、 見本と食い違う元でも起こす。 MirumeAI/.github#559）
+            from case_package import guard_policy
+            self.assertIs(product.precheck, guard_policy.precheck)
 
     def test_the_parts(self) -> None:
         """部品の名指しの宣言は、 この製品の配布物の名前で書く（ほかの配布物の部品を名指しさせない）。"""

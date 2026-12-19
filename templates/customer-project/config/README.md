@@ -18,6 +18,7 @@ config/gdm-inspection/          学習・評価側
 - 撮像側の起動の土台は、設定の置き場所の直下の門番の設定の元 `gdm_guard_policy.json`（Git の外。持ち主が起動する利用者で 0600 か 0400）が無いと起こしません。元は、人がこの見本から作って置きます。Agent は元を置かず、中身も権限も変えません
 - 雛形の見本は閉じた最小の形です（開く入口の並びと `allow_ports` が空。名指ししていない入口はすべて管理者専用になり、別ポートからの呼び出しも許さない）。入口を開く・`allow_ports` を広げる変更は、守りの境として人の判断が要ります。見本を変えたら、人が同じ中身で元も置き直します
 - 書式の正本は撮像側の `configs/gdm_guard_policy.example.json` です。形は `tests/product/test_guard_policy_sample.py` が照らします
+- 起動の前の確かめ（`src/case_package/guard_policy.py`）が、元と見本を JSON として比べ、`_doc` と `allow_ports`（機体ごとの値）のほかが違えば、違う項目の名前だけを出して起こしません（撮像側の起動の土台は元の形を照らしますが、見本とは比べないため）
 
 正本: `MirumeAI/development-docs` の `04_environment/inspection_system_operation.md` の「門番の設定の元」
 

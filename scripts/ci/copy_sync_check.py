@@ -3,8 +3,8 @@
 
 写しの正本は `MirumeAI/.github`。 検査の道具は写さず、 再利用 workflow と Required Verification が
 正本から流す（#406）。 写しとして各 Repository に置くのは、 ガードとその回帰テスト・据え付けの道具と
-その試験・納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore` と、 消すまでの間の版の記録の検査だけ
-（一覧は下の `SHARED`）。
+その試験・納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore` だけ（一覧は下の `SHARED`。 版の記録の
+検査の写しは、 各案件で消した後に外した。 #406）。
 **写しである以上、 また drift する。**
 
 前に写しだった物で、 実際に起きたこと（どれも人が気づけない形だった）:
@@ -54,13 +54,11 @@ SHARED = (
     # Plan 制約で branch protection が使えない Repository では、
     # これが main を守る唯一の機械的な壁になる。 **ずれてよいものではない。**
     ".claude/hooks/guard-main.sh",
-    # 版の記録の検査。 顧客案件の起動の道具が、 開発の固定（`versions.dev.yaml`）の形を確かめるために
-    # `--dev-pin` で呼ぶ（#166）。 起動の道具が決まりを shell で写していた間は、 正本の決まりが変わっても
-    # 写しが黙って追いつかなかった。 新しい顧客案件には写さない（`new_customer_repo.NOT_FOR_CUSTOMER`）。
-    # **今ある写しを消すまで照合する**（#406 の利用者の決定 3 と計画への追記）: 撮像側の Core の起動の土台が
-    # 開発の版の読み方を自分で持つ直し（MirumeAI/GDM-inspection-engine#1028）が Product Release に入り、
-    # 案件が起動の土台に乗せ替えた後に、 写しを消してから、 ここから外す
-    "scripts/ci/release_record_check.py",
+    # 版の記録の検査（`scripts/ci/release_record_check.py`）は、 #166 から顧客案件の起動の道具が `--dev-pin` で呼ぶ
+    # ために写していたが、 撮像側の Core の起動の土台が開発の版の読み方を自分で持つ直し（MirumeAI/GDM-inspection-engine
+    # #1028。 v0.19.0）の後に案件が乗せ替え、 各案件の写しを消したので外した（#406 の利用者の決定 3。 外す前に、 どの
+    # 顧客 Repository の main にも写しが残っていないことを、 読むだけで確かめた）。 正本から流す（再利用 workflow と
+    # Required Verification）
     # 据え付けの道具とその試験（#237。 決定 P1: 案件と同じ道に正本を置く）。 最初の案件が
     # 自分の写しを持ち、 2 件目からは手で写して直すと、 守り（hash の照らし・git と pip の
     # 環境の絞り）の直しが片方にだけ入る。 案件に依る所は案件の根の `pyproject.toml` から読む。

@@ -2,7 +2,7 @@
 
 MirumeAI の Repository が共通に使う検査の道具と、その試験（`test_*.py`・`test_*.sh`）の正本です。各道具の引数と終了コードの細部は、道具の冒頭の説明と `--help` にあります。ここには、道具の一覧と、よく使う道具の流し方をまとめます。
 
-各 Repository へ写す物（ガードとその回帰テスト・顧客案件の据え付けの道具とその試験・顧客案件の納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore`〔技術仕様書の置き場の物は、技術仕様書を作る案件だけが置く。#436〕と、今ある写しを消すまでの間の版の記録の検査 `release_record_check.py`）の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。ほかの検査の道具・Issue Form の道具・開発の機体の venv の道具は写さず、正本から流します（各 Repository の写しは消しました。#406）。写しの同期の道具（`sync_copies.py`）は、写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。
+各 Repository へ写す物（ガードとその回帰テスト・顧客案件の据え付けの道具とその試験・顧客案件の納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore`〔技術仕様書の置き場の物は、技術仕様書を作る案件だけが置く。#436〕）の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。検査の道具・Issue Form の道具・開発の機体の venv の道具は写さず、正本から流します（各 Repository の写しは消しました。版の記録の検査 `release_record_check.py` の写しも、案件が起動の土台に乗せ替えた後に消し、照合の対象から外しました。#406）。写しの同期の道具（`sync_copies.py`）は、写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。
 
 ## 道具の一覧
 

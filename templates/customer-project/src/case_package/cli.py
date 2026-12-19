@@ -4,9 +4,13 @@
             この環境の確かめ（読むだけ）。 製品のパッケージ・Python・PyYAML の版と、 入っている Core の版が組める
             範囲（`cores.py`）に入るかを出す。 撮像側は要る。 PDM は `--judge-venv`（判定の venv として確かめる）の
             とき要り、 付けないときは入っていれば照らす
+    <案件の名前> serve ... / stop ... / status ...
+            起動の命令。 撮像側の Core の起動の土台に、 命令の名前からの引数をそのまま渡す（`launch.py`。 形は撮像側の
+            `docs/public_api.md` の「製品の起動の土台」）
     <案件の名前> --version
 
-どの命令も Core のコードを読み込まない（Core の版は dist-info の記録を文字として読む）。
+`doctor` と `--version` は Core のコードを読み込まない（Core の版は dist-info の記録を文字として読む）。 起動の土台を
+読み込むのは `serve`・`stop`・`status` のときだけで、 `launch.py` をその時に読み込む（`tests/product/test_no_core_import.py`）。
 """
 from __future__ import annotations
 
@@ -24,6 +28,8 @@ PROG = "<案件の名前>"
 MIN_PYTHON = (3, 10)
 #: PyYAML の系列（`pyproject.toml` の `dependencies` と同じ）
 YAML_MAJOR = "6"
+#: 撮像側の Core の起動の土台に渡す命令（`launch.py`）
+LAUNCH_COMMANDS = ("serve", "stop", "status")
 
 
 def _yaml_version() -> "str | None":
@@ -75,11 +81,19 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", metavar="<命令>")
     d = sub.add_parser("doctor", help="この環境の確かめ（読むだけ）")
     d.add_argument("--judge-venv", action="store_true", help="判定の venv として確かめる（PDM も要る）")
+    # 起動の命令は `main` が先に土台へ渡す（ここは一覧に出すためだけ。 引数は土台が読む）
+    sub.add_parser("serve", add_help=False, help="確かめて組み立て、 検査 UI と GDM を起こして見守る（撮像側の起動の土台）")
+    sub.add_parser("stop", add_help=False, help="serve の組を止める（開発の機体だけ。 撮像側の起動の土台）")
+    sub.add_parser("status", add_help=False, help="serve の組が動いているかを出す（開発の機体だけ。 撮像側の起動の土台）")
     return p
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in LAUNCH_COMMANDS:
+        from case_package import launch              # 起動の土台を読み込むのは、 ここだけ（doctor は読み込まない）
+        return launch.main(argv)
+    args = _parser().parse_args(argv)
     if args.command == "doctor":
         return doctor(judge_venv=args.judge_venv)
     _parser().print_usage(sys.stderr)

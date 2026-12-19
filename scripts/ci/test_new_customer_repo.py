@@ -17,7 +17,8 @@
   ・案件の題名と案件の名前（Core が案件を引く鍵）を、 README・CLAUDE.md・開発の設定の
     ファイルの名前の所に分けて入れる（#181）。 製品のパッケージの Python の名前を、 中身と
     道 `src/<パッケージ>/` に入れる（#216）
-  ・作った Repository の製品のパッケージの試験（workflow の `product` の job）が通る
+  ・作った Repository の製品のパッケージの試験（workflow の `product` の job）が通る。 雛形の起動の命令と組み立て器の
+    骨組みの試験（Core の部品を同じ口の小さな偽物に置き換える。 #444）も、 作った Repository で流せる
   ・顧客の間の混入の検査の宣言は、 値の無い初期形（状態は人の確認待ち）で始まり、
     混入の照合は有効にしない。 初期形のままでは検査が合格にならない
   ・架空の案件で、 混入の検査を有効にする順（development-docs の「有効にする順」。 雛形の README が指す）どおりに、 宣言の下書き → 報告だけの形 →
@@ -447,7 +448,8 @@ class TheFirstContentTest(unittest.TestCase):
         tpl = {p.relative_to(ROOT / N.TEMPLATE).as_posix()
                for p in (ROOT / N.TEMPLATE).rglob("*") if p.is_file() and "__pycache__" not in p.parts}
         for rel in ("CLAUDE.md", "pyproject.toml", "src/case_package/__init__.py", "src/case_package/cli.py",
-                    "src/case_package/cores.py"):
+                    "src/case_package/cores.py", "src/case_package/launch.py", "src/case_package/assembly.py",
+                    "tests/product/core_fakes.py"):
             self.assertIn(rel, tpl)
         # 目標の形に無い置き場と、 案件を受ける前の記録（2026-11-26 の利用者の選択 1-a）は置かない
         self.assertFalse({"app/README.md", "manifests/README.md", "quick-diagnosis/README.md", "poc/README.md"} & tpl)
@@ -500,6 +502,22 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertTrue(N.unwritten_tool_rule("Bash(python3 scripts/ci/release_record_check.py:*)"))
         self.assertTrue(N.unwritten_tool_rule("Bash(python3 scripts/ci/gate_record.py:*)"))
         self.assertFalse(N.unwritten_tool_rule("Bash(python3 scripts/ci/basic_checks.py --x:*)"))
+
+    def test_the_imports_allow_names_the_public_face(self) -> None:
+        """**依存の宣言漏れの検査の許しは作る。 雛形の骨組みが読み込む Core の公開の面の名前だけを書く**（#444）。 Core の名前を
+        `pyproject.toml` に書かない決まりの代わりに、 許しを理由つきで書く（網は保ち、 ほかの名前は許さない）。"""
+        self.assertFalse((ROOT / N.TEMPLATE / N.IMPORTS_ALLOW).exists())
+        self.assertEqual(PLAN.origin[N.IMPORTS_ALLOW], "作る")
+        text = PLAN.tree[N.IMPORTS_ALLOW][1].decode("utf-8")
+        names = [ln for ln in text.splitlines() if ln.split("#")[0].strip()]
+        self.assertEqual(names, ["mirumeai_gdm_inspection_engine"])
+        # 骨組みが読み込む Core の一番上の名前は、 許しに書いた物だけ
+        tops = set()
+        for rel, (_, data) in PLAN.tree.items():
+            if rel.startswith("src/") and rel.endswith(".py"):
+                tops |= set(re.findall(r"(?m)^\s*from (mirumeai_[a-z_]+)[ .]", data.decode("utf-8")))
+                tops |= set(re.findall(r"(?m)^\s*import (mirumeai_[a-z_]+)", data.decode("utf-8")))
+        self.assertEqual(tops, set(names))
 
     def test_they_are_not_copied_into_the_template(self) -> None:
         """**雛形に複製を置かない。** 正本と雛形の 2 つにすると、 片方だけ直る。"""
@@ -777,7 +795,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             # 雛形の守りの試験がそろっている（外すと、 どの案件にも当てはまる守りが抜ける）
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
-                             ["test_doctor.py", "test_no_core_import.py", "test_pyproject.py"])
+                             ["test_doctor.py", "test_launch.py", "test_no_core_import.py", "test_pyproject.py"])
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版・上限が次の 2 つ目の数かも照らす**（#246）。
@@ -827,6 +845,35 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                         self.assertIn(needle, out)
 
 
+    def test_the_launch_test_holds_the_base_version(self) -> None:
+        """**雛形の骨組みの試験は、 撮像側の範囲の下限が、 起動の土台と組み立ての部品の口と守りがそろった版より前なら落とす**
+        （#444）。 作った Repository で `cores.py` の撮像側の範囲を書き、 雛形の `tests/product/test_launch.py` の
+        `RangeTest` を、 その Repository の根から名指しで流す（偽物の置き場を読み込めることも確かめる）。"""
+        unset = "    DIST_IA: None,\n"
+        cases = {("0.19.0", "0.20"): "より前です", ("0.12.0", "0.13"): "より前です", ("0.20.0", "0.21"): None,
+                 ("0.21.0", "0.22"): None}
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            _materialize(PLAN.tree, tgt)
+            cores = tgt / "src/example_part/cores.py"
+            text = cores.read_text(encoding="utf-8")
+            self.assertEqual(text.count(unset), 1)
+            self.assertIn('BASE_SINCE = "0.20.0"\n', text)
+            for ia, needle in cases.items():
+                with self.subTest(ia=ia):
+                    cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n"), encoding="utf-8")
+                    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v",
+                                        "tests.product.test_launch.RangeTest"], cwd=str(tgt),
+                                       capture_output=True, text=True)
+                    out = r.stdout + r.stderr
+                    self.assertIn("Ran 3 tests", out)
+                    if needle is None:
+                        self.assertEqual(r.returncode, 0, out[-2000:])
+                    else:
+                        self.assertNotEqual(r.returncode, 0, out[-2000:])
+                        self.assertIn(needle, out)
+
+
 def _load_install_tool(name: str):
     """据え付けの道具（`deploy/bundle/`。 案件の写しの正本）を名前を指して読む。"""
     import importlib.util
@@ -851,8 +898,9 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
     #: `pyproject.toml` の install-set-extra に書く（据え付けの道具の試験の、 案件が足す物の例も `docs`）。 #393 で
     #: 雛形に納品書類の作業場所（`docs/マニュアル_仕様書/`）を足した。 今ある案件には、 install-set-extra に `docs` を
     #: 書いて機体へ運ぶ物があり、 どちらかの並びに入れると、 その案件の一式を作る道具が止まる（並べ方を変えるかは
-    #: 道具の Pull Request で決める）
-    CASE_DECIDES = {"docs"}
+    #: 道具の Pull Request で決める）。 #444 で、 作る道具が依存の宣言漏れの検査の許し（`.ci-imports-allow`）を作るように
+    #: した。 CI の検査だけが読み、 機体では使わないので、 既定の並びに入れない
+    CASE_DECIDES = {"docs", N.IMPORTS_ALLOW}
 
     def test_the_default_list_is_the_root_of_the_first_content(self) -> None:
         """既定の並びは、 雛形から作った最初の中身の根の物から、 開発の機体だけの物と、 案件が決める物を除いた物。
@@ -1701,9 +1749,10 @@ class TheStandardLayoutTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             line = next(ln for ln in r.stdout.splitlines() if ln.startswith("standard-layout-counts: "))
             c = json.loads(line.split(": ", 1)[1])
+            # 決まりが根に置くのを認める物は、 作る道具が作る依存の宣言漏れの検査の許し（`.ci-imports-allow`。 #444）だけ
             self.assertEqual((c["customer"], c["template"], c["root_outside"], c["root_missing"], c["root_allowed"],
                               c["docs_outside"], c["generated"], c["pr_stopped_generated"], c["pr_stopped_root"]),
-                             (True, True, 0, 0, 0, 0, 0, 0, 0))
+                             (True, True, 0, 0, 1, 0, 0, 0, 0))
 
 
 # ---------------------------------------------------------------- 組を分けて流す（#483）

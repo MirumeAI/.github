@@ -3,6 +3,10 @@
 正本は MirumeAI/development-docs の `03_customer_development/recipes_and_machines.md` の「製品のパッケージの入れ方」。
 
 - 範囲はこの表だけに持つ。 `pyproject.toml` に Core の名前を書かない（`tests/product/test_pyproject.py`）
+- 起動の命令（`launch.py`）は、 この表をそのまま撮像側の Core の起動の土台の口（`Product` の `core_ranges`）に渡す。 土台は
+  `serve` の前に、 2 つの venv の Core を同じ比べ方で照らす（`doctor` はこの環境の Core を照らす）。 表を 2 つに分けない
+- 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
+  （`BASE_SINCE`）より前にしない（`tests/product/test_launch.py` が照らす）
 - 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は出荷の組合せの版、
   上限は次の 2 つ目の数。 範囲を広げる Pull Request だけ上限をその次の数まで。 `tests/product/test_doctor.py` が照らす）。 書くまでは未選択（None）で、 照らしは通さない
 - 版は site-packages の dist-info の `METADATA` を文字として読む（Core を読み込まない）。 無い・2 つ以上・読めない・
@@ -19,11 +23,18 @@ DIST_IA = "mirumeai-gdm-inspection-engine"
 #: GDM-inspection の配布物の名前
 DIST_PDM = "mirumeai-gdm-inspection"
 
-#: 配布物 → （下限〔含む〕, 上限〔含まない〕）。 未選択は None
+#: 配布物 → （下限〔含む〕, 上限〔含まない〕）。 未選択は None（起動の土台も断る）
 RANGES: "dict[str, tuple[str, str] | None]" = {
     DIST_IA: None,
     DIST_PDM: None,
 }
+
+#: 骨組みが呼ぶ撮像側の起動の土台（`product_launch`）と組み立ての部品（`recipe_assembly`）の口と守りがそろった、 撮像側の
+#: 版。 土台と部品は `v0.19.0` で入り、 `v0.20.0` で、 前は案件の起動の命令が持っていた照らし（子が Core を読み込む所・
+#: 子が動かすコードの置き場）と、 `stop`・`status` を開発の機体だけで流す守りが土台に入った。 雛形の骨組みは案件の
+#: 起動の前の確かめ（`precheck`）を持たないので、 その照らしを土台に任せる（撮像側の `docs/public_api.md` の「案件が
+#: 照らしを外す条件」）
+BASE_SINCE = "0.20.0"
 
 #: 正規化された PEP 440 の版（epoch は受けない）: 数の並び・前の版（a・b・rc）・後の版・開発の版・局所の印
 _VERSION = re.compile(r"(?P<release>[0-9]+(?:\.[0-9]+)*)"

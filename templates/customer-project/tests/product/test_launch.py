@@ -1,0 +1,167 @@
+"""起動の命令（`launch.py`）と組み立て器（`assembly.py`）の骨組みの試験。
+
+撮像側の Core の起動の土台と組み立ての部品は、 同じ口の小さな偽物（`core_fakes.py`）に置き換え、 案件の分（製品の宣言・
+部品の名指しの宣言・案件だけの照らし・命令の渡し方・組める版の範囲）だけを照らす（MirumeAI/development-docs#1032 の
+2026-12-18 の利用者の決定 3）。 土台と部品そのものの振る舞いは撮像側の Core の試験に任せ、 本物の Core と組んだ確かめは、
+組を進めて起こし直すときの止める前の照らし（`<案件の名前> serve --check`）で行う。
+"""
+from __future__ import annotations
+
+import io
+import os
+import re
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+SRC = ROOT / "src"
+for _p in (SRC, HERE):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import core_fakes                           # noqa: E402
+from case_package import cli, cores         # noqa: E402
+
+#: `pyproject.toml` の `[project] name`（製品の配布物の名前）
+PROJECT_NAME = re.search(r'(?m)^name = "([^"]*)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
+
+
+def request(dry: bool = True) -> core_fakes.AssembleRequest:
+    """土台が組み立て器に渡す物（偽物の値）。"""
+    m = core_fakes.Fakes().machine
+    return core_fakes.AssembleRequest(repo=Path("/fake/repo"), recipes=Path("/fake/repo/recipes"),
+                                      machine_path=m.path, config_root=Path("/fake/config"),
+                                      machine=m.for_launch(), dry=dry)
+
+
+class DeclarationTest(unittest.TestCase):
+    """製品の宣言は、 土台に要る 4 つを、 この製品のパッケージの物で渡す。"""
+
+    def test_the_product(self) -> None:
+        with core_fakes.installed():
+            from case_package import assembly, launch
+            product = launch.PRODUCT
+            self.assertIsInstance(product, core_fakes.Product)
+            # 名前は命令と配布物の名前（土台は命令・記録・unit の見分けに使う）
+            self.assertEqual(product.name, cli.PROG)
+            self.assertEqual(product.name, PROJECT_NAME)
+            self.assertIs(product.read_machine, assembly.read_machine)
+            self.assertIs(product.assemble, assembly.assemble)
+            # 組める版の範囲は `cores.py` の表そのもの（`doctor` と土台で同じ表を照らす。 2 つに分けない）
+            self.assertIs(product.core_ranges, cores.RANGES)
+
+    def test_the_parts(self) -> None:
+        """部品の名指しの宣言は、 この製品の配布物の名前で書く（ほかの配布物の部品を名指しさせない）。"""
+        with core_fakes.installed():
+            from case_package import assembly
+            self.assertIsInstance(assembly.PARTS, core_fakes.Parts)
+            self.assertEqual(assembly.PARTS.dist, PROJECT_NAME)
+
+
+class AssembleTest(unittest.TestCase):
+    """組み立て器は、 部品で読み、 案件だけの照らしを流してから、 部品に書かせる。"""
+
+    def test_it_reads_checks_and_hands_over(self) -> None:
+        for dry in (True, False):
+            with self.subTest(dry=dry), core_fakes.installed() as fake:
+                from case_package import assembly
+                req = request(dry)
+                with mock.patch.object(assembly, "check_case", wraps=assembly.check_case) as check:
+                    self.assertIs(assembly.assemble(req), fake.assembled)
+                check.assert_called_once_with(fake.case, fake.machine, fake.products)
+                self.assertEqual(fake.calls, [("load_case", req.recipes, assembly.PARTS),
+                                              ("load_machine", req.machine_path),
+                                              ("load_products", req.recipes),
+                                              ("assemble", req, fake.case, fake.machine, fake.products)])
+
+    def test_case_checks_stop_before_the_parts_write(self) -> None:
+        """案件だけの照らしが断ったら、 部品に書かせない（断りは土台が受けて起動しない）。"""
+        with core_fakes.installed() as fake:
+            from case_package import assembly
+            with mock.patch.object(assembly, "check_case", side_effect=core_fakes.RecipeError("試験")):
+                with self.assertRaises(core_fakes.RecipeError):
+                    assembly.assemble(request(dry=False))
+            self.assertEqual(fake.names(), ["load_case", "load_machine", "load_products"])
+
+    def test_it_reads_the_machine_with_the_parts(self) -> None:
+        with core_fakes.installed() as fake:
+            from case_package import assembly
+            path = Path("/fake/machine.yaml")
+            self.assertEqual(assembly.read_machine(path), fake.machine.for_launch())
+            self.assertEqual(fake.calls, [("load_machine", path)])
+
+
+class CommandTest(unittest.TestCase):
+    """`serve`・`stop`・`status` は、 引数をそのまま土台に渡し、 土台の終了コードを返す。 `doctor` は土台を読み込まない。"""
+
+    def test_the_launch_commands_go_to_the_base(self) -> None:
+        for argv in (["serve", "--recipes", "/fake/repo/recipes", "--machine", "/fake/machine.yaml",
+                      "--config-root", "/fake/config", "--check"],
+                     ["serve", "--help"], ["stop", "--config-root", "/fake/config"],
+                     ["status", "--config-root", "/fake/config"]):
+            for code in (0, 1, 2, 78):
+                with self.subTest(argv=argv[0], code=code), core_fakes.installed() as fake:
+                    fake.code = code
+                    self.assertEqual(cli.main(list(argv)), code)
+                    from case_package import launch
+                    self.assertEqual(fake.names(), ["main"])
+                    _, got_argv, product, env = fake.calls[0]
+                    self.assertEqual(got_argv, argv)
+                    self.assertIs(product, launch.PRODUCT)
+                    # 流す人の環境は os.environ をそのまま渡す（土台は渡された写しだけを読む）
+                    self.assertIs(env, os.environ)
+
+    def test_other_commands_do_not_go_to_the_base(self) -> None:
+        with core_fakes.installed() as fake, mock.patch.object(cli, "doctor", return_value=0):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(cli.main(["doctor"]), 0)
+                self.assertEqual(cli.main([]), 2)
+                for argv in (["--version"], ["--help"], ["--judge-venv"], ["serves"]):
+                    with self.assertRaises(SystemExit):
+                        cli.main(argv)
+            self.assertEqual(fake.calls, [])
+            self.assertNotIn("case_package.launch", sys.modules)
+        self.assertIn("serve", out.getvalue())          # 一覧には出す
+
+    def test_the_names_of_the_launch_commands(self) -> None:
+        """土台に渡す命令は、 土台が持つ 3 つだけ（ほかの命令を土台に渡さない・土台の命令を案件が持たない）。"""
+        self.assertEqual(cli.LAUNCH_COMMANDS, ("serve", "stop", "status"))
+
+
+def engine_low_problem(rng: "tuple[str, str] | None") -> "str | None":
+    """撮像側の範囲の下限が、 骨組みが呼ぶ土台と部品の口と守りがそろった版より前なら理由（未選択は None。 土台が断る）。"""
+    if rng is None:
+        return None
+    if cores.in_range(rng[0], "0", cores.BASE_SINCE):
+        return (f"{cores.DIST_IA} の範囲の下限 {rng[0]} は、 起動の土台と組み立ての部品の口と守りがそろった版"
+                f" {cores.BASE_SINCE} より前です")
+    return None
+
+
+class RangeTest(unittest.TestCase):
+    """組める Core の版の範囲を、 骨組みが呼ぶ土台と部品の口に合わせる。"""
+
+    def test_the_engine_range_starts_at_the_base(self) -> None:
+        self.assertIsNone(engine_low_problem(cores.RANGES[cores.DIST_IA]))
+
+    def test_the_base_version(self) -> None:
+        """土台と部品の版は、 正式の版で、 `v0.20.0` より前にしない（下げると、 雛形が持たない照らしを土台も持たない版を
+        受ける）。"""
+        self.assertTrue(cores.in_range(cores.BASE_SINCE, cores.BASE_SINCE, "999"))
+        self.assertFalse(cores.in_range(cores.BASE_SINCE, "0", "0.20.0"))
+
+    def test_the_reader_sees_an_old_engine(self) -> None:
+        """照らし方を壊すと、 上の照らしが黙って緩む。"""
+        for rng, bad in ((None, False), (("0.19.0", "0.20"), True), (("0.12.0", "0.14"), True),
+                         ((cores.BASE_SINCE, "0.21"), False), (("0.21.0", "0.22"), False), (("1.0.0", "1.1"), False)):
+            with self.subTest(rng=rng):
+                self.assertIs(engine_low_problem(rng) is not None, bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

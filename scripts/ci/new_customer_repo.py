@@ -148,6 +148,18 @@ NOT_FOR_CUSTOMER = {
 SETTINGS = ".claude/settings.json"
 SETTINGS_EXTRA_DENY = ("Read(**/*.lic)", "Edit(**/*.lic)")
 
+#: 依存の宣言漏れの検査（`import_check.py`）の許し。 **作る。** 雛形の製品のパッケージの起動の命令と組み立て器
+#: （`src/<パッケージ>/launch.py`・`assembly.py`）は撮像側の Core の公開の面を読み込むが、 Core の名前は `pyproject.toml` に
+#: 書かない決まりで（development-docs の `03_customer_development/recipes_and_machines.md` の「製品のパッケージの入れ方」。
+#: 宣言漏れの網は保つ）、 読み込む Core の名前は、 この許しに理由つきで書く（#444）。 雛形の根の並びの外の、 決まりが根に
+#: 置くのを認める物（`standard_layout_check.ALLOWED_ROOT`）なので、 雛形には置かない
+IMPORTS_ALLOW = ".ci-imports-allow"
+IMPORTS_ALLOW_TEXT = (
+    "# 撮像側の Core の公開の面（起動の土台・組み立ての部品）。 製品のパッケージの起動の命令と組み立て器\n"
+    "# （src/ の下の launch.py・assembly.py）が読み込む。 Core の名前は pyproject.toml に書かない決まりなので\n"
+    "# （Core は venv に Product Release の束から入れる）、 ここに書く\n"
+    "mirumeai_gdm_inspection_engine\n")
+
 #: 呼び出し側の workflow と、 顧客の間の混入の検査の宣言（どちらも雛形にある）。
 WORKFLOW = ".github/workflows/basic-checks.yml"
 PROFILE = "customer-profile.yaml"
@@ -467,6 +479,10 @@ def build_tree(src: Source, title: str, case: str, package: str) -> tuple:
         tree[rel], origin[rel] = canon[rel], "正本"
     tree[SETTINGS] = ("100644", customer_settings(canon[SETTINGS][1]))
     origin[SETTINGS] = "作る"
+    if IMPORTS_ALLOW in tree:
+        raise SourceError(f"{IMPORTS_ALLOW} が雛形にあります（作る道具が作る物です）")
+    tree[IMPORTS_ALLOW] = ("100644", IMPORTS_ALLOW_TEXT.encode("utf-8"))
+    origin[IMPORTS_ALLOW] = "作る"
     for rel in ("README.md", "CLAUDE.md", PYPROJECT, f"src/{package}/__init__.py"):
         if rel not in tree:
             raise SourceError(f"雛形に {rel} がありません")
@@ -599,8 +615,8 @@ def show_plan(plan: Plan) -> None:
     print(f"最初の中身（{len(plan.tree)} ファイル）")
     for kind, note in (("雛形", f"{TEMPLATE}/ から。 案件の題名と名前、 Python の名前を入れる"),
                        ("正本", "この Repository から写す。 照合の対象"),
-                       ("作る", f"正本に {' と '.join(SETTINGS_EXTRA_DENY)}"
-                                " の拒否を足す")):
+                       ("作る", f"{SETTINGS} は正本に {' と '.join(SETTINGS_EXTRA_DENY)}"
+                                f" の拒否を足す。 {IMPORTS_ALLOW} は読み込む Core の公開の面の名前")):
         paths = sorted(p for p, o in plan.origin.items() if o == kind)
         print(f"  {kind}  {len(paths)} 件（{note}）")
         for p in paths:
@@ -676,6 +692,7 @@ def pr_body(plan: Plan) -> str:
 - 雛形（`{TEMPLATE}/`）{plan.count("雛形")} ファイル。案件の題名は「{plan.title}」、案件の名前（開発の設定のファイルの名前・Core が案件を引く鍵）は `{plan.case}`、製品のパッケージの Python の名前は `{plan.package}`（`src/{plan.package}/`）
 - Claude Code のガードとその回帰テストと、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる。検査の道具は写さず、正本から流す。MirumeAI/.github#406）
 - `{SETTINGS}`。正本に `*.lic` の拒否を足し、写さない検査の道具を確認なしに流す許可の行を外して作った
+- `{IMPORTS_ALLOW}`。製品のパッケージの起動の命令と組み立て器が読み込む撮像側の Core の公開の面の名前（Core の名前は `pyproject.toml` に書かない決まりなので、依存の宣言漏れの検査の許しに書く）
 - `{PROFILE}`（顧客の間の混入の検査の宣言）は値の無い初期形で、状態は人の確認待ち。混入の照合はまだ動かない（`run-isolation-check: false`）。始め方は `README.md` の「顧客の間の混入の検査を始める」
 
 ## 確認結果

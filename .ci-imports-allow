@@ -3,6 +3,11 @@
 # 下にあるので、 この許しは要らない
 case_package
 
+# 雛形の製品のパッケージの起動の命令と組み立て器（templates/customer-project/src/case_package/launch.py・assembly.py）が読む
+# 撮像側の Core の公開の面（起動の土台・組み立ての部品）。 Core はこの Repository の依存でない（雛形の試験は同じ口の小さな偽物に
+# 置き換えて流し、 Core を読まない。 作った Repository では、 作る道具が同じ名前の許しを作る。 #444）
+mirumeai_gdm_inspection_engine
+
 # 画面の確かめの共通の道具（scripts/screen_walk/screen_walk.py）が、 案件のフォルダの Playwright の venv で流れるときに
 # 読む（この Repository の依存でない。 試験は偽のブラウザで流し、 playwright を読まない。 #445）
 playwright

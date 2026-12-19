@@ -3,8 +3,23 @@
 | 置くもの | 流し方 |
 |---|---|
 | `product/` | 製品のパッケージの、Core を使わない試験。この Repository の検査（`.github/workflows/basic-checks.yml` の `product` の job）が流す。手元では `python3 -m unittest discover -s tests/product`（PyYAML が要る） |
+| `mutation_table.py` | 変異の表（守りを 1 つ壊すと、その守りの試験が落ちることを確かめる行）。この Repository の検査は流さない。手元で、正本（`MirumeAI/.github`）の clone の道具で流す（下の「変異の表」） |
 
 `product/` には、どの案件にも当てはまる守り（Core の内部を import しない・`doctor` が Core を読み込まない・`pyproject.toml` に Core の名前を書かない・`doctor` が動く・起動の命令と組み立て器が土台と部品を呼ぶ・組める版の範囲）があります。外さずに足していきます。
+
+## 変異の表
+
+通っている試験が、守りを何も確かめていないことがあります。守りを足した・直した Pull Request では、その守りを壊す行を `mutation_table.py` に足し、変異を手で書く代わりに道具で流します。道具と変異の確かめの仕組みは写さず、正本の clone から流します（`MirumeAI/.github#446`）。
+
+```
+<案件の試験の依存を入れた python> <.github の clone>/scripts/ci/case_mutation.py --repo <この Repository の作業ツリー>
+<同じ python> <.github の clone>/scripts/ci/case_mutation.py --repo <この Repository の作業ツリー> --list   # 表を照らすだけ
+```
+
+- 行の形は Core の変異の表と同じ `(説明, 壊すファイル, 置換前, 置換後, 落ちるべき試験)` です。書き方は `mutation_table.py` の頭の説明にあります
+- 道具は表を実行せず、字と括弧のデータとして読みます。壊すのは一時の写しの上だけで、この Repository は書き換えません
+- 合格で、commit していない変更が無いときだけ、道具が記録の行（head・行の数・表の sha256）を出します
+- 説明に顧客の名前と値を書きません（道具の出力と Pull Request の本文に出ます）
 
 ## Core の部品は偽物に置き換える
 

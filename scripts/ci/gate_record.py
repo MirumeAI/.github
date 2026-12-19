@@ -501,6 +501,7 @@ CANON_NOT_READ = {
     "scripts/ci/gate_record.py": "gate_record", "scripts/ci/test_gate_record.py": "gate_record",
     "scripts/ci/case_cache.py": "case_cache", "scripts/ci/test_case_cache.py": "case_cache",
     "scripts/ci/case_cleanup.py": "case_cleanup", "scripts/ci/test_case_cleanup.py": "case_cleanup",
+    "scripts/ci/case_mutation.py": "case_mutation", "scripts/ci/test_case_mutation.py": "case_mutation",
     "scripts/ci/org_audit.py": "org_audit", "scripts/ci/test_org_audit.py": "org_audit",
     "scripts/ci/sync_copies.py": "sync_copies", "scripts/ci/test_sync_copies.py": "sync_copies",
     "scripts/ci/new_customer_repo.py": "new_customer_repo", "scripts/ci/test_new_customer_repo.py": "new_customer_repo",

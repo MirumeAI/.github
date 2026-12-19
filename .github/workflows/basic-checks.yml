@@ -406,6 +406,14 @@ jobs:
       - name: 画面の確かめの共通の道具
         run: python -I -B -m unittest discover -s scripts/screen_walk -p 'test_*.py' -v
 
+      # **顧客 Repository の変異の表を流す共通の道具（`scripts/ci/case_mutation.py`。 案件へ写さず、 顧客 Repository が
+      # 変異の表 `tests/mutation_table.py` だけを持って clone から流す手元の道具。 #446）。** 表を実行せずにデータとして
+      # 読むこと・壊す先の道を根の中に限り正本の写しを壊さないこと・一時の写しの上だけで壊し流す間に作業ツリーが変わったら
+      # 不合格にすること・commit していない変更があれば記録の行を出さないこと・umask 022 で流して戻すことを、 一時の dir の
+      # 偽の顧客 Repository で照らす（守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表。 isolation の job が流す）
+      - name: 顧客 Repository の変異の表を流す道具
+        run: python scripts/ci/test_case_mutation.py
+
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。

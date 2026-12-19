@@ -31,7 +31,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）に置く。目標の形のレシピ（`recipes/`）と機体の設定（`machines/`）は、新しい形を当てると人が決めるまで置かない（組み立て器の骨組みはあるが、置くまで `serve` は起動しない。正本は `03_customer_development/recipes_and_machines.md`）
 - 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
 - 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場は使わない（混入の検査が止める。`config/README.md`）
-- 門番の設定の見本は `config/gdm-inspection-engine/gdm_guard_policy.json`（雛形では閉じた最小の形。開く入口と `allow_ports` が空）。起動の土台が読む元（設定の置き場所の直下の `gdm_guard_policy.json`。Git の外。持ち主が起動する利用者で 0600 か 0400）は、人がこの見本から作って置く。Agent は元を置かず、中身も権限も変えない。見本で入口を開く・`allow_ports` を広げる Pull Request は、守りの境として人の判断が要る。見本の形は `tests/product/test_guard_policy_sample.py` が照らす（正本は development-docs の `04_environment/inspection_system_operation.md` の「門番の設定の元」）
+- 門番の設定の見本は `config/gdm-inspection-engine/gdm_guard_policy.json`（雛形では閉じた最小の形。開く入口と `allow_ports` が空）。起動の土台が読む元（設定の置き場所の直下の `gdm_guard_policy.json`。Git の外。持ち主が起動する利用者で 0600 か 0400）は、人がこの見本から作って置く。Agent は元を置かず、中身も権限も変えない。見本で入口を開く・`allow_ports` を広げる Pull Request は、守りの境として人の判断が要る。見本の形は `tests/product/test_guard_policy_sample.py` が照らす。起動の前の確かめ（`precheck`。`src/case_package/guard_policy.py`）が、元と見本を JSON として比べ、`_doc` と `allow_ports` のほかが違えば違う項目の名前だけを出して起こさない（外さない。案件だけの照らしを足すときは並べて呼ぶ。正本は development-docs の `04_environment/inspection_system_operation.md` の「門番の設定の元」）
 
 ## 作業の型
 

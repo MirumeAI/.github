@@ -136,7 +136,7 @@
           決める照合の型の 6 つがある
     M     Git にある `machine.kind` が `dev` の機体の設定（見本を除く）。 機体の設定の `profile` の、
           機体に書けない鍵。 見本の `machine.kind` が `dev` でない。 見本の中の IPv4・製造番号・
-          `/path/to/` で始まらない絶対の道
+          `/path/to/` で始まらない絶対の道。 見本の `profile.demo`（デモの宣言。 値によらず。 #375）
     照らす鍵の上の段（`camera` とその役・`nas`、 機体の設定では `plc`・`plc.address`・`paths` も）が
     対応表でなければ、 照らせないので止める
     YAML は、 宣言と同じく別名（`*`）・`<<`・同じ鍵の重複・文字でない鍵・知らない型を断る
@@ -281,7 +281,8 @@ DEV_CAMERA_KEYS = ("folder", "loop")
 #: MirumeAI/GDM-inspection-engine#959。 #416〕）。 下に書けるのは `DEV_PATHS` だけ。 レシピ
 #: （`recipes/case.yaml`）には書かない（全部の機体に効くので）。 `offered`・`view` の値は照らさない（値の決まりは撮像側と
 #: 各案件の組み立て器）。 `faces` は、 面の名前（文字）の並びの形と、 各要素を宣言の面と照らす（#416。 撮像側も面の名前の並び
-#: だけを受ける）。
+#: だけを受ける）。 **見本（`DEV_EXAMPLE`）には書かない**（値によらず `M-example-demo`。 見本を写して開発の機体の設定を作ると、
+#: 人が決めずに宣言が入るため。 #375。 2026-12-19 の利用者の決定 a）。
 DEV_ROOT_KEYS = ("demo",)
 DEV_PATHS = (("demo", "offered"), ("demo", "view"), ("demo", "faces"))
 #: 機体の設定の `profile` で、 対応表でなければ止める上の段。
@@ -498,6 +499,8 @@ WHAT = {
     "M-example-endpoint": "見本 machines/dev.example.yaml の中の IPv4（見本には値を入れない）",
     "M-example-serial": "見本 machines/dev.example.yaml の中の製造番号（見本には値を入れない）",
     "M-example-path": "見本 machines/dev.example.yaml の中の、 /path/to/ で始まらない絶対の道",
+    "M-example-demo": "見本 machines/dev.example.yaml の中のデモの宣言（profile.demo。 offered が false でも空でも。"
+                      " 見本には書かず、 見せてよいと人が決めた案件の開発の機体の設定だけが書く）",
     # 納品書類の作業場所（docs/。 development-docs#931）
     "D-endpoint": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無い IP（ほかの案件の値が入っていないか）",
     "D-name": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無いトリガ・面の名前らしき語",
@@ -1803,7 +1806,7 @@ class Checker:
                     self.add("R-opt", rel, doc.line("key", ("judge", k)), ("judge", k))
 
     def machine_doc(self, rel: str, doc: YamlDoc) -> _View:
-        """`machines/<記号>.yaml`: Git にある開発の機体の設定・機体に書けない鍵・見本の値。 PLC の宛先（層 1）。"""
+        """`machines/<記号>.yaml`: Git にある開発の機体の設定・機体に書けない鍵・見本の値とデモの宣言。 PLC の宛先（層 1）。"""
         self._section(rel, doc, "profile", False)
         self._shape(rel, doc.data.get("profile"), MACHINE_SHAPES)
         m = doc.data.get("machine")
@@ -1822,13 +1825,19 @@ class Checker:
                 self.add("M-dev", rel, doc.line("value", ("machine", "kind")), ("machine", "kind"))
         # 機体に書けるのは、 機体だけの鍵・機体で上書きできる鍵（開発の機体と見本は、 開発の機体だけが書ける鍵も）
         dev = rel == DEV_EXAMPLE or kind == "dev"
+        # **見本にはデモの宣言（profile.demo）を書かない**（値によらず。 `offered: false`・空・下の鍵だけでも）。 見本を写して
+        # 開発の機体の設定を作ると、 人が決めずに宣言が入るため（#375。 2026-12-19 の利用者の決定 a）。 見本でない開発の機体の
+        # 設定は今のまま、 デモの宣言を書ける（Git にあれば、 宣言によらず M-dev）
+        if rel == DEV_EXAMPLE and "demo" in (doc.data.get("profile") or {}):
+            self.add("M-example-demo", rel, doc.line("key", ("profile", "demo")), ("profile", "demo"))
         for k, path, _, line in doc.entries:
             if (k == "key" and len(path) > 1 and path[0] == "profile"
                     and not _machine_allowed(path[1:], _get(doc.data, path), dev)):
                 self.add("M-key", rel, line, path)
         # デモで判定する面（profile.demo.faces）は面の名前（文字）の並び（撮像側も、 この形だけを受ける）。 並びでない・
-        # 文字でない要素があれば、 要素を照らせないので止める（#416 の 2 回目の Reviewer B の MINOR 1）。 書いてよい機体
-        # （開発の機体と見本）だけで見る（据え付けた機体と顧客に見せる機体では、 鍵そのものが M-key）
+        # 文字でない要素があれば、 要素を照らせないので止める（#416 の 2 回目の Reviewer B の MINOR 1）。 開発の機体だけが
+        # 書ける鍵を書ける機体（開発の機体と見本）だけで見る（据え付けた機体と顧客に見せる機体では、 鍵そのものが M-key。
+        # 見本では、 鍵そのものが上の M-example-demo）
         faces = _get(doc.data, ("profile", "demo", "faces"))
         if dev and faces is not None and (not isinstance(faces, list)
                                           or any(not isinstance(x, str) for x in faces)):

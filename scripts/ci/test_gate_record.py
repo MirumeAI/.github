@@ -1379,6 +1379,44 @@ class GateTest(Base):
         self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": {"a": False}}),
                          "readings", 2)
 
+    def test_readings_follow_the_reviewers_that_were_set_up(self) -> None:
+        """読みは、 rounds で立てた役（A だけ・B だけ・両方）の物だけを求める（#544）。"""
+        only_b = [{"name": "1 回目", "head": self.w.head, "b": ok()}]
+        only_a = [{"name": "1 回目", "head": self.w.head, "a": ok()}]
+        for rounds, rd, seen in ((only_b, {"author": False, "b": False}, "作成者・B"),
+                                 (only_a, {"author": False, "a": False}, "作成者・A"),
+                                 (only_b, {"b": False}, "作成者・B")):
+            with self.subTest(rounds=rounds, rd=rd):
+                rc, out, err = self.w.gate(rounds=rounds, reviewers=sorted({"a", "b"} & set(rounds[0])),
+                                            human_required={"applies": False, "reason": "x", "readings": rd})
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"当たらない（{seen} の読みが同じ）。x", out)
+                only = "A" if "a" in rounds[0] else "B"
+                self.assertIn(f"立てた Reviewer は Reviewer {only} だけ（記録の reviewers。", out)
+        # 立てていない役の読みがある・立てた役の読みが無いときは止まる
+        for rounds, rd in ((only_b, {"author": False, "a": False, "b": False}), (only_b, {"author": False, "a": False}),
+                           (only_a, {"author": False}), (only_b, {"author": False})):
+            with self.subTest(rounds=rounds, rd=rd):
+                self.assertStops(self.w.gate(rounds=rounds, reviewers=sorted({"a", "b"} & set(rounds[0])),
+                                             human_required={"applies": False, "reason": "x", "readings": rd}),
+                                 "立てた Reviewer の読み", 2)
+        # B だけを立てて B が当たると読んだら、 A を持ち出さずに止まる（applies を true にして人の判断を取る）
+        self.assertStops(self.w.gate(rounds=only_b, reviewers=["b"],
+                                     human_required={"applies": False, "reason": "x",
+                                                     "readings": {"author": False, "b": True}}),
+                         "作成者・B のどれか")
+        # reviewers を書かなければ両方を立てた物: B の結果の書き漏れは止まる（前の形の守り）
+        self.assertStops(self.w.gate(rounds=only_a, human_required={"applies": False, "reason": "x",
+                                                                   "readings": {"author": False, "a": False, "b": False}}),
+                         "Reviewer B の結果がありません")
+        # 立てていない役の結果が回にあれば止まる・reviewers の形の誤り・Reviewer を立てていない記録の reviewers
+        self.assertStops(self.w.gate(reviewers=["b"], human_required={"applies": False, "reason": "x",
+                                                                     "readings": {"b": False}}),
+                         "reviewers で立てていない Reviewer の結果（a）", 2)
+        for bad in ([], ["c"], ["b", "b"], "b"):
+            with self.subTest(reviewers=bad):
+                self.assertStops(self.w.gate(rounds=only_b, reviewers=bad), "reviewers は", 2)
+
     def test_readings_split_with_applies_and_adjudication_make_the_record(self) -> None:
         h12, f12 = self.w.head[:12], self.w.first[:12]
         words = f"development-docs #7（head {h12}）の merge を承認します"
@@ -1614,7 +1652,7 @@ class NoReviewTest(Base):
                          "Reviewer A の最後の結果が、merge する head を見ていません")
         self.assertStops(self.w.gate(reviews="requested", rounds=[]), "1 回以上", 2)
         # 頼まれた記録の読みは、 今までどおり A・B の欄が要る。 A・B のどれかが当たると読めば、 人の判断に回す
-        self.assertStops(self.w.gate(reviews="requested", human_required=author_only(False, False)), "readings は a・b", 2)
+        self.assertStops(self.w.gate(reviews="requested", human_required=author_only(False, False)), "立てた Reviewer の読み（a・b）", 2)
         self.assertStops(self.w.gate(reviews="requested", human_required={
             "applies": False, "reason": "x", "readings": {"author": False, "a": False, "b": True}}),
             "（作成者・A・B のどれかが当たると読んだら、applies を true にして")

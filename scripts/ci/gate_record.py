@@ -80,7 +80,10 @@ IN-PR は門に残る）。 `reviews` が `"requested"` なのに `rounds` が�
     }
 
 `readings` は、 作成者（`author`）・Reviewer A（`a`）・B（`b`）がそれぞれ「人の判断が要る変更に当たる」と
-読んだか。 `applies` は、 人の判断に回すか。 作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要る
+読んだか。 Reviewer の読みと結果は、 立てた役の物だけを書く。 A だけ・B だけを立てたときは、 記録に
+`"reviewers": ["b"]` のように立てた役を書く（書かなければ A と B の両方を立てた物。 立てた役の結果が無い・立てて
+いない役の結果か読みがある記録は止まる。 #544）。 下の「作成者・A・B」は、 立てた役だけに読み替える。
+`applies` は、 人の判断に回すか。 作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要る
 ものとして扱う（正本の「人の判断が要る変更」）。 `applies` が false のまま読みのどれかが true のときは止まる
 （`applies` を true にして、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断が
 あれば門の記録を作り、 読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く
@@ -981,8 +984,8 @@ def load_record(path: str, wt: Path) -> dict:
         rec = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         raise Fatal("--record の JSON を読めません") from None
-    if not isinstance(rec, dict) or not set(rec) <= {"reviews", "rounds", "summary", "skipped_reason", "follow_up",
-                                                     "human_required"} \
+    if not isinstance(rec, dict) or not set(rec) <= {"reviews", "reviewers", "rounds", "summary", "skipped_reason",
+                                                     "follow_up", "human_required"} \
             or "human_required" not in rec:
         raise Fatal("--record は human_required と、reviews・rounds（と任意の summary・skipped_reason・follow_up）で"
                     "書いてください")
@@ -1016,6 +1019,22 @@ def load_record(path: str, wt: Path) -> dict:
         for role in ("a", "b"):
             if role in r:
                 _review(r[role], f"{where}.{role}")
+    # 立てた Reviewer（#544）。 決まりの Merge の門の 3・4 は役ごとなので、 A だけ・B だけも立てられる。 書かなければ
+    # 前の形のとおり A と B の両方を立てた物（立てた役の結果の書き漏れを、 結果が無いとして止めるため）。 rounds に
+    # 立てていない役の結果があれば止める
+    if "reviewers" in rec and reviews == NOT_REQUESTED:
+        raise Fatal(f"reviews が \"{NOT_REQUESTED}\" なのに reviewers があります（立てた Reviewer は reviews を "
+                    f"\"{REQUESTED}\" にして書く）")
+    roles = rec.get("reviewers", ["a", "b"]) if reviews == REQUESTED else []
+    if reviews == REQUESTED and (not isinstance(roles, list) or not roles or len(set(roles)) != len(roles)
+                                 or not set(roles) <= {"a", "b"}):
+        raise Fatal("reviewers は、 立てた Reviewer を \"a\"・\"b\" の重ならない list で書いてください（例 [\"b\"]。"
+                    "書かなければ両方）")
+    rec["reviewers"] = sorted(roles)
+    for i, r in enumerate(rounds):
+        extra = sorted({"a", "b"} & set(r) - set(roles))
+        if extra:
+            raise Fatal(f"rounds[{i}] に、 reviewers で立てていない Reviewer の結果（{'・'.join(extra)}）があります")
     summary = rec.get("summary", "")
     if not isinstance(summary, str):
         raise Fatal("summary は文で書いてください")
@@ -1041,10 +1060,14 @@ def load_record(path: str, wt: Path) -> dict:
         if not isinstance(rd, dict) or set(rd) != {"author"} or type(rd["author"]) is not bool:
             raise Fatal(f"Reviewer を立てていない記録（reviews: \"{NOT_REQUESTED}\"）の human_required.readings は、"
                         "作成者の読み author だけを true か false で書いてください（A・B の読みの欄は書かない）")
-    elif not isinstance(rd, dict) or set(rd) not in ({"a", "b"}, {"author", "a", "b"}) \
-            or any(type(v) is not bool for v in rd.values()):
-        raise Fatal("human_required.readings は a・b（Reviewer の読み）と任意の author（作成者の読み）を、"
-                    "true か false で書いてください")
+    else:
+        # 読みを求める Reviewer は、 立てた役（reviewers）だけ（#544）
+        want = set(rec["reviewers"])
+        if not isinstance(rd, dict) or set(rd) not in (want, want | {"author"}) \
+                or any(type(v) is not bool for v in rd.values()):
+            raise Fatal("human_required.readings は、 立てた Reviewer の読み（" + "・".join(rec["reviewers"])
+                        + "）と任意の author（作成者の読み）を、 true か false で書いてください（立てていない Reviewer の"
+                        "読みは書かない）")
     if hr["applies"]:
         adj = hr["adjudication"]
         if not isinstance(adj, dict) or set(adj) != {"words", "at"}:
@@ -1770,7 +1793,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     ps = _parents(ctx.wt, ctx.head)
     prev = ps[0] if len(ps) == 2 else None
     inherited = []
-    for role in (("a", "b") if asked else ()):
+    for role in (rec["reviewers"] if asked else ()):         # 立てた役だけ（#544）
         letter = ROLES[role][0]
         if role not in last:
             raise Stop(f"Reviewer {letter} の結果がありません")
@@ -1789,14 +1812,15 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     hr = rec["human_required"]
     rd = hr["readings"]
     if asked:
-        seen = {"作成者": rd.get("author", hr["applies"]), "A": rd["a"], "B": rd["b"]}   # author が無い前の形は applies
+        seen = {"作成者": rd.get("author", hr["applies"]),            # author が無い前の形は applies
+                **{role.upper(): rd[role] for role in ("a", "b") if role in rd}}   # 立てた役だけ（#544）
     else:
         seen = {"作成者": rd["author"]}         # Reviewer を立てていないので、 作成者の読みだけ（#477）
     split = len(set(seen.values())) > 1
     guessed = "" if "author" in rd else \
         "（作成者の読みは渡されず、人の判断に回すかを作成者の読みとして書いた。readings.author で渡す）"
     if any(seen.values()) and not hr["applies"]:
-        raise Stop("人の判断が要る変更かの読みに「当たる」があります（" + ("作成者・A・B のどれか" if asked else "作成者")
+        raise Stop("人の判断が要る変更かの読みに「当たる」があります（" + ("・".join(seen) + " のどれか" if asked else "作成者")
                    + "が当たると読んだら、applies を true にして、人の判断に回してください）")
     named = named_head(ctx, hr["adjudication"]["words"], prev) if hr["applies"] else ""
     if named and not ctx.head.startswith(named):
@@ -1815,6 +1839,9 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     if asked:
         out += ["| 回 | 見た head | Reviewer A（Correctness） | Reviewer B（Security / Safety） |", "|---|---|---|---|"]
         out += [f"| {r['name']} | {r['head'][:12]} | {_cell(r.get('a'))} | {_cell(r.get('b'))} |" for r in rec["rounds"]]
+        if rec["reviewers"] != ["a", "b"]:
+            only = "・".join(f"Reviewer {ROLES[r][0]}" for r in rec["reviewers"])
+            out += ["", f"立てた Reviewer は {only} だけ（記録の reviewers。立てていない Reviewer の欄は空。#544）"]
     else:
         out += [NO_REVIEW]
     if rec.get("summary", "").strip():
@@ -1845,9 +1872,9 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             said = "・".join(f"{k} {yn[v]}" for k, v in seen.items())
             head_line = f"当たるものとして扱う（読みが分かれた: {said}。分かれたので人の判断に回した）。{hr['reason']}"
         elif not any(seen.values()):
-            head_line = f"当たるものとして扱う（作成者・A・B とも当たらないと読んだが、人の判断に回した）。{hr['reason']}"
+            head_line = f"当たるものとして扱う（{'・'.join(seen)} とも当たらないと読んだが、人の判断に回した）。{hr['reason']}"
         else:
-            head_line = f"当たる（作成者・A・B の読みが同じ）。{hr['reason']}"
+            head_line = f"当たる（{'・'.join(seen)} の読みが同じ）。{hr['reason']}"
         if ctx.head.startswith(named):
             same = "は、merge する head と同じ（判断の後に head は変わっていない）。"
         else:
@@ -1857,7 +1884,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                 f"人の判断（人の言葉のまま）: 「{adj['words'].strip()}」（{adj['at'].strip()}）。"
                 f"言葉が名指しした Pull Request #{ctx.number} と head `{named}` {same}"]
     elif asked:
-        out += [f"当たらない（作成者・A・B の読みが同じ）。{hr['reason']}" + guessed]
+        out += [f"当たらない（{'・'.join(seen)} の読みが同じ）。{hr['reason']}" + guessed]
     else:
         out += [f"当たらない（作成者の読み。Reviewer は立てていない）。{hr['reason']}"]
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・"

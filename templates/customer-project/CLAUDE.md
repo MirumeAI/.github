@@ -21,7 +21,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - 起動の命令（`serve`・`stop`・`status`）と組み立て器は、撮像側の Core の起動の土台と組み立ての部品を呼ぶだけにし、確かめを写さない（`src/case_package/launch.py`・`assembly.py`。撮像側の `create_app` で組み立てたアプリも製品アプリも、uvicorn などに直に渡して起動しない。起こすのは土台）。製品アプリ・子に受け継がせる名前・据え付けた機体の照らしの口を足す・変えるのは、入口と守りに触れる変更として扱う（`src/case_package/launch.py` の頭の説明）
 - 製品のパッケージで判定の結果を扱うときは、良品は `Status.OK` のときだけにする（判定できない・エラー・食い違う値・壊れた形を良品にしない）。撮像側（GDM-inspection-engine）の検査の Web アプリに製品の API と画面を足すときは、どちらも Core が使っていない接頭辞の下に置き、API は `/api/` の下に置く。副作用のある入口は POST にして `/api/` の下に置く（GET・HEAD でない経路を `/api/` の外に置かない。認証は無く、別サイトからの要求を断る守りが効くのは `/api/` の下だけ）。正本は撮像側の `docs/public_api.md`（「起動の入口」と、`mirumeai_gdm_inspection_engine.control.inspection.result` の行）
 - 顧客データ・個人情報・機密契約資料・Credential・大容量 Dataset・Model Weight・出所か版の分からない Core の Binary・ライセンスファイル（`*.lic`）を置かない（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`）
-- `.claude/hooks/`、`scripts/ci/`、`docs/マニュアル_仕様書/.gitignore` は正本（`MirumeAI/.github`）の写しで、`.claude/settings.json` は正本から作る物。ここでは直さない（この案件だけで Git から外す物は、根の `.gitignore` に足す）。共通の command（`/issue` など）と Issue Form の道具はここに置かず、個人の設定（`~/.claude/`）に置いた正本を使う（`MirumeAI/.github` の `.claude/scripts/install-org-commands.py` が置く）。`.claude/skills/` の下の案件の分（納品書類のスキルの案件の分など）は、この Repository の物
+- `.claude/hooks/`、`scripts/ci/`、`docs/マニュアル_仕様書/.gitignore`（技術仕様書を作る案件は `docs/技術仕様書/.gitignore` も）は正本（`MirumeAI/.github`）の写しで、`.claude/settings.json` は正本から作る物。ここでは直さない（この案件だけで Git から外す物は、根の `.gitignore` に足す）。共通の command（`/issue` など）と Issue Form の道具はここに置かず、個人の設定（`~/.claude/`）に置いた正本を使う（`MirumeAI/.github` の `.claude/scripts/install-org-commands.py` が置く）。`.claude/skills/` の下の案件の分（納品書類のスキルの案件の分など）は、この Repository の物
 
 ## 変更を加えるとき
 

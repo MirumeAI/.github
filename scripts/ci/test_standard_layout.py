@@ -3,8 +3,9 @@
 
 守ること:
   ・顧客 Repository で、 Pull Request が足したファイルのうち、 生成物の形（PDF・Office の文書・圧縮・モデルの重み）か、
-    雛形の根の `.gitignore` と正本の `docs/マニュアル_仕様書/.gitignore` が外す形の物を止める（終了コード 1）。 照らす
-    Repository の `.gitignore` は読まない
+    雛形の根の `.gitignore` と正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore`（#436）が外す形の物を
+    止める（終了コード 1）。 照らす Repository の `.gitignore` は読まない（技術仕様書の置き場の写しを置く前の案件でも、
+    正本の型で照らす）
   ・Pull Request が根に足した、 雛形・顧客案件を作る道具が足す物・決まりが認める物の外の置き場を止める（移る間の前の形の
     置き場も、 新しく足すのは止める）
   ・今ある外れ（基準にある物）は止めずに数える。 基準にある生成物を変えた Pull Request も止めない。 消した物は見ない。
@@ -186,8 +187,44 @@ class StoppedTest(Base):
         c = self.assert_fail(r, 6, 0)
         for rel in ("src/__pycache__/x.cpython-310.pyc", "config/.env", "docs/マニュアル_仕様書/素材/images/photo.md",
                     "docs/マニュアル_仕様書/原稿/fig.png", "docs/マニュアル_仕様書/完成版/x.md", "src/case.egg-info/PKG-INFO"):
-            self.assertIn(f"NG: {rel}\n  - 正本の .gitignore（雛形の根・納品書類の作業場所）が外す形", r.stdout)
+            self.assertIn(f"NG: {rel}\n  - 正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形",
+                          r.stdout)
         self.assertEqual(c["generated_ignored_form"], 6)
+
+    def test_files_the_tech_spec_gitignore_excludes_are_stopped(self) -> None:
+        """社内向けの技術仕様書の置き場（`docs/技術仕様書/`）に足した、 正本の `.gitignore` が外す形の物も止める（#436）。
+        正本は許す物を並べる形（すべてを外し、 dir・md・py と、 その `.gitignore` だけを通す）なので、 画像・PDF・Office の
+        資料のほか、 yaml・json・txt・sh・svg と、 頭だけ大文字の `.Md`・下の dir の `.gitignore` も止める。 置き場の中のどの
+        `素材/images/` も、 下は README.md だけを通し、 戻す dir は 1 段だけ（2026-12-19 の利用者の決定 C）なので、 その下の
+        README のほかの md・png と、 `素材/images/<dir>/` の下の dir の README も止める。 dir の下の md・py と、 写しそのもの（案件が置き場を作る Pull Request で足す）は止めない。 案件が写しを置いて
+        いなくても、 正本の型で照らす。 置き場の外（`docs/` の直下）には効かない。"""
+        added = ("docs/技術仕様書/原稿/fig.png", "docs/技術仕様書/素材/data.yaml", "docs/技術仕様書/素材/値.json",
+                 "docs/技術仕様書/メモ.txt", "docs/技術仕様書/道具/build.sh", "docs/技術仕様書/素材/図.svg",
+                 "docs/技術仕様書/原稿/混ざり.Md", "docs/技術仕様書/下/.gitignore",
+                 "docs/技術仕様書/素材/images/x.md", "docs/技術仕様書/素材/images/manual/説明.md",
+                 "docs/技術仕様書/素材/images/manual/a.png", "docs/技術仕様書/素材/images/manual/下/README.md",
+                 "docs/技術仕様書/前の版/素材/images/x.md")
+        kept = ("docs/技術仕様書/.gitignore", "docs/技術仕様書/README.md", "docs/技術仕様書/原稿/処理.md",
+                "docs/技術仕様書/原稿/大文字.MD", "docs/技術仕様書/前の版/原稿/a.md", "docs/技術仕様書/道具/make_figures.py",
+                "docs/技術仕様書/素材/images/README.md", "docs/技術仕様書/素材/images/manual/README.md",
+                "docs/技術仕様書/前の版/素材/images/README.md", "docs/y.yaml")
+        put(self.repo, {rel: "x" for rel in (*added, *kept)}, "技術仕様書の置き場")
+        r = self.check()
+        c = self.assert_fail(r, len(added), 0)
+        for rel in added:
+            self.assertIn(f"NG: {rel}\n  - 正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形",
+                          r.stdout)
+        for rel in kept:
+            self.assertNotIn(f"NG: {rel}\n", r.stdout)
+        self.assertEqual(c["generated_ignored_form"], len(added))
+        # 技術仕様書の置き場は docs/ の 2 段目の外れでない（外れは今ある docs/old.pdf と、 足した docs/y.yaml の 2 つだけ）
+        self.assertEqual(c["docs_outside"], 2)
+        # 組み上がった物（PDF・Office の文書）は、 生成物の形と正本の .gitignore の両方で止める
+        put(self.repo, {"docs/技術仕様書/完成版/技術仕様書_v1.docx": "x"}, "組み上がった物")
+        r = self.check()
+        self.assert_fail(r, len(added) + 1, 0)
+        self.assertIn("NG: docs/技術仕様書/完成版/技術仕様書_v1.docx\n  - 生成物の形（PDF・Office の文書）（Git に入れない。"
+                      " 開発の標準の 3 章）\n  - 正本の .gitignore", r.stdout)
 
     def test_what_the_canonical_gitignores_keep_passes(self) -> None:
         put(self.repo, {"config/.env.example": "x", "docs/マニュアル_仕様書/素材/images/README.md": "x",
@@ -402,15 +439,20 @@ class CannotCheckTest(Base):
                 self.assertIn("照らせません", r.stderr)
 
     def test_without_the_canonical_gitignore(self) -> None:
-        mod = load("_standard_layout_without_gitignore", TOOL)
-        mod.DOCS_GITIGNORE = self.tmp / "missing" / ".gitignore"
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"CI_ROOT": str(self.repo), "GITHUB_REPOSITORY": CUSTOMER}), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = mod.main(["--base-ref", self.base])
-        self.assertEqual(rc, 2)
-        self.assertIn("照らせません: 正本の納品書類の作業場所の .gitignore がありません", err.getvalue())
-        self.assertNotIn("結果:", out.getvalue())
+        for attr, what in (("DOCS_GITIGNORE", "照らせません: 正本の納品書類の作業場所の .gitignore がありません"
+                                              "（docs/マニュアル_仕様書/.gitignore）"),
+                           ("TECH_GITIGNORE", "照らせません: 正本の社内向けの技術仕様書の置き場の .gitignore がありません"
+                                              "（docs/技術仕様書/.gitignore）")):
+            with self.subTest(attr=attr):
+                mod = load(f"_standard_layout_without_{attr.lower()}", TOOL)
+                setattr(mod, attr, self.tmp / "missing" / ".gitignore")
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, {"CI_ROOT": str(self.repo), "GITHUB_REPOSITORY": CUSTOMER}), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = mod.main(["--base-ref", self.base])
+                self.assertEqual(rc, 2)
+                self.assertIn(what, err.getvalue())
+                self.assertNotIn("結果:", out.getvalue())
 
 
 TEMPLATE_ROOT_ON_DISK = sorted(os.listdir(TEMPLATE))
@@ -434,6 +476,10 @@ class SameAsTheTemplateTest(unittest.TestCase):
     def test_the_canonical_docs_gitignore_is_read_from_this_repository(self) -> None:
         self.assertEqual(self.mod.DOCS_GITIGNORE, ROOT / "docs" / "マニュアル_仕様書" / ".gitignore")
         self.assertTrue(self.mod.DOCS_GITIGNORE.is_file())
+        # 社内向けの技術仕様書の置き場の正本も（#436）。 置き場の名前は `docs/` の 2 段目の置き場の 1 つ
+        self.assertEqual(self.mod.TECH_GITIGNORE, ROOT / "docs" / "技術仕様書" / ".gitignore")
+        self.assertTrue(self.mod.TECH_GITIGNORE.is_file())
+        self.assertIn(Path(self.mod.TECH_GITIGNORE_REL).parent.name, self.mod.DOCS_PLACES)
 
 
 def _step(text: str) -> str:

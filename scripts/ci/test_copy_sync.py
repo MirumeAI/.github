@@ -124,8 +124,9 @@ class ItFindsDriftTest(unittest.TestCase):
                 self.assertNotIn(rel, C.SHARED)
 
     def test_the_compared_files_are_the_guard_the_install_tools_and_the_kept_files(self) -> None:
-        """**照合の対象は、 ガードとその回帰テスト・据え付けの道具とその試験・納品書類の作業場所の `.gitignore` と、
-        消すまでの間の版の記録の検査だけであること**（#406 の完了条件と、 2026-12-12 の利用者の決定・計画への追記）。
+        """**照合の対象は、 ガードとその回帰テスト・据え付けの道具とその試験・納品書類の作業場所と社内向けの技術仕様書の
+        置き場の `.gitignore` と、 消すまでの間の版の記録の検査だけであること**（#406 の完了条件と、 2026-12-12 の利用者の
+        決定・計画への追記。 技術仕様書の置き場は #436 の 2026-12-19 の利用者の決定 a）。
 
         版の記録の検査は、 撮像側の Core の起動の土台が開発の版の読み方を自分で持つ直し（MirumeAI/GDM-inspection-engine#1028）
         が Product Release に入り、 案件が乗せ替えて写しを消すまで残す。 足す・外すときは、 ここも直す。
@@ -134,7 +135,7 @@ class ItFindsDriftTest(unittest.TestCase):
             ".claude/hooks/guard-main.sh", "scripts/ci/test_guard_main.sh",
             "deploy/bundle/install_venvs.py", "deploy/bundle/make_product_bundle.py", "deploy/bundle/install_set.py",
             "deploy/bundle/test_install_venvs.py", "deploy/bundle/test_install_set.py",
-            "docs/マニュアル_仕様書/.gitignore",
+            "docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore",
             "scripts/ci/release_record_check.py",
         })
         self.assertEqual(len(C.SHARED), len(set(C.SHARED)))
@@ -198,6 +199,82 @@ class ItFindsDriftTest(unittest.TestCase):
             code, out = self._run(tgt, can)
             self.assertEqual(code, 1, out[-400:])
             self.assertIn(rel, out)
+
+    def test_the_tech_spec_ignore_is_covered(self) -> None:
+        """**社内向けの技術仕様書の置き場の `.gitignore` も対象であること**（#436。 2026-12-19 の利用者の決定 a）。
+
+        写しを持つ Repository で、 通す行を消しても・通す行を足しても・すべてを外す行を消しても、 照合が止める（日本語の
+        道でも読む）。
+        """
+        rel = "docs/技術仕様書/.gitignore"
+        self.assertIn(rel, C.SHARED)
+        self.assertTrue((ROOT / rel).is_file())
+        for what, change in (("通す行を消す", lambda b: b.replace(b"!*.py\n", b"")),
+                             ("通す行を足す", lambda b: b + b"!*.png\n"),
+                             ("すべてを外す行を消す", lambda b: b.replace(b"\n*\n", b"\n", 1)),
+                             ("素材/images/ の下を外す行を消す",
+                              lambda b: b.replace("\n**/素材/images/**\n".encode("utf-8"), b"\n", 1)),
+                             ("戻す dir を 1 段から全部の段にする",
+                              lambda b: b.replace("!**/素材/images/*/\n".encode("utf-8"),
+                                                  "!**/素材/images/**/\n".encode("utf-8"), 1))):
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                can, tgt = base / "can", base / "tgt"
+                _canonical_tree(can)
+                _canonical_tree(tgt)
+                f = tgt / rel
+                before = f.read_bytes()
+                f.write_bytes(change(before))
+                self.assertNotEqual(f.read_bytes(), before)
+                code, out = self._run(tgt, can)
+                self.assertEqual(code, 1, out[-400:])
+                self.assertIn(f"  {rel}", out)
+
+    def test_a_repository_without_the_tech_spec_place_passes(self) -> None:
+        """**技術仕様書を作らない案件（写しを持たない Repository）は、 照合で落ちないこと**（#436。 置くのは技術仕様書を
+        作る案件だけ）。 置き場の dir だけがあって写しが無いときも、 ほかの写しと同じに照らさない（足すかは案件の
+        Pull Request で決める。 写しの同期の道具も、 持たない写しを足さない）。"""
+        rel = "docs/技術仕様書/.gitignore"
+        for what, place in (("置き場が無い", None), ("置き場はあるが写しが無い", "docs/技術仕様書/README.md")):
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                can, tgt = base / "can", base / "tgt"
+                _canonical_tree(can)
+                _canonical_tree(tgt)
+                (tgt / rel).unlink()
+                if place is None:
+                    (tgt / rel).parent.rmdir()
+                else:
+                    (tgt / place).write_text("# 技術仕様書\n", encoding="utf-8")
+                code, out = self._run(tgt, can)
+                self.assertEqual(code, 0, out[-400:])
+                self.assertIn(f"照合: {len(C.SHARED) - 1} ファイル", out)
+                self.assertNotIn(rel, out)
+
+    def test_the_tech_spec_ignore_lists_what_it_lets_in(self) -> None:
+        """**技術仕様書の置き場の正本は、 許す物を並べる形であること**（#436。 2026-12-19 の利用者の決定 a）。 すべてを外し、
+        dir・Markdown（`*.md`・`*.MD`）・組み立ての道具（`*.py`）・このファイルだけを通す。 置き場の中のどの `素材/images/` も、
+        下は README.md だけを通す（納品書類の作業場所の正本と同じ考え。 2026-12-19 の利用者の決定 C。 git は最後に当たった型に
+        従うので、 この 3 行は通す行の後ろに置く。 戻す dir は 1 段だけで、 今その置き場を持つ案件の形より緩めない）。 型の行（注と空の行のほか）は並びまで下のとおり（期待値はファイルから
+        取らない。 通す形を足すのは、 この正本の Pull Request で決める）。 今その置き場を持つ案件の `.gitignore` と同じか
+        それより強い守りで、 正本に置き換えても緩まない。 注釈は置き場を名指しする。"""
+        rel = "docs/技術仕様書/.gitignore"
+        lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+        patterns = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(patterns, ["*", "!*/", "!*.md", "!*.MD", "!*.py", "!/.gitignore",
+                                    "**/素材/images/**", "!**/素材/images/*/", "!**/素材/images/**/README.md"])
+        self.assertIn("docs/技術仕様書/", lines[0])
+        self.assertTrue(any("許す物を並べる形" in ln for ln in lines if ln.startswith("#")))
+        self.assertTrue(any("決定 C" in ln for ln in lines if ln.startswith("#")))
+        # 納品書類の作業場所の正本（外す物を並べる形）とは別の形（片方を写して直さない）
+        docs = [ln for ln in (ROOT / "docs/マニュアル_仕様書/.gitignore").read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.startswith("#")]
+        self.assertNotIn("*", docs)
+        for rel in ("docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore"):
+            with self.subTest(file=rel):
+                data = (ROOT / rel).read_bytes()
+                self.assertFalse(data.startswith(b"\xef\xbb\xbf"), "BOM を付けない")
+                self.assertTrue(data.endswith(b"\n"))
 
     def test_only_the_guard_is_compared_under_claude(self) -> None:
         """**`.claude/` の下で照合するのは、 ガードの写しだけであること**（#405・#406）。

@@ -33,7 +33,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `customer-profile.yaml` | 顧客の間の混入の検査の宣言 |
 | `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
 | `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕、組める Core の版の範囲 `cores.py`） |
-| `tests/product/` | Core を使わない試験（Core の起動の土台と組み立ての部品は、同じ口の小さな偽物に置き換える） |
+| `tests/product/`・`tests/mutation_table.py` | Core を使わない試験（Core の起動の土台と組み立ての部品は、同じ口の小さな偽物に置き換える）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
 | `config/` | 機体へ配る案件の設定（外観検査では撮像側の `setup_customer.sh` で配る） |
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
 | `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（新しい形を当てると人が決めるまで、説明のほかは置かない） |

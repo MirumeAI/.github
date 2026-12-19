@@ -20,7 +20,8 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。名指しの承認で消す検査の作業の場所の残り（前の版の道具がシステムの一時の置き場に作った `mirume-rv-*` と、利用者の cache の `mirumeai/w/<数>` の止めた検査の残り）は、`--count-leftovers` で数えて控え（名前と同一性〔dev・inode・作られた時刻のナノ秒の値〕を案件のフォルダの `.cache/rv-leftovers.txt` に書き、標準出力には数・番号・数えた時刻と承認の文の形だけを出す）、案件の責任者が承認した後に `--remove-leftovers <数えた時刻> --tmp <数> --w <番号>` で、流れている検査（process と錠）が無いときに、控えと同一性の合う物だけを消す（控えは 1 回で使い切る。#432）。 |
 | `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406。Core は写しを持たずに読める。下の「変異の確かめの仕組みを正本から読む」）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |
-| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り〔前は両 Core の表が Core の写しに当てていた。#509〕と、開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーの守り〔#470〕と、組の venv を配布物から入れる形〔`--release`。#520〕の守り）。この Repository の CI が流す。 |
+| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り〔前は両 Core の表が Core の写しに当てていた。#509〕と、開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーの守り〔#470〕と、組の venv を配布物から入れる形〔`--release`。#520〕の守りと、顧客 Repository の変異の表を流す道具 `case_mutation.py` の守り〔#446〕）。この Repository の CI が流す。 |
+| `case_mutation.py` | 顧客 Repository の変異の表（`tests/mutation_table.py`）を、正本（この Repository）の clone から流す（顧客 Repository は表だけを持ち、道具と仕組みは写さない。Required Verification ではない。#446）。下の「顧客 Repository の変異の表」。 |
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true。`evaluation/` を持たない Repository では照らす物が無い〕で流す。#457）。 |
@@ -121,6 +122,20 @@ Core は変異の確かめの仕組み（`mutation_engine.py`）を写さず、�
 - 手元: 正本の clone の根を渡します（`MIRUMEAI_DOT_GITHUB=<この Repository の clone> python scripts/ci/mutation_check.py --part K/N`）。先に流す道具は、自分を置いた clone の根を渡します（上の「先に流す検査」）
 - 仕組み自身を壊す行（`ENGINE_MUTATIONS`）は、写しを持たない Core の表には足しません（Core に当てる先が無い）。この Repository の CI が `python scripts/ci/mutation_engine.py self` で流します。Core の表から外れたこの Repository の道具の守りを壊す行は、この Repository の表（`scripts/ci/mutation_check.py`）に置きます
 - 秒の表を作り直すときは、出力の置き場を渡します（`python <この Repository の clone>/scripts/ci/mutation_engine.py seconds --out <Core の clone>/scripts/ci/mutation_seconds.json <変異の job の記録>...`）。渡さないと、仕組みと並ぶ置き場（この Repository の clone の中）に書きます
+
+## 顧客 Repository の変異の表（`case_mutation.py`）
+
+顧客 Repository は変異の表（`tests/mutation_table.py`。雛形にある空の表から始める）だけを持ち、道具（`case_mutation.py`）と変異の確かめの仕組み（`mutation_engine.py`）は写さず、この Repository の clone から流します（2026-12-19 の利用者の決定 a。#446。MirumeAI/development-docs#1041。`scripts/screen_walk/` と同じ向き）。守りを足した・直した顧客 Repository の Pull Request で、変異を手で書く代わりに表に行を足して流します。
+
+```bash
+<案件の試験の依存を入れた python> <この Repository の clone>/scripts/ci/case_mutation.py --repo <顧客 Repository の作業ツリー>
+<同じ python> <この Repository の clone>/scripts/ci/case_mutation.py --repo <顧客 Repository の作業ツリー> --list   # 表を照らすだけ
+```
+
+- 表の行は Core の変異の表と同じ `(説明, 壊すファイル, 置換前, 置換後, 落ちるべき検査)` です。道具は表を実行せず、字と括弧のデータとして読みます（`MUTATIONS = [...]` の 1 つの代入と頭の説明の文のほかは断ります）。壊すファイルと `script:` の道は根からの道だけで、正本の写し（`copy_sync_check.SHARED`）は壊す先にしません
+- 壊すのは一時の写し（仕組みの `copy_repo`。commit していない変更も入る）の上だけです。流す前と後の HEAD と `git status` を比べ、変わっていたら不合格にします。試験は、道具を流した python で、umask 022 で流します（#527 と同じ）
+- 終了コードは仕組みと同じ（0 合格・1 守りの不合格か作業ツリーが変わった・2 流せない・3 時間で止めた）。合格で、流す前に commit していない変更が無いときだけ、記録の行（`変異の確かめ（案件の表）: PASS — head …`。head・表の行の数と sha256・この clone の commit・Python の版・umask。顧客の名前と道は入れない）を出します
+- **Required Verification ではありません。** 顧客 Repository の検査（再利用 workflow）はこの道具を流しません（流すかは決めていません。#446）。門の記録にも使いません。正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験（`test_case_mutation.py`）はこの Repository の検査だけが流し、道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
 
 ## 門の記録と頼みの文（`gate_record.py`）
 

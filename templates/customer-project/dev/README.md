@@ -10,6 +10,7 @@ dev/config/gdm-inspection-engine/<案件の名前>.json   撮像側の開発の�
 - 置き場の名前は、撮像側の `v0.10.0` からの新しい名前です。前の名前 `dev/config/image-acquisition/` は使いません（混入の検査が止める。`config/README.md` と同じ）
 - 混入の検査が `config/` と同じに照らします。`dev/config/` に置けるのは上のファイルと説明の `.md` だけです
 - `MIRUME_DEV_CONFIG` は開発の機体だけで使います（据え付けた機体の起動は `INSPECTION_CONFIG`）
+- 開発の機体でも、起動の土台が読む門番の設定の元（設定の置き場所の直下の `gdm_guard_policy.json`。Git の外）は、人が `config/gdm-inspection-engine/gdm_guard_policy.json` の見本から作って置きます。`dev/` には置きません（`config/README.md` の「門番の設定の見本」）
 
 ## 置かないもの
 

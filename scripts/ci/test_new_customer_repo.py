@@ -611,6 +611,28 @@ class TheFirstContentTest(unittest.TestCase):
         text = PLAN.tree["config/README.md"][1].decode("utf-8")
         self.assertIn("`versions.yaml` で両 Core の `v0.10.0` からの版を選んでから", text)
 
+    def test_the_guard_policy_sample_opens_nothing(self) -> None:
+        """**雛形の門番の設定の見本は閉じた最小の形**（#557。 development-docs#1187 の 2026-12-20 の利用者の決定 1a）。
+
+        名指ししていない入口は管理者専用になるので、 開く入口の並びと `allow_ports` が空なら、 どの入口も開かず、
+        別ポートも許さない。 入口を開くのは、 案件の Pull Request の人の判断（守りの境）。 ライセンスの機能名の並びは
+        外さない（外すと、 入口ごとの機能の照らしが無くなる）。 作った中身に入り、 前の名前の見本は入らない。
+        """
+        made = json.loads(PLAN.tree["config/gdm-inspection-engine/gdm_guard_policy.json"][1].decode("utf-8"))
+        self.assertEqual(made["allow_ports"], [])
+        roles = made["roles"]
+        for key in ("view_exact", "operator_exact", "operator_prefixes", "demo_exact", "demo_prefixes"):
+            with self.subTest(key=key):
+                self.assertEqual(roles[key], [])
+        self.assertEqual(roles["demo_login"], "")
+        self.assertTrue(made["features"])
+        for rule in made["features"]:
+            with self.subTest(rule=rule):
+                self.assertTrue(rule["feature"])
+                self.assertTrue(rule["prefixes"])
+        self.assertIn("tests/product/test_guard_policy_sample.py", PLAN.tree)
+        self.assertFalse([p for p in PLAN.tree if p.endswith("pdm_guard_policy.json")])
+
     def test_settings_add_only_the_license_rule(self) -> None:
         """`.claude/settings.json` は、 正本に `*.lic` の拒否を足し、 写さない検査の道具を確認なしに流す許可の行を外した
         だけ（#406）。
@@ -859,7 +881,8 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             # 雛形の守りの試験がそろっている（外すと、 どの案件にも当てはまる守りが抜ける）
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
-                             ["test_doctor.py", "test_launch.py", "test_main.py", "test_no_core_import.py", "test_pyproject.py"])
+                             ["test_doctor.py", "test_guard_policy_sample.py", "test_launch.py", "test_main.py",
+                              "test_no_core_import.py", "test_pyproject.py"])
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版・上限が次の 2 つ目の数かも照らす**（#246）。
@@ -1464,7 +1487,7 @@ class TheIsolationStartsOffTest(unittest.TestCase):
                     self.assertIn("結果: ERROR", out)
             # 設定を書いても、 宣言が初期形のままなら合格にならない
             cfg = tgt / "config/gdm-inspection-engine/config.json"
-            cfg.parent.mkdir(parents=True)
+            cfg.parent.mkdir(parents=True, exist_ok=True)       # 置き場は雛形の門番の設定の見本で既にある（#557）
             cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False), encoding="utf-8")
             code, out = _isolation(tgt)
             self.assertEqual(code, 2, out)
@@ -1676,7 +1699,7 @@ class TheIsolationPathTest(unittest.TestCase):
 
             # 1・2. 設定と、 同じ変更で宣言の下書き（状態は確認待ちのまま）
             cfg = tgt / "config/gdm-inspection-engine/config.json"
-            cfg.parent.mkdir(parents=True)
+            cfg.parent.mkdir(parents=True, exist_ok=True)       # 置き場は雛形の門番の設定の見本で既にある（#557）
             cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
             prof.write_text(_fill_profile(prof.read_text(encoding="utf-8")),

@@ -119,12 +119,6 @@ FROM_CANONICAL = (
 #: 対象を足したら、 写すか（`FROM_CANONICAL`）ここかを決める（テストが
 #: 確かめる）。
 NOT_FOR_CUSTOMER = {
-    # 版の記録の検査（#406）。 照合の対象に残すのは、 今ある案件の写しを消すまで（撮像側の Core の起動の土台が開発の版の
-    # 読み方を自分で持つ直しが Product Release に入り、 案件が乗せ替えるまで。 #406 の利用者の決定 3）
-    "scripts/ci/release_record_check.py":
-        "版の記録の検査。 再利用 workflow と Required Verification が正本から流し、 手元も .github の clone から流す"
-        "（起動の土台が --dev-pin で流す写しは、 撮像側の Core が開発の版の読み方を自分で持つ直しで要らなくなる。"
-        " #406 の利用者の決定 3）",
     # 据え付けの道具（#237）。 据え付けの計画のある案件が、 自分の Pull Request で写す（写した後は
     # 照合が見る）。 雛形から作ったばかりの案件は、 まだ機体も Core の版の選択も無く、 雛形の製品の
     # パッケージには道具が doctor を呼ぶ `python -m` の入口（`__main__.py`）も無い

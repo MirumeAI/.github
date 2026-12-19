@@ -1239,11 +1239,12 @@ class SyncTest(unittest.TestCase):
         bodies = {n: self.w.db["prs"][f"{S.ORG}/{n}"][0]["body"] for n in ("development-docs", "GDM-inspection")}
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード）。",
                       bodies["GDM-inspection"])
-        self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・検査の道具・"
+        self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・"
                       "据え付けの道具・納品書類の作業場所・社内向けの技術仕様書の置き場）。",
                       bodies["development-docs"])
-        a = S.Analysis("x", files=[("scripts/ci/release_record_check.py", "old")])
-        self.assertEqual(S.scope(a), "この Repository の写し（検査の道具）。")
+        # 検査の道具は写しでない（正本から流す。 版の記録の検査の写しも各案件で消した後に外した。 #406）
+        self.assertFalse([rel for rel in S.SHARED
+                          if rel.startswith("scripts/ci/") and rel != "scripts/ci/test_guard_main.sh"])
         # 共通の command と Issue Form の道具は写しでない（個人の設定にリンクで置く。 #405）。 開発の機体の venv の道具も
         # 写しでない（正本から流す。 #406）
         self.assertFalse([rel for rel in S.SHARED if rel.startswith((".claude/commands/", ".claude/scripts/", "dev/"))])

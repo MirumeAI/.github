@@ -13,7 +13,8 @@ development-docs#967）が読む 1 行の JSON で出す。
         Pull Request の checkout は merge の commit 1 つだけで、 その merge の commit と基準の差が Pull Request の差になる）で、
         次を止める（終了コード 1）。 名前の変更は、 消すと足すに分けて新しい名前の側を見る。 消したファイルは見ない。
           ・足したファイルのうち、 生成物の形（PDF と Office の文書・圧縮・モデルの重み）か、 雛形の根の `.gitignore` と
-            正本の `docs/マニュアル_仕様書/.gitignore` が外す形に当たる物（例外の一覧に当たる物を除く）
+            正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore` が外す形に当たる物（例外の一覧に当たる
+            物を除く。 技術仕様書の置き場の物は、 写しを置く前の案件でも、 正本の型で照らす。 #436）
           ・根に足した置き場（基準の根に無い名前）のうち、 雛形の根・顧客案件を作る道具が足す物・決まりが認める物の外の物
             （事業の雛形がある案件だけ。 下の「事業の雛形」）
         **今ある外れは止めない。** 基準にある生成物を変えた（作り直した）ファイルも、 Pull Request が足した外れではない
@@ -47,8 +48,8 @@ Repository ごとの許しのファイルにすると、 外れを足す Pull Re
 雛形（`templates/customer-project/`）は実行のときに読まない。 正本の検査は雛形の下を読まない物として扱う
 （`gate_record.CANON_NOT_READ` の `templates/`）ので、 読むと、 雛形を変えた後に流し直さない検査の結果が変わる。 雛形の根の
 並びと根の `.gitignore` の型は、 ここに同じ物を持ち、 雛形と同じであることをこの Repository の試験が照らす（雛形を変えたら、
-同じ変更でここも直す）。 正本の `docs/マニュアル_仕様書/.gitignore` は、 実行のときにこの道具の置き場から読む（無ければ
-照らせない）。
+同じ変更でここも直す）。 正本の `docs/マニュアル_仕様書/.gitignore` と `docs/技術仕様書/.gitignore`（#436）は、 実行のときに
+この道具の置き場から読む（どちらかが無ければ照らせない）。
 
 出す物は、 止めたファイルの Repository の中の道（制御文字は `?`）と種類、 数だけ（中身は読まない）。
 
@@ -81,6 +82,10 @@ for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARA
 #: 正本の納品書類の作業場所の `.gitignore`（この Repository の根からの道。 実行のときに読む）
 DOCS_GITIGNORE_REL = "docs/マニュアル_仕様書/.gitignore"
 DOCS_GITIGNORE = Path(__file__).resolve().parents[2] / DOCS_GITIGNORE_REL
+#: 正本の社内向けの技術仕様書の置き場の `.gitignore`（#436。 2026-12-19 の利用者の決定 a。 許す物を並べる形で、 すべてを外し、
+#: dir・md・py と、 そのファイルだけを通す。 一時の Repository の同じ道に置けば、 git の照らしでそのとおりに効く。 実行のときに読む）
+TECH_GITIGNORE_REL = "docs/技術仕様書/.gitignore"
+TECH_GITIGNORE = Path(__file__).resolve().parents[2] / TECH_GITIGNORE_REL
 
 #: 雛形（`templates/customer-project/`）の根の並び（試験が雛形と比べる）
 TEMPLATE_ROOT = frozenset({
@@ -127,7 +132,7 @@ GENERATED_KINDS = (
     ("archives", "圧縮", (".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".bz2", ".xz")),
     ("weights", "モデルの重み", (".pt", ".pth", ".onnx", ".ckpt", ".safetensors", ".engine", ".tflite")),
 )
-IGNORED_FORM = "正本の .gitignore（雛形の根・納品書類の作業場所）が外す形"
+IGNORED_FORM = "正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形"
 
 #: `docs/` の 2 段目の置き場（開発の標準の 3 章の表: 納品書類と社内向けの技術仕様書）
 DOCS_PLACES = frozenset({"マニュアル_仕様書", "技術仕様書"})
@@ -196,13 +201,21 @@ def excepted(rel: str) -> bool:
     return EXCEPTED_GENERATED.match(rel) is not None
 
 
+def _canon_gitignores() -> "tuple[tuple[str, Path, str], ...]":
+    """正本の置き場ごとの `.gitignore`（Repository の中の道・正本の道・呼び方）。 試験が道を差し替えられるよう、 呼ぶ時に組む。"""
+    return ((DOCS_GITIGNORE_REL, DOCS_GITIGNORE, "納品書類の作業場所"),
+            (TECH_GITIGNORE_REL, TECH_GITIGNORE, "社内向けの技術仕様書の置き場"))
+
+
 def ignored_by_canon(paths: "list[str]") -> "set[str]":
-    """正本の `.gitignore`（雛形の根の型と、 納品書類の作業場所の正本）が外す道。 2 つを同じ置き場に置いた一時の
-    Repository で `git check-ignore` を引く（ファイルそのものは置かない。 道の途中の dir は dir として照らされる）。
+    """正本の `.gitignore`（雛形の根の型と、 納品書類の作業場所・技術仕様書の置き場の正本）が外す道。 3 つを同じ置き場に
+    置いた一時の Repository で `git check-ignore` を引く（ファイルそのものは置かない。 道の途中の dir は dir として照らされる）。
     この機械の git の設定（共通の除外のファイルなど）は読まない。 照らす Repository の `.gitignore` も読まない（Pull Request が
-    外す形を変えても、 照らしは変わらない）。"""
-    if not DOCS_GITIGNORE.is_file():
-        raise CannotCheck(f"正本の納品書類の作業場所の .gitignore がありません（{DOCS_GITIGNORE_REL}）")
+    外す形を変えても、 写しを置いていなくても、 照らしは変わらない）。"""
+    canon = _canon_gitignores()
+    for rel, path, what in canon:
+        if not path.is_file():
+            raise CannotCheck(f"正本の{what}の .gitignore がありません（{rel}）")
     if not paths:
         return set()
     env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -214,9 +227,10 @@ def ignored_by_canon(paths: "list[str]") -> "set[str]":
         if rc != 0:
             raise CannotCheck("照らしの一時の Repository を作れません")
         (repo / ".gitignore").write_text("\n".join(TEMPLATE_IGNORE) + "\n", encoding="utf-8")
-        docs = repo / DOCS_GITIGNORE_REL
-        docs.parent.mkdir(parents=True)
-        docs.write_bytes(DOCS_GITIGNORE.read_bytes())
+        for rel, path, _ in canon:
+            place = repo / rel
+            place.parent.mkdir(parents=True)
+            place.write_bytes(path.read_bytes())
         # 道の頭に `./` を付ける（`:` で始まる名前を pathspec の印と読ませない。 出る道にも付く）
         rc, out = _git(repo, "-c", f"core.excludesFile={tmp / 'none'}", "check-ignore", "--no-index", "--stdin", "-z",
                        stdin=b"".join(b"./" + os.fsencode(p) + b"\0" for p in paths), env=env)

@@ -1423,14 +1423,15 @@ def scenarios() -> "list[Scenario]":
     add("F10. defaults/ を宣言した誤りの文は、 置き場の名前を言う", a_files(profile=declared), 2, error="profile-schema",
         texts=("config/gdm-inspection/defaults/ は Core の既定の置き場なので",), absent=("config/pdm/",))
 
-    # ---- D: 納品書類の作業場所（docs/。 development-docs#931 の人の決定 2-a）。 原稿と素材の中の、 ほかの案件の値
+    # ---- D: 納品書類と社内向けの技術仕様書の置き場（docs/。 development-docs#931 の人の決定 2-a。 #436）。 原稿と素材の
+    # 中の、 ほかの案件の値
     work = "docs__マニュアル_仕様書__"
     add("Da. docs/ の原稿と素材に、 自分の宣言の値と一般の値だけなら通る", a_with(**{
         work + "README.md": "# 納品書類の作業場所\n",
         work + "原稿__01_概要.md": f"カメラ {A_IP}（{A_TRIGGER}）。 待ち受け 0.0.0.0、 網 255.255.255.0\n",
         work + "素材__images__撮影の一覧.yaml": f"- {{face: {A_TRIGGER}, note: trig_bit}}\n",
         work + ".gitignore": "*.png\n", "docs__.gitkeep": ""}), 0,
-        texts=("納品書類の作業場所（docs/）の原稿と素材のファイル 4",))
+        texts=("納品書類と技術仕様書の置き場（docs/）の原稿と素材のファイル 4",))
     add("Db. 原稿の中の、 宣言に無い IP（ほかの案件の値）は不合格", a_with(**{
         work + "原稿__02_構成.md": f"| PLC | {B_PLC_HOST} |\n"}), 1, {"D-endpoint"},
         texts=("file=docs/マニュアル_仕様書/<伏せ#",))
@@ -1515,6 +1516,15 @@ def scenarios() -> "list[Scenario]":
         work + "素材__y.bin": "".join(c + "\0" for c in f"{B_IPS[4]}\n")}), 1, {"D-endpoint"})
     add("Dz2. 文字の形（.md）でも、 字の間に NUL を挟んだ宣言に無い IP は不合格", a_with(**{
         work + "原稿__06.md": "".join(c + "\0" for c in f"{B_IPS[2]}\n")}), 1, {"D-endpoint"})
+    # ---- #436: 社内向けの技術仕様書の置き場（docs/技術仕様書/）も docs/ の下なので、 納品書類の作業場所と同じに照らす
+    tech = "docs__技術仕様書__"
+    add("D-tech1. 技術仕様書の置き場の原稿と組み立ての道具の、 宣言に無い IP と trig_ の語は不合格", a_with(**{
+        tech + "原稿__01_処理.md": f"カメラ {B_IPS[0]}\n", tech + "道具__make_figures.py": f"FACE = '{B_TRIGGERS[0]}'\n"}),
+        1, {"D-endpoint", "D-name"})
+    add("D-tech2. 技術仕様書の置き場の画像・PDF は Git に入っていても読まず数を参考に出し、 自分の宣言の値だけの原稿は通る",
+        a_with(**{tech + "原稿__01_処理.md": f"カメラ {A_IP}（{A_TRIGGER}）\n",
+                  tech + "素材__x.png": f"{B_IPS[1]}\n", tech + "完成版__技術仕様書_v1.pdf": f"{B_IPS[1]}\n"}), 0,
+        texts=("原稿と素材のファイル 1", "Git に入った読まない形のファイル 2", "参考 [D-unread]"))
 
     # ---- E: 評価の記録の置き場（evaluation/。 #404）。 D と同じ関数で、 同じに照らす（所見の符号の頭だけが E）
     rec = "evaluation__2026-12-17_"
@@ -1832,6 +1842,26 @@ class SyntheticScenariosTest(unittest.TestCase):
         self.assertEqual(found - set(I.DOCS_TEXT_SUFFIXES), set(I.DOCS_SKIP_SUFFIXES))
         self.assertFalse(set(I.DOCS_TEXT_SUFFIXES) & set(I.DOCS_SKIP_SUFFIXES))
         self.assertIn(I.DOCS_SKIP_PREFIX + "*", text.splitlines())
+
+    def test_what_the_tech_spec_place_lets_in_is_read(self) -> None:
+        """社内向けの技術仕様書の置き場の正本（`docs/技術仕様書/.gitignore`。 #436）は許す物を並べる形で、 拡張子を外す行を
+        持たないので、 外す拡張子とは比べない。 代わりに、 **正本が Git に通す形は、 どれも D が文字として読む形**であることを
+        照らす（通す形に読まない形〔`DOCS_SKIP_SUFFIXES`〕を足すと、 照らせない物が Git に入る道になるので落ちる）。 正本の型は、
+        すべてを外す行で始まり、 通す行は dir・拡張子・このファイルの 3 種だけ。"""
+        text = (HERE.parents[1] / "docs" / "技術仕様書" / ".gitignore").read_text(encoding="utf-8")
+        patterns = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(patterns[0], "*")
+        exts, others = [], []
+        for ln in patterns[1:]:
+            m = re.fullmatch(r"!\*(\.[A-Za-z0-9]+)", ln)
+            (exts.append(m.group(1)) if m else others.append(ln))
+        self.assertEqual(others, ["!*/", "!/.gitignore"])
+        self.assertTrue(exts)
+        for name in (*(f"原稿{e}" for e in exts), ".gitignore"):
+            with self.subTest(name=name):
+                self.assertTrue(I._docs_text_form(name), "D が文字として読む形でない")
+                self.assertFalse(I._docs_skipped(name), "D が読まない形に入っている")
+        self.assertFalse({e.lower() for e in exts} & set(I.DOCS_SKIP_SUFFIXES))
 
     def test_a_symlinked_dev_config_is_not_used_for_the_main_config(self) -> None:
         """Git の一覧にある開発の設定でも、 置き場の途中がリンクなら、 主の設定の代わりにしない（#182）。
@@ -2297,7 +2327,7 @@ MUTATIONS = [
      "have = [d for d in FORMER_PLACES if os.path.lexists(", "have = [d for d in FORMER_PLACES if os.path.exists("),
     ("#281: 撮像側の置き場で、 前の名前の門番の設定のファイルを許す",
      'IA_FIXED = ("config.json", "gdm_guard_policy.json", ', 'IA_FIXED = ("config.json", "gdm_guard_policy.json", "pdm_guard_policy.json", '),
-    # ---- 納品書類の作業場所（docs/）を照らす（development-docs#931）
+    # ---- 納品書類と社内向けの技術仕様書の置き場（docs/）を照らす（development-docs#931。 #436）
     ("D: docs/ を照らさない（直す前）",
      "        self.delivery_docs()\n", ""),
     ("D: 原稿と素材の中の値を参考に落とす",

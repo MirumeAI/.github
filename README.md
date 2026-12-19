@@ -34,6 +34,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 | `scripts/platform/` | プラットフォームのセッションの手元の道具とその試験（Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518。顧客 Repository は記号と数だけで出す〕。案件へ写さない）。使い方は道具の頭の説明 |
 | `dev/` | 顧客案件の開発の機体の venv の道具とその試験（案件の Repository へ写さず、この Repository の clone から流す正本。機体へは配らない。案件に依る所は案件の根の `pyproject.toml` から読む）。使い方は道具の頭の説明 |
 | `docs/マニュアル_仕様書/` | 顧客案件の納品書類の作業場所で Git に入れない物（顧客の画像・PDF・zip・完成版・持ち出し・Office の資料）を外す `.gitignore`（案件の Repository の同じ道へ写す正本。新しい案件には作るときに写し、今ある案件へは案件ごとの Pull Request で足す。作業場所の README は雛形にある） |
+| `docs/技術仕様書/` | 顧客案件の社内向けの技術仕様書の置き場で Git に入れない物を外す `.gitignore`（許す物を並べる形で、すべてを外し、dir・md・py と、このファイルだけを通す。案件の Repository の同じ道へ写す正本。置くのは技術仕様書を作る案件だけで、雛形から作るときには写さず、案件が置き場を作る Pull Request で写す。#436） |
 | `templates/customer-project/` | 顧客案件の Repository の雛形。始め方は中の `README.md` |
 | `SECURITY.md`・`SUPPORT.md` | 脆弱性と秘密の漏れの報告、困ったときの案内 |
 | `CONTRIBUTING.md` | Organization の開発の流れと Branch の名前の要約（手順の正本は development-docs） |

@@ -816,6 +816,27 @@ class SyncTest(unittest.TestCase):
         self.assertIn("ほかの差が 1 ファイル", out)
         self.assertNotIn("下書き", out)                            # 道は記録にだけ書く
 
+    def test_the_tech_spec_copy_is_synced_but_never_added(self) -> None:
+        """**社内向けの技術仕様書の置き場の `.gitignore` は、 持つ Repository でだけ同期し、 持たない Repository に足さない**
+        （#436。 置くのは技術仕様書を作る案件だけで、 初めの写しは案件の Pull Request で足す）。 置き場の dir だけがあって
+        写しの無い Repository でも足さない。 日本語の道でも、 写しの外の差と取らない。"""
+        docs, tech = "docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore"
+        self.assertIn(tech, S.SHARED)
+        # 顧客 Repository 3: 納品書類の写しだけを持ち、 技術仕様書の置き場は README だけ
+        self.w.add_repo("customer-gamma-part", {docs: v(docs, 1), "docs/技術仕様書/README.md": b"# x\n"})
+        # 顧客 Repository 4: 技術仕様書の置き場の写しを持つ（前の正本の中身）
+        self.w.add_repo("customer-delta-part", {docs: v(docs, 2), tech: v(tech, 1)})
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3,c4")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ほかの差", out)
+        (pr3,) = self.w.db["prs"][f"{S.ORG}/customer-gamma-part"]
+        self.assertEqual(self.w.remote_changed("customer-gamma-part", pr3["head"]), {docs})
+        self.assertIn("この Repository の写し（納品書類の作業場所）。", pr3["body"])
+        (pr4,) = self.w.db["prs"][f"{S.ORG}/customer-delta-part"]
+        self.assertEqual(self.w.remote_changed("customer-delta-part", pr4["head"]), {tech})
+        self.assertEqual(self.w.remote_show("customer-delta-part", pr4["head"], tech), v(tech, 2))
+        self.assertIn("この Repository の写し（社内向けの技術仕様書の置き場）。", pr4["body"])
+
     def test_remote_branch_with_unknown_commit_stops(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
@@ -1219,7 +1240,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード）。",
                       bodies["GDM-inspection"])
         self.assertIn("## 影響範囲\n\nこの Repository の写し（ガードの回帰テスト・ガード・検査の道具・"
-                      "据え付けの道具・納品書類の作業場所）。",
+                      "据え付けの道具・納品書類の作業場所・社内向けの技術仕様書の置き場）。",
                       bodies["development-docs"])
         a = S.Analysis("x", files=[("scripts/ci/release_record_check.py", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（検査の道具）。")
@@ -1230,6 +1251,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(S.scope(a), "この Repository の写し（据え付けの道具）。")
         a = S.Analysis("x", files=[("docs/マニュアル_仕様書/.gitignore", "old")])
         self.assertEqual(S.scope(a), "この Repository の写し（納品書類の作業場所）。")
+        # 社内向けの技術仕様書の置き場の写し（#436）は、 納品書類の作業場所と別の種類で書く
+        a = S.Analysis("x", files=[("docs/技術仕様書/.gitignore", "old")])
+        self.assertEqual(S.scope(a), "この Repository の写し（社内向けの技術仕様書の置き場）。")
         # どの写しも、 種類の名前が決まっている（「共通のファイル」に落ちない）
         for rel in S.SHARED:
             with self.subTest(rel=rel):

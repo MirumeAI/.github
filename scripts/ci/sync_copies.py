@@ -189,6 +189,7 @@ KINDS = (
     ("検査の道具", "scripts/ci/"),
     ("据え付けの道具", "deploy/bundle/"),
     ("納品書類の作業場所", "docs/マニュアル_仕様書/"),
+    ("社内向けの技術仕様書の置き場", "docs/技術仕様書/"),
 )
 RECORD = "GitHub Actions unavailable — canonical verification PASS"
 #: Squash and merge の commit の題の終わりの Pull Request の番号

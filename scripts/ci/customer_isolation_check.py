@@ -73,14 +73,17 @@
           相手が無いので止める（終了コード 2）。 検査する作業ツリーに Git の外の主の設定があるときも
           止める（新しい clone で流す Required Verification には無い。 Git に入らないので混入の道でない）。
           前の形で、 根に config/・dev/ の大文字小文字の書き違いの置き場があれば、 範囲の外なので止める
-    D     納品書類の作業場所（docs/。 development-docs#931 の人の決定 2-a）。 原稿と素材には案件の値が
-          入り、 どの案件でも同じ形で作るので、 ほかの案件から写す道になる。 記録（S5）と同じく、 宣言に
-          無い IPv4 と `trig_` で始まる語は不合格（説明の .md・README.md も同じ。 参考にしない）。 鍵
+    D     納品書類と社内向けの技術仕様書の置き場（docs/。 development-docs#931 の人の決定 2-a。 納品書類の
+          作業場所 docs/マニュアル_仕様書/ と技術仕様書の置き場 docs/技術仕様書/ が、 どちらも docs/ の下に
+          入る。 #436）。 原稿と素材には案件の値が入り、 どの案件でも同じ形で作るので、 ほかの案件から写す
+          道になる。 記録（S5）と同じく、 宣言に無い IPv4 と `trig_` で始まる語は不合格（説明の .md・README.md
+          も同じ。 参考にしない）。 鍵
           `version` の値は IPv4 とみなさない（地の文の 4 つの数の版〔`v1.2.0.3` など〕は IPv4 とみなして
           落とす。 S5 と同じ。 直し方は、 この案件の宛先なら宣言に足し、 版なら `version: 1.2.0.3` の鍵の形で
           書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
           など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
-          （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形）は、 文字でないので
+          （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形。 技術仕様書の置き場の正本
+          `docs/技術仕様書/.gitignore` は許す物を並べる形で、 md・py のほかを外す）は、 文字でないので
           照らせず、 読まない。 文字の形（.md・.yaml・.txt・.json・.csv・.py・.sh・.svg・.html・.xml など
           `DOCS_TEXT_FORMS` と、 拡張子の無い名前・点で始まる名前）は、 中身に NUL があっても文字として読む
           （NUL を入れて照らしを外す道にしない）。 ほかの形で中身の初めの 8000 バイトに NUL があるもの（字形・
@@ -312,7 +315,7 @@ RECORD_NOTES = ("deployment/README.md", "validation/README.md", "validation/prot
 #: IPv4 と同じ形なので、 S5 では IPv4 とみなさない（棚卸しの記録の package の版。 鍵が version のときだけ）。
 _RECORD_VERSION = re.compile(r"(?<![A-Za-z0-9_-])(version[\"']?[ \t]*:[ \t]*)([\"']?)"
                              r"[0-9][0-9A-Za-z.+!_-]*\2")
-#: D の、 納品書類の作業場所（development-docs#931 の人の決定 2-a）。 下のすべてのファイルを照らす。
+#: D の、 納品書類と社内向けの技術仕様書の置き場（development-docs#931 の人の決定 2-a。 #436）。 下のすべてのファイルを照らす。
 DOCS = "docs"
 #: E の、 評価の記録の置き場（MirumeAI/.github#404。 2026-12-17 の利用者の決定 2）。 D と同じ照らし方で、 下のすべての
 #: ファイルを照らす（同じ関数を通す。 所見の符号の頭だけが違う）。
@@ -322,7 +325,8 @@ TEXT_AREAS = ((DOCS, "D"), (EVAL, "E"))
 #: D で読まないファイルの形（大文字と小文字を問わない）。 作業場所の .gitignore の正本（この Repository の
 #: `docs/マニュアル_仕様書/.gitignore`）が外す拡張子から、 文字の形（DOCS_TEXT_SUFFIXES）を除いた物（画像・PDF・Word・
 #: Excel・PowerPoint・zip）。 文字でないので照らせない。 Git に入れても読まない（数を参考として出す）。 .gitignore の形を
-#: 変えたら、 ここも同じ変更で直す（試験が比べる）
+#: 変えたら、 ここも同じ変更で直す（試験が比べる）。 社内向けの技術仕様書の置き場の正本（`docs/技術仕様書/.gitignore`。 #436）は
+#: 許す物を並べる形で、 通す形（md・py と、 その .gitignore）がどれも D の読む文字の形であることを試験が照らす
 DOCS_SKIP_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif", ".jfif",
     ".emf", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".docm", ".dotx", ".dotm",
@@ -498,9 +502,9 @@ WHAT = {
     "M-example-endpoint": "見本 machines/dev.example.yaml の中の IPv4（見本には値を入れない）",
     "M-example-serial": "見本 machines/dev.example.yaml の中の製造番号（見本には値を入れない）",
     "M-example-path": "見本 machines/dev.example.yaml の中の、 /path/to/ で始まらない絶対の道",
-    # 納品書類の作業場所（docs/。 development-docs#931）
-    "D-endpoint": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無い IP（ほかの案件の値が入っていないか）",
-    "D-name": "納品書類の作業場所（docs/）の原稿・素材の中の、 宣言に無いトリガ・面の名前らしき語",
+    # 納品書類と社内向けの技術仕様書の置き場（docs/。 development-docs#931。 #436）
+    "D-endpoint": "納品書類と技術仕様書の置き場（docs/）の原稿・素材の中の、 宣言に無い IP（ほかの案件の値が入っていないか）",
+    "D-name": "納品書類と技術仕様書の置き場（docs/）の原稿・素材の中の、 宣言に無いトリガ・面の名前らしき語",
     "D-link": "docs/ の下のリンク（読まずに断る）",
     "D-submodule": "docs/ の下の submodule・入れ子の Repository（中は別の Repository で照らせないので断る）",
     # 評価の記録の置き場（evaluation/。 MirumeAI/.github#404）
@@ -2027,8 +2031,8 @@ class Checker:
         self.delivery_docs()
 
     def delivery_docs(self) -> None:
-        """D: 納品書類の作業場所（docs/。 development-docs#931）。 原稿と素材の中の、 宣言に無い IPv4 と `trig_` の語は
-        不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない
+        """D: 納品書類と社内向けの技術仕様書の置き場（docs/。 development-docs#931。 #436）。 原稿と素材の中の、 宣言に無い
+        IPv4 と `trig_` の語は不合格（記録〔S5〕と同じ照らし。 説明の .md も参考にしない）。 画像・PDF・Office の資料・zip は読まない
         （数を参考に出す）。 文字の形でなく中身の初めに NUL のあるファイルは、 大きさによらず少しずつ読んで照らし、
         当たらなければ数を参考に出す。 リンクと submodule は断る。
         E: 評価の記録の置き場（evaluation/。 #404）も、 同じ照らし方で照らす（所見の符号の頭が E）。"""
@@ -2338,7 +2342,7 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
           f"・開発の機体だけの設定（dev/config/）のファイル {ck.counts['dev']}"
           + (f"・レシピと機体の設定（recipes/・machines/）のファイル {ck.counts['new']}"
              if ck.new_form else "")
-          + f"・納品書類の作業場所（docs/）の原稿と素材のファイル {ck.counts['docs']}"
+          + f"・納品書類と技術仕様書の置き場（docs/）の原稿と素材のファイル {ck.counts['docs']}"
           + f"・評価の記録（evaluation/）のファイル {ck.counts['evaluation']}")
     for f in found[:MAX_SHOWN]:
         print(_show(f, masks, "NG", WHAT))
@@ -2370,11 +2374,13 @@ def run(root: Path, base: "str | None", report_only: bool) -> int:
         kinds = ("画像・PDF・Office の資料・zip・~$ で始まる物と、 中身の初めに NUL のある文字でない物〔字形・"
                  "動画など〕。 文字でないので照らしていません")
         if ck.in_git:
-            print(f"参考（強制しません）: 納品書類の作業場所（docs/）と評価の記録（evaluation/）の、 Git に入った読まない形の"
+            print(f"参考（強制しません）: 納品書類と技術仕様書の置き場（docs/）と評価の記録（evaluation/）の、 Git に入った"
+                  "読まない形の"
                   f"ファイル {len(unread)}"
                   f"（{kinds}。 作業場所の .gitignore が外す形は Git から外し、 ほかも要らなければ外します）:")
         else:
-            print(f"参考（強制しません）: 納品書類の作業場所（docs/）と評価の記録（evaluation/）の、 読まない形のファイル"
+            print(f"参考（強制しません）: 納品書類と技術仕様書の置き場（docs/）と評価の記録（evaluation/）の、 読まない形の"
+                  "ファイル"
                   f" {len(unread)}"
                   f"（Git でない根なので、 .gitignore で外れる物も数えています。 {kinds}）:")
         for f in unread[:MAX_SHOWN]:

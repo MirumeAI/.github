@@ -1857,17 +1857,32 @@ class SyntheticScenariosTest(unittest.TestCase):
         """社内向けの技術仕様書の置き場の正本（`docs/技術仕様書/.gitignore`。 #436）は許す物を並べる形で、 拡張子を外す行を
         持たないので、 外す拡張子とは比べない。 代わりに、 **正本が Git に通す形は、 どれも D が文字として読む形**であることを
         照らす（通す形に読まない形〔`DOCS_SKIP_SUFFIXES`〕を足すと、 照らせない物が Git に入る道になるので落ちる）。 正本の型は、
-        すべてを外す行で始まり、 通す行は dir・拡張子・このファイルの 3 種だけ。"""
+        すべてを外す行で始まる。 通す行（`!` の行）は、 dir を戻す行（`/` で終わる）・拡張子を通す行（`!*.<拡張子>`）・名前を
+        通す行（終わりの段に `*` などの無い名前。 このファイルと、 `素材/images/` の下の README.md〔2026-12-19 の利用者の
+        決定 C〕）の 3 種だけ。 `!` の無い行は通す物を減らすだけなので、 ここでは見ない。"""
         text = (HERE.parents[1] / "docs" / "技術仕様書" / ".gitignore").read_text(encoding="utf-8")
         patterns = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
         self.assertEqual(patterns[0], "*")
-        exts, others = [], []
+        dirs, exts, names, others = [], [], [], []
         for ln in patterns[1:]:
-            m = re.fullmatch(r"!\*(\.[A-Za-z0-9]+)", ln)
-            (exts.append(m.group(1)) if m else others.append(ln))
-        self.assertEqual(others, ["!*/", "!/.gitignore"])
+            if not ln.startswith("!"):
+                continue
+            body = ln[1:]
+            last = body.rstrip("/").rsplit("/", 1)[-1]
+            m = re.fullmatch(r"\*(\.[A-Za-z0-9]+)", last)
+            if body.endswith("/"):
+                dirs.append(body)
+            elif m:
+                exts.append(m.group(1))
+            elif not re.search(r"[*?\[\\]", last):
+                names.append(last)
+            else:
+                others.append(ln)
+        self.assertEqual(others, [], "dir・拡張子・名前のほかの形で通す行がある")
         self.assertTrue(exts)
-        for name in (*(f"原稿{e}" for e in exts), ".gitignore"):
+        self.assertIn(".gitignore", names)
+        self.assertIn("*/", dirs)
+        for name in (*(f"原稿{e}" for e in exts), *names):
             with self.subTest(name=name):
                 self.assertTrue(I._docs_text_form(name), "D が文字として読む形でない")
                 self.assertFalse(I._docs_skipped(name), "D が読まない形に入っている")

@@ -83,7 +83,7 @@
           書く）。 docs/ の下のすべての文字のファイル（.md・.yaml・.txt・.svg・組み立ての道具の .py・.sh
           など）を読む。 画像（.svg を除く）・PDF・Word・Excel・PowerPoint・zip と Office の一時のファイル
           （作業場所の .gitignore の正本 `docs/マニュアル_仕様書/.gitignore` が外す形。 技術仕様書の置き場の正本
-          `docs/技術仕様書/.gitignore` は許す物を並べる形で、 md・py のほかを外す）は、 文字でないので
+          `docs/技術仕様書/.gitignore` は許す物を並べる形で、 md・py などのほかを外す）は、 文字でないので
           照らせず、 読まない。 文字の形（.md・.yaml・.txt・.json・.csv・.py・.sh・.svg・.html・.xml など
           `DOCS_TEXT_FORMS` と、 拡張子の無い名前・点で始まる名前）は、 中身に NUL があっても文字として読む
           （NUL を入れて照らしを外す道にしない）。 ほかの形で中身の初めの 8000 バイトに NUL があるもの（字形・
@@ -327,7 +327,8 @@ TEXT_AREAS = ((DOCS, "D"), (EVAL, "E"))
 #: `docs/マニュアル_仕様書/.gitignore`）が外す拡張子から、 文字の形（DOCS_TEXT_SUFFIXES）を除いた物（画像・PDF・Word・
 #: Excel・PowerPoint・zip）。 文字でないので照らせない。 Git に入れても読まない（数を参考として出す）。 .gitignore の形を
 #: 変えたら、 ここも同じ変更で直す（試験が比べる）。 社内向けの技術仕様書の置き場の正本（`docs/技術仕様書/.gitignore`。 #436）は
-#: 許す物を並べる形で、 通す形（md・py と、 その .gitignore）がどれも D の読む文字の形であることを試験が照らす
+#: 許す物を並べる形で、 通す形（md・py と、 その .gitignore と、 素材/images/ の下の README.md）がどれも D の読む文字の形で
+#: あることを試験が照らす
 DOCS_SKIP_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif", ".jfif",
     ".emf", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".docm", ".dotx", ".dotm",

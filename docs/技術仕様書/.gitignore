@@ -9,6 +9,11 @@
 # 組み立ての途中の物は残さず、 組み上がった docx・PDF は Git に入れない（development-docs の
 # 03_customer_development/case_documents.md）。 ここはその取りこぼしの備え。 画像・PDF・Office の資料・zip のほか、 yaml・
 # json・txt・sh なども外れる。 通す形を足すのは、 この正本の Pull Request で決める。
+# 素材/images/ の下は README.md だけを通す（納品書類の作業場所の正本の「素材/images/ の下は README と撮影の一覧だけを
+# 追跡する」と同じ考え。 2026-12-19 の利用者の決定 C）。 git は最後に当たった型に従うので、 上で通した md・py もここで外し、
+# 下の dir を戻してから README.md を戻す。 **/ で、 置き場の中のどの 素材/images/ にも当てる（下の dir の物にも）。 戻す dir は
+# 1 段だけ（素材/images/<dir>/ の下の dir は外したままで、 その下は README も外れる）。 今その置き場を持つ案件の形より
+# 緩めないため。
 # 既に追跡しているファイルは、 ここに書いても外れない。
 *
 !*/
@@ -16,3 +21,6 @@
 !*.MD
 !*.py
 !/.gitignore
+**/素材/images/**
+!**/素材/images/*/
+!**/素材/images/**/README.md

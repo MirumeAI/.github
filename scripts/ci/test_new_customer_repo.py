@@ -740,20 +740,26 @@ class TheDocsWorkspaceIgnoresTest(unittest.TestCase):
 #: 社内向けの技術仕様書の置き場の `.gitignore`（#436。 2026-12-19 の利用者の決定 a: 許す物を並べる形）
 TECH_GITIGNORE = "docs/技術仕様書/.gitignore"
 #: 技術仕様書の置き場の中の道で、 通す物（dir の下も）。 原稿と素材の Markdown（拡張子が小文字か全部大文字）と組み立ての道具
-#: （`.py`）。 期待値は `.gitignore` から取らない
-TECH_KEPT = ("README.md", "原稿/処理.md", "原稿/大文字.MD", "素材/説明.md", "素材/images/manual/README.md",
-             "道具/make_figures.py", "前の版/原稿/a.md")
+#: （`.py`）。 置き場の中のどの `素材/images/` も、 下は README.md だけ（2026-12-19 の利用者の決定 C。 下の dir の物にも当たり、
+#: `素材/` の外の `images/` には当たらない。 戻す dir は 1 段だけ）。 期待値は `.gitignore` から取らない
+TECH_KEPT = ("README.md", "原稿/処理.md", "原稿/大文字.MD", "素材/説明.md", "素材/images/README.md",
+             "素材/images/manual/README.md", "前の版/素材/images/README.md", "前の版/素材/images/manual/README.md",
+             "原稿/images/説明.md", "道具/make_figures.py", "前の版/原稿/a.md")
 #: 外す物。 画像・PDF・Office の資料・zip と、 md・py のほかの文字の形（yaml・json・txt・sh・svg）・頭だけ大文字の `.Md`・
-#: 下の dir の `.gitignore`・Python の生成物
+#: 下の dir の `.gitignore`・Python の生成物と、 `素材/images/` の下の README.md のほか（md・MD・py・撮影の一覧も）・
+#: `素材/images/<dir>/` の下の dir の物（README も。 今その置き場を持つ案件の形より緩めない）
 TECH_IGNORED = ("原稿/fig.png", "素材/写真.JPG", "素材/図.svg", "素材/data.yaml", "素材/値.json", "メモ.txt",
                 "道具/build.sh", "原稿/混ざり.Md", "完成版/技術仕様書_v1.docx", "完成版/技術仕様書_v1.pdf", "一式.zip",
-                "~$下書き.docx", "下/.gitignore", "道具/__pycache__/x.cpython-310.pyc")
+                "~$下書き.docx", "下/.gitignore", "道具/__pycache__/x.cpython-310.pyc",
+                "素材/images/x.md", "素材/images/manual/説明.md", "素材/images/manual/README.MD", "素材/images/manual/a.png",
+                "素材/images/manual/make.py", "素材/images/manual/撮影の一覧.yaml", "素材/images/manual/下/README.md",
+                "素材/images/manual/下/x.md", "前の版/素材/images/x.md", "前の版/素材/images/manual/下/README.md")
 
 
 class TheTechSpecPlaceIsNotMadeTest(unittest.TestCase):
     """**雛形から作るときには、 社内向けの技術仕様書の置き場も、 その `.gitignore` も写さないこと。 技術仕様書を作る案件が
     写しを足すと、 許す物を並べる形のとおりに効くこと**（#436。 2026-12-19 の利用者の決定 a: 置くのは技術仕様書を作る
-    案件だけ。 すべてを外し、 dir・md・py と、 このファイルだけを通す）。
+    案件だけ。 すべてを外し、 dir・md・py と、 このファイルだけを通す。 どの `素材/images/` も下は README.md だけ〔決定 C〕）。
 
     作った最初の中身に `docs/技術仕様書/` の下の物が無い。 写しを足した木で、 通す物と外す物を `git check-ignore` で照らし、
     `git add -A` が入れる物がちょうど通す物と写しだけ。 納品書類の作業場所と `docs/` の直下には効かない。

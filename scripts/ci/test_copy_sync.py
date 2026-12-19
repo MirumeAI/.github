@@ -211,7 +211,12 @@ class ItFindsDriftTest(unittest.TestCase):
         self.assertTrue((ROOT / rel).is_file())
         for what, change in (("通す行を消す", lambda b: b.replace(b"!*.py\n", b"")),
                              ("通す行を足す", lambda b: b + b"!*.png\n"),
-                             ("すべてを外す行を消す", lambda b: b.replace(b"\n*\n", b"\n", 1))):
+                             ("すべてを外す行を消す", lambda b: b.replace(b"\n*\n", b"\n", 1)),
+                             ("素材/images/ の下を外す行を消す",
+                              lambda b: b.replace("\n**/素材/images/**\n".encode("utf-8"), b"\n", 1)),
+                             ("戻す dir を 1 段から全部の段にする",
+                              lambda b: b.replace("!**/素材/images/*/\n".encode("utf-8"),
+                                                  "!**/素材/images/**/\n".encode("utf-8"), 1))):
             with self.subTest(what=what), tempfile.TemporaryDirectory() as td:
                 base = Path(td)
                 can, tgt = base / "can", base / "tgt"
@@ -248,15 +253,19 @@ class ItFindsDriftTest(unittest.TestCase):
 
     def test_the_tech_spec_ignore_lists_what_it_lets_in(self) -> None:
         """**技術仕様書の置き場の正本は、 許す物を並べる形であること**（#436。 2026-12-19 の利用者の決定 a）。 すべてを外し、
-        dir・Markdown（`*.md`・`*.MD`）・組み立ての道具（`*.py`）・このファイルだけを通す。 型の行（注と空の行のほか）は並び
-        まで下のとおり（期待値はファイルから取らない。 通す形を足すのは、 この正本の Pull Request で決める）。 今その置き場を
-        持つ案件の `.gitignore` と同じ守りで、 正本に置き換えても緩まない。 注釈は置き場を名指しする。"""
+        dir・Markdown（`*.md`・`*.MD`）・組み立ての道具（`*.py`）・このファイルだけを通す。 置き場の中のどの `素材/images/` も、
+        下は README.md だけを通す（納品書類の作業場所の正本と同じ考え。 2026-12-19 の利用者の決定 C。 git は最後に当たった型に
+        従うので、 この 3 行は通す行の後ろに置く。 戻す dir は 1 段だけで、 今その置き場を持つ案件の形より緩めない）。 型の行（注と空の行のほか）は並びまで下のとおり（期待値はファイルから
+        取らない。 通す形を足すのは、 この正本の Pull Request で決める）。 今その置き場を持つ案件の `.gitignore` と同じか
+        それより強い守りで、 正本に置き換えても緩まない。 注釈は置き場を名指しする。"""
         rel = "docs/技術仕様書/.gitignore"
         lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
         patterns = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
-        self.assertEqual(patterns, ["*", "!*/", "!*.md", "!*.MD", "!*.py", "!/.gitignore"])
+        self.assertEqual(patterns, ["*", "!*/", "!*.md", "!*.MD", "!*.py", "!/.gitignore",
+                                    "**/素材/images/**", "!**/素材/images/*/", "!**/素材/images/**/README.md"])
         self.assertIn("docs/技術仕様書/", lines[0])
         self.assertTrue(any("許す物を並べる形" in ln for ln in lines if ln.startswith("#")))
+        self.assertTrue(any("決定 C" in ln for ln in lines if ln.startswith("#")))
         # 納品書類の作業場所の正本（外す物を並べる形）とは別の形（片方を写して直さない）
         docs = [ln for ln in (ROOT / "docs/マニュアル_仕様書/.gitignore").read_text(encoding="utf-8").splitlines()
                 if ln.strip() and not ln.startswith("#")]

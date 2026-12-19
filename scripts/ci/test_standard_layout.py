@@ -194,15 +194,20 @@ class StoppedTest(Base):
     def test_files_the_tech_spec_gitignore_excludes_are_stopped(self) -> None:
         """社内向けの技術仕様書の置き場（`docs/技術仕様書/`）に足した、 正本の `.gitignore` が外す形の物も止める（#436）。
         正本は許す物を並べる形（すべてを外し、 dir・md・py と、 その `.gitignore` だけを通す）なので、 画像・PDF・Office の
-        資料のほか、 yaml・json・txt・sh・svg と、 頭だけ大文字の `.Md`・下の dir の `.gitignore` も止める。 dir の下の md・py と、
-        写しそのもの（案件が置き場を作る Pull Request で足す）は止めない。 案件が写しを置いていなくても、 正本の型で照らす。
-        置き場の外（`docs/` の直下）には効かない。"""
+        資料のほか、 yaml・json・txt・sh・svg と、 頭だけ大文字の `.Md`・下の dir の `.gitignore` も止める。 置き場の中のどの
+        `素材/images/` も、 下は README.md だけを通し、 戻す dir は 1 段だけ（2026-12-19 の利用者の決定 C）なので、 その下の
+        README のほかの md・png と、 `素材/images/<dir>/` の下の dir の README も止める。 dir の下の md・py と、 写しそのもの（案件が置き場を作る Pull Request で足す）は止めない。 案件が写しを置いて
+        いなくても、 正本の型で照らす。 置き場の外（`docs/` の直下）には効かない。"""
         added = ("docs/技術仕様書/原稿/fig.png", "docs/技術仕様書/素材/data.yaml", "docs/技術仕様書/素材/値.json",
                  "docs/技術仕様書/メモ.txt", "docs/技術仕様書/道具/build.sh", "docs/技術仕様書/素材/図.svg",
-                 "docs/技術仕様書/原稿/混ざり.Md", "docs/技術仕様書/下/.gitignore")
+                 "docs/技術仕様書/原稿/混ざり.Md", "docs/技術仕様書/下/.gitignore",
+                 "docs/技術仕様書/素材/images/x.md", "docs/技術仕様書/素材/images/manual/説明.md",
+                 "docs/技術仕様書/素材/images/manual/a.png", "docs/技術仕様書/素材/images/manual/下/README.md",
+                 "docs/技術仕様書/前の版/素材/images/x.md")
         kept = ("docs/技術仕様書/.gitignore", "docs/技術仕様書/README.md", "docs/技術仕様書/原稿/処理.md",
                 "docs/技術仕様書/原稿/大文字.MD", "docs/技術仕様書/前の版/原稿/a.md", "docs/技術仕様書/道具/make_figures.py",
-                "docs/y.yaml")
+                "docs/技術仕様書/素材/images/README.md", "docs/技術仕様書/素材/images/manual/README.md",
+                "docs/技術仕様書/前の版/素材/images/README.md", "docs/y.yaml")
         put(self.repo, {rel: "x" for rel in (*added, *kept)}, "技術仕様書の置き場")
         r = self.check()
         c = self.assert_fail(r, len(added), 0)

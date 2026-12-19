@@ -83,7 +83,8 @@ for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARA
 DOCS_GITIGNORE_REL = "docs/マニュアル_仕様書/.gitignore"
 DOCS_GITIGNORE = Path(__file__).resolve().parents[2] / DOCS_GITIGNORE_REL
 #: 正本の社内向けの技術仕様書の置き場の `.gitignore`（#436。 2026-12-19 の利用者の決定 a。 許す物を並べる形で、 すべてを外し、
-#: dir・md・py と、 そのファイルだけを通す。 一時の Repository の同じ道に置けば、 git の照らしでそのとおりに効く。 実行のときに読む）
+#: dir・md・py と、 そのファイルだけを通す。 どの 素材/images/ も下は README.md だけで、 戻す dir は 1 段だけ〔決定 C〕。 一時の Repository の同じ道に置けば、
+#: git の照らしでそのとおりに効く。 実行のときに読む）
 TECH_GITIGNORE_REL = "docs/技術仕様書/.gitignore"
 TECH_GITIGNORE = Path(__file__).resolve().parents[2] / TECH_GITIGNORE_REL
 

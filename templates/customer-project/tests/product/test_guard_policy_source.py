@@ -130,6 +130,36 @@ class PrecheckTest(unittest.TestCase):
                 os.chdir(cwd)
 
 
+class TypeTest(unittest.TestCase):
+    """値は型まで比べる（Python の `==` は `True == 1 == 1.0` と見る。 MirumeAI/.github#561）。"""
+
+    def test_same_sees_the_type(self) -> None:
+        for a, b in ((True, 1), (1, 1.0), (False, 0), (0, 0.0), ("1", 1), (None, False), ([], {}), ([1], [True]),
+                     ({"a": 1}, {"a": 1.0}), ([[1]], [[1.0]]), ({"a": [False]}, {"a": [0]}), ([1, 2], [1]),
+                     ({"a": 1}, {"a": 1, "b": 2})):
+            with self.subTest(a=a, b=b):
+                self.assertFalse(G.same(a, b))
+                self.assertFalse(G.same(b, a))
+        for a in (True, 1, 1.0, "x", None, [], {}, [1, "a", None], {"a": [True, {"b": 1.5}]}):
+            with self.subTest(a=a):
+                self.assertTrue(G.same(a, a))
+                self.assertTrue(G.same(a, json.loads(json.dumps(a))))
+
+    def test_a_type_difference_is_refused(self) -> None:
+        sample = dict(SAMPLE, extra={"flag": True, "count": 1, "list": [1]})
+        repo = _Repo(sample)
+        self.addCleanup(repo.close)
+        for change in ({"flag": 1, "count": 1, "list": [1]}, {"flag": True, "count": 1.0, "list": [1]},
+                       {"flag": True, "count": 1, "list": [True]}):
+            source = source_of(sample)
+            source["extra"] = change
+            with self.subTest(change=change):
+                found = G.precheck(repo.plan(source))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("違う項目: extra", found[0])
+        self.assertEqual(G.precheck(repo.plan(source_of(sample))), [])
+
+
 class SampleReadTest(unittest.TestCase):
     """見本が無い・読めない・形が違うときは、 比べずに断る。"""
 

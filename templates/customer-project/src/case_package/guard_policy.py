@@ -3,8 +3,9 @@
 撮像側の起動の土台は、 設定の置き場所の直下の門番の設定の元 `gdm_guard_policy.json`（Git の外。 人が見本から作って置く）を
 読んで形を照らすが、 この Repository の見本 `config/gdm-inspection-engine/gdm_guard_policy.json`（レビューと案件の試験を
 通る物）とは比べない。 実際に効く門番の設定が、 レビューした見本と食い違うのを防ぐため、 起動の前の確かめで、 元と見本を
-JSON として比べ、 `_doc` と `allow_ports`（機体ごとの値）のほかが同じことを求める。 違えば、 違う項目の名前だけを出して
-起こさない（値は出さない）。 正本は MirumeAI/development-docs の `04_environment/inspection_system_operation.md` の
+JSON として比べ、 `_doc` と `allow_ports`（機体ごとの値）のほかが同じことを求める。 値は型まで比べる（`true` と `1`、
+`1` と `1.0` を同じと見ない。 入れ子の中も。 MirumeAI/.github#561）。 違えば、 違う項目の名前だけを出して起こさない（値は
+出さない）。 正本は MirumeAI/development-docs の `04_environment/inspection_system_operation.md` の
 「門番の設定の元」の照らしの項。
 
 - 土台は、 元を照らした後に、 確かめた値（`Plan`）の写しを渡して呼ぶ。 使うのは Repository の道（`repo`）と、 `_doc` を
@@ -54,10 +55,23 @@ def read_sample(repo: Path) -> dict:
     return doc
 
 
+def same(a: object, b: object) -> bool:
+    """JSON の値として、 型まで同じか（object と array は入れ子の中も。 Python の `==` は `True == 1 == 1.0` と見るので
+    使わない）。"""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def differences(source: dict, sample: dict) -> "list[str]":
-    """元と見本で値の違う項目の名前（`_doc` と `allow_ports` のほか。 片方にだけある項目も違いに数える）。"""
+    """元と見本で値の違う項目の名前（`_doc` と `allow_ports` のほか。 片方にだけある項目も違いに数える。 値は型まで
+    比べる）。"""
     keys = (set(source) | set(sample)) - IGNORED
-    return sorted(str(k) for k in keys if source.get(k, _MISSING) != sample.get(k, _MISSING))
+    return sorted(str(k) for k in keys if not same(source.get(k, _MISSING), sample.get(k, _MISSING)))
 
 
 def precheck(plan) -> "list[str]":

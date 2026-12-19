@@ -4,7 +4,8 @@
 # - 依存は PyYAML だけ。 入れる先の venv の lock にある版に限る（ほかの依存を足すのは Architecture Review）
 # - Core（撮像側・PDM）の配布物の名前は、 どの節にも書かない（tests/product/test_pyproject.py が照らす）。
 #   組める Core の版の範囲は src/case_package/cores.py に持つ。 使う版の正本は versions.yaml
-# - Core の内部は import しない（tests/product/test_no_core_import.py が照らす）
+# - Core の内部は import しない。 使うのは撮像側の起動の土台と組み立ての部品の公開の名前だけで、 doctor は Core を
+#   読み込まない（tests/product/test_no_core_import.py が照らす）
 [build-system]
 # 組み立ての道具の版を固定する
 requires = ["setuptools==84.2.1", "wheel==0.48.0"]

@@ -1,6 +1,6 @@
 # recipes/ — レシピ（目標の形）
 
-目標の形では、案件の値の正本です（`case.yaml`・`products/<製品の名前>.yaml`）。組み立て器と一緒に決めるまで、この雛形では始めません。
+目標の形では、案件の値の正本です（`case.yaml`・`products/<製品の名前>.yaml`）。雛形には組み立て器の骨組み（`src/case_package/assembly.py`）がありますが、新しい形を当てるかは案件ごとに人が決めます。決めるまで、この雛形では始めません（`case.yaml` を雛形に入れるかは `MirumeAI/development-docs#549` で決めます）。
 
 ## 置くもの
 

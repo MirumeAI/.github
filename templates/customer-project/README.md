@@ -32,11 +32,11 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 |---|---|
 | `customer-profile.yaml` | 顧客の間の混入の検査の宣言 |
 | `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
-| `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor` と、組める Core の版の範囲 `cores.py`） |
-| `tests/product/` | Core を使わない試験 |
+| `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕、組める Core の版の範囲 `cores.py`） |
+| `tests/product/` | Core を使わない試験（Core の起動の土台と組み立ての部品は、同じ口の小さな偽物に置き換える） |
 | `config/` | 機体へ配る案件の設定（外観検査では撮像側の `setup_customer.sh` で配る） |
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
-| `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（組み立て器と一緒に決めるまで、説明のほかは置かない） |
+| `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（新しい形を当てると人が決めるまで、説明のほかは置かない） |
 | `deploy/` | 起動・配置の設定と、機体の記号の対応表 |
 | `evaluation/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
 | `docs/マニュアル_仕様書/` | 納品書類（仕様書・操作マニュアルなど）の作業場所。顧客の画像・完成版・Office の資料は Git に入れない（`.gitignore` は正本の写し）。作り方は中の `README.md` |
@@ -46,8 +46,8 @@ Core の Source とその写しと、出所か版の分からない Core の Bin
 
 ## 始め方
 
-1. 使う Core を決めたら、`versions.yaml` に Product Release のタグと commit を書き、同じ Pull Request で `src/case_package/cores.py` の範囲を書く
-2. 製品のパッケージを、Web と判定の venv の依存を変えない形で入れ（正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」）、`<案件の名前> doctor` で確かめる
+1. 使う Core を決めたら、`versions.yaml` に Product Release のタグと commit を書き、同じ Pull Request で `src/case_package/cores.py` の範囲を書く（撮像側は、起動の土台と組み立ての部品の口と守りがそろった版〔`cores.py` の `BASE_SINCE`〕から）
+2. 製品のパッケージを、Web と判定の venv の依存を変えない形で入れ（正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」）、`<案件の名前> doctor` で確かめる。起動の命令 `serve`・`stop`・`status` と組み立て器は、撮像側の Core の起動の土台と組み立ての部品を呼ぶ骨組みです（`src/case_package/launch.py`・`assembly.py` の頭の説明。形と守りの正本は撮像側の `docs/public_api.md`）。新しい形のレシピ（`recipes/case.yaml`）と機体の設定を当てると人が決めて置くまで、`serve` は組み立て器が止まり、起動しません
 3. 下の「顧客の間の混入の検査を始める」
 
 ### 顧客の間の混入の検査を始める

@@ -1283,27 +1283,42 @@ def scenarios() -> "list[Scenario]":
     e = a_example()
     e["profile"]["camera"]["camera1"]["sdk"] = "example_sdk"
     add("N24d. 見本でも、 sdk は file のときだけ機体に書ける", n_files(example=e), 1, {"M-key"})
-    e = a_example()
-    e["profile"]["demo"] = {"offered": True}
-    add("N24f. 開発の機体の設定（見本）には、 デモの宣言を書ける", n_files(example=e), 0)
+    # デモの宣言を書けるのは、 見本でない開発の機体の設定（kind: dev）だけ。 見本には値によらず書かない（M-example-demo。
+    # 見本を写して開発の機体の設定を作ると、 人が決めずに宣言が入るため。 #375。 2026-12-19 の利用者の決定 a）。 開発の
+    # 機体の設定は Git に置かないので、 Git にあれば宣言によらず M-dev になる。 ここでは M-dev のほかが出ないことを見る
+    def n_dev(demo) -> dict:
+        """見本でない開発の機体の設定（Git の `machines/` に置いた kind: dev）に、 デモの宣言を書いた Repository。"""
+        d = a_example()
+        d["machine"]["symbol"] = "EX-" + "D1"
+        d["profile"]["demo"] = demo
+        return n_with(**{"machines/EX-" + "D1.yaml": _yaml(d)})
+
+    for tag, demo in (("", {"offered": True}), ("b", {"offered": False}), ("c", None), ("d", {}),
+                      ("e", {"view": "center", "faces": [A_TRIGGER]})):
+        e = a_example()
+        e["profile"]["demo"] = demo
+        add(f"N25{tag}. 見本には、 デモの宣言を書かない（offered が false でも、 空でも、 offered が無くても）",
+            n_files(example=e), 1, {"M-example-demo"}, texts=("内訳: M-example-demo 1",))
+        add(f"N24f{tag}. 見本でない開発の機体の設定には、 同じデモの宣言を書ける（Git にあるので M-dev だけ）",
+            n_dev(demo), 1, {"M-dev"}, texts=("内訳: M-dev 1",))
     m = a_machine()
     m["profile"]["demo"] = {"offered": True}
     add("N24g. 据え付けた機体の設定には、 デモの宣言を書かない", n_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 2",))
-    e = a_example()
-    e["profile"]["demo"] = {"offered": True, "folder": "/path/to/samples"}
-    add("N24h. デモの宣言の下に書けるのは offered・view・faces だけ（開発の機体でも）", n_files(example=e), 1, {"M-key"},
-        texts=("内訳: M-key 1",))
+    add("N24h. デモの宣言の下に書けるのは offered・view・faces だけ（開発の機体でも）",
+        n_dev({"offered": True, "folder": "/path/to/samples"}), 1, {"M-dev", "M-key"},
+        texts=("内訳: M-dev 1・M-key 1",))
+    add("N24i. デモの宣言を対応表で書かなければ、 照らせないので止める", n_dev(True), 2, error="config-field")
     e = a_example()
     e["profile"]["demo"] = True
-    add("N24i. デモの宣言を対応表で書かなければ、 照らせないので止める", n_files(example=e), 2, error="config-field")
+    add("N24i2. 見本でも、 デモの宣言を対応表で書かなければ、 照らせないので止める", n_files(example=e), 2,
+        error="config-field")
     m = b_machine()
     m["profile"]["demo"] = {"offered": True}
     add("N24j. 顧客に見せる機体の設定にも、 デモの宣言を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 2",))
-    e = a_example()
-    e["profile"]["demo"] = {"offered": True, "view": "center"}
-    add("N24k. 開発の機体の設定（見本）には、 デモの見方（view）も書ける", n_files(example=e), 0)
+    add("N24k. 開発の機体の設定（見本でない物）には、 デモの見方（view）も書ける",
+        n_dev({"offered": True, "view": "center"}), 1, {"M-dev"})
     m = a_machine()
     m["profile"]["demo"] = {"view": "center"}
     add("N24l. 据え付けた機体の設定には、 デモの見方（view）を書かない", n_files(machine=m), 1, {"M-key"},
@@ -1312,19 +1327,14 @@ def scenarios() -> "list[Scenario]":
     m["profile"]["demo"] = {"offered": True, "view": "center"}
     add("N24m. 顧客に見せる機体の設定にも、 デモの見方（view）を書かない", nb_files(machine=m), 1, {"M-key"},
         texts=("内訳: M-key 3",))
-    e = a_example()
-    e["profile"]["demo"] = {"offered": True, "view": "center", "faces": [A_TRIGGER]}
-    add("N24n. 開発の機体の設定（見本）には、 デモで判定する面（faces）も書ける", n_files(example=e), 0)
-    e = a_example()
-    e["profile"]["demo"] = {"offered": True, "faces": [A_TRIGGER, "face_example_" + "undeclared"]}
+    add("N24n. 開発の機体の設定（見本でない物）には、 デモで判定する面（faces）も書ける",
+        n_dev({"offered": True, "view": "center", "faces": [A_TRIGGER]}), 1, {"M-dev"})
     add("N24q. デモで判定する面（faces）は、 宣言に無い面の名前を書けば所見（face_dict の鍵と同じ照らし）",
-        n_files(example=e), 1, {"S3-face"})
+        n_dev({"offered": True, "faces": [A_TRIGGER, "face_example_" + "undeclared"]}), 1, {"M-dev", "S3-face"})
     for name, bad in (("文字 1 つ", A_TRIGGER), ("入れ子の並び", [[A_TRIGGER]]), ("数の要素", [A_TRIGGER, 1]),
                       ("対応表", {"name": A_TRIGGER})):
-        e = a_example()
-        e["profile"]["demo"] = {"offered": True, "faces": bad}
         add(f"N24r. デモで判定する面（faces）を面の名前の並びで書かなければ、 照らせないので止める（{name}）",
-            n_files(example=e), 2, error="config-field")
+            n_dev({"offered": True, "faces": bad}), 2, error="config-field")
     m = a_machine()
     m["profile"]["demo"] = {"faces": [A_TRIGGER]}
     add("N24o. 据え付けた機体の設定には、 デモで判定する面（faces）を書かない", n_files(machine=m), 1, {"M-key"},
@@ -2433,6 +2443,15 @@ MUTATIONS = [
      'self.counts["docs" if area == "D" else "evaluation"] += 1', 'self.counts["docs"] += 1'),
     ("E: 4 つの数の版の直し方を evaluation/ では出さない",
      '("S5-endpoint", "D-endpoint", "E-endpoint")', '("S5-endpoint", "D-endpoint")'),
+    # ---- 見本のデモの宣言（#375。 2026-12-19 の利用者の決定 a）
+    ("M-example-demo: 見本のデモの宣言を通す",
+     '        if rel == DEV_EXAMPLE and "demo" in (doc.data.get("profile") or {}):\n', "        if False:\n"),
+    ("M-example-demo: 見本のデモの宣言を、 offered が true のときだけ止める",
+     '"demo" in (doc.data.get("profile") or {}):', '_get(doc.data, ("profile", "demo", "offered")) is True:'),
+    ("M-example-demo: 見本のデモの宣言を、 空（null・{}）なら通す",
+     '"demo" in (doc.data.get("profile") or {}):', '_get(doc.data, ("profile", "demo")):'),
+    ("M-example-demo: 見本でない開発の機体の設定のデモの宣言も止める",
+     'if rel == DEV_EXAMPLE and "demo" in', 'if dev and "demo" in'),
 ]
 
 

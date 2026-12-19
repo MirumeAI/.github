@@ -717,8 +717,8 @@ def _verify_hashes(key: str, tag: str, commit: str, want: dict, root: str, error
 def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None" = None) -> dict:
     """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は Core の節の鍵
     （VERSIONS_CORES の鍵）。 hashes は Core の節の鍵 → `versions.yaml` に書いた配布物の hash（形の合う物だけ）で、
-    タグと commit が合った Core について、 Core の記録と（GDM は撮像側の lock とも）照らす（#246）。 hash の照らしが
-    全部合った Core の節の鍵 → 記録を読んだ ref を返す（知らせの行に使う。 止めた Core は入れない）。"""
+    タグと commit が合った Core について、 Core の記録と（GDM は、 撮像側の lock がその鍵を持つときは lock とも）照らす
+    （#246）。 hash の照らしが全部合った Core の節の鍵 → 記録を読んだ ref を返す（知らせの行に使う。 止めた Core は入れない）。"""
     hashes = hashes or {}
     matched: dict = {}
     for key, (tag, commit) in chosen.items():

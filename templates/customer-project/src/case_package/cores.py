@@ -7,8 +7,10 @@
   `serve` の前に、 2 つの venv の Core を同じ比べ方で照らす（`doctor` はこの環境の Core を照らす）。 表を 2 つに分けない
 - 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
   （`BASE_SINCE`）より前にしない（`tests/product/test_launch.py` が照らす）
-- 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は出荷の組合せの版、
-  上限は次の 2 つ目の数。 範囲を広げる Pull Request だけ上限をその次の数まで。 `tests/product/test_doctor.py` が照らす）。 書くまでは未選択（None）で、 照らしは通さない
+- 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は選んだ版と同じ MAJOR.MINOR の
+  「.0」。 ある PATCH の直しに頼るときだけ、 同じ MAJOR.MINOR の中で選んだ版まで上げてよい。 上限は次の 2 つ目の数。 範囲を広げる
+  Pull Request だけ上限をその次の数まで。 MirumeAI/development-docs#1192 の 2026-12-20 の利用者の決定 2a。 PATCH の選び直しでは、
+  この表を直さない。 `tests/product/test_doctor.py` が照らす）。 書くまでは未選択（None）で、 照らしは通さない
 - 版は site-packages の dist-info の `METADATA` を文字として読む（Core を読み込まない）。 無い・2 つ以上・読めない・
   版の形が分からないときは止める。 比べ方は PEP 440（`<H` は H の開発の版と前の版を入れない）
 - 照らしを飛ばす引数や環境変数は作らない

@@ -5,6 +5,7 @@ Core を使わない（偽の dist-info だけ）。 PyYAML が要る（製品�
 from __future__ import annotations
 
 import io
+import re
 import shutil
 import sys
 import tempfile
@@ -147,9 +148,10 @@ class VersionsTest(unittest.TestCase):
 
     def test_the_ranges_hold_the_chosen_versions(self) -> None:
         """`versions.yaml` で Core を選んだら、 範囲を書き、 選んだ版を含める。 範囲は `cores.py` の決まりのとおり、 下限を
-        選んだ版（出荷の組合せの版）、 上限を次の 2 つ目の数にする。 互換の無い次の版の開発の版と組んで確かめる
-        「範囲を広げる Pull Request」（`versions.yaml` は前の版のまま）だけ、 上限をその次の数まで受ける（1 段だけ。
-        広すぎる範囲を通さない。 MirumeAI/.github#246）。 形の版 3 の Core の節の鍵で書き、 前の鍵を書かない。"""
+        選んだ版と同じ MAJOR.MINOR の「.0」（PATCH の直しに頼るときだけ、 選んだ版まで上げてよい。 MirumeAI/development-docs#1192
+        の決定 2a）、 上限を次の 2 つ目の数にする。 互換の無い次の版の開発の版と組んで確かめる「範囲を広げる Pull Request」
+        （`versions.yaml` は前の版のまま）だけ、 上限をその次の数まで受ける（1 段だけ。 広すぎる範囲を通さない。
+        MirumeAI/.github#246）。 形の版 3 の Core の節の鍵で書き、 前の鍵を書かない。"""
         self.assertIsNotNone(yaml, "PyYAML がありません（製品のパッケージの依存）")
         data = yaml.safe_load((ROOT / "versions.yaml").read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], VERSIONS_SCHEMA)
@@ -162,12 +164,42 @@ class VersionsTest(unittest.TestCase):
                 rng = cores.RANGES[dist]
                 self.assertIsNotNone(rng, f"{dist} を選んだのに範囲が未選択です")
                 self.assertTrue(isinstance(tag, str) and tag.startswith("v"), tag)
-                self.assertTrue(cores.in_range(tag[1:], *rng), f"{dist} {tag} が範囲の外です")
-                major, minor = tag[1:].split(".")[:2]
-                self.assertEqual(rng[0], tag[1:], f"{dist} の範囲の下限は、 選んだ版 {tag[1:]} にします")
-                nxt, wider = f"{major}.{int(minor) + 1}", f"{major}.{int(minor) + 2}"
-                self.assertIn(rng[1], (nxt, wider), f"{dist} の範囲の上限は、 次の 2 つ目の数 {nxt}"
-                                                    f"（範囲を広げる Pull Request ではその次の {wider}）にします")
+                self.assertIsNone(range_problem(tag[1:], *rng), f"{dist} {tag}")
+
+
+def range_problem(version: str, low: str, high: str) -> "str | None":
+    """選んだ版 `version` と範囲（下限 `low`・上限 `high`）が `cores.py` の決まりの形か。 合わなければ理由の文（合えば None）。
+
+    下限は、 選んだ版と同じ MAJOR.MINOR の「.0」から選んだ版まで（MirumeAI/development-docs#1192 の決定 2a）。 上限は次の
+    2 つ目の数か、 範囲を広げる Pull Request だけその次の数（MirumeAI/.github#246）。"""
+    if not cores.in_range(version, low, high):
+        return f"選んだ版 {version} が範囲の外です"
+    major, minor = version.split(".")[:2]
+    if not re.fullmatch(rf"{re.escape(major)}\.{re.escape(minor)}\.[0-9]+", low):
+        return f"範囲の下限は、 選んだ版と同じ {major}.{minor} の版（ふつうは {major}.{minor}.0）にします"
+    nxt, wider = f"{major}.{int(minor) + 1}", f"{major}.{int(minor) + 2}"
+    if high not in (nxt, wider):
+        return f"範囲の上限は、 次の 2 つ目の数 {nxt}（範囲を広げる Pull Request ではその次の {wider}）にします"
+    return None
+
+
+class RangeRuleTest(unittest.TestCase):
+    """範囲の決まりの形そのもの（雛形の `versions.yaml` は未選択なので、 例の版で照らす）。"""
+
+    def test_the_lower_bound_is_the_minor_zero_up_to_the_chosen_version(self) -> None:
+        for low in ("0.21.0", "0.21.1", "0.21.2"):
+            with self.subTest(low=low):
+                self.assertIsNone(range_problem("0.21.2", low, "0.22"))
+        self.assertIsNone(range_problem("0.21.0", "0.21.0", "0.23"))          # 範囲を広げる Pull Request
+
+    def test_other_shapes_are_refused(self) -> None:
+        for low, high, needle in (("0.21.3", "0.22", "範囲の外"),            # 下限が選んだ版より上
+                                  ("0.20.0", "0.22", "下限"),                # 前の MINOR
+                                  ("0.21", "0.22", "下限"),                  # 3 つの数でない
+                                  ("0.21.0", "0.24", "上限"),                # 広すぎる
+                                  ("0.21.0", "0.21.5", "上限")):             # 次の 2 つ目の数でない
+            with self.subTest(low=low, high=high):
+                self.assertIn(needle, range_problem("0.21.2", low, high) or "")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,10 @@
 
 `product/` には、どの案件にも当てはまる守り（Core の内部を import しない・`doctor` が Core を読み込まない・`pyproject.toml` に Core の名前を書かない・`doctor` が動く・起動の命令と組み立て器が土台と部品を呼ぶ・組める版の範囲・門番の設定の見本の形・門番の設定の元と見本の照らし）があります。外さずに足していきます。
 
+## Core の版を直に書かない
+
+試験には、`versions.yaml` で選んだ Core の版を直に書きません。選んだ版が要る試験は、`versions.yaml` と範囲の表（`src/case_package/cores.py` の `RANGES`）から読みます（MirumeAI/development-docs#1192 の 2026-12-20 の利用者の決定 3a。前は選び直しのたびに試験の版の字を直していた）。範囲の照らしの試験の例の版のような、試験が作った値はこの外です。範囲の決まり（下限は選んだ版と同じ MAJOR.MINOR の「.0」、上限は次の 2 つ目の数）は `product/test_doctor.py` が照らします。
+
 ## 変異の表
 
 通っている試験が、守りを何も確かめていないことがあります。守りを足した・直した Pull Request では、その守りを壊す行を `mutation_table.py` に足し、変異を手で書く代わりに道具で流します。道具と変異の確かめの仕組みは写さず、正本の clone から流します（`MirumeAI/.github#446`）。

@@ -44,7 +44,7 @@ Pull Request ごとには書かない。週 1 回のまとめでは、developmen
 
 - 原稿を直して版を上げる（付け方は原稿の 8 章）
 - 原稿の「変更の履歴」に 1 行を足す
-- PDF は作り直さず、Git に入れない（生成物。development-docs#970・#1097）。merge の後に、プラットフォームのセッションが development-docs の `scripts/place_internal_docs.py` で社内の資料の置き場に新しい組を置き、読む人は開発サーバの入口の「社内の資料」から読む（正本は development-docs の開発の手順の「決まりの文書を変えるとき」の「社内の資料を置く」）
+- PDF は作らず、Git にも社内の資料の置き場にも置かない（development-docs#1234。2026-12-21 の利用者の決定）。読む人は原稿（Markdown）を読む。社内の資料は、新しく参加する人向けの資料だけ（正本は development-docs の開発の手順の「決まりの文書を変えるとき」）
 
 development-docs の外（`MirumeAI/.github`・Core Repository）の Pull Request で変えたときは、development-docs の Issue と Pull Request を別に作って直す。
 

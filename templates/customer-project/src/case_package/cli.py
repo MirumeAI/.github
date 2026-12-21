@@ -7,10 +7,14 @@
     <案件の名前> serve ... / stop ... / status ...
             起動の命令。 撮像側の Core の起動の土台に、 命令の名前からの引数をそのまま渡す（`launch.py`。 形は撮像側の
             `docs/public_api.md` の「製品の起動の土台」）
+    <案件の名前> draft ... / overwrite ...
+            作業ルートの製品の設定のずれを直す命令（`drift.py`。 下書きは読むだけ。 上書きは人が名指しした製品だけで、
+            開発の機体だけ。 撮像側の組み立ての部品を呼ぶ）
     <案件の名前> --version
 
-`doctor` と `--version` は Core のコードを読み込まない（Core の版は dist-info の記録を文字として読む）。 起動の土台を
-読み込むのは `serve`・`stop`・`status` のときだけで、 `launch.py` をその時に読み込む（`tests/product/test_no_core_import.py`）。
+`doctor` と `--version` は Core のコードを読み込まない（Core の版は dist-info の記録を文字として読む）。 起動の土台と組み立て
+の部品を読み込むのは `serve`・`stop`・`status`・`draft`・`overwrite` のときだけで、 `launch.py`・`drift.py` をその時に
+読み込む（`tests/product/test_no_core_import.py`）。
 """
 from __future__ import annotations
 
@@ -30,6 +34,8 @@ MIN_PYTHON = (3, 10)
 YAML_MAJOR = "6"
 #: 撮像側の Core の起動の土台に渡す命令（`launch.py`）
 LAUNCH_COMMANDS = ("serve", "stop", "status")
+#: 作業ルートの製品の設定のずれを直す命令（`drift.py`。 撮像側の組み立ての部品を呼ぶ）
+DRIFT_COMMANDS = ("draft", "overwrite")
 
 
 def _yaml_version() -> "str | None":
@@ -85,6 +91,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("serve", add_help=False, help="確かめて組み立て、 検査 UI と GDM を起こして見守る（撮像側の起動の土台）")
     sub.add_parser("stop", add_help=False, help="serve の組を止める（開発の機体だけ。 撮像側の起動の土台）")
     sub.add_parser("status", add_help=False, help="serve の組が動いているかを出す（開発の機体だけ。 撮像側の起動の土台）")
+    # ずれを直す命令も `main` が先に `drift.py` へ渡す（ここは一覧に出すためだけ）
+    sub.add_parser("draft", add_help=False, help="作業ルートの値からレシピの下書きを出す（読むだけ）")
+    sub.add_parser("overwrite", add_help=False,
+                   help="人が名指しした製品だけを、 レシピの値で上書きする（控えを残す。 開発の機体だけ。 --check は見るだけ）")
     return p
 
 
@@ -93,6 +103,9 @@ def main(argv: "list[str] | None" = None) -> int:
     if argv and argv[0] in LAUNCH_COMMANDS:
         from case_package import launch              # 起動の土台を読み込むのは、 ここだけ（doctor は読み込まない）
         return launch.main(argv)
+    if argv and argv[0] in DRIFT_COMMANDS:
+        from case_package import drift               # 組み立ての部品を読み込むのは、 ここと起動の命令だけ
+        return drift.main(argv)
     args = _parser().parse_args(argv)
     if args.command == "doctor":
         return doctor(judge_venv=args.judge_venv)

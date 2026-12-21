@@ -2,7 +2,7 @@
 
 決まり（MirumeAI/development-docs の `03_customer_development/customer_specific_development.md` の「Core の入口」）:
 Core の内部を直に import しない。 使うのは各 Core の `docs/public_api.md` の公開の面と差し込みの群だけ。 骨組みが使うのは、
-撮像側の起動の土台（`product_launch`）と組み立ての部品（`recipe_assembly`）だけなので（`launch.py`・`assembly.py`）、
+撮像側の起動の土台（`product_launch`）と組み立ての部品（`recipe_assembly`）だけなので（`launch.py`・`assembly.py`・`drift.py`）、
 表（`PUBLIC`）の物を `from mirumeai_gdm_inspection_engine import <モジュール> [as <別名>]` の形で読み込み、 別名の後に
 表の名前だけを書く（`<別名>.<名前>`）ことを受け、 ほかの次を断る:
 
@@ -56,8 +56,8 @@ PUBLIC = {
         "MACHINE_ONLY", "MACHINE_OVERRIDE", "DEV_ONLY", "ASSEMBLED", "DESIGNATIONS", "PRODUCT_TOP", "CAPTURE_KEYS",
         "NOT_IN_RECIPE_TOP", "NOT_IN_RECIPE_PATHS", "OPT_PROFILE_KEYS", "GENERATED_DOC", "RECORD"}),
 }
-#: 起動の命令と組み立て器のモジュール（起動の土台と組み立ての部品を読み込む。 `doctor` は読み込まない）
-LAUNCH_MODULES = ("case_package.launch", "case_package.assembly")
+#: 起動の命令と組み立て器と、 ずれを直す命令のモジュール（起動の土台と組み立ての部品を読み込む。 `doctor` は読み込まない）
+LAUNCH_MODULES = ("case_package.launch", "case_package.assembly", "case_package.drift")
 
 
 def _docstrings(tree) -> "set[int]":

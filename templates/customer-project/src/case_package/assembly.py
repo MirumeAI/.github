@@ -6,7 +6,7 @@
 部品」、 レシピと機体の設定の形の正本は MirumeAI/development-docs の `03_customer_development/recipes_and_machines.md`。
 
 - 組み立て器は、 起動の命令（`launch.py`）が起動の土台に渡す口で、 土台が `serve` の中で呼ぶ（何も書かない dry の後に
-  書く）。 単独の命令は持たない
+  書く）。 単独の命令は持たない（上書きの命令 `overwrite` が、 上書きの前の照らしに何も書かずに流す。 `drift.py`）
 - 新しい形（`recipes/case.yaml` と機体の設定）を当てるかは、 案件ごとに人が決める。 `recipes/case.yaml` が無いうちは、
   部品が読めずに止まり、 土台は起動しない（`README.md` の「始め方」）
 - 部品がまだ持たない照らし（撮像側の `docs/public_api.md` の「この版の部品が持たない守り」）が要る案件は、

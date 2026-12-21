@@ -87,6 +87,14 @@ body:
       required: true
 
   - type: textarea
+    id: not_in_customer_repo
+    attributes:
+      label: 顧客 Repository で作れない理由
+      description: 案件の要望から Core の Issue や改善依頼を書くときだけ、なぜ顧客 Repository の中（設定・差し込みの部品・製品アプリと Adapter）で作れないかを書いてください（顧客の名前と値は書かない。development-docs の顧客別開発の Step 2）。当たらなければ空のままにしてください。
+    validations:
+      required: false
+
+  - type: textarea
     id: evidence
     attributes:
       label: 補足・ログ

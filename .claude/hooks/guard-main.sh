@@ -242,11 +242,32 @@ if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     # 道は、 照らす前に正規化する（区切り・逆斜線・「.」「..」・大文字小文字・
     # 各部分の末尾の空白と点。 Windows は末尾の空白と点を落として同じファイルにする）。
     # 同じファイルを別の書き方で指しても、 下の保護から外れないように
-    p = str(ti.get("file_path") or ti.get("notebook_path") or "")
+    p = raw = str(ti.get("file_path") or ti.get("notebook_path") or "")
     if p:
         p = posixpath.normpath(p.replace("\\", "/")).lower()
         p = "/".join(x.rstrip(" .") or x for x in p.split("/"))
-    print("@@FILE@@" + p)
+    # **案件のフォルダに versions.dev.yaml を書かせない**（MirumeAI/development-docs#1209 の決定 4-a と 1-a。 #574）。
+    # 家の下の MirumeAI/ と試しの置き場（~/.cache/mirumeai/try/）の下は通す（実の道で比べる）。 同じ場所の
+    # versions.yaml が core_set: machine_vision の行を持てば通す（マシンビジョンの実機 PC の例外）。 家の道が
+    # 分からないときは止める。 shell の命令で作る形は見分けない（決まりの「止められない物」）
+    tag = "@@FILE@@"
+    if p and p.rsplit("/", 1)[-1] == "versions.dev.yaml":
+        import os, re
+        home = os.environ.get("HOME") or ""
+        tag = "@@DEVYAML@@"
+        if home:
+            real = os.path.realpath(os.path.abspath(os.path.expanduser(raw.replace("\\", "/"))))
+            tops = (os.path.join(home, "MirumeAI"), os.path.join(home, ".cache", "mirumeai", "try"))
+            if any(real.startswith(os.path.realpath(t).rstrip("/") + "/") for t in tops):
+                tag = "@@FILE@@"
+            else:
+                try:
+                    with open(os.path.join(os.path.dirname(real), "versions.yaml"), encoding="utf-8") as f:
+                        if any(re.fullmatch(r"core_set:[ \t]*machine_vision[ \t]*(#.*)?", ln.rstrip("\r\n")) for ln in f):
+                            tag = "@@FILE@@"
+                except (OSError, UnicodeDecodeError, ValueError):
+                    pass
+    print(tag + p)
 else:
     print("@@CMD@@" + str(ti.get("command") or ""))
 ' 2>/dev/null)" || deny "python3 で入力を読めない" "python3 -c 'print(1)' が動くかを確かめてください。"
@@ -255,7 +276,7 @@ else:
 # 何も出さずに終わる）。 決まった印で始まる出力のときだけ先へ進む。
 case "$CMD" in
   "@@PARSE_ERROR@@") deny "入力を解釈できない" "" ;;
-  "@@FILE@@"*|"@@CMD@@"*) ;;
+  "@@FILE@@"*|"@@CMD@@"*|"@@DEVYAML@@"*) ;;
   *) deny "python3 の出力を読めない（python3 が正しく動いていない）" "python3 -c 'print(1)' が動くかを確かめてください。" ;;
 esac
 
@@ -266,6 +287,9 @@ esac
 # ガードの変更は MirumeAI/.github の Pull Request で案を出し、人の承認（Human Adjudication）と
 # merge の後に、正本（.github の main）から写して同期する。人が手でファイルを写す必要はない。
 case "$CMD" in
+  "@@DEVYAML@@"*)
+    deny "案件のフォルダの versions.dev.yaml の書き込み: ${CMD#@@DEVYAML@@}" \
+         "案件のフォルダには versions.dev.yaml を置きません（管理者も作業者も。 MirumeAI/development-docs#1209 の決定 4-a）。 Release していない Core を製品と試すのは、 プラットフォームのセッションが ~/.cache/mirumeai/try/ の下で行います。 マシンビジョンの実機 PC の組（同じ場所の versions.yaml が core_set: machine_vision）は通します。" ;;
   "@@FILE@@"*)
     f="${CMD#@@FILE@@}"
     case "$f" in

@@ -10,7 +10,7 @@
   ・Core が検査の道具の写しを持たなくなって（#406 の段 2）、 Core の表から外れた、 現場の値の混入の検査
     （`customer_data_check.py`）の守りを壊す行。 前は両 Core の表が、 Core の写しに当てていた（判定側の表の 7 行と、
     撮像側の表にだけあった 1 行。 撮像側の表のほかの行は、 判定側の行と同じ壊し方なので、 判定側の行の形で 1 つにした）
-  ・開発の venv の道具（`dev/make_venvs.py`）の、 管理者の試しの venv（--try）と組の作業ツリーの守りを壊す行（#470）と、
+  ・開発の venv の道具（`dev/make_venvs.py`）の、 試しの venv（--try）と組の作業ツリーの守りを壊す行（#470。 試しの置き場は #571）と、
     組の venv を配布物から入れる形（--release）の守りを壊す行（#520）
   ・顧客 Repository の変異の表を正本の clone から流す道具（`case_mutation.py`）の守りを壊す行（#446）
 
@@ -335,6 +335,17 @@ MUTATIONS = [
      "        os.umask(old)\n",
      "        pass\n",
      "scripts.ci.test_case_mutation.RunTest.test_the_checks_run_with_umask_022_and_it_is_restored"),
+    # ---- 試しの venv を案件のフォルダで作らない（#571。 development-docs#1209 の決定 1-a） ----
+    ("venv の道具: 外観検査の組の試しの venv を、 試しの置き場の外（案件のフォルダ）でも作る",
+     "dev/make_venvs.py",
+     "            if not in_try_place(case):\n",
+     "            if False:\n",
+     "dev.test_make_venvs.TrialMain.test_a_case_folder_makes_no_trial"),
+    ("venv の道具: 試しの置き場の直下でない所を、 試しの置き場として受ける",
+     "dev/make_venvs.py",
+     "        return case.resolve().parent == TRY_ROOT.resolve()\n",
+     "        return True\n",
+     "dev.test_make_venvs.TrialMain.test_a_case_folder_makes_no_trial"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

@@ -9,10 +9,10 @@ A・D）。 **案件の Repository へ写さず、 正本の clone から `--rep
 `deploy/bundle/install_venvs.py` が束から入れる）。
 
 決まりの正本は MirumeAI/development-docs の `03_customer_development/customer_repository_structure.md`（「入れ方」・
-「管理者の試しの venv」・「移る間」と案件のフォルダの表）と `recipes_and_machines.md`（「製品のパッケージの入れ方」）: 組の venv
+「プラットフォームの試しの venv」・「移る間」と案件のフォルダの表）と `recipes_and_machines.md`（「製品のパッケージの入れ方」）: 組の venv
 は、 移る間は Core を今ある開発の版の commit の作業ツリーから editable で入れ（作業ツリーは新しく作らない。 下の決定 6-A）、 移った
 組（--release。 目標構造の「移る順」の 4）は versions.yaml の Release の版の Core を配布物から editable でなく入れる（下の「組の venv を
-配布物から入れる」）。 管理者の試しの venv は Core を配布物から editable でなく入れる（下の「管理者の試しの venv」）。 製品の
+配布物から入れる」）。 プラットフォームの試しの venv は Core を配布物から editable でなく入れる（下の「プラットフォームの試しの venv」）。 製品の
 パッケージは依存を入れない形で入れる。 Core を名前で index から取らない。 入れた後に、 各 venv が lock のままかを確かめる。
 
 案件に依る所は、 案件の Repository（`--repo` の clone か作業ツリー。 無ければ、 この道具を置いた木）の根の `pyproject.toml` から読む
@@ -57,10 +57,15 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
 「移る順」の 4 で、 人に聞いてから --release で入れ直す〔下の「組の venv を配布物から入れる」〕。 案件のフォルダの Core の clone と
 `.venvs/src/` は、 組が読む物として変えず・動かさず・fetch もしない）。
 
-管理者の試しの venv（--try。 MirumeAI/.github#470。 決まりの正本は development-docs の目標構造の「管理者の試しの venv」）:
-組と分けた置き場 `.venvs/try/`（`.venvs/try/web`・`.venvs/try/ai`）に、 Core を配布物から editable でなく入れる（案件の
+プラットフォームの試しの venv（--try。 MirumeAI/.github#470・#571。 決まりの正本は development-docs の目標構造の
+「プラットフォームの試しの venv」）: 組と分けた置き場 `.venvs/try/`（`.venvs/try/web`・`.venvs/try/ai`）に、 Core を配布物から editable でなく入れる（案件の
 フォルダに Core のソースを置かない決まり。 2026-12-15 の利用者の決定。 MirumeAI/development-docs#1064）。 Core の作業ツリーを
 作らず、 案件のフォルダの Core の clone を読まない（git を流さない）。 組の `.venvs/web`・`.venvs/ai`・`.venvs/src/` には触れない。
+  - 置き場（MirumeAI/development-docs#1209 の 2026-12-21 の利用者の決定 1-a。 #571）: 外観検査の組の試しの venv は、 案件の
+    フォルダでは作らない。 プラットフォームのセッションが、 試しの置き場 `~/.cache/mirumeai/try/<作業の名前>/`（`TRY_ROOT` の直下。
+    試しごとに 1 つで、 顧客の物を混ぜない）に顧客 Repository の作業ツリーと祖先の Product Release の束を置き、 その作業ツリーを
+    --repo に渡して流す（この道具は --repo の親を案件のフォルダとして扱うので、 その置き場が案件のフォルダの代わりになる）。
+    --repo の親がその置き場でなければ、 何も作る前に止まる（--check も）
   - 使う束: Core ごとに、 開発の版と同じ commit の Product Release の束（`wheelhouse/<Core の置き場>/<タグ>/`）があればそれを、
     無ければ（versions.dev.yaml で Release していない commit を選んだとき）試しの束 `wheelhouse/try/<Core>-<12 桁>/` を使う。
     試しの束は、 プラットフォームのセッションが `~/MirumeAI/` の Core の作業ツリーで MirumeAI/.github の
@@ -68,7 +73,7 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
   - 錨（決定 2-A）: 試しの束を使う Core ごとに、 `--try-sums <Core の鍵>=<64 桁>` に束の SHA256SUMS の sha256（プラットフォームの
     セッションが Core の Issue のコメントで渡す値）を渡す。 無い・Product Release の束を使う Core に渡した・流す venv で使わない
     Core に渡したときは止まる
-  - 置く（決定 4-A。 置くのは案件のセッション）: 案件のフォルダにまだ無ければ、 `--try-from <束の置き場〔~/MirumeAI/try-bundles〕>`
+  - 置く（決定 4-A。 今は試しの置き場の下で、 プラットフォームのセッションが置く。 #571）: 試しの置き場にまだ無ければ、 `--try-from <束の置き場〔~/MirumeAI/try-bundles〕>`
     の同じ名前の束を下の照らしで全部照らしてから、 `wheelhouse/try/<Core>-<12 桁>/` を `os.mkdir` で作って写し、 写した物を
     もう一度照らして書き込みの権限を外す（落ちたら、 作った物を消す）。 置いた束は書き換えず消さない（--rebuild でも。 照らしが
     合わなければ止まり、 人が確かめる）。 --check は写さず、 --try-from の束を照らして知らせるだけ
@@ -94,10 +99,8 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     ツリー）から流す（製品のパッケージは流した木から editable で入り、 その木の `src/*.egg-info` を書く）。 組の木から流すと
     何も作る前に止まる。 組の `.venvs/web`・`.venvs/ai` が在るのに印が無い・印を読めない・印に `product` の文字が無いときも、
     照らせないので止まる（MirumeAI/.github#318）
-  - 起こすとき: 顧客 Repository の起動の命令に `--venvs <案件のフォルダ>/.venvs/try`・`--config-root <案件のフォルダ>/config/try`
-    と、 試しのポートと作業ルート（組と別の `<名前>_data_try/`）を持つ機体の設定（`config/try/` に置く）を渡す。 撮像側の起動の
-    土台が試しの束から入れた Core を受ける直し（MirumeAI/GDM-inspection-engine#1068）とその Release の後に起こす（決定 5-A。
-    それまでは作って照らすまで）
+  - 起こさない: 案件のデータ・設定・作業ルートは案件のフォルダの外へ写さないので、 試しの venv は作って照らすまで（決定 1-a。
+    #571。 前の形の起こし方〔`--venvs <案件のフォルダ>/.venvs/try`・`config/try/`・試しの作業ルート `<名前>_data_try/`〕は使わない）
   - 試しの印には置き場（`place`）と試しの束（`<鍵>_try`・`<鍵>_try_sums`・`<鍵>_try_version`）を足して組の印と見分け、 pip の
     出力は `.cache/make_venvs/try/` に書く（development-docs#779 の利用者の選択。 作業ルートと設定の置き場所は 1-a。 #313）
   - マシンビジョンの組の --try は決定の外なので今のまま（`.venvs/try/mv`。 --try-sums・--try-from は使えない）
@@ -173,7 +176,7 @@ pip に渡して入れ替えさせない。 Core の commit が替わったと�
 読めるか・2 つの Core が clone の src/ から読まれるか。 --only は使えない。
 
 組の venv の入れる前の照らし（どれか 1 つでも外れたら、 何も作らずに止める。 --check でも照らす。 試しの venv の照らしは上の
-「管理者の試しの venv」）:
+「プラットフォームの試しの venv」）:
   - 撮像側の配布物（`wheelhouse/gdm-inspection-engine/<タグ>/` か、 v0.10.0 までの `wheelhouse/ia/<タグ>/`）と PDM の配布物
     （`wheelhouse/gdm-inspection/<タグ>/` か、 v0.10.0 までの `wheelhouse/pdm/<タグ>/`）は、 開発の版と同じ commit の物。
     開発中の固定（versions.dev.yaml）で Release していない commit を選んだときだけ、 祖先の commit のいちばん近い配布物の
@@ -219,8 +222,9 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 消す。 --rebuild を付けなければ、 別の版の venv は消さずに
                                                                 入れ直す）
   python3 dev/make_venvs.py --python <Python 3.10> --try --try-sums <鍵>=<64 桁> [--try-from <束の置き場>]
-                                                                管理者の試しの venv（.venvs/try/）を、 Product Release の束と
-                                                                試しの束から作る（上の「管理者の試しの venv」。 --try-sums は
+                                                                プラットフォームの試しの venv（試しの置き場の .venvs/try/）を、
+                                                                Product Release の束と試しの束から作る（上の「プラットフォーム
+                                                                の試しの venv」。 案件のフォルダでは止まる。 --try-sums は
                                                                 試しの束を使う Core ごとに渡す。 --check も使える。 マシン
                                                                 ビジョンの組の --try は今のまま作る）
   python3 dev/make_venvs.py --python <Python 3.10> --release [--check|--rebuild]
@@ -310,9 +314,12 @@ SCHEMA = 2
 #: venv の Python（PDM の配布物の wheel は cp310）
 PYTHON = (3, 10)
 VENVS = ("web", "ai")
-#: 管理者の試しの venv の置き場（案件のフォルダの .venvs/ の下。 組の .venvs/web・.venvs/ai と分ける。
+#: 試しの venv の置き場（--repo の親の .venvs/ の下。 組の .venvs/web・.venvs/ai と分ける。
 #: development-docs#779 の利用者の選択。 #313）
 TRY = "try"
+#: プラットフォームの試しの置き場。 外観検査の組の試しの venv は、 この直下の `<作業の名前>/` を案件のフォルダの代わりにして
+#: だけ作り、 案件のフォルダでは作らない（MirumeAI/development-docs#1209 の 2026-12-21 の利用者の決定 1-a。 #571）
+TRY_ROOT = Path.home() / ".cache" / "mirumeai" / "try"
 #: マシンビジョンの組（versions.yaml の形の版 4 の `core_set: machine_vision`。 MirumeAI/.github#351 の利用者の決定 1-a）:
 #: 道具の中の Core の名前 → 案件のフォルダの clone の名前。 versions.yaml の節の鍵・versions.dev.yaml の鍵も同じ
 MV_CORE_SET = "machine_vision"
@@ -1754,7 +1761,7 @@ def product_stale(venvs: Path, venv_states: "dict[str, str]", only: "tuple[str, 
     return problems, stale
 
 
-# ---------------------------------------------------------------- 管理者の試しの venv（--try。 MirumeAI/.github#470）
+# ---------------------------------------------------------------- プラットフォームの試しの venv（--try。 MirumeAI/.github#470）
 
 #: 試しの束を置く所（案件のフォルダの wheelhouse/ の下。 案件のセッションが、 この道具で照らしてから写す。 2026-12-17 の利用者の
 #: 決定 4-A）。 束の名前は `<Core>-<commit の 12 桁>`（Core は CORES の値）
@@ -2284,9 +2291,17 @@ def checked_try(name: str, venv: Path, p: dict, repo: Path, run) -> "list[str]":
                    " を人が確かめて消してから、 作り直します）") from None
 
 
+def in_try_place(case: Path) -> bool:
+    """`case`（--repo の親）が、 プラットフォームの試しの置き場の直下の 1 つか（リンクを辿った先で比べる。 #571）。"""
+    try:
+        return case.resolve().parent == TRY_ROOT.resolve()
+    except OSError:
+        return False
+
+
 def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, ...]") -> int:
-    """管理者の試しの venv（`.venvs/try/web`・`.venvs/try/ai`）を、 Product Release の束と試しの束から作る（上の頭の説明の
-    「管理者の試しの venv」）。 照らせないときは、 置かず・入れずに止まる。"""
+    """プラットフォームの試しの venv（`.venvs/try/web`・`.venvs/try/ai`）を、 Product Release の束と試しの束から作る（上の頭の説明の
+    「プラットフォームの試しの venv」）。 照らせないときは、 置かず・入れずに止まる。"""
     anchors = try_anchors(opts.try_sums or [])
     try_from = None
     if opts.try_from:
@@ -2770,7 +2785,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
     ap.add_argument("--rebuild", action="store_true", help="版の違う・途中で止まった venv（この道具の印のある物）を作り直す")
     ap.add_argument("--try", dest="trial", action="store_true",
-                    help="管理者の試しの venv（.venvs/try/）を、 Product Release の束と試しの束から作る（Core を editable で入れない。"
+                    help="プラットフォームの試しの venv（.venvs/try/）を、 Product Release の束と試しの束から作る（Core を editable で入れない。"
                     " #470）。 マシンビジョンの組の --try は今のまま作る")
     ap.add_argument("--try-sums", action="append", metavar="鍵=64桁",
                     help="--try で、 試しの束を使う Core の鍵と、 その束の SHA256SUMS の sha256（プラットフォームのセッションが Core の"
@@ -2812,6 +2827,11 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             return main_mv(opts, case, repo, make_runner, say)
         only = (opts.only,) if opts.only else VENVS
         if opts.trial:
+            # 試しの venv は、 プラットフォームの試しの置き場の下でだけ作る（案件のフォルダでは作らない。 #571）
+            if not in_try_place(case):
+                raise Stop(f"外観検査の組の試しの venv は、 案件のフォルダでは作りません。 プラットフォームのセッションが、 "
+                           f"試しの置き場 {TRY_ROOT}/<作業の名前>/ に置いた顧客 Repository の作業ツリーを --repo に渡して作ります"
+                           "（MirumeAI/development-docs#1209 の決定 1-a。 #571）")
             # 試しの venv は配布物から入れる（Core の clone と作業ツリーを読まない。 #470）
             return main_try(opts, case, repo, make_runner, say, only)
         if opts.release:

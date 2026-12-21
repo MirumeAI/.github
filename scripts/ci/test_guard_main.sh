@@ -1503,6 +1503,27 @@ tc ALLOW "git -C \$X fetch"                                           "$H/case"
 tc ALLOW "git -C \$HOMEX/case/GDM-inspection fetch"                   "$H"
 tc DENY  "git -C \$X commit -m x"                                     "$H/case"
 
+echo "== 案件のフォルダの versions.dev.yaml（development-docs#1209 の決定 4-a と 1-a。 #574）=="
+# 家の下の MirumeAI/ と試しの置き場は通し、 その外（案件のフォルダ）は止める。 マシンビジョンの組は通す
+mkdir -p "$H/case/repo" "$H/case/mv" "$H/.cache/mirumeai/try/w/repo" "$H/MirumeAI/x"
+printf 'schema_version: 4\ncore_set: machine_vision\n' > "$H/case/mv/versions.yaml"
+printf 'schema_version: 3\n# core_set: machine_vision\n' > "$H/case/repo/versions.yaml"
+for tool in Write Edit MultiEdit; do
+  tc DENY  "$H/case/repo/versions.dev.yaml"                 "$H/case" "$tool"
+  tc ALLOW "$H/MirumeAI/x/versions.dev.yaml"                "$H/case" "$tool"
+  tc ALLOW "$H/.cache/mirumeai/try/w/repo/versions.dev.yaml" "$H/case" "$tool"
+  tc ALLOW "$H/case/mv/versions.dev.yaml"                   "$H/case" "$tool"
+done
+tc DENY  "versions.dev.yaml"                    "$H/case/repo" Write     # 相対の道（流す所から読む）
+tc DENY  "$H/case/repo/Versions.Dev.YAML"       "$H/case" Write          # 大文字と小文字
+tc DENY  "$H/case/repo/versions.dev.yaml. "     "$H/case" Write          # 末尾の点と空白
+tc DENY  '~/case/repo/versions.dev.yaml'        "$H/case" Write          # 家の道の略
+tc DENY  "$H/case/new/versions.dev.yaml"        "$H/case" Write          # versions.yaml が無い所
+tc DENY  "$H/MirumeAI/../case/repo/versions.dev.yaml" "$H/case" Write    # 道の中の「..」
+tc DENY  "$H/MirumeAI/link-core/versions.dev.yaml" "$H/case" Write       # MirumeAI/ の下のリンクが外を指す
+tc ALLOW "$H/case/repo/versions.yaml"           "$H/case" Write          # ほかの名前は今までどおり
+tc ALLOW "$H/case/repo/versions.dev.yaml.bak"   "$H/case" Write
+
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は
 # 終了コード 2 だけを拒否として扱うので、 ガードのファイルが無い・bash が無いときも 2 で

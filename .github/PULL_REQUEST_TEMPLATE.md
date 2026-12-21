@@ -30,7 +30,8 @@ Closes #
 
 - 対象Component（外観検査の案件）: GDM-inspection / GDM-inspection-engine / Both / Customer only
 - 対象Component（マシンビジョンの案件）: GDM-machine-vision / GDM-machine-vision-engine / Both / Customer only
-- 分類: Config / Core / Core + Config / Plugin・Adapter / Architecture Review / 対象外
+- 作る所: 設定 / 差し込みの部品 / 製品アプリ・Adapter / 対象外
+- Core への知らせ: なし / Core の Issue / 改善依頼 / Architecture Review（知らせるときは、顧客 Repository で作れない理由も）
 - Coreへの還元:
 - Core Versionへの影響:
 - 関連Issue・PR・Release:

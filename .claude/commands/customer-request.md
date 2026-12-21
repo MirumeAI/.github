@@ -1,52 +1,59 @@
 ---
-description: 顧客からの変更要求を対象Componentと実装分類の二段階で判断する
+description: 顧客からの変更要求を、まず顧客 Repository の中で作れるかで判断し、作れないときだけ Core への知らせ方を決める
 argument-hint: [顧客要求の内容]
 ---
 
-顧客要求「$ARGUMENTS」を、MirumeAI の二段階ルールで分類してください。
+顧客要求「$ARGUMENTS」を、MirumeAI の分け方（development-docs の `03_customer_development/customer_specific_development.md` の Step 1・Step 2。2026-12-21 の利用者の決定。development-docs#1211）で判断してください。
 判断根拠を示し、結論を断定できない場合は Architecture Review とします。
 
-## Step 1 対象Component
+**まず顧客 Repository の中で作れるかを確かめ、作れるなら顧客 Repository で作る。** 「顧客名を除いても一般の製品の機能になる」ことは、Core で作る理由にしない（共通に使えそうな物も、まず顧客 Repository で作る。Core へ移すのは、2 件目の案件でプラットフォームのセッションの汎用化の見直しが決める）。分け方の結論に「Core で作る」は出さない。
 
-外観検査の案件（`GDM-inspection` + `GDM-inspection-engine` + 顧客 Repository）では、次の表から選ぶ。
+## Step 1 作る所（顧客 Repository の中で作れるか）
 
-| 対象 | 判断の目安 |
+Core の公開の面と差し込みの群（各 Core の `docs/public_api.md`。群の一覧と部品の形はそこを読み、覚えで決めない）だけを使って、次のどれかで作れるかを確かめる。Core の内部は使わない。
+
+| 作る所 | 中身 |
+|---|---|
+| 設定（Config） | 設定値・閾値・Mapping・カメラの設定・ROI・レシピと機体の設定。Core を変えない |
+| 差し込みの部品（製品のパッケージ） | Core の差し込みの群に名指しして差し込む部品（群は両 Core にある。判定の部品・製品の画面と API・カメラの部品・結果の受け手など） |
+| 製品アプリ・Adapter | 起動の命令と組み立て器、特定の PLC・I/O・設備・API・独自のデータの形に合わせる部分 |
+
+## Step 2 Core への知らせ（作れないとき・2 件目のとき）
+
+| 作れない理由など | Core への知らせ |
+|---|---|
+| 作れた | なし。作った物が 2 件目の案件でも要ると分かったら、development-docs に改善依頼を書く（下の B） |
+| Core の不具合 | Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作り、プラットフォームのセッションに知らせる（下の A） |
+| 差し込みの口が無い（公開の面と群だけでは作れない） | development-docs に改善依頼の Issue を書き、Architecture Review にして人に決定を頼み、プラットフォームのセッションに知らせる（下の C）。決まるまでは、顧客 Repository で作れる所まで作る |
+| Core の間の境界・公開の面を変える・非互換・どれか分からない | 改善依頼を Architecture Review にする（下の E） |
+
+Core の Issue と改善依頼には、Issue の「顧客 Repository で作れない理由」の欄に、なぜ Step 1 のどれでも作れないかを書く（顧客の名前と値は書かない。development-docs#1211 の決定 3-a）。
+
+宛先（対象Component）は次から選ぶ。顧客 Repository で作る物は `Customer only`。
+
+外観検査の案件（`GDM-inspection` + `GDM-inspection-engine` + 顧客 Repository）:
+
+| 宛先 | 判断の目安 |
 |---|---|
 | `GDM-inspection` | Platform、Web、UI、システム管理、製品・検査管理（前の名前 `PDM`） |
 | `GDM-inspection-engine` | Camera撮像、検査実行、判定、Hardware 実行連携（前の名前 `Image-Acquisition-PDM`） |
 | `Both` | 二つの Core または Core 間契約に変更が必要 |
-| `Customer only` | Core を変えず顧客固有差分だけで対応（設定・記録・製品アプリ。製品アプリは Core の公開の面の範囲だけ） |
+| `Customer only` | Core を変えず、顧客 Repository で作る（Step 1） |
 
-マシンビジョンの案件（`GDM-machine-vision` + `GDM-machine-vision-engine` + 顧客 Repository）では、次の表から選ぶ。
+マシンビジョンの案件（`GDM-machine-vision` + `GDM-machine-vision-engine` + 顧客 Repository）:
 
-| 対象 | 判断の目安 |
+| 宛先 | 判断の目安 |
 |---|---|
 | `GDM-machine-vision` | 判定の部品と、モデルを作る画面（画面の Step1 判定領域・Step2 判定モデル・Step3 オフラインテスト） |
 | `GDM-machine-vision-engine` | 起動・機体の設定とポート・トップ画面・リアルタイムの流れ（画像を受ける → 判定 → 結果を出す）・過去の判定結果の画面 |
 | `Both` | この 2 つの Core または Core 間の契約に変更が必要 |
-| `Customer only` | Core を変えず顧客固有差分だけで対応 |
+| `Customer only` | Core を変えず、顧客 Repository で作る（Step 1） |
 
 どちらの組でも、2 つの Core の責務境界は未確定です。コードを確認せずに断定せず、不明なら Architecture Review とする。
 
-## Step 2 実装分類
+案件のセッションは Core を変えない（Core の clone・作業ツリー・commit・Pull Request を作らない。Core を直す・足す・Core へ移すのはプラットフォームのセッションだけ。2026-12-15 の利用者の決定。development-docs#1064。development-docs の `01_getting_started/development_standard.md` の 5 章）。
 
-```
-設定値だけの変更か
-  ├─ YES → Config
-  └─ NO
-       ↓
-  顧客名を除いても一般製品機能として成立するか
-       ├─ YES → Core / Core + Config（案件のセッションは Core を変えない。不具合は Core の Issue、ほかは顧客 Repository で作って改善依頼）
-       └─ NO
-            ↓
-       特定顧客・PLC・設備・API 依存か
-            ├─ YES → Plugin・Adapter 候補
-            └─ NO  → Architecture Review
-```
-
-`Core`・`Core + Config` でも、案件のセッションは Core を変えない（Core の clone・作業ツリー・commit・Pull Request を作らない。Core を変えるのはプラットフォームのセッションだけ。2026-12-15 の利用者の決定。development-docs#1064）。Core の不具合は、Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作ってプラットフォームのセッションに知らせる。足りない差し込みの口は、development-docs に改善依頼の Issue を書き、その Issue を Architecture Review にして人に決定を頼み、プラットフォームのセッションに知らせる。共通機能の不足は、まず顧客 Repository の製品のパッケージに作り、development-docs に改善依頼を書く。Core を直す・足す・Core へ移すのは、プラットフォームのセッション（development-docs の `01_getting_started/development_standard.md` の 5 章、`03_customer_development/customer_specific_development.md` の「Core」）。
-
-`Plugin・Adapter` 候補の差し込む仕組みは、Python の entry points の群にそろえると決めた（development-docs#392）。今ある群は GDM-inspection（前の名前 PDM）の追加の照合 `mirumeai_gdm_inspection.extra_checks`・切り出しの方式 `mirumeai_gdm_inspection.extract_methods`・製品の画面と API `mirumeai_gdm_inspection.web_extensions`（GDM の Web アプリに門番の内側で足す。MirumeAI/PDM#815）の 3 つで、撮像側には無い。群の頭 `mirumeai_gdm_inspection.` は GDM-inspection の `v0.10.0` からの新しい名前で、前の頭 `mirumeai_pdm.` は使わない（名前替えの段 6 で受けを外した〔GDM-inspection の `v0.11.0`。前の頭の群にだけ登録した部品は止まる〕。正本の道具は宣言の前の頭の群を止める。development-docs#687）。群の名前と部品の形は各 Core の `docs/public_api.md` に書く。群を足すときは、具体の要求で Architecture Review をする。差し込む部品は、顧客 Repository の製品のパッケージ（新しい形の `src/`）に置く。
+差し込む仕組みは Python の entry points の群にそろえる（development-docs#392）。群は両 Core にあり、群の名前と部品の形は各 Core の `docs/public_api.md` の「差し込みの群」に書かれている（ここには写さない。群の頭は GDM-inspection が `mirumeai_gdm_inspection.`、撮像側が `mirumeai_gdm_inspection_engine.`。前の頭 `mirumeai_pdm.` は使わない〔名前替えの段 6 で受けを外した。正本の道具は宣言の前の頭の群を止める。development-docs#687〕）。群を足すときは、具体の要求で Architecture Review をする。差し込む部品は、顧客 Repository の製品のパッケージ（新しい形の `src/`）に置く。
 
 製品アプリ（起動・製品画面・API・Adapter）は顧客 Repository に置き、両 Core の `docs/public_api.md` の公開の面と入口だけを使う。Core の内部は、公開の面や入口ができた後も直に import しない（development-docs の `03_customer_development/customer_specific_development.md` の「顧客 Repository での開発」「Core の入口」）。
 
@@ -66,9 +73,9 @@ argument-hint: [顧客要求の内容]
 
 ## 出力
 
-1. 対象Component と判断根拠
-2. 実装分類と判断根拠
-3. 確認すべきコード・設定の場所（製品アプリに置くときは、使う公開の面の項目）
+1. 作る所（Step 1）と判断根拠（使う公開の面の項目と差し込みの群）
+2. Core への知らせ（Step 2）と判断根拠。知らせるときは、宛先（対象Component）と、顧客 Repository で作れない理由（Issue の欄に書く文）
+3. 確認すべきコード・設定の場所
 4. `Both` の場合（案件から `Both` になるのは、両 Core にまたがる不具合か、両 Core に差し込みの口が要るときだけ。ほかは顧客 Repository で作り、改善依頼にする）: 案件のセッションが作る最初の Issue（不具合は、不具合が見えた側の Core の Issue。差し込みの口は development-docs の改善依頼の Issue を Architecture Review に。どちらも対象Component を `Both` と書く）・各 Core の Pull Request（プラットフォームのセッションが出す）・各 Core の Product Release（タグは人が打つ）・顧客 Repository の `versions.yaml` で選ぶ組合せ（撮像側の lock と合うことを確かめる。版を選び直すのは顧客 Repository の Issue）の構成案。最初の Issue が Core の Issue（不具合）のとき、もう一方の Core にも Issue が要るのは、その Core 単独で意味のある変更になり他の顧客にも影響する場合と、Core の公開 Interface を変える場合（Architecture Review の対象）だけで、プラットフォームのセッションが作る（development-docs の `03_customer_development/customer_specific_development.md` の「Bothの場合」）
    - マシンビジョンの案件の `Both`（`GDM-machine-vision` と `GDM-machine-vision-engine`）は、最初の Issue・各 Core の Pull Request・もう一方の Core の Issue は上と同じで、Product Release と `versions.yaml` の代わりに次の構成案にする: 両方の merge の後、Product Release を待たずに、その変更を含む 2 つの Core の commit を顧客 Repository の Issue で `versions.dev.yaml` に選ぶ（鍵は `gdm_machine_vision`・`gdm_machine_vision_engine`。engine の Product Release の決まりはまだ無いので、`versions.yaml` の engine の節は未選択のままにし、engine に打ったタグを Product Release と扱わない。GDM-machine-vision の Product Release を出すときは決まりのとおりで、タグは人が打つ。撮像側の lock に当たる物は無い）・実機 PC の組が editable で読む 2 つの clone をその commit に合わせ、組の venv を入れ直すこと（その都度、組と操作を示して人に聞いてから）。実機 PC の 2 つの Core の clone・作業ツリーと `versions.dev.yaml` を置く・変える人は、development-docs#1064 の決定の外で今のまま（決めるまで管理者だけ）。この実機 PC を、Core のソースと `versions.dev.yaml` を置いたまま顧客に見せる機体・据え付けた機体として使わない（同じ文書の「Bothの場合」の「マシンビジョンの案件の Both」、`04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」、`03_customer_development/customer_repository_structure.md` の「マシンビジョンの案件の例外」）
 5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 2 件目の案件でも同じものが要る・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と作成者（Reviewer B を立てたときは Reviewer B も）で確かめる（同じ文書の「Coreへの還元」）

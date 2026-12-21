@@ -19,6 +19,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import make_try_bundle as mtb
 import test_make_try_bundle as tmtb
@@ -52,6 +53,10 @@ class RoundTrip(tmtb.Base):
         self.case = self.base / "case"
         self.repo = self.case / "repo"
         self.repo.mkdir(parents=True)
+        # 試しの置き場（#571）: 案件のフォルダの代わりの一時のフォルダを、 置き場の直下の 1 つとして扱う
+        p = mock.patch.object(MV, "TRY_ROOT", self.base)
+        p.start()
+        self.addCleanup(p.stop)
         self.cores = {}
         self.addCleanup(lambda: TMV.writable(self.base))
 

@@ -2532,6 +2532,10 @@ class TrialCase(CaseTmp):
         p = mock.patch.object(MV, "git", recorded)
         p.start()
         self.addCleanup(p.stop)
+        # 試しの置き場（#571）: 一時のフォルダ（--repo の親）を、 その直下の 1 つとして扱う
+        p = mock.patch.object(MV, "TRY_ROOT", self.tmp.parent)
+        p.start()
+        self.addCleanup(p.stop)
 
     def trial_case(self, ia="try", pdm="release"):
         self.product()
@@ -2669,6 +2673,23 @@ class TrialMain(TrialCase):
 
     def made_calls(self, made):
         return [c for r in made for c in r.calls]
+
+    def test_a_case_folder_makes_no_trial(self):
+        """試しの venv は、 試しの置き場の下でだけ作り、 案件のフォルダでは何も作る前に止まる（#571。 development-docs#1209 の決定 1-a）。"""
+        self.trial_case()
+        before = self.snapshot()
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        for args in ((), ("--check",)):
+            with self.subTest(args=args), mock.patch.object(MV, "TRY_ROOT", Path(other.name)):
+                make, made = self.trial_runner()
+                rc, out, err = self.trial(*args, run=make)
+                self.assertNotEqual(rc, 0, out + err)
+                self.assertIn("案件のフォルダでは作りません", out + err)
+                self.assertEqual(self.made_calls(made), [], "止まる前に命令を流した")
+        self.assertEqual(self.snapshot(), before, "止まる前に何か作った")
+        self.assertFalse(MV.in_try_place(self.tmp / "repo"), "置き場の直下の下は、 置き場の直下ではない")
+        self.assertTrue(MV.in_try_place(self.tmp))
 
     def test_makes_from_a_try_bundle_and_a_release(self):
         """撮像側は試しの束・PDM は Product Release の束: 置いて照らして入れ、 印に試しの束を残す。 2 度目は確かめだけ。"""

@@ -3755,6 +3755,7 @@ class DecisionTest(unittest.TestCase):
     def test_names_addresses_and_marks_are_refused(self) -> None:
         cases = [
             ({"words": "1-a 2-a（MirumeAI/sample-repo も同じ）"}, "言葉 に、名前を出してよい Repository の一覧の外"),
+            ({"words": "1-a 2-a（mirumeai / sample-repo も同じ）"}, "言葉 に、名前を出してよい Repository の一覧の外"),
             ({"words": "1-a 2-a（customer-sample-part で試す）"}, "顧客 Repository の名前の形"),
             ({"words": "1-a 2-a https://github.com/someone/thing"}, "一覧の外の Repository の URL"),
             ({"words": "1-a 2-a https://github.com/MirumeAI/sample-repo/issues/3"}, "一覧の外の Repository の URL"),
@@ -3789,7 +3790,8 @@ class DecisionTest(unittest.TestCase):
     def test_names_that_may_be_shown_pass(self) -> None:
         q = json.loads(json.dumps(self.QUESTION))
         q[0]["title"] = "MirumeAI/development-docs#1133 と MirumeAI/.github の記録の型"
-        q[0]["options"][1]["text"] = "https://github.com/MirumeAI/GDM-inspection-engine/pull/7 と同じ形（版 v0.22.0）"
+        q[0]["options"][1]["text"] = ("https://github.com/MirumeAI/GDM-inspection-engine/pull/7 と同じ形（版 v0.22.0）。"
+                                      "道の `~/.cache/mirumeai/try/` と `~/MirumeAI/` と `C:\\MirumeAI/x` は名指しでない（#573）")
         rc, out, err = self.run_tool(question=q)
         self.assertEqual(rc, 0, err)
         self.assertIn("「MirumeAI/development-docs#1133 と MirumeAI/.github の記録の型」", out)

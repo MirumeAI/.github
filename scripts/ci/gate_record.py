@@ -2018,7 +2018,8 @@ def _decision_refusals(text: str, what: str) -> None:
     for m in DECISION_URL.finditer(t):
         if m[1].casefold() != "mirumeai" or m[2].rstrip(".").casefold() not in known:
             raise Stop(f"{what} に、名前を出してよい Repository の一覧の外の Repository の URL があります（決定の記録に写さない）")
-    for n in re.findall(r"(?<![0-9A-Za-z_.-])MirumeAI\s*/\s*([0-9A-Za-z_.-]+)", t, re.ASCII | re.I):
+    # 道の一部（`~/.cache/mirumeai/try/`・`~/MirumeAI/` など。 前の字が道の区切り）は、 Repository の名指しと読まない（#573）
+    for n in re.findall(r"(?<![0-9A-Za-z_./~\\-])MirumeAI\s*/\s*([0-9A-Za-z_.-]+)", t, re.ASCII | re.I):
         if n.rstrip(".").casefold() not in known:
             raise Stop(f"{what} に、名前を出してよい Repository の一覧の外の Repository の名前があります（決定の記録に写さない）")
 

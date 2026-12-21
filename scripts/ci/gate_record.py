@@ -13,6 +13,7 @@
         [--note <文>] [--out <ファイル>]
     python3 scripts/ci/gate_record.py body <作業ツリー> --pr <番号> --rv-log <検査の出力>
         --out <ファイル>
+    python3 scripts/ci/gate_record.py decision --record <JSON> [--out <ファイル>]
 
 なぜ作るのか。 Pull Request ごとに、 40 桁の head・基準の main・検査の記録の行を、
 頼みと記録へ手で写していた。 head が変わるたびに書き直し、 門の記録の前に main が
@@ -36,6 +37,33 @@ Repository の main（`gh api repos/<owner>/<名前>/commits/main`）が門の�
 
 決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`
 （「Reviewer を頼む」の雛形と「Merge の門」）。 雛形が変わったら、 ここも合わせる。
+
+**決定の記録**（`decision`。 #565。 development-docs#1133 の 2026-12-21 の利用者の決定 1-a・2-a）: 人がチャットで決めた
+進め方（番号の答えなど）を Issue・Pull Request に写す記録を、 決まった 5 行の型（「利用者の決定（チャット）」・日時・言葉
+〔そのまま〕・当たる形〔出した問いの「選べる形」の文を言い換えずに写す〕・「merge の承認ではない」）に組み立てる。
+Pull Request も git も読まない。 `--record` の JSON:
+
+    {
+      "words": "1-a 2-a",                      人が自分で書いた言葉（そのまま。 要約・言い換えをしない）
+      "at": "2026-12-21 16:43 JST",            日時（日本時間。 末尾に「 ごろ」を付けてよい）
+      "question": [                            出した問いの「決めること」の並び（出した順）
+        {"title": "記録の型",                    決めることの題
+         "options": [{"id": "1-a", "text": "…", "recommended": true},   選べる形（出した文のまま。 おすすめは 1 つまで）
+                     {"id": "1-b", "text": "…"}]},
+        ...
+      ]
+    }
+
+選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字（`a`・`B`）。 道具は、
+言葉の中の選びの番号の形（数字を含む英数字の並びと、 1 字の英字。 `-` でつないだ並びは 1 つ）を問いの選べる形と合わせ、
+当たる形を決める（Agent が選びを渡す欄は無い）。 言葉に選びの番号の形が無く「おすすめ」があるときは、 決めることごとの
+おすすめを当たる形にする。 次の形は断る（Agent は言葉を書き直さず、 人に選びの番号で答え直してもらう）: 言葉の中の選びの
+番号の形が問いに無い（日付の `12-28` なども選びの番号の形に数える）・1 つの決めることに 2 つ以上の選び・選びの番号の形と
+「おすすめ」の両方・どちらも無い。 言葉・題・選べる形の文のどれかに次の形があるときも断る（名前の一覧は持たない。
+#209）: 名前を出してよい Repository（`KNOWN`）の外の Repository の名前（`MirumeAI/<名前>`・GitHub の URL の
+`<owner>/<名前>`・`customer-<会社>-<部品>` の形）・IP の形（`192.0.2.1` の 4 つの数）・人の確認と人の判断の印の言葉。
+断る文に、 見つけた物は写さない（顧客の名前かもしれないため）。 見分けない形（owner を付けない顧客の名前・社内の言い方・
+選べる形の文が出した文と同じか）は、 Agent が読んで確かめる。
 
 Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる（development-docs#1066 の
 2026-12-15 の利用者の決定。 #477）。 `gate` の `--record` は、 Reviewer を立てたか（`reviews`）で、 次の 2 つの形のどちらか。
@@ -1946,6 +1974,147 @@ def cmd_body(a) -> "tuple[Ctx, str]":
     return ctx, "".join(parts)
 
 
+# ---------------------------------------------------------------- 決定の記録（#565）
+#: 日時の形（日本時間）
+DECISION_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} JST(?: ごろ)?")
+#: 選びの番号の形の並び（英数字を `-` でつないだ 1 つの並び）
+DECISION_TOKEN = re.compile(r"(?<![0-9A-Za-z-])[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*(?![0-9A-Za-z])", re.ASCII)
+#: IP の形（4 つの数）
+DECISION_IP = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])", re.ASCII)
+#: 顧客 Repository の名前の形（`customer-<会社>-<部品>`）
+DECISION_CUSTOMER = re.compile(r"(?<![0-9A-Za-z_.-])customer-[0-9A-Za-z_]+-[0-9A-Za-z_]+", re.ASCII | re.I)
+#: GitHub の URL の `<owner>/<名前>`
+DECISION_URL = re.compile(r"github\.com\s*/\s*([0-9A-Za-z_.-]+)\s*/\s*([0-9A-Za-z_.-]+)", re.ASCII | re.I)
+#: 決めることの数の上限
+DECISION_MAX = 20
+#: おすすめの言葉
+RECOMMENDED = "おすすめ"
+
+
+def _choice_like(token: str) -> bool:
+    """選びの番号の形か（数字を含む並びと、 1 字の英字）。"""
+    return bool(re.search(r"[0-9]", token)) or len(token) == 1
+
+
+def _decision_text(value, what: str) -> str:
+    if type(value) is not str or not value.strip():
+        raise Fatal(f"--record の {what} を、空でない文字で書いてください")
+    return value
+
+
+def _decision_refusals(text: str, what: str) -> None:
+    """言葉・題・選べる形の文に、 写してはならない形が無いこと（見つけた物は断る文に写さない）。"""
+    t = _bare(text, "NFKC")
+    if re.search(_mark_re(), _norm(text)):
+        raise Stop(f"{what} に人の確認・人の判断の印の言葉があります（決定の記録は、人の確認でも merge の判断でもない）")
+    if DECISION_IP.search(t):
+        raise Stop(f"{what} に IP の形があります（決定の記録に写さない）")
+    known = {k.casefold() for k in KNOWN}
+    if DECISION_CUSTOMER.search(t):
+        raise Stop(f"{what} に顧客 Repository の名前の形（customer-<会社>-<部品>）があります（決定の記録に写さない）")
+    for m in DECISION_URL.finditer(t):
+        if m[1].casefold() != "mirumeai" or m[2].rstrip(".").casefold() not in known:
+            raise Stop(f"{what} に、名前を出してよい Repository の一覧の外の Repository の URL があります（決定の記録に写さない）")
+    for n in re.findall(r"(?<![0-9A-Za-z_.-])MirumeAI\s*/\s*([0-9A-Za-z_.-]+)", t, re.ASCII | re.I):
+        if n.rstrip(".").casefold() not in known:
+            raise Stop(f"{what} に、名前を出してよい Repository の一覧の外の Repository の名前があります（決定の記録に写さない）")
+
+
+def load_decision(path: str) -> dict:
+    try:
+        rec = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise Fatal("--record の JSON を読めません") from None
+    if not isinstance(rec, dict) or set(rec) != {"words", "at", "question"}:
+        raise Fatal("--record は words・at・question の 3 つだけで書いてください")
+    _decision_text(rec["words"], "words")
+    if type(rec["at"]) is not str or not DECISION_AT.fullmatch(rec["at"]):
+        raise Fatal("--record の at は「2026-12-21 16:43 JST」の形（日本時間。末尾に「 ごろ」を付けてよい）で書いてください")
+    q = rec["question"]
+    if type(q) is not list or not 1 <= len(q) <= DECISION_MAX:
+        raise Fatal(f"--record の question は、決めることの並び（1〜{DECISION_MAX} 個）で書いてください")
+    seen: "set[str]" = set()
+    for i, d in enumerate(q, 1):
+        if not isinstance(d, dict) or set(d) != {"title", "options"}:
+            raise Fatal(f"--record の決めること {i} は title と options だけで書いてください")
+        _decision_text(d["title"], f"決めること {i} の title")
+        opts = d["options"]
+        if type(opts) is not list or len(opts) < 2:
+            raise Fatal(f"--record の決めること {i} の options は、2 つ以上の選べる形の並びで書いてください")
+        recommended = 0
+        for o in opts:
+            if not isinstance(o, dict) or not {"id", "text"} <= set(o) <= {"id", "text", "recommended"}:
+                raise Fatal(f"--record の決めること {i} の選べる形は id・text（と任意の recommended）で書いてください")
+            oid = o["id"]
+            if type(oid) is not str or not DECISION_TOKEN.fullmatch(oid) or not _choice_like(oid):
+                raise Fatal(f"--record の決めること {i} の選びの番号は、数字を含む英数字（`1`・`1-a`・`A1`）か 1 字の英字にしてください")
+            if oid.casefold() in seen:
+                raise Fatal(f"--record の選びの番号 `{oid}` が重なっています（問いの中で重ならない番号にする）")
+            seen.add(oid.casefold())
+            _decision_text(o["text"], f"選べる形 {oid} の text")
+            if "recommended" in o and type(o["recommended"]) is not bool:
+                raise Fatal(f"--record の選べる形 {oid} の recommended は true か false で書いてください")
+            recommended += bool(o.get("recommended"))
+        if recommended > 1:
+            raise Fatal(f"--record の決めること {i} のおすすめが {recommended} つあります（1 つまで）")
+    return rec
+
+
+def cmd_decision(a) -> "tuple[None, str]":
+    """人がチャットで決めた進め方の記録（決まった 5 行の型）。 Pull Request も git も読まない。"""
+    rec = load_decision(a.record)
+    words, q = rec["words"], rec["question"]
+    _decision_refusals(words, "言葉")
+    for i, d in enumerate(q, 1):
+        _decision_refusals(d["title"], f"決めること {i} の題")
+        for o in d["options"]:
+            _decision_refusals(o["text"], f"選べる形 {o['id']} の文")
+    where = {o["id"].casefold(): (i, o) for i, d in enumerate(q) for o in d["options"]}
+    tokens = [m[0] for m in DECISION_TOKEN.finditer(_bare(words, "NFKC")) if _choice_like(m[0])]
+    missing = [t for t in tokens if t.casefold() not in where]
+    if missing:
+        raise Stop(f"言葉の中に、問いの選べる形に無い選びの番号の形が {len(missing)} 個あります（日付の `12-28` なども数える。"
+                   "言葉を書き直さず、人に選びの番号で答え直してもらう）")
+    by_recommendation = False
+    if tokens:
+        if RECOMMENDED in _bare(words, "NFKC"):
+            raise Stop("言葉に選びの番号と「おすすめ」の両方があります（どの決めることをおすすめで答えたか読めない。人に聞き直す）")
+        picked: "dict[int, list]" = {}
+        for t in dict.fromkeys(t.casefold() for t in tokens):
+            i, o = where[t]
+            picked.setdefault(i, []).append(o)
+    elif RECOMMENDED in _bare(words, "NFKC"):
+        by_recommendation = True
+        picked = {}
+        for i, d in enumerate(q):
+            rec_opts = [o for o in d["options"] if o.get("recommended")]
+            if not rec_opts:
+                raise Stop(f"言葉が「おすすめ」を指していますが、決めること {i + 1} におすすめがありません（人に聞き直す）")
+            picked[i] = rec_opts
+    else:
+        raise Stop("言葉から選びが読めません（選びの番号の形も「おすすめ」もありません。人に選びの番号で答え直してもらう）")
+    for i, opts in picked.items():
+        if len(opts) > 1:
+            raise Stop(f"決めること {i + 1} に、{len(opts)} つの選びがあります（1 つの決めることに 1 つ。人に聞き直す）")
+
+    def item(text: str) -> str:
+        return text.replace("\r\n", "\n").replace("\n", "\n    ")
+
+    lines = ["利用者の決定（チャット）", "", f"- 日時: {rec['at']}", "- 言葉（そのまま）:", ""]
+    lines += [f"  > {ln}" if ln else "  >" for ln in words.replace("\r\n", "\n").split("\n")]
+    lines += ["", "- 当たる形（" + ("言葉が「おすすめ」を指したので、決めることごとのおすすめ。" if by_recommendation else "")
+              + "出した問いの「選べる形」の文のまま）:"]
+    for i, d in enumerate(q):
+        head = f"  - 決めること {i + 1}「{item(d['title'])}」→ "
+        if i in picked:
+            o = picked[i][0]
+            lines.append(head + f"{o['id']}: {item(o['text'])}")
+        else:
+            lines.append(head + "答えが無い（決まっていない）")
+    lines += ["- merge の承認ではない", ""]
+    return None, "\n".join(lines)
+
+
 # ---------------------------------------------------------------- 出力
 def _write(path: str, text: str) -> None:
     """本人だけが読める形（0600）で書く。 link は辿らない。 既にあるファイルも 0600 にする。"""
@@ -2002,6 +2171,9 @@ def main(argv: "list | None" = None) -> int:
     p = sub.add_parser("body", help="本文の記録の行を、今の検査の記録の行に差し替えた本文")
     common(p, True)
     p.add_argument("--out", required=True, help="差し替えた本文を書くファイル")
+    p = sub.add_parser("decision", help="人がチャットで決めた進め方の記録（決まった 5 行の型。#565）")
+    p.add_argument("--record", required=True, help="言葉・日時・出した問いの JSON")
+    p.add_argument("--out", help="記録を書くファイル")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "gate":
@@ -2019,7 +2191,8 @@ def main(argv: "list | None" = None) -> int:
                       "main が進んでいたら止まる）:", file=sys.stderr)
                 print(cmd, file=sys.stderr)
         else:
-            ctx, text = {"review": cmd_review, "merged": cmd_merged, "body": cmd_body}[a.cmd](a)
+            ctx, text = {"review": cmd_review, "merged": cmd_merged, "body": cmd_body,
+                         "decision": cmd_decision}[a.cmd](a)
             emit(ctx, text, a.out)
     except Stop as e:
         print(f"止まりました: {e}", file=sys.stderr)

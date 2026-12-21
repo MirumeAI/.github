@@ -3667,5 +3667,149 @@ class CanonicalAdvanceTest(unittest.TestCase):
         self.assertIn("正本の進みの照らし（#455）: 正本の検査が読むファイルが", err)
 
 
+
+class DecisionTest(unittest.TestCase):
+    """人がチャットで決めた進め方の記録（`decision`。 #565。 development-docs#1133 の決定 1-a・2-a）。"""
+
+    QUESTION = [
+        {"title": "記録の型", "options": [{"id": "1-a", "text": "決まった 5 行の型にする", "recommended": True},
+                                          {"id": "1-b", "text": "言葉と日時だけを書く"}]},
+        {"title": "照らしの形", "options": [{"id": "2-a", "text": "道具を足す", "recommended": True},
+                                            {"id": "2-b", "text": "手順だけを書く"},
+                                            {"id": "2-c", "text": "後で決める"}]},
+    ]
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        # git も gh も呼ばない
+        p = mock.patch.object(G, "_run", side_effect=AssertionError("git か gh を呼んだ"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_tool(self, words: str = "1-a 2-a", at: str = "2026-12-21 16:43 JST", question=None, **extra):
+        rec = {"words": words, "at": at, "question": self.QUESTION if question is None else question, **extra}
+        path = self.dir / "decision.json"
+        path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = G.main(["decision", "--record", str(path)])
+        return code, out.getvalue(), err.getvalue()
+
+    def assertRefuses(self, got, word: str, code: int = 1) -> None:
+        rc, out, err = got
+        self.assertEqual((rc, out), (code, ""), err)
+        self.assertIn(word, err)
+
+    def test_the_record_has_the_five_lines(self) -> None:
+        rc, out, err = self.run_tool()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "利用者の決定（チャット）\n\n"
+                              "- 日時: 2026-12-21 16:43 JST\n"
+                              "- 言葉（そのまま）:\n\n"
+                              "  > 1-a 2-a\n\n"
+                              "- 当たる形（出した問いの「選べる形」の文のまま）:\n"
+                              "  - 決めること 1「記録の型」→ 1-a: 決まった 5 行の型にする\n"
+                              "  - 決めること 2「照らしの形」→ 2-a: 道具を足す\n"
+                              "- merge の承認ではない\n")
+
+    def test_the_words_pick_the_options(self) -> None:
+        # 全角・和文に続く番号・大文字と小文字
+        rc, out, err = self.run_tool(words="１－ａで、2-Bにします\n理由は後で")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("→ 1-a: 決まった 5 行の型にする", out)
+        self.assertIn("→ 2-b: 手順だけを書く", out)
+        self.assertIn("  > １－ａで、2-Bにします\n  > 理由は後で\n", out, "言葉は書き直さずに写す")
+        # 答えの無い決めることは、 答えが無いと書く
+        rc, out, err = self.run_tool(words="1-a でお願いします")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("  - 決めること 2「照らしの形」→ 答えが無い（決まっていない）\n", out)
+        # 同じ選びを 2 度書いても 1 つ
+        self.assertEqual(self.run_tool(words="1-a、やはり 1-a")[0], 0)
+
+    def test_the_recommendation(self) -> None:
+        rc, out, err = self.run_tool(words="おすすめの通り進めてください")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 当たる形（言葉が「おすすめ」を指したので、決めることごとのおすすめ。", out)
+        self.assertIn("→ 1-a: ", out)
+        self.assertIn("→ 2-a: ", out)
+        q = json.loads(json.dumps(self.QUESTION))
+        q[1]["options"][0]["recommended"] = False
+        self.assertRefuses(self.run_tool(words="おすすめで", question=q), "決めること 2 におすすめがありません")
+
+    def test_words_that_do_not_read_as_a_choice_are_refused(self) -> None:
+        self.assertRefuses(self.run_tool(words="1-a 2-d"), "問いの選べる形に無い選びの番号の形が 1 個")
+        self.assertRefuses(self.run_tool(words="1-a で、12-28 に"), "問いの選べる形に無い")
+        self.assertRefuses(self.run_tool(words="1 で行きます"), "問いの選べる形に無い")
+        self.assertRefuses(self.run_tool(words="1-a 1-b"), "決めること 1 に、2 つの選び")
+        self.assertRefuses(self.run_tool(words="1-a、ほかはおすすめで"), "選びの番号と「おすすめ」の両方")
+        self.assertRefuses(self.run_tool(words="よろしくお願いします"), "言葉から選びが読めません")
+
+    def test_names_addresses_and_marks_are_refused(self) -> None:
+        cases = [
+            ({"words": "1-a 2-a（MirumeAI/sample-repo も同じ）"}, "言葉 に、名前を出してよい Repository の一覧の外"),
+            ({"words": "1-a 2-a（customer-sample-part で試す）"}, "顧客 Repository の名前の形"),
+            ({"words": "1-a 2-a https://github.com/someone/thing"}, "一覧の外の Repository の URL"),
+            ({"words": "1-a 2-a https://github.com/MirumeAI/sample-repo/issues/3"}, "一覧の外の Repository の URL"),
+            ({"words": "1-a 2-a（宛先は 192.0.2.10）"}, "言葉 に IP の形"),
+            ({"words": "1-a 2-a（宛先は １９２．０．２．１０）"}, "言葉 に IP の形"),
+            ({"words": "1-a 2-a と Human  Verification の言葉"}, "人の確認・人の判断の印の言葉"),
+            ({"words": "1-a 2-a と Human Adjudication の言葉"}, "人の確認・人の判断の印の言葉"),
+        ]
+        for extra, word in cases:
+            with self.subTest(word=word, words=extra["words"]):
+                rc, out, err = self.run_tool(**extra)
+                self.assertRefuses((rc, out, err), word)
+                self.assertNotIn("sample", err, "見つけた名前を断る文に写した")
+                self.assertNotIn("192", err, "見つけた宛先を断る文に写した")
+        q = json.loads(json.dumps(self.QUESTION))
+        q[0]["title"] = "MirumeAI/sample-repo の型"
+        self.assertRefuses(self.run_tool(question=q), "決めること 1 の題 に、名前を出してよい Repository の一覧の外")
+        q = json.loads(json.dumps(self.QUESTION))
+        q[1]["options"][2]["text"] = "宛先 192.0.2.10 に送る"
+        self.assertRefuses(self.run_tool(question=q), "選べる形 2-c の文 に IP の形")
+
+    def test_names_that_may_be_shown_pass(self) -> None:
+        q = json.loads(json.dumps(self.QUESTION))
+        q[0]["title"] = "MirumeAI/development-docs#1133 と MirumeAI/.github の記録の型"
+        q[0]["options"][1]["text"] = "https://github.com/MirumeAI/GDM-inspection-engine/pull/7 と同じ形（版 v0.22.0）"
+        rc, out, err = self.run_tool(question=q)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("「MirumeAI/development-docs#1133 と MirumeAI/.github の記録の型」", out)
+
+    def test_the_record_shape(self) -> None:
+        bad = [
+            ({"at": "2026/12/21 16:43"}, "at は"),
+            ({"at": "2026-12-21 16:43 JST ごろ", "extra": 1}, "words・at・question の 3 つだけ"),
+            ({"words": " "}, "words を、空でない文字"),
+            ({"question": []}, "question は"),
+            ({"question": [{"title": "x", "options": [{"id": "1-a", "text": "y"}]}]}, "2 つ以上の選べる形"),
+            ({"question": [{"title": "x", "options": [{"id": "1-a", "text": "y"}, {"id": "1-A", "text": "z"}]}]},
+             "重なっています"),
+            ({"question": [{"title": "x", "options": [{"id": "ab", "text": "y"}, {"id": "1-b", "text": "z"}]}]},
+             "選びの番号は"),
+            ({"question": [{"title": "x", "options": [{"id": "1-a", "text": "y", "recommended": True},
+                                                      {"id": "1-b", "text": "z", "recommended": True}]}]},
+             "おすすめが 2 つ"),
+            ({"question": [{"title": "x", "options": [{"id": "1-a", "text": "y", "recommended": "yes"},
+                                                      {"id": "1-b", "text": "z"}]}]}, "recommended は"),
+        ]
+        for extra, word in bad:
+            with self.subTest(word=word):
+                self.assertRefuses(self.run_tool(**extra), word, code=2)
+        self.assertEqual(self.run_tool(at="2026-12-21 16:43 JST ごろ")[0], 0)
+
+    def test_the_record_is_written_for_the_owner_only(self) -> None:
+        path = self.dir / "decision.json"
+        path.write_text(json.dumps({"words": "1-a", "at": "2026-12-21 16:43 JST", "question": self.QUESTION},
+                                   ensure_ascii=False), encoding="utf-8")
+        out = self.dir / "decision.md"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(G.main(["decision", "--record", str(path), "--out", str(out)]), 0)
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(out.read_text(encoding="utf-8").startswith("利用者の決定（チャット）\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

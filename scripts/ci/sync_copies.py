@@ -532,6 +532,8 @@ def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
         "### 変更内容", "", *change, "",
         "### 完了条件", "", "- 写しが正本とバイトで同じになり、Required Verification が PASS する", "",
         "### 担当領域", "", "Infrastructure", "",
+        # 任意の欄（Issue Form の見出しは全部が順に要る。案件の要望の Issue でないので空。development-docs#1211）
+        "### 顧客 Repository で作れない理由", "", "_No response_", "",
         "### 補足", "", f"`{ORG}/{CANONICAL}` の `scripts/ci/sync_copies.py` で作った。", "",
     ])
 

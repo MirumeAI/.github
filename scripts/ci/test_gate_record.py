@@ -3668,6 +3668,12 @@ class CanonicalAdvanceTest(unittest.TestCase):
 
 
 
+#: 現場の番地の形（文書用でも手元でもない 4 つの数）。 この Repository は Public で、 現場の値の検査が IP の形を探すので、
+#: 字の並びとして書かずに組み立てる（#567）
+SITE_IP = ".".join(("10", "20", "30", "40"))
+SITE_IP_WIDE = SITE_IP.translate(str.maketrans("0123456789.", "０１２３４５６７８９．"))
+
+
 class DecisionTest(unittest.TestCase):
     """人がチャットで決めた進め方の記録（`decision`。 #565。 development-docs#1133 の決定 1-a・2-a）。"""
 
@@ -3752,8 +3758,9 @@ class DecisionTest(unittest.TestCase):
             ({"words": "1-a 2-a（customer-sample-part で試す）"}, "顧客 Repository の名前の形"),
             ({"words": "1-a 2-a https://github.com/someone/thing"}, "一覧の外の Repository の URL"),
             ({"words": "1-a 2-a https://github.com/MirumeAI/sample-repo/issues/3"}, "一覧の外の Repository の URL"),
-            ({"words": "1-a 2-a（宛先は 192.0.2.10）"}, "言葉 に IP の形"),
-            ({"words": "1-a 2-a（宛先は １９２．０．２．１０）"}, "言葉 に IP の形"),
+            ({"words": f"1-a 2-a（宛先は {SITE_IP}）"}, "言葉 に IP の形"),
+            ({"words": f"1-a 2-a（宛先は {SITE_IP_WIDE}）"}, "言葉 に IP の形"),
+            ({"words": f"1-a 2-a（127.0.0.1 と {SITE_IP}）"}, "言葉 に IP の形"),
             ({"words": "1-a 2-a と Human  Verification の言葉"}, "人の確認・人の判断の印の言葉"),
             ({"words": "1-a 2-a と Human Adjudication の言葉"}, "人の確認・人の判断の印の言葉"),
         ]
@@ -3762,13 +3769,22 @@ class DecisionTest(unittest.TestCase):
                 rc, out, err = self.run_tool(**extra)
                 self.assertRefuses((rc, out, err), word)
                 self.assertNotIn("sample", err, "見つけた名前を断る文に写した")
-                self.assertNotIn("192", err, "見つけた宛先を断る文に写した")
+                self.assertNotIn(SITE_IP, err, "見つけた宛先を断る文に写した")
         q = json.loads(json.dumps(self.QUESTION))
         q[0]["title"] = "MirumeAI/sample-repo の型"
         self.assertRefuses(self.run_tool(question=q), "決めること 1 の題 に、名前を出してよい Repository の一覧の外")
         q = json.loads(json.dumps(self.QUESTION))
-        q[1]["options"][2]["text"] = "宛先 192.0.2.10 に送る"
+        q[1]["options"][2]["text"] = f"宛先 {SITE_IP} に送る"
         self.assertRefuses(self.run_tool(question=q), "選べる形 2-c の文 に IP の形")
+
+    def test_document_and_local_addresses_pass(self) -> None:
+        """現場の値の検査と同じく、 文書用の番地と手元の番地は通す（#567）。"""
+        q = json.loads(json.dumps(self.QUESTION))
+        q[1]["options"][1]["text"] = ("127.0.0.1 の待ち受け・0.0.0.0 で全部の口・255.255.255.0・見本の 192.0.2.10・"
+                                      "198.51.100.7・203.0.113.9")
+        rc, out, err = self.run_tool(words="1-a 2-b", question=q)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("→ 2-b: 127.0.0.1 の待ち受け", out)
 
     def test_names_that_may_be_shown_pass(self) -> None:
         q = json.loads(json.dumps(self.QUESTION))

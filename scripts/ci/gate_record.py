@@ -61,7 +61,8 @@ Pull Request も git も読まない。 `--record` の JSON:
 番号の形が問いに無い（日付の `12-28` なども選びの番号の形に数える）・1 つの決めることに 2 つ以上の選び・選びの番号の形と
 「おすすめ」の両方・どちらも無い。 言葉・題・選べる形の文のどれかに次の形があるときも断る（名前の一覧は持たない。
 #209）: 名前を出してよい Repository（`KNOWN`）の外の Repository の名前（`MirumeAI/<名前>`・GitHub の URL の
-`<owner>/<名前>`・`customer-<会社>-<部品>` の形）・IP の形（`192.0.2.1` の 4 つの数）・人の確認と人の判断の印の言葉。
+`<owner>/<名前>`・`customer-<会社>-<部品>` の形）・IP の形（4 つの数。 現場の値の検査と同じく、 文書用の番地〔`192.0.2.x` など〕と `127.`・`0.0.0.0`・
+`255.` で始まる番地は通す。 #567）・人の確認と人の判断の印の言葉。
 断る文に、 見つけた物は写さない（顧客の名前かもしれないため）。 見分けない形（owner を付けない顧客の名前・社内の言い方・
 選べる形の文が出した文と同じか）は、 Agent が読んで確かめる。
 
@@ -1981,6 +1982,8 @@ DECISION_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} JST(?: �
 DECISION_TOKEN = re.compile(r"(?<![0-9A-Za-z-])[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*(?![0-9A-Za-z])", re.ASCII)
 #: IP の形（4 つの数）
 DECISION_IP = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])", re.ASCII)
+#: 通す IP の番地の頭（現場の値の検査 `customer_data_check.py` と同じ: 文書用の番地と、 手元・すべての口・同報の番地。 #567）
+DECISION_IP_ALLOW = ("192.0.2.", "198.51.100.", "203.0.113.", "127.", "0.0.0.0", "255.")
 #: 顧客 Repository の名前の形（`customer-<会社>-<部品>`）
 DECISION_CUSTOMER = re.compile(r"(?<![0-9A-Za-z_.-])customer-[0-9A-Za-z_]+-[0-9A-Za-z_]+", re.ASCII | re.I)
 #: GitHub の URL の `<owner>/<名前>`
@@ -2007,8 +2010,8 @@ def _decision_refusals(text: str, what: str) -> None:
     t = _bare(text, "NFKC")
     if re.search(_mark_re(), _norm(text)):
         raise Stop(f"{what} に人の確認・人の判断の印の言葉があります（決定の記録は、人の確認でも merge の判断でもない）")
-    if DECISION_IP.search(t):
-        raise Stop(f"{what} に IP の形があります（決定の記録に写さない）")
+    if any(not m[0].startswith(DECISION_IP_ALLOW) for m in DECISION_IP.finditer(t)):
+        raise Stop(f"{what} に IP の形があります（決定の記録に写さない。文書用の番地と手元の番地は通す）")
     known = {k.casefold() for k in KNOWN}
     if DECISION_CUSTOMER.search(t):
         raise Stop(f"{what} に顧客 Repository の名前の形（customer-<会社>-<部品>）があります（決定の記録に写さない）")

@@ -449,7 +449,7 @@ class TheFirstContentTest(unittest.TestCase):
                for p in (ROOT / N.TEMPLATE).rglob("*") if p.is_file() and "__pycache__" not in p.parts}
         for rel in ("CLAUDE.md", "pyproject.toml", "src/case_package/__init__.py", "src/case_package/cli.py",
                     "src/case_package/cores.py", "src/case_package/launch.py", "src/case_package/assembly.py",
-                    "src/case_package/__main__.py", "tests/product/core_fakes.py"):
+                    "src/case_package/drift.py", "src/case_package/__main__.py", "tests/product/core_fakes.py"):
             self.assertIn(rel, tpl)
         # 目標の形に無い置き場と、 案件を受ける前の記録（2026-11-26 の利用者の選択 1-a）は置かない
         self.assertFalse({"app/README.md", "manifests/README.md", "quick-diagnosis/README.md", "poc/README.md"} & tpl)
@@ -881,8 +881,9 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             # 雛形の守りの試験がそろっている（外すと、 どの案件にも当てはまる守りが抜ける）
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
-                             ["test_doctor.py", "test_guard_policy_sample.py", "test_guard_policy_source.py",
-                              "test_launch.py", "test_main.py", "test_no_core_import.py", "test_pyproject.py"])
+                             ["test_doctor.py", "test_drift.py", "test_guard_policy_sample.py",
+                              "test_guard_policy_source.py", "test_launch.py", "test_main.py", "test_no_core_import.py",
+                              "test_pyproject.py"])
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版と同じ MAJOR.MINOR の版（「.0」から選んだ版まで。

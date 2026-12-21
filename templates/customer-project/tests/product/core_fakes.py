@@ -5,8 +5,8 @@
 `03_customer_development/customer_specific_development.md` の「案件の試験と Core」）。 土台と部品そのものの振る舞いは撮像側の
 Core の試験に任せ、 本物の Core と組んだ確かめは、 組を進めて起こし直すときの止める前の照らし（`serve --check`）で行う。
 
-- 偽物が持つのは、 骨組み（`launch.py`・`assembly.py`）が使う名前と口の形（項目の名前と既定・引数の並び）だけ。 呼ばれた
-  物を `Fakes.calls` に残し、 答えは `Fakes` の属性で替えられる。 Core のコードを写さず、 Core のモジュールを読み込まない
+- 偽物が持つのは、 骨組み（`launch.py`・`assembly.py`・`drift.py`）が使う名前と口の形（項目の名前と既定・引数の並び）だけ。
+  呼ばれた物を `Fakes.calls` に残し、 答えは `Fakes` の属性で替えられる。 Core のコードを写さず、 Core のモジュールを読み込まない
 - 口の形は、 撮像側の `docs/public_api.md` の「製品の起動の土台」「組み立ての部品」の表と例に合わせる（`versions.yaml` で
   選んだ版の公開の面）。 Core の版を上げて口が変わったら、 同じ Pull Request でここも直す
 - 案件が土台と部品のほかの口（`precheck`・`ui_app`・`Plan`・`profile_of` など）を使うときは、 ここに同じ形で足す
@@ -26,7 +26,7 @@ PARENT = "mirumeai_gdm_inspection_engine"
 LAUNCH = f"{PARENT}.product_launch"
 ASSEMBLY = f"{PARENT}.recipe_assembly"
 #: 骨組みの、 起動の土台と組み立ての部品を読み込むモジュール（偽物を入れた中で読み込み直す）
-CASE_MODULES = ("case_package.launch", "case_package.assembly")
+CASE_MODULES = ("case_package.launch", "case_package.assembly", "case_package.drift")
 
 
 # ---------------------------------------------------------------------------- 起動の土台（product_launch）の口
@@ -136,11 +136,26 @@ class ProductRecipe:
     judge: "dict | None"
 
 
+@dataclass
+class ProductFiles:
+    written: "list[str]" = field(default_factory=list)
+    drift: "dict[str, list[str]]" = field(default_factory=dict)
+    overwritten: "list[str]" = field(default_factory=list)
+    backups: "list[Path]" = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Draft:
+    doc: dict
+    left_out: "tuple[str, ...]" = ()
+
+
 # ---------------------------------------------------------------------------- 偽物のモジュール
 
 class Fakes:
     """偽物の 2 つのモジュール（`product_launch`・`recipe_assembly`）と、 呼ばれた物の記録（`calls`。 呼ばれた順の
-    `(口の名前, 引数…)`）。 答え（`code`・`case`・`machine`・`products`・`assembled`）は属性で替えられる。"""
+    `(口の名前, 引数…)`）。 答え（`code`・`case`・`machine`・`products`・`assembled`・`drafted`・`files`）は属性で替えられる。
+    `files` は `product_files` の答えを返す関数（渡された製品の名前の並び・`dry`・`overwrite` を受ける）。"""
 
     def __init__(self) -> None:
         self.calls: "list[tuple]" = []
@@ -152,12 +167,17 @@ class Fakes:
                                      extra_origins=(), profile={})
         self.products: "tuple[ProductRecipe, ...]" = ()
         self.assembled = Assembled(profile=Path("/fake/config/configs/profiles/case-a.json"))
+        self.drafted = Draft(doc={"schema_version": 1, "product": "p1", "capture": {}})
+        self.files: "Callable[[tuple[str, ...], bool, tuple[str, ...]], ProductFiles]" = \
+            lambda names, dry, overwrite: ProductFiles()
         self.product_launch = _module(LAUNCH, Product=Product, Machine=Machine, AssembleRequest=AssembleRequest,
                                       Assembled=Assembled, Refused=Refused, Failed=Failed, main=self._main)
         self.recipe_assembly = _module(ASSEMBLY, RecipeError=RecipeError, AssemblyError=AssemblyError, Parts=Parts,
                                        Case=Case, MachineConfig=MachineConfig, ProductRecipe=ProductRecipe,
+                                       ProductFiles=ProductFiles, Draft=Draft,
                                        load_case=self._load_case, load_machine=self._load_machine,
-                                       load_products=self._load_products, assemble=self._assemble)
+                                       load_products=self._load_products, assemble=self._assemble,
+                                       product_files=self._product_files, draft=self._draft)
 
     def names(self) -> "list[str]":
         """呼ばれた口の名前（順に）。"""
@@ -186,6 +206,16 @@ class Fakes:
         self.calls.append(("assemble", request, case, machine, products))
         return self.assembled
 
+    def _product_files(self, work_root, products: "Sequence[ProductRecipe]", *, dry: bool = False,
+                       overwrite: "Sequence[str]" = (), backup_root=None) -> ProductFiles:
+        names = tuple(p.name for p in products)
+        self.calls.append(("product_files", work_root, names, dry, tuple(overwrite), backup_root))
+        return self.files(names, dry, tuple(overwrite))
+
+    def _draft(self, work_root, name: str) -> Draft:
+        self.calls.append(("draft", work_root, name))
+        return self.drafted
+
 
 def _module(name: str, **items) -> types.ModuleType:
     mod = types.ModuleType(name)
@@ -204,8 +234,8 @@ def _forget() -> None:
 
 @contextmanager
 def installed() -> Iterator[Fakes]:
-    """偽物を撮像側の公開の面の名前で入れる。 中で読み込んだ骨組み（`launch.py`・`assembly.py`）は偽物を使う。 出るときに
-    元に戻し、 骨組みのモジュールも外す（偽物を読んだ物を、 ほかの試験に残さない）。"""
+    """偽物を撮像側の公開の面の名前で入れる。 中で読み込んだ骨組み（`launch.py`・`assembly.py`・`drift.py`）は偽物を使う。
+    出るときに元に戻し、 骨組みのモジュールも外す（偽物を読んだ物を、 ほかの試験に残さない）。"""
     fakes = Fakes()
     parent = _module(PARENT, product_launch=fakes.product_launch, recipe_assembly=fakes.recipe_assembly)
     with mock.patch.dict(sys.modules, {PARENT: parent, LAUNCH: fakes.product_launch,

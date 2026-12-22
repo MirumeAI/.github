@@ -1110,6 +1110,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 f'"tag_object": "{"c" * 40}", "commit": "{self.p1}", '
                 '"wheel": "mirumeai_gdm_inspection-1.2.3-cp310-cp310-linux_x86_64.whl", '
                 f'"wheel_sha256": "{"d" * 64}", "sha256sums_sha256": "{"e" * 64}"}}}}\n')
+        self.lock = lock
         # v0.2.0 は前の名前の lock（pdm.lock.json）だけ（段 6 で読まなくした。 #281）。 v0.3.0 は今の名前の lock だけ。
         # v0.5.0 は今の名前の lock と、 違う PDM を選ぶ前の名前の lock（前の名前は読まないので、 今の名前の lock に従う）
         self.i2 = self.commit(self.ia, "pdm.lock.json", lock)
@@ -1183,6 +1184,34 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"versions.yaml: 撮像側の {tag} の gdm_inspection.lock.json を読めません", out)
                 self.assertNotIn("照らした", out)
+
+    def test_the_gdm_section_is_read_by_the_new_and_the_former_name(self) -> None:
+        """lock の GDM の節を、 新しい名前 `gdm_inspection` を先に、 無ければ前の名前 `pdm` で読む（#589。
+        MirumeAI/development-docs#1226 の表 N13）。 両方あって中身が同じなら通し、 違えば止める（どちらを信じるか
+        決められない）。 前の名前だけの lock は上の試験のとおり今どおり通る。"""
+        section = json.loads(self.lock)["pdm"]
+        other = dict(section, version="1.2.4", tag="v1.2.4", commit=self.p2)
+        done = "gdm_inspection v1.2.3（タグ・commit・lock を Core の写しで照らした）"
+        mixed = "の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm で違います"
+        forms = {
+            "新しい名前だけ": ({"gdm_inspection": section}, 0, done),
+            "両方が同じ": ({"gdm_inspection": section, "pdm": section}, 0, done),
+            "両方が違う": ({"gdm_inspection": section, "pdm": other}, 1, mixed),
+            "両方が違う（前の名前が合う）": ({"gdm_inspection": other, "pdm": section}, 1, mixed),
+            "新しい名前の節が違う版": ({"gdm_inspection": other}, 1,
+                                       "gdm_inspection の行が撮像側の v0.7.4 の gdm_inspection.lock.json（v1.2.4）と違います"),
+        }
+        for n, (label, (sections, want, needle)) in enumerate(forms.items()):
+            with self.subTest(form=label):
+                tag = f"v0.7.{n}"
+                body = json.dumps({"schema_version": 1, **sections}) + "\n"
+                commit = self.commit(self.ia, "gdm_inspection.lock.json", body)
+                self.git(self.ia, "tag", "-a", tag, "-m", f"Product Release {tag}")
+                code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
+                self.assertEqual(code, want, out)
+                self.assertIn(needle, out)
+                if want:
+                    self.assertNotIn("照らした", out)
 
     def test_the_former_variable_names_stop(self) -> None:
         """段 6 で替えた前の変数の名前（CORE_ROOT_IMAGE_ACQUISITION_PDM・CORE_ROOT_PDM）で Core の写しを渡すと、 黙って

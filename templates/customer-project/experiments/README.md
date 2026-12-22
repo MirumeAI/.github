@@ -31,6 +31,6 @@ Core は入れた版の公開の面だけを使い、内部を直に import し�
 - 機体とその中の機器（カメラなど）の IP・製造番号（この案件の物も）
 - ほかの案件の値
 
-Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み）と、正本の `.gitignore` が外す形のファイルは、Required Verification が止めます（再利用 workflow の入力 `run-standard-layout-check`。`MirumeAI/.github` の `scripts/ci/standard_layout_check.py`）。画像・数の配列・ログ・表の形のファイルはその検査が止めず、混入の検査もこの置き場を照らさないので、`experiments/` を変える Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見ます。
+Pull Request がこの置き場に足した生成物の形（PDF・Office の文書・圧縮・モデルの重みと、この置き場の下だけは画像〔`.png`・`.jpg`・`.bmp`・`.tif` など〕と数の配列〔`.npy`・`.npz`〕も）と、正本の `.gitignore` が外す形のファイルは、Required Verification が止めます（再利用 workflow の入力 `run-standard-layout-check`。`MirumeAI/.github` の `scripts/ci/standard_layout_check.py`。画像と数の配列は 2026-12-22 の利用者の決定 3-a。`MirumeAI/.github#586`）。ログ・表の形（CSV など）のファイルはその検査が止めず、混入の検査もこの置き場を照らさないので、`experiments/` を変える Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見ます。
 
 正本: `MirumeAI/development-docs` の `01_getting_started/development_standard.md` の 2 章、`03_customer_development/customer_repository_structure.md`、`03_customer_development/customer_specific_development.md` の「顧客 Repository での開発」

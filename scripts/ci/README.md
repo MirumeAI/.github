@@ -20,16 +20,17 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。名指しの承認で消す検査の作業の場所の残り（前の版の道具がシステムの一時の置き場に作った `mirume-rv-*` と、利用者の cache の `mirumeai/w/<数>` の止めた検査の残り）は、`--count-leftovers` で数えて控え（名前と同一性〔dev・inode・作られた時刻のナノ秒の値〕を案件のフォルダの `.cache/rv-leftovers.txt` に書き、標準出力には数・番号・数えた時刻と承認の文の形だけを出す）、案件の責任者が承認した後に `--remove-leftovers <数えた時刻> --tmp <数> --w <番号>` で、流れている検査（process と錠）が無いときに、控えと同一性の合う物だけを消す（控えは 1 回で使い切る。#432）。 |
 | `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406。Core は写しを持たずに読める。下の「変異の確かめの仕組みを正本から読む」）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |
-| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り〔前は両 Core の表が Core の写しに当てていた。#509〕と、開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーの守り〔#470〕と、組の venv を配布物から入れる形〔`--release`。#520〕の守りと、顧客 Repository の変異の表を流す道具 `case_mutation.py` の守り〔#446〕）。この Repository の CI が流す。 |
+| `mutation_check.py` | この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表（Core の表と同じ形。今は現場の値の混入の検査の守り〔前は両 Core の表が Core の写しに当てていた。#509〕と、開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーの守り〔#470〕と、組の venv を配布物から入れる形〔`--release`。#520〕の守りと、顧客 Repository の変異の表を流す道具 `case_mutation.py` の守り〔#446〕と、Core の決め打ちの検査 `hardcode_check.py` の守り〔#585〕）。この Repository の CI が流す。 |
 | `case_mutation.py` | 顧客 Repository の変異の表（`tests/mutation_table.py`）を、正本（この Repository）の clone から流す（顧客 Repository は表だけを持ち、道具と仕組みは写さない。Required Verification ではない。#446）。下の「顧客 Repository の変異の表」。 |
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true。`evaluation/` を持たない Repository では照らす物が無い〕で流す。#457）。 |
 | `standard_layout_check.py` | 顧客 Repository の置き場と Git に入れる物が、開発の標準（1 章の置き場・3 章の「生成物は Git に入れない」）から外れていないかを照らす。Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み。試しの道具のコードの置き場 `experiments/` の下だけは、画像と数の配列〔`.npy`・`.npz`〕も。2026-12-22 の利用者の決定 3-a。#586）と、雛形の根と正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore`〔#436。写しを置く前の案件でも正本の型で照らす〕が外す形のファイル、雛形と決まりの外の根の置き場を止め、今ある外れは止めずに数える（物差しが読む 1 行の JSON `standard-layout-counts:`。名前・道・値を入れない。development-docs#967）。顧客 Repository かは名前〔`customer-` で始まる〕で見分け、ほかの Repository では照らさない。事業の雛形の無い案件〔`versions.yaml` の `core_set: machine_vision`〕は根の並びを数えるだけ。例外の一覧は道具の中に決まりの文書の根拠つきで持つ。再利用 workflow の入力 `run-standard-layout-check`〔既定 true〕で流す。#404）。 |
+| `hardcode_check.py` | Core の決め打ち（閉じた値の表・案件の値の形の定数・大域の状態・読み込みの時の副作用・関数とモジュールの長さ）を AST で読んで数え（import も実行もしない。値を出さない）、各 Core の基準の表（Core の `scripts/ci/hardcode_baseline.json`）と照らして、表に無い当たりと伸びを止める（#585。MirumeAI/development-docs#1242 の X1。再利用 workflow の入力 `run-hardcode-check`〔既定 false。表を置いた Core だけが true にする〕で流す。数えるだけの形〔#583〕は `scripts/platform/` から移した）。下の「Core の決め打ちの検査」。 |
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 
-この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕と、Core の決め打ちを AST で読むだけで数える `hardcode_count.py`〔#583。Required Verification に入れるときは、基準の表と一緒にこの置き場へ移す〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。試しの束を案件のフォルダへ照らして写し、試しの venv に入れるのは、案件のセッションが流す開発の venv の道具の `--try`（`dev/make_venvs.py`。`--try-sums <Core の鍵>=<束の SHA256SUMS の sha256>`・`--try-from <束の置き場>`）で、作った束をその道具が受ける往復は `scripts/platform/test_try_round_trip.py` が照らします（`dev/` の試験は `scripts/platform/` を読みません）。使い方は道具の冒頭の説明にあります。
+この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。試しの束を案件のフォルダへ照らして写し、試しの venv に入れるのは、案件のセッションが流す開発の venv の道具の `--try`（`dev/make_venvs.py`。`--try-sums <Core の鍵>=<束の SHA256SUMS の sha256>`・`--try-from <束の置き場>`）で、作った束をその道具が受ける往復は `scripts/platform/test_try_round_trip.py` が照らします（`dev/` の試験は `scripts/platform/` を読みません）。使い方は道具の冒頭の説明にあります。Core の決め打ちを数える道具（#583）は、基準の表と照らす検査にしてこの置き場へ移しました（`hardcode_check.py`。#585。移した先では正本の検査が読む物）。
 
 ## merge の前の検査（`run_required_verification.py`）
 
@@ -136,6 +137,48 @@ Core は変異の確かめの仕組み（`mutation_engine.py`）を写さず、�
 - 壊すのは一時の写し（仕組みの `copy_repo`。commit していない変更も入る）の上だけです。流す前と後の HEAD と `git status` を比べ、変わっていたら不合格にします。試験は、道具を流した python で、umask 022 で流します（#527 と同じ）
 - 終了コードは仕組みと同じ（0 合格・1 守りの不合格か作業ツリーが変わった・2 流せない・3 時間で止めた）。合格で、流す前に commit していない変更が無いときだけ、記録の行（`変異の確かめ（案件の表）: PASS — head …`。head・表の行の数と sha256・この clone の commit・Python の版・umask。顧客の名前と道は入れない）を出します
 - **Required Verification ではありません。** 顧客 Repository の検査（再利用 workflow）はこの道具を流しません（流すかは決めていません。#446）。門の記録にも使いません。正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験（`test_case_mutation.py`）はこの Repository の検査だけが流し、道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
+
+## Core の決め打ちの検査（`hardcode_check.py`）
+
+Core の新しいコードで決め打ちを足さない決まり（development-docs の `03_customer_development/core_extensibility.md` の 4 章）を照らす検査です（#585。MirumeAI/development-docs#1242 の X1。決定 6-1〜6-4）。道具はこの置き場の 1 つで、各 Core は設定と基準の表（1 つのファイル）だけを持ちます（6-1）。数えるだけの形（#583）は `scripts/platform/` からここへ移しました。照らす Repository のコードは AST で読むだけで、import も実行もしません。出すのはファイル・名前・規則・数か長さだけで、文字の中身・数の値・守りの印の理由は出しません。
+
+**基準の表の置き場と形**（Core の側の物は、Core ごとの Pull Request で作ります）:
+
+- 置き場は各 Core の `scripts/ci/hardcode_baseline.json`（道具の `BASELINE`。BOM なしの UTF-8 の JSON）です。照らすパッケージと長さの目安の設定と、今ある当たりの表を 1 つのファイルに持ちます。`scripts/ci/` の下なので、門の記録の道具の守りの境のファイル（`gate_record.GUARD_DIRS`）に入ります
+- 頭の設定は `schema`（1）・`method`（表を作った数え方の版）・`packages`（照らすパッケージ。Core の根からの相対の道。dir か .py）・`function_lines`・`module_lines`（長さの目安。決定 6-3 の関数 100 行・モジュール 1,000 行より緩められません）です
+- `entries` は今ある当たりを 1 行に 1 つ、`(file, name, rule)` の順（Python の文字の並び）に並べ、重ねません（6-2）。長さの規則（`function_length`・`module_length`）は `length`、ほかの規則は `count` を持ち、足した行は `reason`（理由）を持ちます。守りの印で外した物（`closed_table_guarded`）は入れません。ほかの鍵は断ります
+
+```json
+{
+ "schema": 1,
+ "method": 2,
+ "packages": ["src/<パッケージ>"],
+ "function_lines": 100,
+ "module_lines": 1000,
+ "entries": [
+  {"file": "src/<パッケージ>/a.py", "name": "TABLE", "rule": "closed_table", "count": 1},
+  {"file": "src/<パッケージ>/b.py", "name": "run", "rule": "function_length", "length": 180, "reason": "<足した理由>"}
+ ]
+}
+```
+
+**流し方**:
+
+```bash
+python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core の clone>            # 照らす
+python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core の clone> --shrink   # 表を減る向きにだけ直してから照らす
+python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core の clone> --package <パッケージ> --draft <書く道>   # 初めの表の下書き
+python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core の clone> --package <パッケージ> --count            # 数えるだけ（止めない）
+```
+
+- 各 Core の検査は、Core の workflow の再利用 workflow の呼び出しに入力 `run-hardcode-check: true`（既定 false）を渡して流します。段は引数なしで、`CI_ROOT` の Core を照らします（基準の commit は渡しません。6-2 の a）。手元の正本の検査（`run_required_verification.py`）も同じ段を流します
+- **止まる**（終了コード 1）のは、表に無い当たり・表の当たりが消えた（表から消す）・数の規則で数が表と違う（増えた = 新しい当たり。減った = 表の数を下げる）・長さの規則で長さが表を超えたときです。長さが縮んだときは止めず、`--shrink` で表を下げられると出します。止まる文には決まり（表に足す・数や長さを上げるのは、理由を表の行の `reason` と Pull Request の本文に書いたときだけ。消えた・減った当たりは表から消す・下げる。守りの表は行の印で外す）を出します。**道具は、足した行に理由があるかを照らしません**（基準の commit に頼らないため）。Pull Request で確かめます
+- **照らせない**（終了コード 2）のは、表が無い・表の形の誤り（鍵・並び・重なり・目安を緩めた・規則の名前）・道が無い・Python として読めないファイルのときです
+- `--shrink` は、消えた当たりの行を消し、数と長さを今の値まで下げ、`method` を今の版にして表を書き直します（足さない・上げない）。`--draft` は今の当たりで表を作り、既にある道には書きません（今ある表は `--shrink` か手で直します）
+- 閉じた値の表のうち守りの表（`core_extensibility.md` の 2 章の「変えない」）は、行の印 `# 守り: <理由>` で外します（決定 6-4。#583 の形のまま）
+- **Web の経路の登録**（2026-12-22 の利用者の決定 3-a。数え方の版 2）: 経路の飾り（同じモジュールで `fastapi.APIRouter(...)` だけを置いた名前〔経路の表〕の上の `get`・`post` などの飾り）・`APIRouter(...)`・`Depends(...)`（引数の中の呼び出しも）は数えず、`APIRouter(...)`・`Depends(...)` を小文字の名前に置いても大域の状態に数えません。FastAPI のアプリ（経路の表でない物）への足し込み（`include_router`・`add_middleware`・`mount` の呼び出しと、`middleware`・`on_event`・`exception_handler` の飾り・アプリの上の経路の飾り）は数えます。見分けは名前によらず、同じモジュールで何を置いたかで行います（import した物・ほかの物も置いた名前は経路の表と読みません）。経路の表の上でも、経路の飾りのほかの呼び出し（`router.include_router(...)`・`router.dependencies.append(...)` など）は数えます
+- **正本の検査が読む物**です（`scripts/ci/` に置くので、`gate_record.CANON_NOT_READ` の外）。道具を変えると、ほかの Repository の正本の検査が流し直しになります。数え方を変える（`METHOD` を上げる）と両 Core の表を直す Pull Request が要ります（減った当たりは `--shrink`、増えた当たりは理由をつけて足す）。merge の順を考えます
+- 試験は `test_hardcode_check.py`（この Repository の検査の tools の job）、道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
 
 ## 門の記録と頼みの文（`gate_record.py`）
 

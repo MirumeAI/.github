@@ -25,7 +25,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `release_identity_check.py` | Product Release の識別を確かめる（各 Core の Release の workflow が使う共通の確かめ）。 |
 | `release_record_check.py` | Release と Deployment の記録が形式どおりか確かめる。 |
 | `evaluation_record_check.py` | 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。照らしは `/experiment` の道具〔`.claude/scripts/work-setup.py` の `check`〕と同じ 1 つの実装を読む。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true。`evaluation/` を持たない Repository では照らす物が無い〕で流す。#457）。 |
-| `standard_layout_check.py` | 顧客 Repository の置き場と Git に入れる物が、開発の標準（1 章の置き場・3 章の「生成物は Git に入れない」）から外れていないかを照らす。Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み）と、雛形の根と正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore`〔#436。写しを置く前の案件でも正本の型で照らす〕が外す形のファイル、雛形と決まりの外の根の置き場を止め、今ある外れは止めずに数える（物差しが読む 1 行の JSON `standard-layout-counts:`。名前・道・値を入れない。development-docs#967）。顧客 Repository かは名前〔`customer-` で始まる〕で見分け、ほかの Repository では照らさない。事業の雛形の無い案件〔`versions.yaml` の `core_set: machine_vision`〕は根の並びを数えるだけ。例外の一覧は道具の中に決まりの文書の根拠つきで持つ。再利用 workflow の入力 `run-standard-layout-check`〔既定 true〕で流す。#404）。 |
+| `standard_layout_check.py` | 顧客 Repository の置き場と Git に入れる物が、開発の標準（1 章の置き場・3 章の「生成物は Git に入れない」）から外れていないかを照らす。Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み。試しの道具のコードの置き場 `experiments/` の下だけは、画像と数の配列〔`.npy`・`.npz`〕も。2026-12-22 の利用者の決定 3-a。#586）と、雛形の根と正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore`〔#436。写しを置く前の案件でも正本の型で照らす〕が外す形のファイル、雛形と決まりの外の根の置き場を止め、今ある外れは止めずに数える（物差しが読む 1 行の JSON `standard-layout-counts:`。名前・道・値を入れない。development-docs#967）。顧客 Repository かは名前〔`customer-` で始まる〕で見分け、ほかの Repository では照らさない。事業の雛形の無い案件〔`versions.yaml` の `core_set: machine_vision`〕は根の並びを数えるだけ。例外の一覧は道具の中に決まりの文書の根拠つきで持つ。再利用 workflow の入力 `run-standard-layout-check`〔既定 true〕で流す。#404）。 |
 | `new_customer_repo.py` | 顧客案件の Repository を作る。Organization の Owner が実行する。 |
 | `org_audit.py` | Organization の設定差分（Governance Drift）を読み取りで監査する。 |
 
@@ -125,7 +125,7 @@ Core は変異の確かめの仕組み（`mutation_engine.py`）を写さず、�
 
 ## 顧客 Repository の変異の表（`case_mutation.py`）
 
-顧客 Repository は変異の表（`tests/mutation_table.py`。雛形にある空の表から始める）だけを持ち、道具（`case_mutation.py`）と変異の確かめの仕組み（`mutation_engine.py`）は写さず、この Repository の clone から流します（2026-12-19 の利用者の決定 a。#446。MirumeAI/development-docs#1041。`scripts/screen_walk/` と同じ向き）。守りを足した・直した顧客 Repository の Pull Request で、変異を手で書く代わりに表に行を足して流します。
+顧客 Repository は変異の表（`tests/mutation_table.py`。雛形にある表から始める。雛形の表は、雛形の試験の守りを壊す行〔Core の内部を読まない試験の試しの道具のコードの照らし。#586〕を持つ）だけを持ち、道具（`case_mutation.py`）と変異の確かめの仕組み（`mutation_engine.py`）は写さず、この Repository の clone から流します（2026-12-19 の利用者の決定 a。#446。MirumeAI/development-docs#1041。`scripts/screen_walk/` と同じ向き）。守りを足した・直した顧客 Repository の Pull Request で、変異を手で書く代わりに表に行を足して流します。
 
 ```bash
 <案件の試験の依存を入れた python> <この Repository の clone>/scripts/ci/case_mutation.py --repo <顧客 Repository の作業ツリー>

@@ -13,6 +13,8 @@
   ・開発の venv の道具（`dev/make_venvs.py`）の、 試しの venv（--try）と組の作業ツリーの守りを壊す行（#470。 試しの置き場は #571）と、
     組の venv を配布物から入れる形（--release）の守りを壊す行（#520）
   ・顧客 Repository の変異の表を正本の clone から流す道具（`case_mutation.py`）の守りを壊す行（#446）
+  ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
+    数の配列も止める守りを壊す行（#586）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -346,6 +348,24 @@ MUTATIONS = [
      "        return case.resolve().parent == TRY_ROOT.resolve()\n",
      "        return True\n",
      "dev.test_make_venvs.TrialMain.test_a_case_folder_makes_no_trial"),
+    # ---- 標準の置き場と生成物の検査の、 試しの道具のコードの置き場の画像と数の配列（#586。 2026-12-22 の利用者の決定 3-a） ----
+    # 壊すのは「experiments/ の下の画像と数の配列を止める」「experiments/ の外の画像と数の配列は今どおり止めない」の守り。
+    # 試験は scripts/ci/test_standard_layout.py（一時の dir の偽の顧客 Repository）
+    ("標準の置き場の検査: experiments/ の下の画像と数の配列を生成物と見ない（止めない）",
+     "scripts/ci/standard_layout_check.py",
+     "        if rel.startswith(place) and low.endswith(suffixes):\n",
+     "        if False:\n",
+     "scripts.ci.test_standard_layout.StoppedTest.test_the_experiment_code_place"),
+    ("標準の置き場の検査: 画像と数の配列を、 experiments/ の外でも止める",
+     "scripts/ci/standard_layout_check.py",
+     "        if rel.startswith(place) and low.endswith(suffixes):\n",
+     "        if low.endswith(suffixes):\n",
+     "scripts.ci.test_standard_layout.StoppedTest.test_the_experiment_code_place"),
+    ("標準の置き場の検査: experiments/ の下の数の配列（.npy・.npz）を止めない",
+     "scripts/ci/standard_layout_check.py",
+     '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", (".npy", ".npz")),\n',
+     '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", ()),\n',
+     "scripts.ci.test_standard_layout.StoppedTest.test_the_experiment_code_place"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

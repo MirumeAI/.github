@@ -1,10 +1,13 @@
-"""製品のパッケージ（`src/`）が Core のモジュールを、 公開の面の表の物のほかに読み込まないこと。
+"""製品のパッケージ（`src/`）と試しの道具のコード（`experiments/`）が Core のモジュールを、 公開の面の表の物のほかに読み込まないこと。
 
 決まり（MirumeAI/development-docs の `03_customer_development/customer_specific_development.md` の「Core の入口」）:
-Core の内部を直に import しない。 使うのは各 Core の `docs/public_api.md` の公開の面と差し込みの群だけ。 骨組みが使うのは、
+Core の内部を直に import しない。 使うのは各 Core の `docs/public_api.md` の公開の面と差し込みの群だけ。 表は Core（親の
+パッケージ）ごとに `<親> → <モジュール> → 公開の名前` の形で持ち、 置き場ごとに受ける表を決める（`PLACES`）。 骨組みが使うのは、
 撮像側の起動の土台（`product_launch`）と組み立ての部品（`recipe_assembly`）だけなので（`launch.py`・`assembly.py`・`drift.py`）、
-表（`PUBLIC`）の物を `from mirumeai_gdm_inspection_engine import <モジュール> [as <別名>]` の形で読み込み、 別名の後に
-表の名前だけを書く（`<別名>.<名前>`）ことを受け、 ほかの次を断る:
+`src/` の表（`SRC_FACES`）は撮像側の表（`PUBLIC`）だけ。 試しの道具のコード（`experiments/<Issue 番号>/`。
+MirumeAI/development-docs#1214 の 2026-12-22 の利用者の決定 1-a・2-a）の表（`EXPERIMENT_FACES`）も、 始めは同じ物。
+表の物を `from <親> import <モジュール> [as <別名>]` の形で読み込み、 別名の後に表の名前だけを書く（`<別名>.<名前>`）ことを
+受け、 ほかの次を断る:
 
   ・Core のモジュールの `import`・`from … import`（表の外のモジュール・ほかの形・表の外の名前・別名をそのまま使うこと）
   ・名前を後から決めて読み込む仕組み（`importlib`・`runpy`・`pkgutil` の読み込み、 `exec`・`eval`・`compile`・
@@ -12,8 +15,9 @@ Core の内部を直に import しない。 使うのは各 Core の `docs/publi
   ・Core のモジュールの名前を書いた文字（`-m` で起こす形と `モジュール:属性` の形を含む）
 
 もう 1 つ、 `doctor` と `--version` が Core と起動の命令のモジュールを読み込まないことを、 動かして照らす（Core の無い
-環境でも、 Core の版の確かめに使えるように）。 公開の面のほかの物を使うときは、 撮像側の `docs/public_api.md` にある
-名前だけを、 使う Pull Request で表に足す。
+環境でも、 Core の版の確かめに使えるように）。 公開の面のほかの物を使うときは、 その Core の `docs/public_api.md` にある
+名前だけを、 使う Pull Request で、 使う置き場の表に足す（判定側〔`mirumeai_gdm_inspection`〕の「Python の部品」の物は、
+親ごと足す）。 `experiments/` が無い Repository では、 その置き場は照らす物が無いだけで通る。
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ import importlib.abc
 import io
 import re
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -42,7 +47,7 @@ SYS_TABLES = frozenset({"path", "modules"})
 #: Core のモジュールの名前を頭に持つ文字（`.`・`:` で続くか、 それだけ）
 CORE_NAME = re.compile(r"(?:%s)(?:[.:]|$)" % "|".join(sorted(CORE_TOPS)))
 
-#: 使ってよい公開の面の親（撮像側）と、 モジュール → 公開の名前（撮像側の `docs/public_api.md` の「Python の部品」の
+#: 撮像側の公開の面の親と、 モジュール → 公開の名前（撮像側の `docs/public_api.md` の「Python の部品」の
 #: `product_launch`・`recipe_assembly` の行）。 モジュールの中のほかの名前（土台の部品のモジュールなど）は内部で、 断る
 PUBLIC_PARENT = "mirumeai_gdm_inspection_engine"
 PUBLIC = {
@@ -56,6 +61,14 @@ PUBLIC = {
         "MACHINE_ONLY", "MACHINE_OVERRIDE", "DEV_ONLY", "ASSEMBLED", "DESIGNATIONS", "PRODUCT_TOP", "CAPTURE_KEYS",
         "NOT_IN_RECIPE_TOP", "NOT_IN_RECIPE_PATHS", "OPT_PROFILE_KEYS", "GENERATED_DOC", "RECORD"}),
 }
+#: 置き場ごとに受ける公開の面の表（Core の親 → モジュール → 公開の名前）。 製品のパッケージ（`src/`）は撮像側の上の表だけ
+SRC_FACES = {PUBLIC_PARENT: PUBLIC}
+#: 試しの道具のコード（`experiments/`）が受ける表。 始めは製品のパッケージと同じ物。 判定側の公開の面（判定側の
+#: `docs/public_api.md` の「Python の部品」の `mirumeai_gdm_inspection.runtime` など）は、 使う Pull Request で、 そこにある
+#: 名前だけを親ごと `"mirumeai_gdm_inspection": {"<モジュール>": frozenset({...})}` の形でここに足す（表の試験も一緒に直す）
+EXPERIMENT_FACES = {PUBLIC_PARENT: PUBLIC}
+#: 照らす置き場（根からの道）→ そこで受ける表。 置き場が無い Repository では、 その置き場は照らす物が無いだけ
+PLACES = {"src": SRC_FACES, "experiments": EXPERIMENT_FACES}
 #: 起動の命令と組み立て器と、 ずれを直す命令のモジュール（起動の土台と組み立ての部品を読み込む。 `doctor` は読み込まない）
 LAUNCH_MODULES = ("case_package.launch", "case_package.assembly", "case_package.drift")
 
@@ -72,27 +85,27 @@ def _docstrings(tree) -> "set[int]":
     return out
 
 
-def _public_imports(tree) -> "dict[str, frozenset[str]]":
+def _public_imports(tree, faces) -> "dict[str, frozenset[str]]":
     """表の形で読み込んだ公開の面の別名 → 書いてよい名前。"""
     bound: "dict[str, frozenset[str]]" = {}
     for n in ast.walk(tree):
-        if _is_public_import(n):
+        if _is_public_import(n, faces):
             for a in n.names:
-                bound[a.asname or a.name] = PUBLIC[a.name]
+                bound[a.asname or a.name] = faces[n.module][a.name]
     return bound
 
 
-def _is_public_import(n) -> bool:
-    """`from mirumeai_gdm_inspection_engine import <表のモジュール> [as <別名>]`（並べて書いてもよい）か。"""
-    return isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == PUBLIC_PARENT and bool(n.names) \
-        and all(a.name in PUBLIC for a in n.names)
+def _is_public_import(n, faces) -> bool:
+    """`from <表の親> import <その親の表のモジュール> [as <別名>]`（並べて書いてもよい）か。"""
+    return isinstance(n, ast.ImportFrom) and n.level == 0 and n.module in faces and bool(n.names) \
+        and all(a.name in faces[n.module] for a in n.names)
 
 
-def problems(text: str) -> "list[str]":
-    """源の中で断る所（`<中身>:<行>`。 行の順）。"""
+def problems(text: str, faces: "dict[str, dict[str, frozenset[str]]]" = SRC_FACES) -> "list[str]":
+    """源の中で断る所（`<中身>:<行>`。 行の順）。 受けるのは faces（置き場の表。 既定は製品のパッケージの表）の物だけ。"""
     tree = ast.parse(text)
     docs = _docstrings(tree)
-    bound = _public_imports(tree)
+    bound = _public_imports(tree, faces)
     named: "set[int]" = set()                   # 別名の後に表の名前を書いた所（別名の Name の id）
     found: "list[tuple[int, str]]" = []
     for n in ast.walk(tree):
@@ -101,7 +114,7 @@ def problems(text: str) -> "list[str]":
             if n.attr not in bound[n.value.id]:
                 found.append((n.lineno, f"{n.value.id}.{n.attr}"))
     for n in ast.walk(tree):
-        if _is_public_import(n):
+        if _is_public_import(n, faces):
             continue
         if isinstance(n, ast.Name) and n.id in bound and id(n) not in named:
             found.append((n.lineno, f"{n.id} をそのまま使う"))
@@ -129,6 +142,16 @@ def problems(text: str) -> "list[str]":
     return [f"{what}:{line}" for line, what in sorted(found, key=lambda x: x[0])]
 
 
+def place_hits(root: Path, place: str) -> "tuple[int, list[str]]":
+    """置き場（根からの道）の下の .py の数（下の dir も）と、 その置き場の表で断る所（`<根からの道> <中身>:<行>`）。
+    置き場が無ければ `(0, [])`。"""
+    base = root / place
+    files = sorted(base.rglob("*.py")) if base.is_dir() else []
+    faces = PLACES[place]
+    return len(files), [f"{f.relative_to(root).as_posix()} {hit}" for f in files
+                        for hit in problems(f.read_text(encoding="utf-8"), faces)]
+
+
 def _watched(name: str) -> bool:
     return name.split(".")[0] in CORE_TOPS or name in LAUNCH_MODULES
 
@@ -149,11 +172,75 @@ class _Refuse(importlib.abc.MetaPathFinder):
 class NoCoreImportTest(unittest.TestCase):
 
     def test_src_reads_no_core_module(self) -> None:
-        files = sorted(SRC.rglob("*.py"))
-        self.assertTrue(files)
-        found = [f"{f.relative_to(ROOT)} {hit}" for f in files for hit in problems(f.read_text(encoding="utf-8"))]
+        count, found = place_hits(ROOT, "src")
+        self.assertTrue(count)
         self.assertEqual(found, [], "製品のパッケージが Core のモジュールを、 公開の面の表の外で読み込む（か、 読み込みうる"
                                     "形を使う）")
+
+    def test_experiments_read_no_core_module(self) -> None:
+        """試しの道具のコード（`experiments/<Issue 番号>/` の下の .py）も、 試しの表の外で Core を読み込まない。 置き場が
+        無い・.py が無い Repository では、 照らす物が無いだけで通る。"""
+        _, found = place_hits(ROOT, "experiments")
+        self.assertEqual(found, [], "試しの道具のコードが Core のモジュールを、 公開の面の表の外で読み込む（か、 読み込み"
+                                    "うる形を使う）")
+
+    def test_the_places_are_read_with_their_tables(self) -> None:
+        """置き場ごとに、 下の .py を全部（下の dir も）その置き場の表で照らす。 置き場が無ければ照らす物が無い（拾い方か
+        表の当て方を壊すと、 上の照らしが黙って緩む）。"""
+        self.assertEqual(set(PLACES), {"src", "experiments"})
+        self.assertIs(PLACES["src"], SRC_FACES)
+        self.assertIs(PLACES["experiments"], EXPERIMENT_FACES)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertEqual(place_hits(root, "experiments"), (0, []))
+            exp = root / "experiments"
+            (exp / "12" / "tool").mkdir(parents=True)
+            (exp / "README.md").write_text("from mirumeai_gdm_inspection import runtime\n", encoding="utf-8")
+            (exp / "12" / "run.py").write_text("from mirumeai_gdm_inspection_engine import recipe_assembly as ra\n"
+                                               "CASE = ra.load_case\n", encoding="utf-8")
+            (exp / "12" / "tool" / "judge.py").write_text("from mirumeai_gdm_inspection import runtime\n"
+                                                          "OPEN = runtime.open_runner\n", encoding="utf-8")
+            (exp / "12" / "tool" / "inner.py").write_text("from mirumeai_gdm_inspection_engine.recipe_assembly "
+                                                          "import load_case\n", encoding="utf-8")
+            count, found = place_hits(root, "experiments")
+            self.assertEqual(count, 3)
+            self.assertEqual([h.rsplit(":", 1)[0] for h in found],
+                             ["experiments/12/tool/inner.py from mirumeai_gdm_inspection_engine.recipe_assembly",
+                              "experiments/12/tool/judge.py from mirumeai_gdm_inspection"])
+            # 置き場の表で照らす: 試しの表に判定側を足しても、 製品のパッケージの置き場は今の表のまま断る
+            (root / "src" / "pkg").mkdir(parents=True)
+            (root / "src" / "pkg" / "judge.py").write_bytes((exp / "12" / "tool" / "judge.py").read_bytes())
+            wider = {**EXPERIMENT_FACES, "mirumeai_gdm_inspection": {"runtime": frozenset({"open_runner"})}}
+            with mock.patch.dict(PLACES, {"experiments": wider}):
+                self.assertEqual([h.rsplit(":", 1)[0] for h in place_hits(root, "experiments")[1]],
+                                 ["experiments/12/tool/inner.py from mirumeai_gdm_inspection_engine.recipe_assembly"])
+                self.assertEqual([h.rsplit(":", 1)[0] for h in place_hits(root, "src")[1]],
+                                 ["src/pkg/judge.py from mirumeai_gdm_inspection"])
+
+    def test_the_tables_of_each_place(self) -> None:
+        """置き場ごとの表を決めた形と照らす（試しの道具のコードの表に Core かモジュールを足すと、 上の照らしが黙って緩む）。
+        足すのは、 その Core の `docs/public_api.md` にある物だけを、 使う Pull Request で（この試験も一緒に直す）。"""
+        self.assertEqual(SRC_FACES, {"mirumeai_gdm_inspection_engine": PUBLIC})
+        self.assertEqual(EXPERIMENT_FACES, {"mirumeai_gdm_inspection_engine": PUBLIC})
+
+    def test_a_table_holds_each_core(self) -> None:
+        """表は Core（親）ごとに持て、 読み込みは親の表で照らす（判定側を足す Pull Request の形）。 親の表に無いモジュールと、
+        ほかの親の表のモジュールを取り違えて受けない。"""
+        judge = {"runtime": frozenset({"open_runner"})}
+        faces = {**EXPERIMENT_FACES, "mirumeai_gdm_inspection": judge}
+        src = ("from mirumeai_gdm_inspection import runtime\n"
+               "from mirumeai_gdm_inspection_engine import product_launch\n"
+               "OPEN = runtime.open_runner\n"
+               "P = product_launch.Product\n")
+        self.assertEqual(problems(src, faces), [])
+        self.assertEqual([h.rsplit(":", 1)[0] for h in problems(src)],
+                         ["from mirumeai_gdm_inspection"])
+        bad = ("from mirumeai_gdm_inspection import runtime\n"
+               "X = runtime.method_of\n"
+               "from mirumeai_gdm_inspection import product_launch\n"
+               "from mirumeai_gdm_inspection_engine import runtime as r\n")
+        self.assertEqual([h.rsplit(":", 1)[0] for h in problems(bad, faces)],
+                         ["runtime.method_of", "from mirumeai_gdm_inspection", "from mirumeai_gdm_inspection_engine"])
 
     def test_the_table_of_core_names(self) -> None:
         """名前の表を決めた集合と照らす（表から名前を消すと、 上の照らしが黙って緩む）。"""

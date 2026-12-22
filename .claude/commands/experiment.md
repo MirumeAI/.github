@@ -71,7 +71,7 @@ python3 ~/.claude/scripts/work-setup.py record <Issue番号> <題> --date <YYYY-
 - 先に Baseline を流し、同じデータ・同じ条件で試しを流す。
 - Core は公開の面と差し込みの群だけを使い、内部を直に import しない。認証とライセンスの門番を外さず、迂回しない（development-docs の `CLAUDE.md` の「顧客別開発」）。
 - 動いている組・その設定・採用や保存のように組で使う版を切り替える操作は、先に人に聞く。
-- 試しのコードを顧客 Repository に残すときは、雛形と目標構造にある置き場だけを使う。合う置き場が無ければ、足さずに改善依頼にする（標準の 1 章の「顧客 Repository」）。
+- 試しの道具のコードは、作業ツリーの根の `experiments/<Issue 番号>/` に置く（コードと、その説明の `README.md` だけ。雛形の `experiments/README.md`）。出力は 3 の作業ルートの置き場に置き、コードには作業ルートの道を書かない。採らなかった試しのコードも、8 の記録の Pull Request で一緒に入れる（development-docs#1214 の 2026-12-22 の利用者の決定 1-a・2-a）。置き場の `.py` も、雛形の Core の内部を読まない試験（`tests/product/test_no_core_import.py`）が照らす。顧客 Repository にその置き場の README か試験の照らしがまだ無いときは、雛形の `experiments/README.md` と試験の照らしを、同じ Pull Request で写して足す。
 
 ## 7. 記録を書き終える
 
@@ -90,6 +90,6 @@ python3 ~/.claude/scripts/work-setup.py check evaluation/<記録のファイル>
 
 1. 採用した物は、まずこの顧客 Repository（製品のパッケージ・案件の値）に入れる。2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書く（標準の 5 章）。
 2. Issue に、結論・成功条件を満たしたか・記録のファイル（Repository の中の道）をコメントする（数は記録と同じものだけ）。
-3. 記録の Pull Request を `/pr` の手順で作る（`Closes #<Issue 番号>`）。merge の門は、開発の手順と Pull Request・Review の文書のとおり。
+3. 記録の Pull Request を `/pr` の手順で作る（`Closes #<Issue 番号>`。記録と、採らなかった物も含めた試しの道具のコード〔`experiments/<Issue 番号>/`〕を入れる）。merge の門は、開発の手順と Pull Request・Review の文書のとおり。
 4. merge したら Issue を閉じ、作業ツリー・手元の Branch・`.cache/` の検査の記録を片付ける（標準の 4 章・開発の手順の「7. 片付ける」。取りやめたときは remote の Branch も）。作業ルートの `experiments/<Issue 番号>/` は残す（消すのは人）。
 5. 社内や顧客に見せるレポートが要るときは、標準の 3 章の「クイック診断レポート・PoC 評価レポート・実験レポート」の形で作る（実験レポートは、作業ルートの `reports/` の、作った段の下に置く）。

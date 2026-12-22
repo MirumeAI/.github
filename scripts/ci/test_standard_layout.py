@@ -7,7 +7,8 @@
     止める（終了コード 1）。 照らす Repository の `.gitignore` は読まない（技術仕様書の置き場の写しを置く前の案件でも、
     正本の型で照らす）
   ・Pull Request が根に足した、 雛形・顧客案件を作る道具が足す物・決まりが認める物の外の置き場を止める（移る間の前の形の
-    置き場も、 新しく足すのは止める）
+    置き場も、 新しく足すのは止める）。 雛形の試しの道具のコードの置き場（`experiments/`。 #586）を足しても止めず、 その中に
+    足した生成物の形と正本の `.gitignore` が外す形と、 その中だけは画像と数の配列も止める（置き場の外は今どおり止めない）
   ・今ある外れ（基準にある物）は止めずに数える。 基準にある生成物を変えた Pull Request も止めない。 消した物は見ない。
     名前を変えた物は新しい名前で見る。 スキルの `assets/` の物は数えない（例外の一覧）
   ・差は、 基準と HEAD の共通の祖先から（基準が先に進んでも、 基準の側の外れを数えない）。 GitHub の Pull Request の浅い
@@ -69,8 +70,8 @@ BASE_FILES = {"README.md": "# 案件\n", "versions.yaml": "schema_version: 3\n",
               "evaluation/README.md": "# 評価\n"}
 COUNT_KEYS = {"schema", "customer", "template", "tracked", "root_entries", "root_outside", "root_transitional",
               "root_allowed", "root_missing", "docs_outside", "generated", "generated_documents", "generated_archives",
-              "generated_weights", "generated_ignored_form", "generated_excepted", "pr_checked",
-              "pr_stopped_generated", "pr_stopped_root", "pr_changed_existing"}
+              "generated_weights", "generated_experiment_images", "generated_experiment_arrays", "generated_ignored_form",
+              "generated_excepted", "pr_checked", "pr_stopped_generated", "pr_stopped_root", "pr_changed_existing"}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -160,7 +161,8 @@ class StoppedTest(Base):
         self.assertEqual(c, {"schema": 1, "customer": True, "template": True, "tracked": 9, "root_entries": 7,
                              "root_outside": 0, "root_transitional": 1, "root_allowed": 1, "root_missing": want_missing,
                              "docs_outside": 1, "generated": 1, "generated_documents": 1, "generated_archives": 0,
-                             "generated_weights": 0, "generated_ignored_form": 0, "generated_excepted": 0,
+                             "generated_weights": 0, "generated_experiment_images": 0,
+                             "generated_experiment_arrays": 0, "generated_ignored_form": 0, "generated_excepted": 0,
                              "pr_checked": True, "pr_stopped_generated": 0, "pr_stopped_root": 0,
                              "pr_changed_existing": 0})
 
@@ -250,6 +252,48 @@ class StoppedTest(Base):
         self.assertIn("NG: app（根に足した、 移る間の前の形の置き場（今ある物を移すまで残すだけで、 新しく足さない）", r.stdout)
         for n in ("plugins", "deploy", ".claude", "scripts", ".ci-imports-allow", ".ci-copy-allow"):
             self.assertNotIn(f"NG: {n}", r.stdout)
+
+    def test_the_experiment_code_place(self) -> None:
+        """試しの道具のコードの置き場（`experiments/<Issue 番号>/`。 #586。 MirumeAI/development-docs#1214 の 2026-12-22 の
+        利用者の決定 1-a）は、 根に足しても止めない（雛形の根の並びにある）。 その中に足した生成物の形（モデルの重み・PDF と
+        Office の文書・圧縮）と、 正本の `.gitignore` が外す形は、 ほかの置き場と同じに止める。 この置き場の下だけは、 画像と
+        数の配列も止める（下の dir も。 2026-12-22 の利用者の決定 3-a）。 置き場の外の画像と数の配列は今どおり止めない。"""
+        put(self.repo, {"experiments/README.md": "# 試し\n", "experiments/586/README.md": "# 586\n",
+                        "experiments/586/run.py": "X = 1\n", "src/static/photo.PNG": "x",
+                        "tests/product/data/sample.npy": "x", "evaluation/fig.jpg": "x",
+                        "docs/experiments/plot.png": "x", "src/experiments/table.npz": "x"}, "試しのコードと外の画像")
+        r = self.check()
+        c = self.assert_pass(r)
+        self.assertEqual((c["root_outside"], c["generated_experiment_images"], c["generated_experiment_arrays"]),
+                         (0, 0, 0))
+        put(self.repo, {"experiments/586/best.pt": "x", "experiments/586/model.ONNX": "x",
+                        "experiments/586/report.pdf": "x", "experiments/586/out.zip": "x",
+                        "experiments/586/__pycache__/run.cpython-310.pyc": "x",
+                        "experiments/586/fig.PNG": "x", "experiments/586/out/photo.jpeg": "x",
+                        "experiments/586/a.tiff": "x", "experiments/586/b.bmp": "x",
+                        "experiments/586/feat.npy": "x", "experiments/586/out/feats.NPZ": "x"}, "試しの出力")
+        r = self.check()
+        c = self.assert_fail(r, 11, 0)
+        for rel, why in (("experiments/586/best.pt", "生成物の形（モデルの重み）"),
+                         ("experiments/586/model.ONNX", "生成物の形（モデルの重み）"),
+                         ("experiments/586/report.pdf", "生成物の形（PDF・Office の文書）"),
+                         ("experiments/586/out.zip", "生成物の形（圧縮）"),
+                         ("experiments/586/__pycache__/run.cpython-310.pyc",
+                          "正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形"),
+                         ("experiments/586/fig.PNG", "生成物の形（画像。 experiments/ の下）"),
+                         ("experiments/586/out/photo.jpeg", "生成物の形（画像。 experiments/ の下）"),
+                         ("experiments/586/a.tiff", "生成物の形（画像。 experiments/ の下）"),
+                         ("experiments/586/b.bmp", "生成物の形（画像。 experiments/ の下）"),
+                         ("experiments/586/feat.npy", "生成物の形（数の配列。 experiments/ の下）"),
+                         ("experiments/586/out/feats.NPZ", "生成物の形（数の配列。 experiments/ の下）")):
+            self.assertIn(f"NG: {rel}\n  - {why}（Git に入れない。 開発の標準の 3 章）", r.stdout)
+        for rel in ("experiments/README.md", "experiments/586/README.md", "experiments/586/run.py", "experiments（",
+                    "src/static/photo.PNG", "tests/product/data/sample.npy", "evaluation/fig.jpg",
+                    "docs/experiments/plot.png", "src/experiments/table.npz"):
+            self.assertNotIn(f"NG: {rel}", r.stdout)
+        self.assertEqual((c["generated_experiment_images"], c["generated_experiment_arrays"], c["generated_weights"]),
+                         (4, 2, 2))
+        self.assertIn("画像。 experiments/ の下 4・数の配列。 experiments/ の下 2", r.stdout)
 
     def test_a_changed_existing_generated_file_is_counted_not_stopped(self) -> None:
         put(self.repo, {"docs/old.pdf": "%PDF-1.4 作り直した\n"}, "今ある生成物を作り直す")

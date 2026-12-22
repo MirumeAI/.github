@@ -12,7 +12,8 @@ development-docs#967）が読む 1 行の JSON で出す。
         Pull Request の差（基準と HEAD の共通の祖先から HEAD へ。 共通の祖先を読めなければ基準そのものから。 GitHub の
         Pull Request の checkout は merge の commit 1 つだけで、 その merge の commit と基準の差が Pull Request の差になる）で、
         次を止める（終了コード 1）。 名前の変更は、 消すと足すに分けて新しい名前の側を見る。 消したファイルは見ない。
-          ・足したファイルのうち、 生成物の形（PDF と Office の文書・圧縮・モデルの重み）か、 雛形の根の `.gitignore` と
+          ・足したファイルのうち、 生成物の形（PDF と Office の文書・圧縮・モデルの重み。 試しの道具のコードの置き場
+            `experiments/` の下では、 画像と数の配列も。 #586）か、 雛形の根の `.gitignore` と
             正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore` が外す形に当たる物（例外の一覧に当たる
             物を除く。 技術仕様書の置き場の物は、 写しを置く前の案件でも、 正本の型で照らす。 #436）
           ・根に足した置き場（基準の根に無い名前）のうち、 雛形の根・顧客案件を作る道具が足す物・決まりが認める物の外の物
@@ -88,11 +89,13 @@ DOCS_GITIGNORE = Path(__file__).resolve().parents[2] / DOCS_GITIGNORE_REL
 TECH_GITIGNORE_REL = "docs/技術仕様書/.gitignore"
 TECH_GITIGNORE = Path(__file__).resolve().parents[2] / TECH_GITIGNORE_REL
 
-#: 雛形（`templates/customer-project/`）の根の並び（試験が雛形と比べる）
+#: 雛形（`templates/customer-project/`）の根の並び（試験が雛形と比べる）。 `experiments` は試しの道具のコードの置き場
+#: （#586。 MirumeAI/development-docs#1214 の 2026-12-22 の利用者の決定 1-a。 中の生成物の形は、 ほかの置き場と同じに止め、
+#: 画像と数の配列も止める〔下の `PLACE_KINDS`〕）
 TEMPLATE_ROOT = frozenset({
     ".github", ".gitignore", "CLAUDE.md", "README.md", "acceptance", "config", "customer-profile.yaml", "deploy",
-    "deployment", "dev", "docs", "evaluation", "machines", "pyproject.toml", "recipes", "release", "requirements", "src",
-    "tests", "validation", "versions.yaml"})
+    "deployment", "dev", "docs", "evaluation", "experiments", "machines", "pyproject.toml", "recipes", "release",
+    "requirements", "src", "tests", "validation", "versions.yaml"})
 #: 顧客案件の Repository を作る道具（`new_customer_repo.py`）が、 雛形のほかに正本から写し・作る物の根（ガードと
 #: その回帰テストと設定。 `FROM_CANONICAL`・`SETTINGS`。 試験が比べる）
 TOOL_ROOT = frozenset({".claude", "scripts"})
@@ -133,7 +136,20 @@ GENERATED_KINDS = (
     ("archives", "圧縮", (".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".bz2", ".xz")),
     ("weights", "モデルの重み", (".pt", ".pth", ".onnx", ".ckpt", ".safetensors", ".engine", ".tflite")),
 )
-IGNORED_FORM = "正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形"
+#: 置き場の下だけで生成物とする形（置き場の頭・形の名前・呼び方・拡張子。 大文字と小文字を問わない）。 試しの道具のコードの
+#: 置き場（`experiments/`）はコードと README だけを置き（MirumeAI/development-docs#1214 の決定 1-a）、 試しの出力は作業ルートに
+#: 置くので、 ほかの置き場では素材や試験の材料にもなる形（画像・数の配列）も、 この置き場の下だけは止める（2026-12-22 の
+#: 利用者の決定 3-a。 #586）。 ほかの置き場の扱いは変えない
+EXPERIMENTS_PLACE = "experiments/"
+PLACE_KINDS = (
+    (EXPERIMENTS_PLACE, "experiment_images", "画像。 experiments/ の下",
+     (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif", ".jfif")),
+    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", (".npy", ".npz")),
+)
+#: 生成物の形の名前と呼び方（数の行の鍵 `generated_<名前>` と出力の並び）
+KIND_TITLES = tuple((key, title) for key, title, _ in GENERATED_KINDS) \
+    + tuple((key, title) for _, key, title, _ in PLACE_KINDS)
+IGNORED_FORM ="正本の .gitignore（雛形の根・納品書類の作業場所・技術仕様書の置き場）が外す形"
 
 #: `docs/` の 2 段目の置き場（開発の標準の 3 章の表: 納品書類と社内向けの技術仕様書）
 DOCS_PLACES = frozenset({"マニュアル_仕様書", "技術仕様書"})
@@ -189,10 +205,13 @@ def is_customer(name: str) -> bool:
 
 
 def generated_kind(rel: str) -> "str | None":
-    """生成物の形なら、 形の名前（`GENERATED_KINDS` の 1 つ目）。"""
+    """生成物の形なら、 形の名前（`GENERATED_KINDS` の 1 つ目か、 置き場の下なら `PLACE_KINDS` の 2 つ目）。"""
     low = rel.rsplit("/", 1)[-1].lower()
     for key, _, suffixes in GENERATED_KINDS:
         if low.endswith(suffixes):
+            return key
+    for place, key, _, suffixes in PLACE_KINDS:
+        if rel.startswith(place) and low.endswith(suffixes):
             return key
     return None
 
@@ -314,7 +333,7 @@ def count(paths: "list[str]", template: bool, ignored: "set[str]") -> dict:
     docs_second = {unicodedata.normalize("NFC", p.split("/")[1]) for p in paths
                    if p.startswith("docs/") and p.count("/") >= 1}
     out["docs_outside"] = len(docs_second - DOCS_PLACES)
-    kinds = {key: 0 for key, _, _ in GENERATED_KINDS}
+    kinds = {key: 0 for key, _ in KIND_TITLES}
     kinds["ignored_form"] = 0
     skipped = 0
     for p in paths:
@@ -383,7 +402,7 @@ def main(argv: "list[str] | None" = None) -> int:
             why = []
             kind = generated_kind(rel)
             if kind is not None:
-                why.append("生成物の形（" + next(t for k, t, _ in GENERATED_KINDS if k == kind) + "）")
+                why.append("生成物の形（" + dict(KIND_TITLES)[kind] + "）")
             if rel in ignored:
                 why.append(IGNORED_FORM)
             if why:
@@ -407,7 +426,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 pr_stopped_generated=len(stopped_files) if start is not None else None,
                 pr_stopped_root=len(stopped_roots) if start is not None else None,
                 pr_changed_existing=kept if start is not None else None)
-    gen = "・".join(f"{t} {data['generated_' + k]}" for k, t, _ in GENERATED_KINDS)
+    gen = "・".join(f"{t} {data['generated_' + k]}" for k, t in KIND_TITLES)
     root_text = (f"根の置き場の外れ {data['root_outside']}・移る間の前の形の置き場 {data['root_transitional']}・"
                  f"雛形にあって無い物 {data['root_missing']}" if template else f"根の置き場 {data['root_entries']}")
     print(f"今ある外れ（HEAD の木。 数えるだけで止めません）: {root_text}・docs/ の 2 段目の外れ {data['docs_outside']}・"

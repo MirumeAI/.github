@@ -123,7 +123,7 @@ GDM_READS = ("pyproject.toml", "setup.py", "README.md")
 LOCK_NAME, OLD_LOCK_NAME = "gdm_inspection.lock.json", "pdm.lock.json"
 LOCK_KEYS = ("version", "tag", "tag_object", "commit", "wheel", "wheel_sha256", "sha256sums_sha256")
 ENV_NAMES = "docs/env_names.tsv"
-#: 撮像側の lock が選べる判定側の配布物（撮像側の `pdm_internal.DISTS`）
+#: 撮像側の lock が選べる判定側の配布物（撮像側の `gdm_internal.DISTS`）
 LOCK_DISTS = ("mirumeai-gdm-inspection",)
 SCHEMA = 1
 PYTHON = (3, 10)

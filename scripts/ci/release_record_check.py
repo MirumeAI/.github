@@ -252,9 +252,11 @@ VERSIONS_DEV_SCHEMAS = (1,)
 _DEV_REF = re.compile(r"(?<![A-Za-z0-9_./-])(?:\.\.?/){0,16}dev/|(?<![A-Za-z0-9_./-])\.\.?/dev(?![A-Za-z0-9_./-])"
                       r"|(?<![A-Za-z0-9_.-])dev/config(?![A-Za-z0-9_-])"
                       r"|(?<![A-Za-z0-9_])MIRUME_DEV_CONFIG(?![A-Za-z0-9_])")
-#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前（前の名前 `pdm.lock.json` は段 6 で外した。 #281。 中の
-#: PDM の節の名前は、 撮像側の lock の形のまま `pdm`）
+#: 撮像側の commit にある、 GDM の組合せの lock のファイルの名前（前の名前 `pdm.lock.json` は段 6 で外した。 #281）
 IA_LOCK = "gdm_inspection.lock.json"
+#: lock の中の GDM の節の名前（新しい名前 → 前の名前）。 名前替えの段 2 で、 撮像側は v0.24.0 から新しい名前で書く
+#: （MirumeAI/development-docs#1226 の表 N13）。 新しい名前を先に、 無ければ前の名前を読み、 両方あって中身が違えば止める（#589）
+IA_LOCK_SECTIONS = ("gdm_inspection", "pdm")
 #: 手元の確かめで Core の写しの道を渡す環境の変数。
 CORE_ROOT_ENV = {
     "gdm_inspection_engine": "CORE_ROOT_GDM_INSPECTION_ENGINE",
@@ -714,6 +716,26 @@ def _verify_hashes(key: str, tag: str, commit: str, want: dict, root: str, error
     return None if bad else ref
 
 
+def _locked_gdm(text: str) -> "tuple[object, bool]":
+    """撮像側の lock の文から GDM の節を取る（新しい名前を先に、 無ければ前の名前。 `IA_LOCK_SECTIONS`）。
+
+    返すのは (節, 食い違い)。 読めない・節が無いときの節は None（呼び手が「読めません」で止める）。 両方の名前の節が
+    あって中身が違えば、 食い違いを真にする（どちらを信じるか決められない。 同じ中身なら通す）。
+    """
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None, False
+    if not isinstance(data, dict):
+        return None, False
+    found = [data[k] for k in IA_LOCK_SECTIONS if k in data]
+    if not found:
+        return None, False
+    if any(f != found[0] for f in found[1:]):
+        return None, True
+    return found[0], False
+
+
 def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None" = None) -> dict:
     """Core の写しで、 タグ・commit と、 PDM の行と撮像側の lock を照らす。 chosen と roots の鍵は Core の節の鍵
     （VERSIONS_CORES の鍵）。 hashes は Core の節の鍵 → `versions.yaml` に書いた配布物の hash（形の合う物だけ）で、
@@ -744,10 +766,12 @@ def _verify_cores(chosen: dict, roots: dict, errors: list, hashes: "dict | None"
                       "組合せを確かめられません")
         matched.pop("gdm_inspection", None)
         return matched
-    try:
-        lock = json.loads(text)["pdm"]
-    except (ValueError, KeyError, TypeError):
-        lock = None
+    lock, mixed = _locked_gdm(text)
+    if mixed:
+        errors.append(f"versions.yaml: 撮像側の {ia[0]} の {IA_LOCK} の GDM の節が、 新しい名前 "
+                      f"{IA_LOCK_SECTIONS[0]} と前の名前 {IA_LOCK_SECTIONS[1]} で違います")
+        matched.pop("gdm_inspection", None)
+        return matched
     if not isinstance(lock, dict):
         errors.append(f"versions.yaml: 撮像側の {ia[0]} の {IA_LOCK} を読めません")
         matched.pop("gdm_inspection", None)

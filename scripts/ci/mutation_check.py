@@ -17,6 +17,8 @@
     数の配列も止める守りを壊す行（#586）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
     見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）
+  ・版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守りを
+    壊す行（#589）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -456,6 +458,18 @@ MUTATIONS = [
      '        return 1, "\\n".join(out) + "\\n"\n',
      '        return 0, "\\n".join(out) + "\\n"\n',
      "scripts.ci.test_hardcode_check.CommandLineTest.test_the_ci_root_is_the_root_by_default"),
+
+    # ---- 版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守り（#589） ----
+    ("版の選びの照らし: lock の GDM の節を新しい名前 gdm_inspection で読まない（前の名前の節だけ）",
+     "scripts/ci/release_record_check.py",
+     'IA_LOCK_SECTIONS = ("gdm_inspection", "pdm")\n',
+     'IA_LOCK_SECTIONS = ("pdm",)\n',
+     "scripts.ci.test_release_record.VersionsAgainstCoreCopiesTest.test_the_gdm_section_is_read_by_the_new_and_the_former_name"),
+    ("版の選びの照らし: lock の新しい名前と前の名前の GDM の節が違っても止めない（新しい名前の節を信じる）",
+     "scripts/ci/release_record_check.py",
+     "    if any(f != found[0] for f in found[1:]):\n        return None, True\n",
+     "",
+     "scripts.ci.test_release_record.VersionsAgainstCoreCopiesTest.test_the_gdm_section_is_read_by_the_new_and_the_former_name"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

@@ -1,23 +1,64 @@
 #!/usr/bin/env python3
-"""Core の決め打ちを、 AST で読むだけで数える（#583。 MirumeAI/development-docs#1242 の E2。 決定 6-1〜6-4）。
+"""Core の決め打ちを AST で読んで数え、 各 Core の基準の表と照らす（#585。 MirumeAI/development-docs#1242 の X1。
+決定 6-1〜6-4。 数えるだけの形は #583〔E2〕で `scripts/platform/` に入れ、 ここへ移した）。
 
 **なぜ要るか。** 今ある検査は顧客の名前と値・層の参照・変異の表で、 決め打ち（閉じた値の表・案件の値の形の定数・
-大域の状態・読み込みの時の副作用・関数とモジュールの長さ）を見る物が無い。 決め打ちの検査は、 この正本の道具 1 つと
-各 Core の設定と基準の表で、 表に無い当たりと伸びだけを止める形に決まった（2026-12-22 の利用者の決定 6-1〜6-4）。
-その前に、 基準の表の大きさと、 印で外す守りの表の数を数えて確かめる。 **この道具は数えるだけで、 止めない。**
-Required Verification・再利用 workflow・変異の表には入れない（入れるのは X1。 そのとき `scripts/ci/` へ移す）。
+大域の状態・読み込みの時の副作用・関数とモジュールの長さ）を見る物が無かった。 決まり（development-docs の
+`03_customer_development/core_extensibility.md` の 4 章）は、 新しいコードで決め打ちを足さないことで、 照らすのは
+この正本の道具 1 つと、 各 Core の設定と基準の表（6-1）。 基準の表は今ある当たりをファイル・名前・規則で並べた表で、
+減る向きにだけ動き（6-2）、 表に無い当たりと伸びだけを止める。
 
-    python3 scripts/platform/hardcode_count.py --root <Core の clone> --package <パッケージの道> [--package ...]
-        [--json <道>] [--tsv <道>] [--function-lines 100] [--module-lines 1000]
+    python3 scripts/ci/hardcode_check.py [--root <Core の clone>]            # 照らす（既定）
+    python3 scripts/ci/hardcode_check.py [--root <Core の clone>] --shrink   # 表を減る向きにだけ直してから照らす
+    python3 scripts/ci/hardcode_check.py --root <clone> --package <道> [--package ...] --draft <書く道>
+    python3 scripts/ci/hardcode_check.py --root <clone> --package <道> [--package ...] --count [--json <道>] [--tsv <道>]
 
-        `--root` の下の `--package`（`--root` からの相対の道。 dir か .py）の下の .py を全部読み、 規則ごとの数を標準出力に
-        出す。 `--json`・`--tsv` を渡すと、 ファイル・名前・規則で並べた当たりの一覧も書く（後で基準の表にできる形。
-        `--root` の下には書かない）。
+    `--root` の既定は環境変数 `CI_ROOT`（無ければ今の dir）。 各 Core は再利用 workflow の入力 `run-hardcode-check` で
+    流す（段は引数なしで、 `CI_ROOT` に Core を渡す）。
+
+**基準の表**（各 Core の `BASELINE` = `scripts/ci/hardcode_baseline.json`。 BOM なしの UTF-8 の JSON。 設定と表を 1 つの
+ファイルに持つ）:
+
+    {
+     "schema": 1,
+     "method": 2,
+     "packages": ["src/<パッケージ>"],
+     "function_lines": 100,
+     "module_lines": 1000,
+     "entries": [
+      {"file": "src/<パッケージ>/a.py", "name": "TABLE", "rule": "closed_table", "count": 1},
+      {"file": "src/<パッケージ>/b.py", "name": "run", "rule": "function_length", "length": 180, "reason": "<理由>"}
+     ]
+    }
+
+  ・`packages`: 照らすパッケージ（`--root` からの相対の道。 dir か .py。 空にしない・重ねない）
+  ・`function_lines`・`module_lines`: 長さの目安。 1 以上で、 決定 6-3 の値（`FUNCTION_LINES`・`MODULE_LINES`）以下
+    （厳しくはできるが、 緩めない）
+  ・`method`: 表を作った数え方の版。 道具の版（`METHOD`）と違っても止めないが、 出力に出す（`--shrink` が今の版にする）
+  ・`entries`: 行を (file, name, rule) の順（Python の文字の並び）に並べ、 重ねない。 長さの規則（`LENGTH_RULES`）は
+    `length`（今の長さ）、 ほかの規則は `count`（当たりの数）を持つ。 `reason`（空でない文字）は足した理由。 ほかの鍵は
+    断る。 `closed_table_guarded`（守りの印で外した物）は表に入れない
+
+**止まる条件**（終了コード 1。 止まった当たりを全部出す）:
+
+  1. 表に無い当たり（ファイル・名前・規則が表に無い）
+  2. 表の当たりが消えた（表から消す）
+  3. 数の規則で、 当たりの数が表の数と違う（増えた = 新しい当たり。 減った = 表の数を下げる。 減る向きにだけ動く）
+  4. 長さの規則で、 長さが表の長さを超えた（縮んだときは止めず、 `--shrink` で表を下げられると出す）
+
+止まるときは、 決まり（表に足す・数や長さを上げるのは、 理由を表の行の `reason` と Pull Request の本文に書いたときだけ。
+消えた・減った当たりは表から消す・下げる。 守りの表は行の印で外す）を出す。 **道具は、 足した行に理由があるかを照らさない**
+（基準の commit に頼らない。 6-2 の a。 Pull Request で確かめる）。
+
+`--shrink` は、 消えた当たりの行を消し、 数と長さを今の値まで下げ、 `method` を今の版にして表を書き直す（足さない・
+上げない）。 書き直した後に照らし、 足す当たりや伸びが残れば止まる。 `--draft` は今の当たりで表を作り、 渡した道に書く
+（初めの表と、 数え方を変えた後の見比べに使う。 既にある道には書かない）。 `--count` は数えるだけで止めない（#583 の形。
+当たりの一覧は `--root` の下に書かない）。
 
 **照らす Repository のコードを import しない。** `ast` と `tokenize` で読むだけで、 読み込みも実行もしない。
 
 **当たりの値を出さない。** 出すのは、 ファイル（`--root` からの道）・名前（変数・関数・呼び出す物の名前）・規則・
-種類・行の番号・数・長さだけ。 文字の中身・数の値・`# 守り:` の理由は、 標準出力にも JSON にも TSV にも出さない
+種類・行の番号・数・長さだけ。 文字の中身・数の値・`# 守り:` の理由は、 標準出力にも JSON にも TSV にも表にも出さない
 （案件の値が出力に混ざらないため）。 読めないファイルの知らせも、 道と行の番号だけにする。
 
 規則（`RULES`。 「モジュールの段」は、 読み込みの時に流れる文: モジュールの頭の文と、 その中の `if`・`try`・`with`・
@@ -27,27 +68,42 @@ Required Verification・再利用 workflow・変異の表には入れない（�
    `tuple(...)` などで包んだ物と `dict(a=..., b=...)` も）で、 同じモジュールの関数（メソッド・lambda も）の中で
    `in`・`not in` の右か、 `==`・`!=` のどちらかの側に名前（`X`・`X[...]`・`X.keys()`・`set(X)` など）で出る物。
    文の 1 行目の行末か、 すぐ上の行だけの注釈に `# 守り: <理由>`（理由は空でない）がある物は数えず、
-   `closed_table_guarded` に別に数える（決定 6-4）
+   `closed_table_guarded` に別に数える（決定 6-4。 表に入れず、 止めない）
 2. `case_value`: モジュールの段の代入の値の中の、 絶対の道（`ABS_PREFIXES` で始まる文字・Windows の道）・IPv4 の形
    （`0.0.0.0` と `127.` を除く）・時刻帯の形（`HH:MM` が 2 つ以上か、 `datetime.time(...)` が 2 つ以上）・整数 4 つ以上の
    組（tuple・list）。 種類に `path`・`ipv4`・`time_window`・`int_tuple` を出す
 3. `global_state`: モジュールの段で名前に置いた可変の物（dict・list・set の字と内包、 `MUTABLE_CALLS` の呼び出し）と、
-   呼び出しの結果を小文字の入る名前に置く物（`IMMUTABLE_RESULTS` の呼び出しを除く）。 関数の中の `global` 文の名前も
+   呼び出しの結果を小文字の入る名前に置く物（`IMMUTABLE_RESULTS` と `WEB_DECLARATIONS` の呼び出しを除く）。 関数の中の
+   `global` 文の名前も
 4. `import_side_effect`: モジュールの段の呼び出しと飾り（`ALLOWED_CALLS` を除く）。 数えない物: 同じモジュールの段の
    NamedTuple・dataclass を作る呼び出し・モジュールの段で入れ物の字を置いた名前の `READ_METHODS`・pathlib の結果の上の
    `PATH_METHODS`・内包の中で縛った名前の上の呼び出し・数える呼び出しの結果の上の呼び出し（`os.getenv(...).split()` は
    `os.getenv` の 1 つ）。 飾りは飾りの呼び出し 1 つと数え、 引数の中は数えない。 関数の引数の既定値と、 クラスの中身の
    文は数えない。 `sys.path` の書き換え（`site.addsitedir` も）と `os.environ` への書き込み（`os.putenv`・
    `os.unsetenv` も）は、 どこにあっても数え、 名前を `<所>:sys.path`・`<所>:os.environ` にする（`<所>` は関数の
-   名前か `<module>`）
-5. `function_length`・`module_length`: `def` の行から終わりまでが `--function-lines`（既定 100。 決定 6-3）を超える
-   関数と、 行の数が `--module-lines`（既定 1,000）を超えるモジュール。 数の代わりに長さを出す
+   名前か `<module>`）。
+   **Web の経路の登録**（2026-12-22 の利用者の決定 3-a。 #585）: 経路の飾り（同じモジュールの段で `ROUTER_CALLS` の
+   呼び出しだけを置いた名前〔経路の表〕の上の、 `ROUTE_METHODS` の飾り。 `@router.get(...)` など）・経路の表を作る
+   呼び出し（`APIRouter(...)`）・`Depends(...)`（`WEB_DECLARATIONS`。 飾りの引数と同じく、 引数の中の呼び出しも宣言の
+   設定と読んで数えない）は数えない。 FastAPI のアプリ（経路の表でない物。
+   `app = FastAPI()` など）への足し込み（`include_router`・`add_middleware`・`mount` の呼び出しと、 `middleware`・
+   `on_event`・`exception_handler`・経路の飾り）は今までどおり数える。 見分けは名前によらず、 同じモジュールで何を
+   置いたかで行う（import した物・ほかの物も置いた名前は、 経路の表と読まない）。 経路の表の上でも、 経路の飾りの
+   ほかの呼び出し（`router.include_router(...)`・`router.dependencies.append(...)` など）は数える
+5. `function_length`・`module_length`: `def` の行から終わりまでが目安（既定 100。 決定 6-3）を超える関数と、 行の数が
+   目安（既定 1,000）を超えるモジュール。 数の代わりに長さを出す
 
 名前は、 import の別名を元の名前に直して出す（`from pathlib import Path` の `Path(...)` は `pathlib.Path`、
 呼び出しの結果の上の呼び出しは `pathlib.Path().resolve`）。 同じファイル・名前・規則の当たりは 1 行にまとめ、 数と
-行の番号を並べる（長さの規則は一番長い物の長さ）。 数え方を変えたら `METHOD` を上げる。
+行の番号を並べる（長さの規則は一番長い物の長さ）。 数え方を変えたら `METHOD` を上げる（各 Core の表は、 減った当たりを
+`--shrink` で、 増えた当たりを理由つきで足す Pull Request で直す。 道具を変えると両 Core の検査が古くなるので、 merge の
+順を考える）。
 
-終了コード: 0 は数えた、 2 は数えられない（引数の誤り・道が無い・読めないファイル・出力の道が `--root` の下）。
+終了コード: 0 は表のとおり（`--count`・`--draft` は書けた）、 1 は止まった、 2 は照らせない（引数の誤り・表が無い・
+表の形の誤り・道が無い・読めないファイル・書く道の誤り）。
+
+**正本の検査が読む物。** `scripts/ci/` に置くので `gate_record.CANON_NOT_READ` の外（変えると、 ほかの Repository の
+正本の検査が流し直しになる）。 試験は `scripts/ci/test_hardcode_check.py`、 守りを壊す行は `scripts/ci/mutation_check.py`。
 
 このリポジトリは **Public**。 ここに顧客名・案件の値・社内 URL・IP アドレスを書かない。
 """
@@ -63,11 +119,15 @@ import tokenize
 import warnings
 from pathlib import Path
 
-#: 出す JSON の形の版（形を変えたら上げる）
+#: 出す JSON（`--count --json`）の形の版（形を変えたら上げる）
 SCHEMA = 1
-#: 数え方の版（規則・許す物の表・当て方を変えたら上げる）
-METHOD = 1
-#: 長さの目安（MirumeAI/development-docs#1242 の決定 6-3 の a）
+#: 基準の表の形の版（形を変えたら上げる）
+BASELINE_SCHEMA = 1
+#: 数え方の版（規則・許す物の表・当て方を変えたら上げる。 2 は Web の経路の登録の扱い〔決定 3-a。 #585〕）
+METHOD = 2
+#: 各 Core の基準の表（設定と表）の道（Core の根から）
+BASELINE = "scripts/ci/hardcode_baseline.json"
+#: 長さの目安（MirumeAI/development-docs#1242 の決定 6-3 の a）。 各 Core の表はこれより緩められない
 FUNCTION_LINES = 100
 MODULE_LINES = 1000
 
@@ -76,10 +136,23 @@ RULES = {
     "closed_table_guarded": "closed_table のうち、行の印 `# 守り: <理由>` で外した物（数えずに別に数える）",
     "case_value": "モジュールの段の定数の、絶対の道・IPv4 の形・時刻帯の形・整数 4 つ以上の組",
     "global_state": "モジュールの段の可変の物と、呼び出しの結果を小文字の名前に置く物と、関数の中の global 文",
-    "import_side_effect": "モジュールの段の呼び出しと飾り（許す物を除く）と、sys.path の書き換えと os.environ への書き込み",
+    "import_side_effect": "モジュールの段の呼び出しと飾り（許す物と Web の経路の登録を除く）と、sys.path の書き換えと "
+                          "os.environ への書き込み",
     "function_length": "関数の行の数が目安を超える物",
     "module_length": "モジュールの行の数が目安を超える物",
 }
+#: 基準の表に入れて照らす規則（守りの印で外した物は止めない）
+TABLE_RULES = tuple(r for r in RULES if r != "closed_table_guarded")
+#: 数の代わりに長さを持つ規則
+LENGTH_RULES = ("function_length", "module_length")
+
+#: Web の経路の表を作る呼び出し（決定 3-a。 名前は別名を直した形）
+ROUTER_CALLS = frozenset({"fastapi.APIRouter", "fastapi.routing.APIRouter"})
+#: 決定 3-a で数えない Web の宣言の呼び出し（経路の表と、 依存の宣言）。 小文字の名前に置いても大域の状態に数えない
+WEB_DECLARATIONS = ROUTER_CALLS | {"fastapi.Depends", "fastapi.param_functions.Depends"}
+#: 経路の表の上の、 経路の飾り（決定 3-a で数えない）
+ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "trace", "api_route",
+                           "websocket", "route", "websocket_route"})
 
 #: 読み込みの時に流れても副作用の無い呼び出しと飾り（`import_side_effect` で数えない）。 名前は別名を直した形
 ALLOWED_CALLS = frozenset({
@@ -106,7 +179,7 @@ ALLOWED_CALLS = frozenset({
     # 時の値と、 錠と文脈の変数を作るだけの物（置く名前によっては `global_state` で数える）
     "datetime.timedelta", "datetime.timezone", "datetime.time", "zoneinfo.ZoneInfo",
     "threading.Lock", "threading.RLock", "threading.Event", "asyncio.Lock", "asyncio.Event", "contextvars.ContextVar",
-})
+}) | WEB_DECLARATIONS
 #: 結果が変わらない物か、 モジュールの段に置く決まりの形の物（小文字の名前に置いても `global_state` で数えない）
 IMMUTABLE_RESULTS = frozenset({
     "frozenset", "tuple", "str", "int", "float", "bool", "bytes", "range", "len", "object", "min", "max", "sum",
@@ -139,9 +212,27 @@ SYS_PATH_METHODS = frozenset({"insert", "append", "extend", "remove", "pop", "cl
 ENVIRON_METHODS = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
 TRY_STMTS = tuple(t for t in (getattr(ast, "Try", None), getattr(ast, "TryStar", None)) if t)
 
+#: 止まる文に出す決まり（development-docs の core_extensibility.md の 4 章。 #1242 の 6-2〜6-4）
+RULE_TEXT = (
+    "決まり（MirumeAI/development-docs の 03_customer_development/core_extensibility.md の 4 章。#1242 の 6-2〜6-4）:",
+    "  ・新しいコード（足す・書き直す所）で決め打ちを足さない。まず直して当たりを無くす",
+    f"  ・表（{BASELINE}）に当たりを足す・数や長さを上げるのは、理由を表の行の reason と Pull Request の本文に"
+    "書いたときだけ（道具は理由の有無を照らさない）",
+    "  ・消えた・減った当たりは表から消す・数を下げる（--shrink で直せる。表は減る向きにだけ動く）",
+    "  ・守りの表（2 章の「変えない」）は、行の印 `# 守り: <理由>` で外す（表に入れない）",
+)
+#: 止まった・知らせる当たりの見出し
+FINDINGS = {
+    "new": "表に無い当たり（足すなら理由を書く）",
+    "gone": "表の当たりが消えた（表から消す）",
+    "grew": "表の数・長さを超えた（足すなら理由を書く）",
+    "fewer": "当たりが減った（表の数を下げる）",
+    "shorter": "長さが表より縮んだ（止めない。--shrink で表を下げられる）",
+}
+
 
 class CannotCount(Exception):
-    """数えられない（終了コード 2）。 知らせには道と行の番号だけを入れる。"""
+    """数えられない・照らせない（終了コード 2）。 知らせには道と行の番号だけを入れる。"""
 
 
 # ---------------------------------------------------------------- 名前
@@ -222,13 +313,14 @@ def module_level(body: list, stmts: list, exprs: list) -> None:
             stmts.append(st)
 
 
-def _walk(node: ast.AST):
-    """`ast.walk` と同じだが、 読み込みの時に流れない lambda の中には入らない。"""
+def _walk(node: ast.AST, prune=None):
+    """`ast.walk` と同じだが、 読み込みの時に流れない lambda の中と、 `prune` が真を返す節の中には入らない（節そのものは
+    返す）。"""
     todo = [node]
     while todo:
         n = todo.pop()
         yield n
-        if not isinstance(n, ast.Lambda):
+        if not isinstance(n, ast.Lambda) and not (prune and prune(n)):
             todo.extend(ast.iter_child_nodes(n))
 
 
@@ -298,15 +390,18 @@ def value_kinds(v: ast.AST, al: dict) -> "list[str]":
 
 class Module:
     """1 つのモジュールの、 名前を読む材料: import の別名・モジュールの段で入れ物の字を置いた名前（import で縛った名前は
-    除く）・
-    同じモジュールの段の NamedTuple と dataclass（作る呼び出しは表を作るだけと読む）。"""
+    除く）・同じモジュールの段の NamedTuple と dataclass（作る呼び出しは表を作るだけと読む）・経路の表（同じモジュールの
+    段で `ROUTER_CALLS` の呼び出しだけを置いた名前。 import で縛った名前は除く。 決定 3-a）。"""
 
     def __init__(self, tree: ast.Module, stmts: list) -> None:
         self.al = import_aliases(tree)
         imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
                     if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.names = {t.id for st in stmts for t, v in _assigned(st)
-                      if isinstance(t, ast.Name) and _container(v, self.al)} - imported
+        pairs = [(t.id, v) for st in stmts for t, v in _assigned(st) if isinstance(t, ast.Name)]
+        self.names = {n for n, v in pairs if _container(v, self.al)} - imported
+        made = {n for n, v in pairs if isinstance(v, ast.Call) and dotted(v.func, self.al) in ROUTER_CALLS}
+        self.routers = made - {n for n, v in pairs if n in made and not (
+            isinstance(v, ast.Call) and dotted(v.func, self.al) in ROUTER_CALLS)} - imported
         self.tuples, self.data = set(), set()
         for st in stmts:
             if isinstance(st, ast.ClassDef):
@@ -316,6 +411,15 @@ class Module:
                     self.tuples.add(st.name)
                 if st.name in self.tuples or "dataclasses.dataclass" in decos:
                     self.data.add(st.name)
+
+    def web_declaration(self, n: ast.AST) -> bool:
+        """Web の宣言の呼び出し（`APIRouter(...)`・`Depends(...)`。 決定 3-a で、 引数の中も数えない）。"""
+        return isinstance(n, ast.Call) and dotted(n.func, self.al) in WEB_DECLARATIONS
+
+    def route_decorator(self, d: ast.AST) -> bool:
+        """経路の表の上の経路の飾り（`@router.get(...)`。 決定 3-a で数えない）。 アプリの上の飾りは当たらない。"""
+        return (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ROUTE_METHODS
+                and isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers)
 
     def _path_chain(self, f: ast.AST) -> bool:
         """pathlib の呼び出しの結果の上の、 道を組むだけのメソッド。"""
@@ -340,12 +444,13 @@ class Module:
 
     def effects(self, root: ast.AST) -> "list[ast.Call]":
         """式の中の、 読み込みの時の副作用として数える呼び出し。 内包の中で縛った名前の上の呼び出しと、 数える呼び出しの
-        結果の上の呼び出し（同じ所の続き）は数えない。 `sys.path` と `os.environ` への書き込みは、 どこでも照らす側で
-        数えるので、 ここでは数えない。"""
+        結果の上の呼び出し（同じ所の続き）と、 Web の宣言（`WEB_DECLARATIONS`）の引数の中の呼び出し（飾りの引数と同じく、
+        宣言の設定と読む。 決定 3-a）は数えない。 `sys.path` と `os.environ` への書き込みは、 どこでも照らす側で数えるので、
+        ここでは数えない。"""
         bound = {t.id for c in _walk(root) if isinstance(c, ast.comprehension)
                  for t in ast.walk(c.target) if isinstance(t, ast.Name)}
         out = []
-        for n in _walk(root):
+        for n in _walk(root, self.web_declaration):
             if not isinstance(n, ast.Call) or write_of_call(n, self.al) or self.allowed(n):
                 continue
             inner = _inner_call(n.func)
@@ -381,9 +486,10 @@ def mutable_kind(v: ast.AST, name: str, mod: Module) -> "str | None":
     if isinstance(v, (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)):
         return "literal"
     if isinstance(v, ast.Call):
-        if dotted(v.func, mod.al) in MUTABLE_CALLS:
+        callee = dotted(v.func, mod.al)
+        if callee in MUTABLE_CALLS:
             return "literal"
-        if _lower(name) and not mod.immutable(v):
+        if _lower(name) and not mod.immutable(v) and callee not in WEB_DECLARATIONS:
             return "call"
     return None
 
@@ -561,8 +667,11 @@ def scan_file(path: Path, rel: str, function_lines: int, module_lines: int) -> "
     roots = list(exprs)
     for st in stmts:
         if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            # 飾りは、 飾りの呼び出し 1 つと数える（引数の中の呼び出しは同じ所の設定と読み、 数えない）
+            # 飾りは、 飾りの呼び出し 1 つと数える（引数の中の呼び出しは同じ所の設定と読み、 数えない）。 経路の表の上の
+            # 経路の飾りは数えない（決定 3-a）
             for d in st.decorator_list:
+                if mod.route_decorator(d):
+                    continue
                 if not (mod.allowed(d) if isinstance(d, ast.Call) else dotted(d, al) in ALLOWED_CALLS):
                     add(dotted(d.func if isinstance(d, ast.Call) else d, al), "import_side_effect", "decorator",
                         d.lineno)
@@ -653,10 +762,143 @@ def count(root: Path, packages: "list[str]", function_lines: int = FUNCTION_LINE
                 for _, r in sorted(rows.items())]
     counts = {rule: {"hits": sum(r["count"] for r in out_rows if r["rule"] == rule),
                      "entries": sum(1 for r in out_rows if r["rule"] == rule)} for rule in RULES}
-    return {"schema": SCHEMA, "method": METHOD, "tool": "scripts/platform/hardcode_count.py",
+    return {"schema": SCHEMA, "method": METHOD, "tool": "scripts/ci/hardcode_check.py",
             "packages": list(packages), "thresholds": {"function_lines": function_lines, "module_lines": module_lines},
             "files": len(files), "lines": total, "skipped_symlinks": links, "rules": RULES, "counts": counts,
             "rows": out_rows}
+
+
+# ---------------------------------------------------------------- 基準の表
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _measure(rule: str) -> str:
+    return "length" if rule in LENGTH_RULES else "count"
+
+
+def check_baseline(data) -> dict:
+    """基準の表の形を照らし、 `{"method", "packages", "function_lines", "module_lines", "entries": {鍵: 行}}` にする。"""
+    keys = ("schema", "method", "packages", "function_lines", "module_lines", "entries")
+    if not isinstance(data, dict) or set(data) != set(keys):
+        raise CannotCount(f"基準の表の鍵は {', '.join(keys)} にしてください")
+    if not _whole(data["schema"]) or data["schema"] != BASELINE_SCHEMA:
+        raise CannotCount(f"基準の表の schema は {BASELINE_SCHEMA} にしてください")
+    if not _whole(data["method"]) or data["method"] < 1:
+        raise CannotCount("基準の表の method は 1 以上の整数にしてください")
+    pkgs = data["packages"]
+    if not isinstance(pkgs, list) or not pkgs or not all(isinstance(p, str) and p for p in pkgs) \
+            or len(set(pkgs)) != len(pkgs):
+        raise CannotCount("基準の表の packages は、重ならない空でない道の並びにしてください（空にしない）")
+    for key, limit in (("function_lines", FUNCTION_LINES), ("module_lines", MODULE_LINES)):
+        v = data[key]
+        if not _whole(v) or not 1 <= v <= limit:
+            raise CannotCount(f"基準の表の {key} は 1 以上 {limit} 以下にしてください（決定 6-3 の目安より緩めない）")
+    if not isinstance(data["entries"], list):
+        raise CannotCount("基準の表の entries は並びにしてください")
+    entries, prev = {}, None
+    for i, e in enumerate(data["entries"], 1):
+        where = f"基準の表の entries の {i} 行目"
+        if not isinstance(e, dict) or e.get("rule") not in TABLE_RULES:
+            raise CannotCount(f"{where}: rule は {', '.join(TABLE_RULES)} のどれかにしてください")
+        m = _measure(e["rule"])
+        need = {"file", "name", "rule", m}
+        if not need <= set(e) or set(e) - need - {"reason"}:
+            raise CannotCount(f"{where}: 鍵は file・name・rule・{m}（と reason）にしてください")
+        if not all(isinstance(e[k], str) and e[k] for k in ("file", "name")):
+            raise CannotCount(f"{where}: file と name は空でない文字にしてください")
+        if not _whole(e[m]) or e[m] < 1:
+            raise CannotCount(f"{where}: {m} は 1 以上の整数にしてください")
+        if "reason" in e and not (isinstance(e["reason"], str) and e["reason"].strip()):
+            raise CannotCount(f"{where}: reason は空でない文字にしてください")
+        key = (e["file"], e["name"], e["rule"])
+        if prev is not None and key <= prev:
+            raise CannotCount(f"{where}: 行は (file, name, rule) の順に並べ、重ねないでください")
+        prev = key
+        entries[key] = e
+    return {"method": data["method"], "packages": list(pkgs), "function_lines": data["function_lines"],
+            "module_lines": data["module_lines"], "entries": entries}
+
+
+def load_baseline(root: Path) -> dict:
+    path = root / BASELINE
+    if path.is_symlink() or not path.is_file():
+        raise CannotCount(f"基準の表 {BASELINE} がありません（初めの表は --draft で作る）")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise CannotCount(f"基準の表 {BASELINE} を BOM なしの UTF-8 の JSON として読めません") from None
+    return check_baseline(data)
+
+
+def table_rows(rows: list) -> dict:
+    """数えた当たりのうち、 表で照らす物（鍵 → 当たり）。"""
+    return {(r["file"], r["name"], r["rule"]): r for r in rows if r["rule"] in TABLE_RULES}
+
+
+def _finding(key: tuple, what: str, got: int, want: int) -> dict:
+    return {"file": key[0], "name": key[1], "rule": key[2], "what": what, "got": got, "want": want}
+
+
+def compare(entries: dict, rows: list) -> "tuple[list[dict], list[dict]]":
+    """表と今の当たりを照らし、 (止まる物, 知らせる物)。"""
+    actual = table_rows(rows)
+    stops, notes = [], []
+    for key in sorted(set(actual) | set(entries)):
+        a, e = actual.get(key), entries.get(key)
+        m = _measure(key[2])
+        got, want = (a or {}).get(m) or 0, (e or {}).get(m) or 0
+        if e is None:
+            what = "new"
+        elif a is None:
+            what = "gone"
+        elif got > want:
+            what = "grew"
+        elif got < want and m == "count":
+            what = "fewer"
+        elif got < want:
+            notes.append(_finding(key, "shorter", got, want))
+            continue
+        else:
+            continue
+        stops.append(_finding(key, what, got, want))
+    return stops, notes
+
+
+def shrink(entries: dict, rows: list) -> "list[dict]":
+    """減る向きにだけ直した表の行: 消えた当たりの行を消し、 数と長さを今の値まで下げる（足さない・上げない）。"""
+    actual = table_rows(rows)
+    out = []
+    for key, e in sorted(entries.items()):
+        a = actual.get(key)
+        if a is None:
+            continue
+        m = _measure(key[2])
+        out.append({**e, m: min(e[m], a[m])})
+    return out
+
+
+def draft_entries(rows: list) -> "list[dict]":
+    return [{"file": r["file"], "name": r["name"], "rule": r["rule"], _measure(r["rule"]): r[_measure(r["rule"])]}
+            for _, r in sorted(table_rows(rows).items())]
+
+
+def render_baseline(packages: list, function_lines: int, module_lines: int, entries: list) -> str:
+    """表の JSON（頭の設定と、 1 行に 1 つの行。 行の鍵は file・name・rule・count か length・reason の順）。"""
+    head = {"schema": BASELINE_SCHEMA, "method": METHOD, "packages": packages, "function_lines": function_lines,
+            "module_lines": module_lines}
+    order = ("file", "name", "rule", "count", "length", "reason")
+    body = ["  " + json.dumps({k: e[k] for k in order if k in e}, ensure_ascii=False) for e in entries]
+    out = ["{"] + [f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}," for k, v in head.items()]
+    out += [' "entries": [', ",\n".join(body), " ]", "}"] if body else [' "entries": []', "}"]
+    text = "\n".join(out) + "\n"
+    check_baseline(json.loads(text))
+    return text
+
+
+# ---------------------------------------------------------------- 出力
+def _cell(s: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", s)
 
 
 def render_tsv(res: dict) -> str:
@@ -665,12 +907,12 @@ def render_tsv(res: dict) -> str:
     for r in res["rows"]:
         cells = [r["file"], r["name"], r["rule"], str(r["count"]), "" if r["length"] is None else str(r["length"]),
                  r["kind"], ",".join(map(str, r["lines"]))]
-        out.append("\t".join(re.sub(r"[\t\r\n]", " ", c) for c in cells))
+        out.append("\t".join(_cell(c) for c in cells))
     return "\n".join(out) + "\n"
 
 
-def render_summary(res: dict) -> str:
-    out = [f"決め打ちの数（数え方の版 {res['method']}。ファイル {res['files']}・行 {res['lines']}。"
+def render_summary(res: dict, title: str = "決め打ちの数") -> str:
+    out = [f"{title}（数え方の版 {res['method']}。ファイル {res['files']}・行 {res['lines']}。"
            f"目安は関数 {res['thresholds']['function_lines']} 行・モジュール {res['thresholds']['module_lines']} 行。"
            "当たりの値は出さない）",
            "規則\t当たり\t名前の数"]
@@ -678,6 +920,45 @@ def render_summary(res: dict) -> str:
     if res["skipped_symlinks"]:
         out.append(f"読まなかった symlink: {res['skipped_symlinks']}")
     return "\n".join(out) + "\n"
+
+
+def render_findings(items: list) -> "list[str]":
+    out = []
+    for f in items:
+        unit = "長さ" if f["rule"] in LENGTH_RULES else "数"
+        nums = f"{unit} {f['got']}（表 {f['want']}）" if f["what"] != "new" else f"{unit} {f['got']}"
+        out.append(f"  {FINDINGS[f['what']]}: {_cell(f['file'])}\t{_cell(f['name'])}\t{f['rule']}\t{nums}")
+    return out
+
+
+def check(root: Path, do_shrink: bool = False) -> "tuple[int, str]":
+    """表と照らす（`do_shrink` なら先に表を減る向きにだけ直す）。 (終了コード, 標準出力の文)。"""
+    table = load_baseline(root)
+    res = count(root, table["packages"], table["function_lines"], table["module_lines"])
+    out = []
+    if do_shrink:
+        kept = shrink(table["entries"], res["rows"])
+        text = render_baseline(table["packages"], table["function_lines"], table["module_lines"], kept)
+        try:
+            (root / BASELINE).write_text(text, encoding="utf-8")
+        except OSError:
+            raise CannotCount(f"基準の表 {BASELINE} に書けません") from None
+        out.append(f"表を減る向きにだけ直した（行 {len(table['entries'])} → {len(kept)}。数え方の版 {METHOD}）")
+        table = load_baseline(root)
+    stops, notes = compare(table["entries"], res["rows"])
+    out.append(render_summary(res, "決め打ちの検査").rstrip("\n"))
+    out.append(f"表の行 {len(table['entries'])}（{BASELINE}）")
+    if table["method"] != METHOD:
+        out.append(f"表は数え方の版 {table['method']} で作った（道具は版 {METHOD}。数え方の違いで増えた・減った当たりが"
+                   "ありうる。--shrink で版を直す）")
+    out += render_findings(notes)
+    if stops:
+        out.append(f"NG: 基準の表と合いません（{len(stops)} 件）")
+        out += render_findings(stops)
+        out += RULE_TEXT
+        return 1, "\n".join(out) + "\n"
+    out.append("OK: 基準の表のとおり（表に無い当たりと伸びはありません）")
+    return 0, "\n".join(out) + "\n"
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -688,28 +969,59 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    ap = argparse.ArgumentParser(description="Core の決め打ちを、AST で読むだけで数える（値は出さない。止めない）")
-    ap.add_argument("--root", type=Path, default=Path("."), help="照らす Repository の clone（既定は今の dir）")
-    ap.add_argument("--package", action="append", required=True,
-                    help="照らすパッケージの道（--root からの相対。dir か .py。何度でも渡せる）")
-    ap.add_argument("--json", type=Path, help="規則ごとの数と当たりの一覧の JSON を書く道（--root の下は断る）")
-    ap.add_argument("--tsv", type=Path, help="当たりの一覧の TSV を書く道（--root の下は断る）")
-    ap.add_argument("--function-lines", type=int, default=FUNCTION_LINES, help="関数の長さの目安（既定 100）")
-    ap.add_argument("--module-lines", type=int, default=MODULE_LINES, help="モジュールの長さの目安（既定 1000）")
+    ap = argparse.ArgumentParser(description="Core の決め打ちを AST で読んで数え、基準の表と照らす（値は出さない）")
+    ap.add_argument("--root", type=Path, help="照らす Repository の clone（既定は環境変数 CI_ROOT、無ければ今の dir）")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--shrink", action="store_true", help="表を減る向きにだけ直してから照らす（足さない・上げない）")
+    mode.add_argument("--draft", type=Path, help="今の当たりで表の下書きを書く道（既にある道には書かない）")
+    mode.add_argument("--count", action="store_true", help="数えるだけ（止めない）")
+    ap.add_argument("--package", action="append",
+                    help="照らすパッケージの道（--root からの相対。dir か .py。何度でも渡せる。--draft・--count だけ）")
+    ap.add_argument("--json", type=Path, help="--count: 規則ごとの数と当たりの一覧の JSON を書く道（--root の下は断る）")
+    ap.add_argument("--tsv", type=Path, help="--count: 当たりの一覧の TSV を書く道（--root の下は断る）")
+    ap.add_argument("--function-lines", type=int, help=f"--draft・--count: 関数の長さの目安（既定 {FUNCTION_LINES}）")
+    ap.add_argument("--module-lines", type=int, help=f"--draft・--count: モジュールの長さの目安（既定 {MODULE_LINES}）")
     a = ap.parse_args(argv)
+    root = a.root if a.root is not None else Path(os.environ.get("CI_ROOT") or ".")
+    by_args = a.draft is not None or a.count
+    fl = FUNCTION_LINES if a.function_lines is None else a.function_lines
+    ml = MODULE_LINES if a.module_lines is None else a.module_lines
     try:
-        for p in (a.json, a.tsv):
-            if p and _inside(p, a.root):
-                raise CannotCount("当たりの一覧を --root の下に書きません（照らす Repository に入れない）")
-        res = count(a.root, a.package, a.function_lines, a.module_lines)
+        if by_args and not a.package:
+            raise CannotCount("--draft と --count には --package を渡してください")
+        if not by_args and (a.package or a.function_lines is not None or a.module_lines is not None):
+            raise CannotCount(f"照らすときのパッケージと目安は表（{BASELINE}）から読みます（--package などは渡さない）")
+        if not a.count and (a.json or a.tsv):
+            raise CannotCount("--json と --tsv は --count のときだけ渡せます")
+        if a.count:
+            for p in (a.json, a.tsv):
+                if p and _inside(p, root):
+                    raise CannotCount("当たりの一覧を --root の下に書きません（照らす Repository に入れない）")
+            res = count(root, a.package, fl, ml)
+        elif a.draft is not None:
+            res = count(root, a.package, fl, ml)
+            text = render_baseline(list(a.package), fl, ml, draft_entries(res["rows"]))
+            try:
+                with open(a.draft, "x", encoding="utf-8") as f:
+                    f.write(text)
+            except FileExistsError:
+                raise CannotCount("--draft の道は既にあります（今ある表は --shrink か手で直す）") from None
+            except OSError:
+                raise CannotCount("--draft の道に書けません") from None
+        else:
+            rc, text = check(root, a.shrink)
+            sys.stdout.write(text)
+            return rc
     except CannotCount as e:
-        print(f"数えられません: {e}", file=sys.stderr)
+        print(f"NG: {'数えられません' if by_args else '照らせません'}: {e}", file=sys.stderr)
         return 2
     if a.json:
         a.json.write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     if a.tsv:
         a.tsv.write_text(render_tsv(res), encoding="utf-8")
     sys.stdout.write(render_summary(res))
+    if a.draft is not None:
+        print(f"表の下書きを書いた（行 {len(draft_entries(res['rows']))}。数え方の版 {METHOD}）")
     return 0
 
 

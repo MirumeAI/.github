@@ -3378,6 +3378,8 @@ CANON_READ = (
     # 作業場所と社内向けの技術仕様書の置き場（#436）の `.gitignore`（雛形の根の並びと `.gitignore` の型は道具の中に持ち、
     # 雛形は読まない）
     "scripts/ci/standard_layout_check.py", "docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore",
+    # Core の決め打ちの検査（#585 の入力 `run-hardcode-check`）
+    "scripts/ci/hardcode_check.py",
     # それが正本の置き場から道で読む物（名前の import でないので、 import の走査では捉えない）: `dev/` の試験が読み込む
     # 道具と据え付けの道具（同じ試験が読む版の記録の検査と再利用 workflow は上にある）・ガードの回帰テストが照らすガード・
     # 評価の記録の型の検査が照らしを読み込む `/experiment` の道具（#457）

@@ -15,6 +15,8 @@
   ・顧客 Repository の変異の表を正本の clone から流す道具（`case_mutation.py`）の守りを壊す行（#446）
   ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
     数の配列も止める守りを壊す行（#586）
+  ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
+    見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -366,6 +368,94 @@ MUTATIONS = [
      '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", (".npy", ".npz")),\n',
      '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", ()),\n',
      "scripts.ci.test_standard_layout.StoppedTest.test_the_experiment_code_place"),
+    # ---- Core の決め打ちの検査（#585。 MirumeAI/development-docs#1242 の X1。 決定 6-2〜6-4 と 2026-12-22 の決定 3-a） ----
+    # 壊すのは「表に無い当たり・消えた当たり・数の増減・長さの伸びで止まる」「--shrink は減る向きにだけ直す」「表の形
+    # （目安を緩めない・並べる・守りの印の物を入れない）」「理由の無い守りの印で外さない」「アプリへの足し込みと経路の表を
+    # 見分ける」「読めないファイルを飛ばさない」「--draft は今ある表を書き換えない」「止まったら 1 を返す」の守り。
+    # 試験は scripts/ci/test_hardcode_check.py（一時の dir の作り物のソース）
+    ("決め打ちの検査: 表に無い当たりで止まらない",
+     "scripts/ci/hardcode_check.py",
+     '        if e is None:\n            what = "new"\n',
+     '        if e is None:\n            continue\n',
+     "scripts.ci.test_hardcode_check.BaselineTest.test_a_new_hit_stops_with_the_rule_to_write_a_reason"),
+    ("決め打ちの検査: 表の当たりが消えても止まらない（表を減る向きに直さない）",
+     "scripts/ci/hardcode_check.py",
+     '            what = "gone"\n',
+     '            continue\n',
+     "scripts.ci.test_hardcode_check.BaselineTest.test_a_gone_hit_stops_until_it_is_taken_out_of_the_table"),
+    ("決め打ちの検査: 表の数と長さを超えても止まらない",
+     "scripts/ci/hardcode_check.py",
+     "        elif got > want:\n",
+     "        elif False:\n",
+     "scripts.ci.test_hardcode_check.BaselineTest.test_more_hits_of_a_name_stop "
+     "scripts.ci.test_hardcode_check.BaselineTest.test_a_longer_function_stops_and_a_shorter_one_is_only_told"),
+    ("決め打ちの検査: 当たりが減っても表の数を下げさせない（表に余りが残り、 後で黙って増やせる）",
+     "scripts/ci/hardcode_check.py",
+     '        elif got < want and m == "count":\n',
+     "        elif False:\n",
+     "scripts.ci.test_hardcode_check.BaselineTest.test_fewer_hits_of_a_name_stop_until_the_table_is_lowered"),
+    ("決め打ちの検査: --shrink が表の数と長さを今の値まで上げる",
+     "scripts/ci/hardcode_check.py",
+     "        out.append({**e, m: min(e[m], a[m])})\n    return out\n",
+     "        out.append({**e, m: max(e[m], a[m])})\n    return out\n",
+     "scripts.ci.test_hardcode_check.BaselineTest.test_shrink_lowers_and_takes_out_but_never_adds_or_raises"),
+    ("決め打ちの検査: --shrink が今の当たりを全部表に入れる（新しい当たりを黙って受ける）",
+     "scripts/ci/hardcode_check.py",
+     "        out.append({**e, m: min(e[m], a[m])})\n    return out\n",
+     "        out.append({**e, m: min(e[m], a[m])})\n    return draft_entries(rows)\n",
+     "scripts.ci.test_hardcode_check.BaselineTest.test_shrink_lowers_and_takes_out_but_never_adds_or_raises"),
+    ("決め打ちの検査: 表の長さの目安が決定 6-3 より緩くても受ける",
+     "scripts/ci/hardcode_check.py",
+     "        if not _whole(v) or not 1 <= v <= limit:\n",
+     "        if not _whole(v) or not 1 <= v:\n",
+     "scripts.ci.test_hardcode_check.TableShapeTest.test_the_limits_are_not_looser_than_the_decision"),
+    ("決め打ちの検査: 並んでいない・重なる表の行を受ける",
+     "scripts/ci/hardcode_check.py",
+     "        if prev is not None and key <= prev:\n",
+     "        if False:\n",
+     "scripts.ci.test_hardcode_check.TableShapeTest.test_the_entries_are_sorted_and_not_repeated"),
+    ("決め打ちの検査: 守りの印で外した物も表に入れて照らす",
+     "scripts/ci/hardcode_check.py",
+     'TABLE_RULES = tuple(r for r in RULES if r != "closed_table_guarded")\n',
+     "TABLE_RULES = tuple(RULES)\n",
+     "scripts.ci.test_hardcode_check.BaselineTest.test_guarded_tables_are_not_in_the_table_and_do_not_stop "
+     "scripts.ci.test_hardcode_check.TableShapeTest.test_the_entries"),
+    ("決め打ちの検査: 理由の無い守りの印でも閉じた値の表を外す（決定 6-4）",
+     "scripts/ci/hardcode_check.py",
+     "            if m and m.group(1):\n",
+     "            if m:\n",
+     "scripts.ci.test_hardcode_check.ClosedTableTest.test_tables_compared_in_functions_hit_and_others_do_not"),
+    ("決め打ちの検査: アプリの上の経路の飾りも数えない（経路の表と見分けない。 決定 3-a）",
+     "scripts/ci/hardcode_check.py",
+     "                and isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers)\n",
+     "                and isinstance(d.func.value, ast.Name))\n",
+     "scripts.ci.test_hardcode_check.WebRouteTest.test_route_declarations_are_not_counted_and_app_additions_are"),
+    ("決め打ちの検査: 経路の表のほかの物も置いた名前を経路の表と読む（決定 3-a）",
+     "scripts/ci/hardcode_check.py",
+     "        self.routers = made - {n for n, v in pairs if n in made and not (\n"
+     "            isinstance(v, ast.Call) and dotted(v.func, self.al) in ROUTER_CALLS)} - imported\n",
+     "        self.routers = made\n",
+     "scripts.ci.test_hardcode_check.WebRouteTest.test_a_name_that_is_not_only_a_router_is_not_a_router"),
+    ("決め打ちの検査: どの呼び出しの引数の中も数えない（Web の宣言の外へ広げる。 決定 3-a）",
+     "scripts/ci/hardcode_check.py",
+     "        return isinstance(n, ast.Call) and dotted(n.func, self.al) in WEB_DECLARATIONS\n",
+     "        return isinstance(n, ast.Call)\n",
+     "scripts.ci.test_hardcode_check.WebRouteTest.test_route_declarations_are_not_counted_and_app_additions_are"),
+    ("決め打ちの検査: Python として読めないファイルを飛ばして照らす",
+     "scripts/ci/hardcode_check.py",
+     "        raise CannotCount(f\"{rel} の {e.lineno or '?'} 行を Python として読めません\") from None\n",
+     "        return [], 0\n",
+     "scripts.ci.test_hardcode_check.StopsTest.test_a_broken_file_stops_with_its_path_and_line_only"),
+    ("決め打ちの検査: --draft が今ある表を書き換える",
+     "scripts/ci/hardcode_check.py",
+     '                with open(a.draft, "x", encoding="utf-8") as f:\n',
+     '                with open(a.draft, "w", encoding="utf-8") as f:\n',
+     "scripts.ci.test_hardcode_check.DraftTest.test_the_draft_does_not_write_over_a_file"),
+    ("決め打ちの検査: 表と合わなくても終了コード 0 を返す",
+     "scripts/ci/hardcode_check.py",
+     '        return 1, "\\n".join(out) + "\\n"\n',
+     '        return 0, "\\n".join(out) + "\\n"\n',
+     "scripts.ci.test_hardcode_check.CommandLineTest.test_the_ci_root_is_the_root_by_default"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

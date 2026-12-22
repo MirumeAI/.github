@@ -58,6 +58,11 @@ on:
         type: boolean
         required: false
         default: true
+      run-hardcode-check:
+        description: "Core の決め打ち（閉じた値の表・案件の値の形の定数・大域の状態・読み込みの時の副作用・関数とモジュールの長さ）を、 Core の基準の表（scripts/ci/hardcode_baseline.json。 設定と表）と照らして、 表に無い当たりと伸びを止め、 消えた・減った当たりは表を下げるよう止めるか。 表を置いた Core だけで true にする。 #585"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -169,6 +174,18 @@ jobs:
         env:
           CI_ROOT: ${{ github.workspace }}/target
         run: python validators/scripts/ci/customer_data_check.py
+
+      # **Core の決め打ち**（表を置いた Core だけ。 #585。 MirumeAI/development-docs#1242 の X1。 決まりは development-docs の
+      # core_extensibility.md の 4 章）。 正本の道具で Core のコードを AST で読み（import も実行もしない）、 Core の基準の表
+      # （scripts/ci/hardcode_baseline.json。 照らすパッケージ・長さの目安と、 ファイル・名前・規則で並べた今ある当たり）と
+      # 照らす。 表に無い当たりと、 表の数と長さを超えた伸びで止まり、 消えた・減った当たりは表を下げるよう止まる（表は減る
+      # 向きにだけ動く）。 値は出さず、 ファイル・名前・規則・数だけを出す。 基準の commit に頼らない（6-2）ので、 基準の
+      # commit は渡さない。 呼び出し側の hook を流す段（guard の回帰テスト）より前に置く。
+      - name: Core の決め打ち（基準の表と照らす）
+        if: ${{ inputs.run-hardcode-check }}
+        env:
+          CI_ROOT: ${{ github.workspace }}/target
+        run: python validators/scripts/ci/hardcode_check.py
 
       # **開発の機体の venv の道具の試験**（venv の道具を使う顧客 Repository だけ。 道具と試験は写さず、 ここで正本を
       # 流す。 #406）。 偽の配布物と Git の Repository で照らし、 pip は流さない。 呼び出し側の根の宣言

@@ -7,7 +7,8 @@
     止める（終了コード 1）。 照らす Repository の `.gitignore` は読まない（技術仕様書の置き場の写しを置く前の案件でも、
     正本の型で照らす）
   ・Pull Request が根に足した、 雛形・顧客案件を作る道具が足す物・決まりが認める物の外の置き場を止める（移る間の前の形の
-    置き場も、 新しく足すのは止める）
+    置き場も、 新しく足すのは止める）。 雛形の試しの道具のコードの置き場（`experiments/`。 #586）を足しても止めず、 その中に
+    足した生成物の形と正本の `.gitignore` が外す形は止める
   ・今ある外れ（基準にある物）は止めずに数える。 基準にある生成物を変えた Pull Request も止めない。 消した物は見ない。
     名前を変えた物は新しい名前で見る。 スキルの `assets/` の物は数えない（例外の一覧）
   ・差は、 基準と HEAD の共通の祖先から（基準が先に進んでも、 基準の側の外れを数えない）。 GitHub の Pull Request の浅い
@@ -250,6 +251,29 @@ class StoppedTest(Base):
         self.assertIn("NG: app（根に足した、 移る間の前の形の置き場（今ある物を移すまで残すだけで、 新しく足さない）", r.stdout)
         for n in ("plugins", "deploy", ".claude", "scripts", ".ci-imports-allow", ".ci-copy-allow"):
             self.assertNotIn(f"NG: {n}", r.stdout)
+
+    def test_the_experiment_code_place(self) -> None:
+        """試しの道具のコードの置き場（`experiments/<Issue 番号>/`。 #586。 MirumeAI/development-docs#1214 の 2026-12-22 の
+        利用者の決定 1-a）は、 根に足しても止めない（雛形の根の並びにある）。 その中に足した生成物の形（モデルの重み・PDF と
+        Office の文書・圧縮）と、 正本の `.gitignore` が外す形は、 ほかの置き場と同じに止める。"""
+        put(self.repo, {"experiments/README.md": "# 試し\n", "experiments/586/README.md": "# 586\n",
+                        "experiments/586/run.py": "X = 1\n"}, "試しのコード")
+        r = self.check()
+        c = self.assert_pass(r)
+        self.assertEqual(c["root_outside"], 0)
+        put(self.repo, {"experiments/586/best.pt": "x", "experiments/586/model.ONNX": "x",
+                        "experiments/586/report.pdf": "x", "experiments/586/out.zip": "x",
+                        "experiments/586/__pycache__/run.cpython-310.pyc": "x"}, "試しの出力")
+        r = self.check()
+        self.assert_fail(r, 5, 0)
+        for rel, why in (("experiments/586/best.pt", "生成物の形（モデルの重み）"),
+                         ("experiments/586/model.ONNX", "生成物の形（モデルの重み）"),
+                         ("experiments/586/report.pdf", "生成物の形（PDF・Office の文書）"),
+                         ("experiments/586/out.zip", "生成物の形（圧縮）"),
+                         ("experiments/586/__pycache__/run.cpython-310.pyc", "正本の .gitignore")):
+            self.assertIn(f"NG: {rel}\n  - {why}", r.stdout)
+        for rel in ("experiments/README.md", "experiments/586/README.md", "experiments/586/run.py", "experiments（"):
+            self.assertNotIn(f"NG: {rel}", r.stdout)
 
     def test_a_changed_existing_generated_file_is_counted_not_stopped(self) -> None:
         put(self.repo, {"docs/old.pdf": "%PDF-1.4 作り直した\n"}, "今ある生成物を作り直す")

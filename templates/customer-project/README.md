@@ -38,7 +38,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
 | `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（新しい形を当てると人が決めるまで、説明のほかは置かない） |
 | `deploy/` | 起動・配置の設定と、機体の記号の対応表 |
-| `evaluation/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
+| `evaluation/`・`experiments/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録と、試しの道具のコード（`experiments/<Issue 番号>/`。採らなかった試しの物も記録の Pull Request で入れる。出力は作業ルートの同じ名前の置き場で Git の外。Core は公開の面だけを使い、`tests/product/` の試験が照らす。中の `README.md`）、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
 | `docs/マニュアル_仕様書/` | 納品書類（仕様書・操作マニュアルなど）の作業場所。顧客の画像・完成版・Office の資料は Git に入れない（`.gitignore` は正本の写し）。作り方は中の `README.md`。社内向けの技術仕様書を作る案件は、ほかに `docs/技術仕様書/` を置き、md・py だけを通す（`素材/images/` の下は README だけ）`.gitignore` を正本から写す（雛形には無い） |
 | `.claude/`・`scripts/ci/`・`.github/workflows/` | 正本（`MirumeAI/.github`）の写し（ガードとその回帰テスト。検査の道具は写さず、共通の検査が正本から流す）と正本から作る `settings.json`、共通の検査を呼ぶ workflow。ここでは直さない（`.claude/skills/` の下の案件の分は案件の物。共通の command は置かず、個人の設定に置いた正本を使う） |
 

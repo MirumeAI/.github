@@ -13,7 +13,7 @@
   ・捉えた行だけなら合格で、 commit していない変更が無いときだけ記録の行（head・行の数・表の sha256）を出す。 commit して
     いない変更は写しに入れて流す。 捉えなかった行があれば不合格で、 記録の行を出さない
   ・試験は流す人の umask によらず 022 で流し、 終わったら元に戻す。 作業ツリーの中の置き場を渡しても、 根で流す
-  ・雛形の空の表を、 この道具が読める
+  ・雛形の表を、 この道具が読め、 行の壊すファイルと置換前が雛形にある
 """
 from __future__ import annotations
 
@@ -187,8 +187,16 @@ class TableFormTest(_Case, unittest.TestCase):
                 self.assertIn(word, "\n".join(CM.row_problems([row])))
 
     def test_the_template_table_reads(self) -> None:
-        """雛形の空の表は、 この道具がデータとして読め、 流し方としてこの道具を示す。"""
-        self.assertEqual(CM.read_table(TEMPLATE_TABLE), [])
+        """雛形の表は、 この道具がデータとして読め、 行の形の照らしを通り、 流し方としてこの道具を示す。 行の壊すファイルは
+        雛形にあり、 置換前がそのファイルにちょうど 1 つある（雛形の試験を直して表を直し忘れると、 雛形から作った案件で
+        流すまで分からない）。 行を流して試験が落ちるかは、 ここでは見ない（雛形を写した git の作業ツリーで、 この道具を
+        流して確かめる）。"""
+        rows = CM.read_table(TEMPLATE_TABLE)
+        self.assertEqual(CM.row_problems(rows), [])
+        template = TEMPLATE_TABLE.parents[1]
+        for label, rel, before, _after, _check in rows:
+            with self.subTest(row=label):
+                self.assertEqual((template / rel).read_text(encoding="utf-8").count(before), 1)
         text = TEMPLATE_TABLE.read_text(encoding="utf-8")
         self.assertIn("scripts/ci/case_mutation.py --repo", text)
         self.assertFalse(text.startswith("\ufeff"))

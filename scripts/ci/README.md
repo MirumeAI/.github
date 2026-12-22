@@ -125,7 +125,7 @@ Core は変異の確かめの仕組み（`mutation_engine.py`）を写さず、�
 
 ## 顧客 Repository の変異の表（`case_mutation.py`）
 
-顧客 Repository は変異の表（`tests/mutation_table.py`。雛形にある空の表から始める）だけを持ち、道具（`case_mutation.py`）と変異の確かめの仕組み（`mutation_engine.py`）は写さず、この Repository の clone から流します（2026-12-19 の利用者の決定 a。#446。MirumeAI/development-docs#1041。`scripts/screen_walk/` と同じ向き）。守りを足した・直した顧客 Repository の Pull Request で、変異を手で書く代わりに表に行を足して流します。
+顧客 Repository は変異の表（`tests/mutation_table.py`。雛形にある表から始める。雛形の表は、雛形の試験の守りを壊す行〔Core の内部を読まない試験の試しの道具のコードの照らし。#586〕を持つ）だけを持ち、道具（`case_mutation.py`）と変異の確かめの仕組み（`mutation_engine.py`）は写さず、この Repository の clone から流します（2026-12-19 の利用者の決定 a。#446。MirumeAI/development-docs#1041。`scripts/screen_walk/` と同じ向き）。守りを足した・直した顧客 Repository の Pull Request で、変異を手で書く代わりに表に行を足して流します。
 
 ```bash
 <案件の試験の依存を入れた python> <この Repository の clone>/scripts/ci/case_mutation.py --repo <顧客 Repository の作業ツリー>

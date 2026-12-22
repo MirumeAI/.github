@@ -992,8 +992,11 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
     #: 雛形に納品書類の作業場所（`docs/マニュアル_仕様書/`）を足した。 今ある案件には、 install-set-extra に `docs` を
     #: 書いて機体へ運ぶ物があり、 どちらかの並びに入れると、 その案件の一式を作る道具が止まる（並べ方を変えるかは
     #: 道具の Pull Request で決める）。 #444 で、 作る道具が依存の宣言漏れの検査の許し（`.ci-imports-allow`）を作るように
-    #: した。 CI の検査だけが読み、 機体では使わないので、 既定の並びに入れない
-    CASE_DECIDES = {"docs", N.IMPORTS_ALLOW}
+    #: した。 CI の検査だけが読み、 機体では使わないので、 既定の並びに入れない。 #586 で、 雛形に試しの道具のコードの
+    #: 置き場（`experiments/`。 MirumeAI/development-docs#1214 の決定 1-a）を足した。 開発の機体で流す試しのコードで、 機体では
+    #: 使わないので、 既定の並びに入れない（開発の機体だけの物〔`install_set.DEV_ONLY`〕に入れて install-set-extra でも
+    #: 断るかは、 据え付けの道具の Pull Request で決める）
+    CASE_DECIDES = {"docs", N.IMPORTS_ALLOW, "experiments"}
 
     def test_the_default_list_is_the_root_of_the_first_content(self) -> None:
         """既定の並びは、 雛形から作った最初の中身の根の物から、 開発の機体だけの物と、 案件が決める物を除いた物。

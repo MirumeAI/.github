@@ -7,7 +7,7 @@
 共通の command `/experiment <Issue 番号>` が、次の順に案内し、作業ツリー・出力の置き場・記録の骨組みを作り、記録の形を確かめます（道具は `MirumeAI/.github` の `.claude/scripts/work-setup.py`。各自の個人の設定に置きます）。
 
 1. この Repository に Experiment の Issue を作り（結果記録先には 3 の記録のファイルを書く）、Branch を `experiment/<Issue 番号>-<説明>` にします
-2. 数値・図・途中の重みなどの出力は、作業ルートの `experiments/<Issue 番号>/` に置きます（Git の外。消すのは人）。作業ツリーと `.cache/` には置きません
+2. 数値・図・途中の重みなどの出力は、作業ルートの `experiments/<Issue 番号>/` に置きます（Git の外。消すのは人）。作業ツリーと `.cache/` には置きません。試しの道具のコードは、この Repository の根の `experiments/<Issue 番号>/` に置き、採らなかった試しの物も記録の Pull Request で入れます（`experiments/README.md`）
 3. 記録は `evaluation/<YYYY-MM-DD>_<題>.md` に、下の 6 つの見出しをこの順で書きます。採らなかった結果も残します
 4. 採用した物は、まずこの Repository（製品のパッケージ・案件の値）に入れます。2 件目の案件でも要りそうな物は、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`。顧客の名前と値を書かない）を書きます
 

@@ -88,11 +88,12 @@ DOCS_GITIGNORE = Path(__file__).resolve().parents[2] / DOCS_GITIGNORE_REL
 TECH_GITIGNORE_REL = "docs/技術仕様書/.gitignore"
 TECH_GITIGNORE = Path(__file__).resolve().parents[2] / TECH_GITIGNORE_REL
 
-#: 雛形（`templates/customer-project/`）の根の並び（試験が雛形と比べる）
+#: 雛形（`templates/customer-project/`）の根の並び（試験が雛形と比べる）。 `experiments` は試しの道具のコードの置き場
+#: （#586。 MirumeAI/development-docs#1214 の 2026-12-22 の利用者の決定 1-a。 中の生成物の形は、 ほかの置き場と同じに止める）
 TEMPLATE_ROOT = frozenset({
     ".github", ".gitignore", "CLAUDE.md", "README.md", "acceptance", "config", "customer-profile.yaml", "deploy",
-    "deployment", "dev", "docs", "evaluation", "machines", "pyproject.toml", "recipes", "release", "requirements", "src",
-    "tests", "validation", "versions.yaml"})
+    "deployment", "dev", "docs", "evaluation", "experiments", "machines", "pyproject.toml", "recipes", "release",
+    "requirements", "src", "tests", "validation", "versions.yaml"})
 #: 顧客案件の Repository を作る道具（`new_customer_repo.py`）が、 雛形のほかに正本から写し・作る物の根（ガードと
 #: その回帰テストと設定。 `FROM_CANONICAL`・`SETTINGS`。 試験が比べる）
 TOOL_ROOT = frozenset({".claude", "scripts"})

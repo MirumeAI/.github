@@ -39,7 +39,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 案件の中の作業は、どの案件でも同じ型で行う。型の正本は development-docs の `01_getting_started/development_standard.md`（開発の標準）の 1〜4 章と、そこから指す文書と command で、ここはその入口だけ。食い違うときは正本に従う。
 
 - 作業ツリー: Issue ごとに `/branch <Issue 番号>` で作る（案件のフォルダの `<Repository>-<Issue 番号>/`。`/branch` は、この clone の checkout と手元の `main` を動かさない。標準の 1 章）
-- 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない。消すのは人）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）。標準の 2 章
+- 実験: 方式や値を試して選ぶ作業は `/experiment` で行う。Experiment の Issue（成功条件を結果を見る前に数で決める）・`experiment/<Issue 番号>-<説明>` の Branch・出力は作業ルートの `experiments/<Issue 番号>/`（Git の外。作業ツリーと `.cache/` に置かない。消すのは人）・記録は `evaluation/<YYYY-MM-DD>_<題>.md`（6 つの見出し。`evaluation/README.md`）・試しの道具のコードはこの Repository の根の `experiments/<Issue 番号>/`（コードと README だけ。採らなかった試しの物も記録の Pull Request で入れる。Core は公開の面だけを使う。`experiments/README.md`）。標準の 2 章
 - 置き場: 根の並びは雛形のとおりにし、要る置き場は先に雛形と目標構造を直すよう改善依頼で頼む（標準の 1 章）。Pull Request が根に足した雛形と決まりの外の置き場と、足した生成物の形（PDF・Office の文書・圧縮・モデルの重み）・正本の `.gitignore` が外す形のファイルは、Required Verification が止める（再利用 workflow の入力 `run-standard-layout-check`。今ある外れは止めずに数える。`MirumeAI/.github` の `scripts/ci/standard_layout_check.py`。`MirumeAI/.github#404`）
 - 文書: 置き場は標準の 3 章の表のとおり（納品書類は `docs/マニュアル_仕様書/`・社内向けの技術仕様書は `docs/技術仕様書/`・案件の開発の要点は `dev/README.md`）。納品書類と技術仕様書は、原稿・素材・組み立ての道具だけを Git に入れ、PDF・docx などの組み上がった物は入れない。クイック診断レポート・PoC 評価レポート・実験レポートは作業ルートの `reports/<段>/<年-月>_<名前>/` に置き、Git に入れない（`<段>` は `quick-diagnosis`・`poc`・`development`。実験レポートは作った段の下。作業ルートの物を動かす・消すのは人）
 - 片付け: 作ったセッションが、標準の 4 章と `/branch` の「片付け」のとおりに片付ける。Pull Request の無い Branch は、残す物が無いことを人が確かめてから消す。外す・消す前に、開発の手順（`02_github_workflow/github_rules.md`）の「7. 片付ける」の確かめ（作業ツリーを外す前の確かめと、Branch を消す条件）をすべて行う。Agent が消せないときは、別の命令で回さず、人に名指しで頼む
@@ -50,5 +50,5 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 - 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ
 - `run-isolation-check` を `true` にするのは、状態が `VERIFIED` になり、`--report-only` を付けずに流して `結果: PASS` になった後だけ
 - 宣言と設定の値を、出力・Issue・Pull Request の本文・検査の記録に書かない
-- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・`dev/config/` の外の `dev/` は検査の範囲の外なので、Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見る。`evaluation/` は、宣言に無い IP と `trig_` で始まる語・リンク・submodule だけを照らす（`docs/` と同じ。`MirumeAI/.github#404`）ので、ほかの書かない物は作成者が見る
+- 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・試しの道具のコード（`experiments/`）・`dev/config/` の外の `dev/` は検査の範囲の外なので、Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見る。`evaluation/` は、宣言に無い IP と `trig_` で始まる語・リンク・submodule だけを照らす（`docs/` と同じ。`MirumeAI/.github#404`）ので、ほかの書かない物は作成者が見る
 - 始め方は `README.md` の「顧客の間の混入の検査を始める」。正本は `03_customer_development/customer_isolation_check.md`

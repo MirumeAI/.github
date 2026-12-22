@@ -1041,7 +1041,7 @@ class InstallVenvs(unittest.TestCase):
         self.assertEqual(IV.BUNDLE_DIRS, {"gdm_inspection_engine": (NEW_PLACES["ia"], "ia"),
                                           "gdm_inspection": (NEW_PLACES["pdm"], "pdm")})
         self.assertEqual((IV.PARTS_GROUP, IV.FORMER_PARTS_GROUP), ("mirumeai_gdm_inspection.", "mirumeai_pdm."))
-        self.assertEqual(IV.IA_MADE_FOR, "pdm")
+        self.assertEqual(IV.IA_MADE_FOR, ("gdm_inspection", "pdm"))
         for name in ("VERSIONS_KEYS", "VERSIONS_HEADS", "versions_keys", "PARTS_GROUPS"):
             with self.subTest(name):
                 self.assertFalse(hasattr(IV, name))
@@ -1068,15 +1068,38 @@ class InstallVenvs(unittest.TestCase):
             mark = json.loads((self.root / ".venvs" / name / IV.MARK).read_text(encoding="utf-8"))
             self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
 
-    def test_the_made_for_is_read_from_the_pdm_node_only(self):
-        """撮像側の束が前提にした PDM の束は、 撮像側の束の release.json の pdm の節（撮像側の束の形のまま）だけを読む。 互換の
-        期間に先に読んだ gdm_inspection の節は読まない（そこにしか書いていなければ止める・違う中身でも見ない。 #281）。"""
+    def test_the_made_for_is_read_by_the_new_and_the_former_name(self):
+        """撮像側の束が前提にした PDM の束は、 撮像側の束の release.json の GDM の節を、 新しい名前 gdm_inspection を先に、
+        無ければ前の名前 pdm で読む（撮像側の束は v0.24.0 から新しい名前で書く。 MirumeAI/development-docs#1226 の表 N13。
+        MirumeAI/.github#591）。 新しい名前だけ・両方が同じ・前の名前だけ（今の束）は通り、 両方あって中身が違えば（どちらの
+        向きも）止める。 新しい名前の節が違う束を選んでいれば止める。"""
         made_for = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
-        self.set_ia_release(pdm=None, gdm_inspection=made_for)
-        self.refuses("撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の節の tag・sha256sums_sha256）が、"
-                     "versions.yaml の PDM の節（gdm_inspection）と違うか書いてありません")
-        self.set_ia_release(pdm=made_for, gdm_inspection={"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": "0" * 64})
-        IV.plan(self.repo, self.wh, self.machine, self.release)
+        other = {"version": "2.1.0", "tag": "v2.1.0", "sha256sums_sha256": "0" * 64}
+        mixed = "撮像側の束の release.json の、前提にした PDM の束の節が、新しい名前 gdm_inspection と前の名前 pdm で違います"
+        wrong = ("撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か前の名前 pdm の節の tag・"
+                 "sha256sums_sha256）が、versions.yaml の PDM の節（gdm_inspection）と違うか書いてありません")
+        forms = {
+            "新しい名前だけ": ({"gdm_inspection": made_for}, None),
+            "両方が同じ": ({"gdm_inspection": made_for, "pdm": dict(made_for)}, None),
+            "前の名前だけ": ({"pdm": made_for}, None),
+            "両方が違う": ({"gdm_inspection": made_for, "pdm": other}, mixed),
+            "両方が違う（前の名前が合う）": ({"gdm_inspection": other, "pdm": made_for}, mixed),
+            "新しい名前の節が違う束": ({"gdm_inspection": other}, wrong),
+            "どちらも無い": ({}, wrong),
+        }
+        rel = self.wh / "ia" / "v1.0.0" / "release.json"
+        base = {k: v for k, v in json.loads(rel.read_text(encoding="utf-8")).items() if k not in ("gdm_inspection", "pdm")}
+        for label, (sections, says) in forms.items():
+            with self.subTest(form=label):
+                rel.write_text(json.dumps({**base, **sections}), encoding="utf-8")       # release.json は SHA256SUMS に載らない
+                if says is None:
+                    p = IV.plan(self.repo, self.wh, self.machine, self.release)
+                    self.assertEqual(p["want"]["pdm"], {"tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums})
+                else:
+                    self.refuses(says)
+        rel.write_text(json.dumps({**base, "gdm_inspection": made_for}), encoding="utf-8")
+        rc, out, err, _made = self.main()                                   # 新しい名前の節だけの束を入れ切る
+        self.assertEqual(rc, 0, out + err)
 
     # ---- versions.yaml の形の版 3 の鍵と、束の置き場の新しい名前（MirumeAI/.github#274・#281・development-docs#687）
 

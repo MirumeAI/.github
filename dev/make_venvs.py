@@ -85,8 +85,9 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     同じで lock の決まり（撮像側の `scripts/check_gdm_lock.py` の load_lock と同じ）に合う (4) 祖先の束
     `wheelhouse/<Core の置き場>/<base.tag>/` が 1 つだけ在り、 release.json の tag・commit と SHA256SUMS の sha256 が base と同じで、
     中身が SHA256SUMS と合う (5) 組合せ（判定の venv）: 使う PDM の束が、 撮像側の lock（試しの束は束の lock、 Product Release
-    の束は release.json の pdm の節）が選ぶ束（tag・SHA256SUMS の sha256・commit）と同じ。 置いた後と、 各 venv を作る直前にも、
-    置いた所から全部を照らし直し、 計画の時と違えば止まる
+    の束は release.json の GDM の節。 新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm。 両方あって中身が違えば止まる）が
+    選ぶ束（tag・SHA256SUMS の sha256・commit）と同じ。 置いた後と、 各 venv を作る直前にも、 置いた所から全部を照らし直し、
+    計画の時と違えば止まる
   - 入れ方: 依存は使う Product Release の束（試しの束なら祖先の束）から組と同じ形で入れる。 試しの束の Core の wheel は、 venv の
     中に写した lock（`file:` の URL と `--hash=sha256:`）を `--isolated --no-index --only-binary=:all: --require-hashes
     --no-deps` で入れる。 Product Release の束の Core は束の wheel から（撮像側は束の lock の hash で、 PDM は束の wheelhouse から
@@ -121,8 +122,8 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     同じ・SHA256SUMS の sha256 が sha256sums_sha256 と同じ・束の全部のファイルが SHA256SUMS に載って sha256 が合う（余分・
     リンク・普通でない物を断る。 撮像側は 2 つの lock、 PDM は PDM の配布物の wheel が要る）・release.json の本体の wheel がその
     Core の配布物の版の wheel で、 その sha256 と release.json の wheel_sha256 が wheel_sha256 と同じ・組合せ（判定の venv。 撮像側の
-    束の release.json の pdm の節が、 使う PDM の束の tag・SHA256SUMS の sha256・commit と同じ）・撮像側の lock の決まり。 各 venv を
-    作る直前にも全部を照らし直し、 計画の時と違えば止める
+    束の release.json の GDM の節〔新しい名前を先に、 無ければ前の名前〕が、 使う PDM の束の tag・SHA256SUMS の sha256・commit
+    と同じ）・撮像側の lock の決まり。 各 venv を作る直前にも全部を照らし直し、 計画の時と違えば止める
   - 入れ方と入れた後の確かめ: 試しの venv の Product Release の束の形と同じ（撮像側は束の lock を撮像側自身の行ごと hash で、
     PDM は束の wheelhouse から <PDM の配布物>[web] を、 index なしで。 製品のパッケージは流した木から依存なしの editable で。
     入れた後に、 各 Core の記録が 1 つで版が束と同じ・editable でない・venv の中から読まれる・RECORD の中身が合うことと、 組と
@@ -300,10 +301,13 @@ FORMER_DISTS = {"mirumeai-image-acquisition": "撮像側", "mirumeai-pdm": "PDM"
 #: 撮像側の配布物の lock に書いてあれば止める Core の配布物の名前（正規化した物。 撮像側自身の行は外して使う）。 前の名前と、
 #: `pdm`（mirumeai-pdm のさらに前の名前。 公開の index に同じ名前の別の物がある）も
 CORE_DISTS = (PDM_DIST, IA_DIST, *FORMER_DISTS, "pdm")
-#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前と、 その中の PDM の節の名前（撮像側の lock の形のまま `pdm`。
-#: 撮像側の公開の面。 前の名前のファイル pdm.lock.json は段 6 で読まなくした。 lock_commit）
+#: 撮像側の commit にある、 PDM の組合せの lock のファイルの名前（撮像側の公開の面。 前の名前のファイル pdm.lock.json は段 6 で
+#: 読まなくした。 lock_commit）
 IA_LOCK_FILE = "gdm_inspection.lock.json"
-IA_LOCK_KEY = "pdm"
+#: 撮像側の lock と撮像側の束の release.json の中の GDM の節の名前（新しい名前 → 前の名前。 撮像側の公開の面）。 撮像側は
+#: v0.24.0 から新しい名前で書く（MirumeAI/development-docs#1226 の表 N13）。 新しい名前を先に、 無ければ前の名前を読み、 両方
+#: あって中身が違えば止める（同じ中身なら通す。 gdm_section。 MirumeAI/.github#591）
+IA_LOCK_SECTIONS = ("gdm_inspection", "pdm")
 #: 撮像側の、 PDM の配布物と入った版を lock と照らす道具（作業ツリーの根から）
 IA_LOCK_TOOL = "scripts/check_gdm_lock.py"
 #: venv に置く印（この道具が作った物の目印。 中身が今の計画と同じなら作り直さない）
@@ -569,18 +573,34 @@ NOFETCH = ("案件のフォルダの Core の clone は、 移る間は変えず
            " 要るときは人に聞く。 この道具は取りに行かない")
 
 
+def gdm_section(data: object, where: str) -> "tuple[object, str]":
+    """撮像側の lock か撮像側の束の release.json の中身（data）から、 GDM の節と読んだ節の名前を返す（新しい名前を先に、 無ければ
+    前の名前。 IA_LOCK_SECTIONS）。 data が dict でない・どちらの名前の節も無いときは (None, "")（呼び手が形で止める）。 両方の
+    名前の節があって中身が違えば、 どちらを信じるか決められないので止める（同じ中身なら通す。 MirumeAI/.github#591）。 where は
+    止める文の頭（どのファイルか。 「の」の前まで）。"""
+    if not isinstance(data, dict):
+        return None, ""
+    found = [k for k in IA_LOCK_SECTIONS if k in data]
+    if any(data[k] != data[found[0]] for k in found[1:]):
+        raise Stop(f"{where}の GDM の節が、 新しい名前 {IA_LOCK_SECTIONS[0]} と前の名前 {IA_LOCK_SECTIONS[1]} で違います"
+                   "（どちらを信じるか決められません）")
+    return (data[found[0]], found[0]) if found else (None, "")
+
+
 def lock_commit(ia_clone: Path, ia_commit: str) -> str:
     """撮像側の開発の版の commit の lock（Git にある値。 IA_LOCK_FILE）が選ぶ PDM の commit。 使う配布物の `release.json` の
     commit を、 これと照らす（配布物の中の記録だけでは、 撮像側と組む版かが分からない）。 前の名前の lock（pdm.lock.json）は
-    読まない（段 6。 MirumeAI/.github#281）。"""
+    読まない（段 6。 MirumeAI/.github#281）。 lock の中の GDM の節は、 新しい名前を先に、 無ければ前の名前で読む（gdm_section）。"""
     text = git(ia_clone, "show", f"{ia_commit}:{IA_LOCK_FILE}", check=False)
     if not text:
         raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）に {IA_LOCK_FILE} が無く、 PDM の commit を読めません（"
                    f"{NOFETCH}。 前の名前の lock しか無い版は、 段 6 の後のこの道具では使えません）")
     try:
-        commit = json.loads(text)[IA_LOCK_KEY]["commit"]
-    except (ValueError, KeyError, TypeError):
-        commit = None
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    section, _ = gdm_section(data, f"撮像側の開発の版（{ia_commit[:12]}）の {IA_LOCK_FILE} ")
+    commit = section.get("commit") if isinstance(section, dict) else None
     if not isinstance(commit, str) or not HEX40.fullmatch(commit):
         raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {IA_LOCK_FILE} から PDM の commit を読めません")
     return commit
@@ -1775,7 +1795,7 @@ TRY_KIND = "try"
 TRY_FILES = {IA_KEY: (TRY_RECORD, "README.md", IA_LOCK_FILE, "docs/env_names.tsv"), PDM_KEY: (TRY_RECORD, "README.md")}
 #: 試しの束の中で SHA256SUMS に載らない物（SHA256SUMS そのものだけ。 try.json も載る。 release.json は置かない）
 TRY_UNLISTED = ("SHA256SUMS",)
-#: 撮像側の lock の pdm の節の鍵（撮像側の scripts/check_gdm_lock.py の KEYS・試しの束を作る道具の LOCK_KEYS と同じ）
+#: 撮像側の lock の GDM の節の鍵（撮像側の scripts/check_gdm_lock.py の KEYS・試しの束を作る道具の LOCK_KEYS と同じ）
 LOCK_KEYS = ("version", "tag", "tag_object", "commit", "wheel", "wheel_sha256", "sha256sums_sha256")
 #: 道具の中の Core の名前 → 配布物の名前・import の名前
 DISTS = {IA_KEY: IA_DIST, PDM_KEY: PDM_DIST}
@@ -1837,23 +1857,25 @@ def try_anchors(values: "list[str]") -> "dict[str, str]":
 
 
 def gdm_lock(data: bytes, what: str) -> dict:
-    """撮像側の lock（IA_LOCK_FILE）の pdm の節。 撮像側の `scripts/check_gdm_lock.py` の load_lock と同じ決まり（試しの束を作る
-    道具の load_lock と同じ。 形の版は整数の 1 だけ）で照らし、 外れたら止める。"""
+    """撮像側の lock（IA_LOCK_FILE）の GDM の節（新しい名前を先に、 無ければ前の名前。 gdm_section）。 撮像側の
+    `scripts/check_gdm_lock.py` の load_lock と同じ決まり（試しの束を作る道具の load_lock と同じ。 形の版は整数の 1 だけ。 節は
+    新しい名前と前の名前のどちらか一方か両方で、 ほかの鍵は断る）で照らし、 外れたら止める。"""
     try:
         lock = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise Stop(f"{what}の {IA_LOCK_FILE} を読めません") from None
     if (not isinstance(lock, dict) or type(lock.get("schema_version")) is not int or lock["schema_version"] != 1
-            or set(lock) != {"schema_version", IA_LOCK_KEY}):
-        raise Stop(f"{what}の {IA_LOCK_FILE} が schema_version 1 と {IA_LOCK_KEY} だけを持つ形でありません")
-    pdm = lock[IA_LOCK_KEY]
+            or not set(lock) & set(IA_LOCK_SECTIONS) or set(lock) - {"schema_version", *IA_LOCK_SECTIONS}):
+        raise Stop(f"{what}の {IA_LOCK_FILE} が schema_version 1 と GDM の節（{IA_LOCK_SECTIONS[0]}。 前の名前 "
+                   f"{IA_LOCK_SECTIONS[1]}）だけを持つ形でありません")
+    pdm, name = gdm_section(lock, f"{what}の {IA_LOCK_FILE} ")
     if not isinstance(pdm, dict) or set(pdm) != set(LOCK_KEYS) or not all(isinstance(pdm[k], str) for k in LOCK_KEYS):
-        raise Stop(f"{what}の {IA_LOCK_FILE} の {IA_LOCK_KEY} が {', '.join(LOCK_KEYS)} の文字だけを持つ形でありません")
+        raise Stop(f"{what}の {IA_LOCK_FILE} の {name} が {', '.join(LOCK_KEYS)} の文字だけを持つ形でありません")
     if (not XYZ.fullmatch(pdm["version"]) or pdm["tag"] != f"v{pdm['version']}"
             or pdm["wheel"] != f"{PDM_DIST.replace('-', '_')}-{pdm['version']}-cp310-cp310-linux_x86_64.whl"
             or not HEX40.fullmatch(pdm["tag_object"]) or not HEX40.fullmatch(pdm["commit"])
             or not HEX64.fullmatch(pdm["wheel_sha256"]) or not HEX64.fullmatch(pdm["sha256sums_sha256"])):
-        raise Stop(f"{what}の {IA_LOCK_FILE} の {IA_LOCK_KEY} の値の形が違います（version X.Y.Z・tag v<version>・wheel の名前・"
+        raise Stop(f"{what}の {IA_LOCK_FILE} の {name} の値の形が違います（version X.Y.Z・tag v<version>・wheel の名前・"
                    "40 桁の tag_object と commit・64 桁の wheel_sha256 と sha256sums_sha256）")
     return pdm
 
@@ -1935,7 +1957,7 @@ def try_record(bundle: Path, key: str, pin: str, listed: "set[str]", what: str) 
     if key == IA_KEY:
         lock = gdm_lock((bundle / IA_LOCK_FILE).read_bytes(), what)
         if rec.get("gdm_lock") != lock:
-            raise bad("gdm_lock", f"、 束の {IA_LOCK_FILE} の {IA_LOCK_KEY} の節と違います")
+            raise bad("gdm_lock", f"、 束の {IA_LOCK_FILE} の GDM の節と違います")
     elif "gdm_lock" in rec:
         raise bad("gdm_lock", "ありますが、 撮像側の束でありません")
     return rec
@@ -2072,11 +2094,15 @@ def trial_side(case: Path, repo: Path, key: str, pin: str, source: str, anchor: 
 
 def check_combination(ia: dict, pdm: dict) -> dict:
     """組合せ（上の頭の説明の (5)）: 使う PDM の束（Product Release の束か、 試しの束の祖先の束）が、 撮像側の lock が選ぶ束か。
-    撮像側の lock は、 試しの束なら束の lock（try.json の gdm_lock）、 Product Release の束なら release.json の pdm の節。"""
+    撮像側の lock は、 試しの束なら束の lock（try.json の gdm_lock）、 Product Release の束なら release.json の GDM の節（新しい
+    名前を先に、 無ければ前の名前。 gdm_section）。"""
     if ia["mode"] == "try":
         lock, src = ia["record"]["gdm_lock"], f"撮像側の試しの束 {ia['bundle'].name} の {IA_LOCK_FILE}"
     else:
-        lock, src = ia["data"].get(IA_LOCK_KEY), f"撮像側の配布物 {ia['release'].name} の release.json の {IA_LOCK_KEY} の節"
+        where = f"撮像側の配布物 {ia['release'].name} の release.json "
+        lock, name = gdm_section(ia["data"], where)
+        src = (f"{where}の {name} の節" if name
+               else f"{where}の GDM の節（{IA_LOCK_SECTIONS[0]}。 前の名前 {IA_LOCK_SECTIONS[1]}）")
         if not isinstance(lock, dict) or not all(isinstance(lock.get(k), str) for k in ("tag", "sha256sums_sha256")):
             raise Stop(f"{src}が無いか形が違います（撮像側と PDM の組合せを照らせません）")
     data, digest = pdm["data"], pdm["digest"]

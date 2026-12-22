@@ -71,8 +71,9 @@
   - 撮像側の lock の行が、 どれも `名前==版` と `--hash=sha256:` を持つ
   - System Release の product_package.version が出した版（数字を点でつないだ版と .postN。 開発の版・前出しの版でない）
   - System Release の product_package.name が、 根の pyproject.toml の [project].name と同じ（正規の形で比べる）
-  - 撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の節の tag・sha256sums_sha256。 組合せの正本の撮像側の
-    lock から写した物。 節の名前は撮像側の束の形のまま pdm）が、 versions.yaml の PDM の節（gdm_inspection）と同じ
+  - 撮像側の束が前提にした PDM の束（撮像側の release.json の GDM の節の tag・sha256sums_sha256。 組合せの正本の撮像側の
+    lock から写した物。 節は新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm を読む。 両方あって中身が違えば止める）
+    が、 versions.yaml の PDM の節（gdm_inspection）と同じ
   - 門番の lock が、 PDM の束の wheel と同じ名前を違う版で固定していない（lock が PDM の束の版を入れ替えない）
 
 カメラの部品（camera/ に wheel があるとき）: 名前・版・sha256 を画面に出し（配置の記録に写す）、 両方の venv の計画と印に
@@ -167,9 +168,10 @@ IA_LOCKS = {"web": "requirements-web.lock", "guard": "requirements-guard.lock"}
 #: 前の頭の群を読まないので、 黙って読み飛ばすと部品が登録されない。 v0.10.0 は読んだ。 #284）
 PARTS_GROUP = "mirumeai_gdm_inspection."
 FORMER_PARTS_GROUP = "mirumeai_pdm."
-#: 撮像側の束の release.json で、 撮像側の束が前提にした PDM の束を書く節の名前（撮像側の束の形のまま。 撮像側の公開の面。
-#: 段 6 でも残す。 互換の期間に先に読んだ gdm_inspection の節は、 撮像側の束が書かないので読まない。 #281）
-IA_MADE_FOR = "pdm"
+#: 撮像側の束の release.json で、 撮像側の束が前提にした PDM の束を書く節の名前（新しい名前 → 前の名前。 撮像側の公開の面）。
+#: 撮像側の束は v0.24.0 から新しい名前で書く（MirumeAI/development-docs#1226 の表 N13）。 新しい名前を先に、 無ければ前の名前を
+#: 読み、 両方あって中身が違えば止める（同じ中身なら通す。 MirumeAI/.github#591）
+IA_MADE_FOR = ("gdm_inspection", "pdm")
 #: 製品のパッケージの配布物の名前（根の pyproject.toml の [project].name）。 英字で始め、 英数字と _- だけ（`-` を `_` に
 #: した物を Python の名前に使う。 雛形から案件を作る道具の決まりと同じ）
 PRODUCT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -1245,12 +1247,18 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
     releases["product"] = check_bundle(bundle, sha256sums_sha256=None, wheel_sha256=product["wheel_sha256"],
                                        label=f"製品 {product['version']}", product=product)
     bundles["product"], sums["product"] = bundle, read_sums(bundle)
-    # 撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の節。 #281）
-    made_for = releases["ia"].get(IA_MADE_FOR)
+    # 撮像側の束が前提にした PDM の束（撮像側の release.json の GDM の節。 新しい名前を先に、 無ければ前の名前。 両方あって
+    # 中身が違えば、 どちらを照らすか決められないので止める。 MirumeAI/.github#591）
+    found = [releases["ia"][k] for k in IA_MADE_FOR if k in releases["ia"]]
+    if any(f != found[0] for f in found[1:]):
+        raise Stop(f"撮像側の束の release.json の、前提にした PDM の束の節が、新しい名前 {IA_MADE_FOR[0]} と前の名前 "
+                   f"{IA_MADE_FOR[1]} で違います（どちらを照らすか決められません）")
+    made_for = found[0] if found else None
     if not isinstance(made_for, dict) or made_for.get("tag") != versions["gdm_inspection"]["tag"] \
             or made_for.get("sha256sums_sha256") != versions["gdm_inspection"]["sha256sums_sha256"]:
-        raise Stop("撮像側の束が前提にした PDM の束（撮像側の release.json の pdm の節の tag・sha256sums_sha256）が、"
-                   "versions.yaml の PDM の節（gdm_inspection）と違うか書いてありません（組合せの正本は撮像側の lock）")
+        raise Stop("撮像側の束が前提にした PDM の束（撮像側の release.json の gdm_inspection か前の名前 pdm の節の tag・"
+                   "sha256sums_sha256）が、versions.yaml の PDM の節（gdm_inspection）と違うか書いてありません（組合せの正本は"
+                   "撮像側の lock）")
     locks, lock_pins = {}, {}
     for k, name in IA_LOCKS.items():
         locks[k], lock_pins[k] = check_lock(bundles["ia"], name, sums["ia"])

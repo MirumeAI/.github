@@ -28,8 +28,9 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
   - 組み立ての道具の版を固定したファイルが commit に在り、 どの行も `名前==版`（撮像側は `requirements-build.txt`、 判定側は
     `scripts/release_env/pip-constraints.txt` から `nuitka` を除いた物）。 Core の組み立ての道具（撮像側の
     `scripts/build_wheel.py`）が commit に在る。 判定側は、 commit の `src/` と組み立てに読むファイルにリンクと submodule が無い
-  - 撮像側: commit の `gdm_inspection.lock.json` が、 撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まりに合い、
-    前の名前の `pdm.lock.json` が無く、 `docs/env_names.tsv` が在る
+  - 撮像側: commit の `gdm_inspection.lock.json` が、 撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まりに合い
+    （GDM の節は新しい名前 `gdm_inspection` を先に、 無ければ前の名前 `pdm` を読む。 両方あって中身が違えば止める）、 前の名前の
+    `pdm.lock.json` が無く、 `docs/env_names.tsv` が在る
   - `--python` が Python 3.10（渡さなければ PATH の `python3.10`）
   - `--out` が `--tree` の中でなく、 Git の作業ツリーの中でなく、 家の下なら `~/MirumeAI/` の下（案件のフォルダに書かない）。
     出す所 `--out/<Core>-<12 桁>` がまだ無い
@@ -56,7 +57,7 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
 
 try.json: `schema_version`（1）・`kind`（`try`）・`core`（CORES の値）・`repository`・`commit`・`tree`（40 桁）・`version`・
 `wheel`・`wheel_sha256`・`base`（`tag`・`commit`・`sha256sums_sha256`・`wheel_sha256`・`ahead`〔祖先のタグの commit から
-試す commit までの commit の数。 1 以上〕）・撮像側だけ `gdm_lock`（lock の `pdm` の節）・`build`（`tool`・`tool_commit`・
+試す commit までの commit の数。 1 以上〕）・撮像側だけ `gdm_lock`（lock の GDM の節）・`build`（`tool`・`tool_commit`・
 `core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。
 
 標準出力は次の 3 行だけ（顧客の名前を含まない。 Core の Issue のコメントに写して案件のセッションへ渡す）。 進みと大きさは
@@ -122,6 +123,10 @@ GDM_READS = ("pyproject.toml", "setup.py", "README.md")
 #: 撮像側の lock（`scripts/check_gdm_lock.py` の LOCK_NAME・OLD_LOCK_NAME・KEYS と同じ）と、 束に写す名前の一覧
 LOCK_NAME, OLD_LOCK_NAME = "gdm_inspection.lock.json", "pdm.lock.json"
 LOCK_KEYS = ("version", "tag", "tag_object", "commit", "wheel", "wheel_sha256", "sha256sums_sha256")
+#: 撮像側の lock の中の GDM の節の名前（新しい名前 → 前の名前。 `scripts/check_gdm_lock.py` の SECTIONS と同じ）。 撮像側は
+#: v0.24.0 から新しい名前で書く（MirumeAI/development-docs#1226 の表 N13）。 新しい名前を先に、 無ければ前の名前を読み、 両方
+#: あって中身が違えば止める（同じ中身なら通す。 MirumeAI/.github#591）
+LOCK_SECTIONS = ("gdm_inspection", "pdm")
 ENV_NAMES = "docs/env_names.tsv"
 #: 撮像側の lock が選べる判定側の配布物（撮像側の `gdm_internal.DISTS`）
 LOCK_DISTS = ("mirumeai-gdm-inspection",)
@@ -300,16 +305,24 @@ def find_base(tree: Path, commit: str) -> dict:
 
 
 def load_lock(data: bytes) -> dict:
-    """撮像側の lock の `pdm` の節（撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まり）。"""
+    """撮像側の lock の GDM の節（撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まり）。 節は新しい名前を先に、
+    無ければ前の名前を読む（LOCK_SECTIONS。 どちらか一方か両方の節と schema_version だけを受け、 ほかの鍵は断る）。 両方あって
+    中身が違えば、 どちらを信じるか決められないので断る（同じ中身なら通す）。"""
     try:
         lock = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise Refuse(f"{LOCK_NAME} を読めません") from None
-    if not isinstance(lock, dict) or lock.get("schema_version") != 1 or set(lock) != {"schema_version", "pdm"}:
-        raise Refuse(f"{LOCK_NAME} が schema_version 1 と pdm だけを持つ形でありません")
-    pdm = lock["pdm"]
+    if (not isinstance(lock, dict) or lock.get("schema_version") != 1 or not set(lock) & set(LOCK_SECTIONS)
+            or set(lock) - {"schema_version", *LOCK_SECTIONS}):
+        raise Refuse(f"{LOCK_NAME} が schema_version 1 と GDM の節（{LOCK_SECTIONS[0]}。 前の名前 {LOCK_SECTIONS[1]}）だけを"
+                     "持つ形でありません")
+    found = [lock[k] for k in LOCK_SECTIONS if k in lock]
+    if any(f != found[0] for f in found[1:]):
+        raise Refuse(f"{LOCK_NAME} の GDM の節が、 新しい名前 {LOCK_SECTIONS[0]} と前の名前 {LOCK_SECTIONS[1]} で違います"
+                     "（どちらを信じるか決められません）")
+    pdm = found[0]
     if not isinstance(pdm, dict) or set(pdm) != set(LOCK_KEYS) or not all(isinstance(pdm[k], str) for k in LOCK_KEYS):
-        raise Refuse(f"{LOCK_NAME} の pdm が {', '.join(LOCK_KEYS)} の文字だけを持つ形でありません")
+        raise Refuse(f"{LOCK_NAME} の GDM の節が {', '.join(LOCK_KEYS)} の文字だけを持つ形でありません")
     if not XYZ.fullmatch(pdm["version"]):
         raise Refuse(f"{LOCK_NAME} の version が X.Y.Z でありません")
     if pdm["tag"] != f"v{pdm['version']}":

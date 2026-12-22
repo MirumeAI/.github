@@ -19,6 +19,9 @@
     見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）
   ・版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守りを
     壊す行（#589）
+  ・据え付けの道具（`deploy/bundle/install_venvs.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具
+    （`scripts/platform/make_try_bundle.py`）の、 撮像側の lock と束の記録（`release.json`）の GDM の節を新しい名前と前の名前の
+    両方で読む守りを壊す行（#591。 試しの束を作る道具の試験は、 その置き場から読み込むので `script:` で流す）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -470,6 +473,39 @@ MUTATIONS = [
      "    if any(f != found[0] for f in found[1:]):\n        return None, True\n",
      "",
      "scripts.ci.test_release_record.VersionsAgainstCoreCopiesTest.test_the_gdm_section_is_read_by_the_new_and_the_former_name"),
+
+    # ---- 据え付けの道具・開発の venv の道具・試しの束を作る道具の、 撮像側の lock と束の記録の GDM の節を新しい名前と前の名前の
+    # 両方で読む守り（#591） ----
+    ("据え付けの道具: 撮像側の束の release.json の GDM の節を新しい名前 gdm_inspection で読まない（前の名前の節だけ）",
+     "deploy/bundle/install_venvs.py",
+     'IA_MADE_FOR = ("gdm_inspection", "pdm")\n',
+     'IA_MADE_FOR = ("pdm",)\n',
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_made_for_is_read_by_the_new_and_the_former_name"),
+    ("据え付けの道具: 撮像側の束の release.json の新しい名前と前の名前の GDM の節が違っても止めない（新しい名前の節を照らす）",
+     "deploy/bundle/install_venvs.py",
+     "    if any(f != found[0] for f in found[1:]):\n",
+     "    if False:\n",
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_made_for_is_read_by_the_new_and_the_former_name"),
+    ("venv の道具: 撮像側の lock と束の release.json の GDM の節を新しい名前 gdm_inspection で読まない（前の名前の節だけ）",
+     "dev/make_venvs.py",
+     'IA_LOCK_SECTIONS = ("gdm_inspection", "pdm")\n',
+     'IA_LOCK_SECTIONS = ("pdm",)\n',
+     "dev.test_make_venvs.FormerNames.test_the_gdm_section_is_read_by_the_new_and_the_former_name"),
+    ("venv の道具: 撮像側の lock と束の release.json の新しい名前と前の名前の GDM の節が違っても止めない（新しい名前の節を信じる）",
+     "dev/make_venvs.py",
+     "    if any(data[k] != data[found[0]] for k in found[1:]):\n",
+     "    if False:\n",
+     "dev.test_make_venvs.FormerNames.test_the_gdm_section_is_read_by_the_new_and_the_former_name"),
+    ("試しの束を作る道具: 撮像側の lock の GDM の節を新しい名前 gdm_inspection で読まない（前の名前の節だけ）",
+     "scripts/platform/make_try_bundle.py",
+     'LOCK_SECTIONS = ("gdm_inspection", "pdm")\n',
+     'LOCK_SECTIONS = ("pdm",)\n',
+     "script:scripts/platform/test_make_try_bundle.py"),
+    ("試しの束を作る道具: 撮像側の lock の新しい名前と前の名前の GDM の節が違っても止めない（新しい名前の節を信じる）",
+     "scripts/platform/make_try_bundle.py",
+     "    if any(f != found[0] for f in found[1:]):\n",
+     "    if False:\n",
+     "script:scripts/platform/test_make_try_bundle.py"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

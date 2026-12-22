@@ -248,6 +248,23 @@ class MakesBundleTest(Base):
         self.assertEqual(record["gdm_lock"], PDM_LOCK)
         self.assertEqual(self.pins_seen, [["setuptools==84.2.1", "wheel==0.48.0"]])
 
+    def test_engine_bundle_by_the_new_and_the_former_name(self):
+        """撮像側の lock の GDM の節を、 新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm で読む（撮像側は v0.24.0 から
+        新しい名前で書く。 MirumeAI/development-docs#1226 の表 N13。 MirumeAI/.github#591）。 新しい名前だけ・両方が同じ lock でも
+        束を作り、 記録の gdm_lock は GDM の節、 束の lock は commit の物の写し。 前の名前だけの lock（今の Release）は上の試験。
+        両方が違う lock は作る前に止める（RefusesBeforeMakingTest）。"""
+        for n, sections in enumerate(({"gdm_inspection": PDM_LOCK}, {"gdm_inspection": PDM_LOCK, "pdm": dict(PDM_LOCK)})):
+            with self.subTest(sections=sorted(sections)):
+                lock = json.dumps({"schema_version": 1, **sections}, indent=2) + "\n"
+                tree, commit = self.core(mtb.ENGINE, name=f"e-{n}", try_files={"gdm_inspection.lock.json": lock})
+                out = self.base / f"out-{n}"
+                code, stdout, stderr = self.run_tool(tree, commit, out)
+                self.assertEqual(code, 0, stderr)
+                bundle = out / f"{mtb.ENGINE}-{commit[:12]}"
+                record = json.loads((bundle / "try.json").read_text(encoding="utf-8"))
+                self.assertEqual(record["gdm_lock"], PDM_LOCK)
+                self.assertEqual((bundle / "gdm_inspection.lock.json").read_text(encoding="utf-8"), lock)
+
     def test_gdm_bundle(self):
         tree, commit = self.core(mtb.GDM)
         code, stdout, stderr = self.run_tool(tree, commit)
@@ -484,6 +501,27 @@ class RefusesBeforeMakingTest(Base):
                 self.refused(tree, commit, words)
         tree, commit = self.core(mtb.ENGINE, name="e-bad", try_files={"gdm_inspection.lock.json": "{"})
         self.refused(tree, commit, "を読めません")
+
+    def test_engine_lock_by_the_new_and_the_former_name(self):
+        """撮像側の lock の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm の両方にあって中身が違えば（どちらの向きも）、
+        どちらを信じるか決められないので作る前に止める（MirumeAI/.github#591）。 lock の形は、 schema_version 1 と、 どちらか
+        一方か両方の節だけを受け、 新しい名前の節も前の名前の節と同じ決まりで照らす。"""
+        other = {**PDM_LOCK, "commit": "f" * 40}
+        mixed = "の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm で違います"
+        cases = (
+            ({"schema_version": 1, "gdm_inspection": PDM_LOCK, "pdm": other}, mixed),
+            ({"schema_version": 1, "gdm_inspection": other, "pdm": PDM_LOCK}, mixed),
+            ({"schema_version": 1}, "schema_version 1 と GDM の節（gdm_inspection。 前の名前 pdm）だけを持つ形"),
+            ({"schema_version": 1, "gdm_inspection": PDM_LOCK, "x": 1}, "schema_version 1 と GDM の節"),
+            ({"schema_version": 2, "gdm_inspection": PDM_LOCK}, "schema_version 1 と GDM の節"),
+            ({"schema_version": 1, "gdm_inspection": {**PDM_LOCK, "extra": "1"}}, "の GDM の節が version"),
+            ({"schema_version": 1, "gdm_inspection": {**PDM_LOCK, "tag": "v0.1.1"}}, "v<version>"),
+        )
+        for n, (lock, words) in enumerate(cases):
+            with self.subTest(n=n, words=words):
+                tree, commit = self.core(mtb.ENGINE, name=f"e-{n}",
+                                         try_files={"gdm_inspection.lock.json": json.dumps(lock)})
+                self.refused(tree, commit, words)
 
     def test_gdm_link_in_src(self):
         tree, _ = self.core(mtb.GDM)

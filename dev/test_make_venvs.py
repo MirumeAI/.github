@@ -78,12 +78,13 @@ def _load(name, path):
 MV = _load("make_venvs", HERE / "make_venvs.py")
 _A, _B, _C = "a" * 40, "b" * 40, "c" * 40
 #: Core の名前（MirumeAI/development-docs#687 の名前の対応表）。 道具の定数をこの表と照らし、偽の命令もこの表で答える。
-#: 撮像側の lock の中の PDM の節の名前は、 撮像側の lock の形のまま `pdm`（撮像側の公開の面）
+#: 撮像側の lock と束の release.json の中の GDM の節の名前は、 新しい名前 `gdm_inspection` を先に、 無ければ前の名前 `pdm`
+#: （撮像側の公開の面。 撮像側は v0.24.0 から新しい名前で書く。 MirumeAI/development-docs#1226 の表 N13。 MirumeAI/.github#591）
 NEW = {"ia_clone": "GDM-inspection-engine", "pdm_clone": "GDM-inspection", "ia_package": "mirumeai_gdm_inspection_engine",
        "pdm_package": "mirumeai_gdm_inspection", "ia_dist": "mirumeai-gdm-inspection-engine",
        "pdm_dist": "mirumeai-gdm-inspection", "head": "mirumeai_gdm_inspection.", "lock": "gdm_inspection.lock.json",
-       "lock_key": "pdm", "lock_tool": "scripts/check_gdm_lock.py", "ia_key": "gdm_inspection_engine",
-       "pdm_key": "gdm_inspection"}
+       "lock_sections": ("gdm_inspection", "pdm"), "lock_tool": "scripts/check_gdm_lock.py",
+       "ia_key": "gdm_inspection_engine", "pdm_key": "gdm_inspection"}
 #: 段 6 で外した前の名前（MirumeAI/.github#281。 互換の期間〔#270・#274〕は受けた）。 道具が受けないことを照らす
 FORMER = {"ia_clone": "Image-Acquisition-PDM", "pdm_clone": "PDM", "ia_package": "mirumeai_ia", "pdm_package": "mirumeai_pdm",
           "ia_dist": "mirumeai-image-acquisition", "pdm_dist": "mirumeai-pdm", "head": "mirumeai_pdm.",
@@ -1676,7 +1677,8 @@ class CaseTmp(Tmp):
         pdm, (pdm_commit,) = self.clone(NEW["pdm_clone"])
         ia = self.tmp / NEW["ia_clone"]
         git("init", "-q", ia)
-        (ia / NEW["lock"]).write_text(json.dumps({NEW["lock_key"]: {"commit": pdm_in_lock or pdm_commit}}), encoding="utf-8")
+        # lock の GDM の節は、 今の Release の lock の形（前の名前 pdm）。 新しい名前は FormerNames の試験（#591）
+        (ia / NEW["lock"]).write_text(json.dumps({"pdm": {"commit": pdm_in_lock or pdm_commit}}), encoding="utf-8")
         ia_commit = commit_all(ia)
         self.product()
         ia_bundle(self.tmp / "wheelhouse" / "ia" / "v1", ia_commit)
@@ -2038,7 +2040,7 @@ class MainTests:
         self.case()
         ahead = self.advance(NEW["pdm_clone"])
         clone = self.tmp / NEW["ia_clone"]
-        (clone / NEW["lock"]).write_text(json.dumps({NEW["lock_key"]: {"commit": _A}}), encoding="utf-8")
+        (clone / NEW["lock"]).write_text(json.dumps({"pdm": {"commit": _A}}), encoding="utf-8")
         ia = commit_all(clone, "lock")
         self.write("repo/versions.dev.yaml", f"schema_version: 1\ngdm_inspection_engine: {ia}\ngdm_inspection: {ahead}\n")
         for extra in ((), ("--check",)):
@@ -2264,7 +2266,7 @@ class FormerNames(Tmp):
     def test_the_names_are_the_ones_of_the_table(self):
         for attr, key in (("IA_PACKAGE", "ia_package"), ("PDM_PACKAGE", "pdm_package"), ("IA_DIST", "ia_dist"),
                           ("PDM_DIST", "pdm_dist"), ("PARTS_GROUP", "head"), ("IA_LOCK_FILE", "lock"),
-                          ("IA_LOCK_KEY", "lock_key"), ("IA_LOCK_TOOL", "lock_tool")):
+                          ("IA_LOCK_SECTIONS", "lock_sections"), ("IA_LOCK_TOOL", "lock_tool")):
             with self.subTest(attr):
                 self.assertEqual(getattr(MV, attr), NEW[key])
         self.assertEqual(MV.FORMER_PARTS_GROUP, FORMER["head"])
@@ -2288,19 +2290,68 @@ class FormerNames(Tmp):
         return clone, commit_all(clone)
 
     def test_the_lock_of_the_former_name_is_not_read(self):
-        """撮像側の lock は、 今の名前のファイル（gdm_inspection.lock.json）の PDM の節（撮像側の lock の形のまま pdm）だけを
-        読む。 前の名前のファイル（pdm.lock.json）は、 在っても見ず、 それしか無ければ止める。"""
+        """撮像側の lock は、 今の名前のファイル（gdm_inspection.lock.json）だけを読む（中の GDM の節の名前は下の試験）。 前の
+        名前のファイル（pdm.lock.json）は、 在っても見ず、 それしか無ければ止める。"""
         clone, commit = self.lock_clone({NEW["lock"]: {"pdm": {"commit": _B}}, FORMER["lock"]: {"pdm": {"commit": _A}}})
         self.assertEqual(MV.lock_commit(clone, commit), _B)
         for files, words in (({FORMER["lock"]: {"pdm": {"commit": _A}}}, "gdm_inspection.lock.json が無く"),
                              ({}, "gdm_inspection.lock.json が無く"),
-                             ({NEW["lock"]: {"gdm_inspection": {"commit": _B}}}, "gdm_inspection.lock.json から PDM の commit を読めません"),
+                             ({NEW["lock"]: {"other": {"commit": _B}}}, "gdm_inspection.lock.json から PDM の commit を読めません"),
                              ({NEW["lock"]: "{壊れた"}, "から PDM の commit を読めません"),
                              ({NEW["lock"]: {"pdm": {"commit": "abc"}}}, "から PDM の commit を読めません")):
             with self.subTest(files=sorted(files)):
                 clone, commit = self.lock_clone(files)
                 with self.assertRaisesRegex(MV.Stop, words):
                     MV.lock_commit(clone, commit)
+
+    def test_the_gdm_section_is_read_by_the_new_and_the_former_name(self):
+        """撮像側の lock（開発の版の commit の lock・試しの束の lock）と、 撮像側の Product Release の束の release.json の GDM の
+        節を、 新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm で読む（撮像側は v0.24.0 から新しい名前で書く。
+        MirumeAI/development-docs#1226 の表 N13。 MirumeAI/.github#591）。 新しい名前だけ・両方が同じ・前の名前だけ（今の
+        Release）は通り、 両方あって中身が違えば（どちらの向きも）止める。 試しの束の lock の形は、 schema_version 1 と、 どちらか
+        一方か両方の節だけを受ける。"""
+        wheel = f"{NEW['pdm_dist'].replace('-', '_')}-{{}}-cp310-cp310-linux_x86_64.whl"
+        section = {"version": "2.0.0", "tag": "v2.0.0", "tag_object": "8" * 40, "commit": _B, "wheel": wheel.format("2.0.0"),
+                   "wheel_sha256": "9" * 64, "sha256sums_sha256": "a" * 64}
+        other = dict(section, version="2.0.1", tag="v2.0.1", commit=_C, wheel=wheel.format("2.0.1"))
+        mixed = "の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm で違います"
+        forms = {
+            "新しい名前だけ": ({"gdm_inspection": section}, None),
+            "両方が同じ": ({"gdm_inspection": section, "pdm": dict(section)}, None),
+            "前の名前だけ": ({"pdm": section}, None),
+            "両方が違う": ({"gdm_inspection": section, "pdm": other}, mixed),
+            "両方が違う（前の名前が合う）": ({"gdm_inspection": other, "pdm": section}, mixed),
+        }
+        pdm = {"data": {"tag": "v2.0.0", "commit": _B}, "digest": "a" * 64, "release": Path("v2.0.0")}
+        for label, (sections, says) in forms.items():
+            lock = {"schema_version": 1, **sections}
+            clone, commit = self.lock_clone({NEW["lock"]: lock})
+            calls = {
+                "lock_commit": (lambda: MV.lock_commit(clone, commit), _B),
+                "gdm_lock": (lambda: MV.gdm_lock(json.dumps(lock).encode("utf-8"), "試しの束 x "), section),
+                "check_combination": (lambda: MV.check_combination(
+                    {"mode": "release", "data": {"tag": "v1.0.0", **sections}, "release": Path("v1.0.0")}, pdm), section),
+            }
+            for at, (call, want) in calls.items():
+                with self.subTest(form=label, at=at):
+                    if says is None:
+                        self.assertEqual(call(), want)
+                    else:
+                        with self.assertRaises(MV.Stop) as e:
+                            call()
+                        self.assertIn(says, str(e.exception))
+        # 試しの束の lock の形: どちらの節も無い・ほかの鍵がある（新しい名前の節と一緒でも）なら止める
+        for lock in ({"schema_version": 1}, {"schema_version": 1, "gdm_inspection": section, "other": section},
+                     {"schema_version": 1, "pdm": section, "other": section}):
+            with self.subTest(lock=sorted(lock)):
+                with self.assertRaises(MV.Stop) as e:
+                    MV.gdm_lock(json.dumps(lock).encode("utf-8"), "試しの束 x ")
+                self.assertIn("schema_version 1 と GDM の節（gdm_inspection。 前の名前 pdm）だけを持つ形でありません",
+                              str(e.exception))
+        # 撮像側の束の release.json に、 どちらの節も無ければ止める
+        with self.assertRaises(MV.Stop) as e:
+            MV.check_combination({"mode": "release", "data": {"tag": "v1.0.0"}, "release": Path("v1.0.0")}, pdm)
+        self.assertIn("release.json の GDM の節（gdm_inspection。 前の名前 pdm）が無いか形が違います", str(e.exception))
 
     def test_the_pdm_wheel_of_the_former_name_is_not_installed(self):
         """PDM の配布物は今の名前（mirumeai-gdm-inspection）で入れる。 配布物の wheelhouse にその wheel が無ければ（前の名前の
@@ -2775,6 +2826,38 @@ class TrialMain(TrialCase):
         rc, out, err = self.trial("--only", "ai")
         self.assertEqual(rc, 1, out + err)
         self.assertIn("release.json の pdm の節が選ぶ束", err)
+
+    def test_a_try_engine_whose_lock_has_the_new_name(self):
+        """撮像側の試しの束の lock の GDM の節が、 新しい名前 gdm_inspection だけでも置いて照らして入れる（撮像側は v0.24.0 から
+        新しい名前で書く。 MirumeAI/.github#591）。"""
+        self.trial_case()
+        key = NEW["ia_key"]
+        b = self.src(key)
+        writable(b)
+        lock = json.loads((b / NEW["lock"]).read_text(encoding="utf-8"))
+        (b / NEW["lock"]).write_text(json.dumps({"schema_version": 1, "gdm_inspection": lock["pdm"]}), encoding="utf-8")
+        self.anchors[key] = sign(b)
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.mark("ai")[f"{key}_try_version"], TRY_VERSIONS[key])
+
+    def test_a_release_engine_whose_record_has_the_new_name(self):
+        """撮像側の Product Release の束の release.json の GDM の節が、 新しい名前 gdm_inspection だけでも置いて照らして入れ
+        （MirumeAI/.github#591）、 両方の名前の節が違えば止める。"""
+        self.trial_case(ia="release", pdm="try")
+        writable(self.ia_rel)
+        rj = json.loads((self.ia_rel / "release.json").read_text(encoding="utf-8"))
+        rj["gdm_inspection"] = rj.pop("pdm")
+        (self.ia_rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
+        rc, out, err = self.trial()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.mark("web")[f"{NEW['ia_key']}_release"], "v1.0.0")
+        rj["pdm"] = dict(rj["gdm_inspection"], sha256sums_sha256="0" * 64)
+        (self.ia_rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
+        shutil.rmtree(self.tmp / ".venvs" / MV.TRY / "ai")
+        rc, out, err = self.trial("--only", "ai")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("release.json の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm で違います", err)
 
     def test_try_makes_into_its_place_only(self):
         """試しは、 試しの置き場（.venvs/try/）・試しの束の置き場（wheelhouse/try/）・pip の出力（.cache/make_venvs/try/）の

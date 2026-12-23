@@ -1115,8 +1115,12 @@ def gh_api_write(args, strict=True):
     ep = endpoint.value.lower() if endpoint is not None else ''
     if endpoint is not None and not endpoint.rd:
         ep = re.sub(r'\$\{?[A-Za-z_0-9@*#?$!-]*\}?|\$\(.*?\)|`.*?`', '', ep)
-    graphql = ep.split('?', 1)[0].rstrip('/').rsplit('/', 1)[-1] == 'graphql' or (endpoint is not None
-                                                                                and not endpoint.rd and 'graphql' in ep)
+    # GraphQL と見るのは、 道の `?`・`#` の後ろを落として、 ちょうど `graphql`（`/graphql`・API の host の `/graphql` も）の
+    # ときだけ（前は道の最後の部分で見て、 `repos/…/graphql` や `…#/graphql` の REST の書き込みを GraphQL と読んで
+    # -X を見なかった。 #603 の Reviewer B の MAJOR-2）
+    path = ep.split('#', 1)[0].split('?', 1)[0].rstrip('/')
+    graphql = (path in ('graphql', '/graphql') or re.fullmatch(r'https?://[^/?#]+(?:/api)?/graphql', path) is not None
+               or (endpoint is not None and not endpoint.rd and 'graphql' in ep))
     if not graphql:
         for name, val, rd in flags:
             if name in ('-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'):
@@ -1124,6 +1128,9 @@ def gh_api_write(args, strict=True):
         return ''
     if endpoint is not None and not endpoint.rd:
         return 'graphql の読めない道'
+    for name, val, rd in flags:                    # GraphQL は POST（gh の既定）と GET だけ。 ほかの方法は書き込みと見る
+        if name in ('-X', '--method') and (not rd or val.upper() not in ('POST', 'GET')):
+            return 'gh api graphql の方法（' + name + ' ' + val + '）'
     from urllib.parse import unquote
     if 'mutation' in unquote(endpoint.value).lower():
         return 'gh api graphql の mutation'
@@ -1263,6 +1270,19 @@ def shell_code(args):
     return None, j
 
 
+def wrapped_code(args):
+    """知らない命令の引数の中の、 shell の名前（`SHELLS`。 道の最後の部分で見る）の後ろの -c の文の語（`busybox sh -c "<文>"`・
+    `docker exec c sh -c "<文>"`・`strace -f sh -c "<文>"` など。 git・gh の語と同じく、 命令が中で流す包みとして中身を照らす。
+    #603 の Reviewer B の MAJOR-1）。 shell の名前の後ろに -c の文が無ければ None（読めない語は -c の文と同じに扱う。
+    `shell_code`）"""
+    for j, w in enumerate(args):
+        if w.rd and base(w.value) in SHELLS:
+            code, _ = shell_code(args[j + 1:])
+            if code is not None:
+                return code
+    return None
+
+
 def remote_code(args):
     """ssh の後ろの語から、 別の機械で流す命令の文（読めなければ None。 命令が無ければ ''）"""
     j = 0
@@ -1360,6 +1380,10 @@ def analyze(text, depth=0, top=False):
                     cx = True                      # 命令が中で流す git・gh（包みと同じに扱う）
                     rest = args[j + 1:]
                     wr = (git_write(rest) if w.value == 'git' else gh_write(rest)) or wr
+            code = wrapped_code(args)              # 命令が中で流す shell の文（`<命令> sh -c "<文>"`。 包みと同じに扱う）
+            if code is not None:
+                cx = True
+                wr = (not code.rd) or analyze(code.value, depth + 1).wr or wr
     for hd in lx.hds:                              # shell に渡す本文は命令の文として読む
         ws = strip_head(hd.cmd.words)[0] if hd.cmd else []
         h = head_of(ws) or ''
@@ -2478,6 +2502,9 @@ def walk(lx, st, cert, depth=0, nosubs=False):
                     finally:
                         st.raw -= 1
                     break
+            code = wrapped_code(args)              # 命令が中で流す shell の文（`<命令> sh -c "<文>"`）は、 頭が shell の命令と
+            if code is not None and code.rd:       # 同じくたどる（読み込み元の clone の照らしも。 #603 の Reviewer B の MAJOR-1）
+                sub_walk(code.value, st, depth)
         if nosubs:
             pass
         elif HD_PYTHON.fullmatch(h) and c.hs and reads_code(args):
@@ -3286,6 +3313,12 @@ def scan(text, cwd, depth=0, top=False):
             code, j = shell_code(ws[1:])
             for t in ([code.value] if code is not None and code.rd else []) + [w.value for w in c.hs if w.rd]:
                 x = scan(t, cwd, depth + 1)
+                if x:
+                    return x
+        elif h not in DATA_HEADS:                # 知らない命令が中で流す shell の文（`<命令> sh -c "<文>"`。 #603 の
+            code = wrapped_code(ws[1:])          # Reviewer B の MAJOR-1）
+            if code is not None and code.rd:
+                x = scan(code.value, cwd, depth + 1)
                 if x:
                     return x
         if h == 'eval' and all(r for v, r in args):

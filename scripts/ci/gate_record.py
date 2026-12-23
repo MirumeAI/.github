@@ -606,6 +606,7 @@ CANON_NOT_READ = {
     "scripts/ci/sync_copies.py": "sync_copies", "scripts/ci/test_sync_copies.py": "sync_copies",
     "scripts/ci/new_customer_repo.py": "new_customer_repo", "scripts/ci/test_new_customer_repo.py": "new_customer_repo",
     "scripts/ci/test_scoped_check.py": "test_scoped_check",
+    "scripts/ci/merge_queue.py": "merge_queue", "scripts/ci/test_merge_queue.py": "merge_queue",
     "scripts/ci/README.md": "README.md",
     # 固定の印（#605）。 検査の道具は印を origin の main から読み、 固定の commit の木の印は読まない（前と今の固定の差に
     # 印のファイルの変化〔印を上げた commit〕があっても、 固定の版の検査は変わらない）

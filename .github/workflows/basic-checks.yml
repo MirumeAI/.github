@@ -432,6 +432,13 @@ jobs:
       - name: 手元の試験の枠の道具
         run: python scripts/ci/test_rv_slot.py
 
+      # **merge の列の道具**（#606。 MirumeAI/development-docs#1253 の決定 22-1-a〜22-4-a）。 列の順・列に入れない理由・
+      # main の取り込みを確かめた head に 1 回だけ・衝突と検査の FAIL で止まりその Pull Request だけ外して続ける・投稿と
+      # merge をしない（gh は pr view だけ）・顧客 Repository の列は知らせの引数を待ち名前を出さない・錠を、 一時の dir の
+      # git の Repository と差し替えた gh で照らす（守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表）
+      - name: merge の列の道具
+        run: python scripts/ci/test_merge_queue.py
+
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。

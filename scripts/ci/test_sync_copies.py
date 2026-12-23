@@ -552,8 +552,9 @@ class SyncTest(unittest.TestCase):
         self.assertIn(f"- 組の写し（`{main_py}`）を正本から足した", body)
         self.assertIn(f"- やめた写し（`{S.GUARD_TEST}`）を消した", body)
         # 足す・消す差は同期の門の照らし（中身の置き換えだけ）に当たらないので、 今の門で確かめると書く
-        self.assertIn("・写しの中身の置き換えでない差（組の写しを足す・やめた写しを消す・その許可の行を設定から外す。"
-                      f"`{S.GUARD_TEST}`, `{main_py}`）は、 同期の扱いに当たらず", body.split("## Reviewerに確認してほしい点")[1])
+        self.assertIn(f"・写しの中身の置き換えでない差（`{S.GUARD_TEST}`, `{main_py}`）は、決まった 3 つの形（組の写しを足す・"
+                      "やめた写しを消す・その許可の行を設定から外す。2026-12-23 の利用者の決定 27-a）だけで、`gate --sync` が"
+                      "その形を照らす", body.split("## Reviewerに確認してほしい点")[1])
         self.assertNotIn(S.SETTINGS, self.w.remote_changed("GDM-inspection", br))      # 設定を持たない
         # 意図して違えた写しは触らない
         repo2 = SECRET[1]

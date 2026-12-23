@@ -52,6 +52,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
@@ -924,6 +925,32 @@ class GateTest(Base):
         self.assertStops(self.w.gate(human_required={"applies": False, "reason": "x", "readings": {"a": False, "b": False},
                                                      "adjudication": {"words": words, "at": "x"}}), "readings（当たる", 2)
 
+    def test_the_judgment_time_must_be_real_and_not_ahead(self) -> None:
+        """人の判断の日時（`adjudication.at`）の中の日時の形も、 あり得る日時で今より 5 分を超えて先でないこと（#640。 決定の
+        記録と同じ照らし）。 日時の形の後ろの言葉（`（チャット）`）は今までどおり書ける。"""
+        words = f"development-docs #7（head {self.w.head[:12]}）の merge を承認します"
+
+        def gate_at(at: str):
+            hr = self.human(words)
+            hr["adjudication"]["at"] = at
+            return self.w.gate(human_required=hr)
+
+        now = G.datetime.datetime(2026, 12, 24, 12, 0, tzinfo=G.JST)
+        with mock.patch.object(G, "_now", return_value=now):
+            for at, word in (("2026-02-30 10:00 JST", "adjudication.at の 「2026-02-30 10:00」はあり得ない日時です"),
+                             ("2026-12-24 25:00（チャット）", "「2026-12-24 25:00」はあり得ない日時です"),
+                             ("2026-12-24T12:06", "「2026-12-24T12:06」が、今（2026-12-24 12:00 JST）より 5 分を超えて先です"),
+                             ("2026-12-24 12:30 JST ごろ（チャット）", "より 5 分を超えて先です"),
+                             ("２０２６-１２-２４ １３:００ JST", "「2026-12-24 13:00」が、今"),
+                             ("2026-12-25（チャット）", "「2026-12-25」が、今日（2026-12-24 JST）より後の日付です")):
+                with self.subTest(at=at):
+                    self.assertStops(gate_at(at), word, 2)
+            for at in ("2026-12-24 12:05 JST", "2026-12-24（チャット）", "2026-12-15 13:00（チャット）", "2026-10-27 20:00 JST"):
+                with self.subTest(at=at):
+                    rc, out, err = gate_at(at)
+                    self.assertEqual(rc, 0, err)
+                    self.assertIn(f"」（{at}）。言葉が名指しした Pull Request #7", out)
+
     def test_other_repository_name_next_to_japanese(self) -> None:
         # 名前のすぐ後に和文が続いても、 別の Repository の名指しを見逃さない（#107）
         h12 = self.w.head[:12]
@@ -1323,6 +1350,18 @@ class GateTest(Base):
                           f"ＰＤＭ／ #7（head {h12}）を承認します"):
                 with self.subTest(repo=repo, words=words):
                     self.assertStops(w.gate(human_required=self.human(words)), "別の Repository")
+
+    def test_file_paths_in_the_words_through_the_gate(self) -> None:
+        """門の記録（`gate`）でも、 言葉の中のファイルの道の一部は名指しと読まず、 本当の名指しは今までどおり断る（#640。
+        形ごとの照らしは `PathWordsTest`）。"""
+        h12 = self.w.head[:12]
+        rc, out, err = self.w.gate(human_required=self.human(
+            f"PR #7（head {h12}）の .github/workflows/basic-checks.yml と docs/.github/x の変更の merge を承認します"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("「PR #7（head", out)
+        self.assertStops(self.w.gate(human_required=self.human(
+            f"PR #7（head {h12}）の .github/workflows/basic-checks.yml と、MirumeAI/.github の件も承認します")),
+            "別の Repository")
 
     def test_a_letter_with_a_mark_keeps_the_boundary(self) -> None:
         # 結合の字を外すと `ö` が `o` になり、 すぐ後の別の head を見逃す。 外さない文でも照らす（#127 の Reviewer B）
@@ -2025,6 +2064,69 @@ class CoreNamesTest(unittest.TestCase):
         self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= G.KNOWN)
         # 開発サーバの入口の Repository も名前を出してよい（写しの同期の道具と同じ。 #422）
         self.assertIn("dev-portal", G.KNOWN)
+
+
+class PathWordsTest(unittest.TestCase):
+    """人の判断の言葉の中のファイルの道の一部（名前を出してよい Repository の名前の後ろの `/` に道の段が続く形・前の段の後ろで
+    `/` で終わる形）は、 Repository の名指しと読まない（#640。 前は `.github/workflows/x.yml` を `MirumeAI/.github` の名指しと
+    読み、 ほかの Repository の Pull Request で断った）。 本当の名指しは今までどおり別の Repository として断る（狭める向きの
+    変更なので、 通る形と断る形の両方を並べる）。 照らしは門の記録の道具と merge の列の道具が使う `named_head`。"""
+
+    HEAD = "0123456789abcdef0123456789abcdef01234567"
+    H12 = HEAD[:12]
+
+    def named(self, words: str, repo: str = "development-docs") -> str:
+        return G.named_head(SimpleNamespace(slug=f"MirumeAI/{repo}", number=7, head=self.HEAD), words)
+
+    def test_path_parts_are_not_repository_names(self) -> None:
+        h12 = self.H12
+        for repo in ("development-docs", "GDM-inspection", "customer-synthetic-example"):
+            for words in (f"PR #7（head {h12}）の .github/workflows/basic-checks.yml の変更の merge を承認します",
+                          f"PR #7（head {h12}）を承認します。docs/.github/x も同じ",
+                          f"PR #7（head {h12}）を承認します。docs/.github/ の下も同じ",
+                          f"PR #7（head {h12}）を承認します。~/.github/x は消さない",
+                          f"PR #7（head {h12}）を承認します。templates/customer-project/.github/workflows/basic-checks.yml は残す",
+                          f"PR #7（head {h12}）の .github/ISSUE_TEMPLATE/bug.yml と .github/PULL_REQUEST_TEMPLATE.md を承認します",
+                          f"PR #7（head {h12}）を承認します。dev-portal/README.md と development-docs/02_github_workflow/x.md は読むだけ",
+                          f"PR #7（head {h12}）を承認します（.github/*.yml と .github-private/x も）",
+                          f"ＰＲ ＃7（head {h12}）の .github/workflows/x.yml を承認します"):
+                with self.subTest(repo=repo, words=words):
+                    self.assertEqual(self.named(words, repo), h12)
+        # 同じ Repository の名指しと、 ほかの Repository の名前の道の一部は、 一緒に書いても通る
+        self.assertEqual(self.named(f".github #7（head {h12}）の .github/workflows/x.yml と development-docs/x.md を"
+                                    "承認します", ".github"), h12)
+
+    def test_real_names_are_still_refused(self) -> None:
+        h12 = self.H12
+        for words in (f".github #7（head {h12}）を承認します",
+                      f"MirumeAI/.github の #7（head {h12}）を承認します",
+                      f"#7（head {h12}）を .github の PR として承認します",
+                      f".github/pull/7（head {h12}）を承認します",
+                      # `/` の後ろが番号の前置き・GitHub の Repository の中の道の言葉
+                      f"#7（head {h12}）を承認します。.github/tree/main と同じ",
+                      f"#7（head {h12}）を承認します。.github/issues/3 も",
+                      f"#7（head {h12}）を承認します。.github/ の PR も同じ",
+                      f"#7（head {h12}）を承認します。.github/PR-x も同じ",
+                      # GitHub の URL の Repository の位置（owner がこの Pull Request の owner でなくても）
+                      f"#7（head {h12}）を承認します。https://github.com/other/.github/actions と同じ",
+                      f"#7（head {h12}）を承認します。api.github.com/repos/other/.github/contents/x を読む",
+                      # 前の段の無い `/` で終わる形・後ろに `/` の無い形・名前の前が `-` の形
+                      f"#7（head {h12}）を承認します。.github/ は残す",
+                      f"#7（head {h12}）を承認します。docs/.github は残す",
+                      f"#7（head {h12}）を承認します。a-.github/x は残す",
+                      f"#7（head {h12}）を承認します。a-GDM-inspection/x は残す",
+                      # owner の照らしは道の形に関わらず今までどおり
+                      f"#7（head {h12}）を承認します。MirumeAI/.github/workflows/x.yml と同じ",
+                      # 道の一部と同じ文の、 ほかの所の名指し
+                      f"#7（head {h12}）の .github/workflows/x.yml を承認します。.github の件も同じ"):
+            with self.subTest(words=words):
+                with self.assertRaises(G.Stop) as e:
+                    self.named(words)
+                self.assertIn("別の Repository", str(e.exception))
+        # 置き場の道の形（`PDM/`。 #384）は、 今までどおり置き場の名前だけ
+        self.assertEqual(self.named(f"#7（head {h12}）を承認します。PDM/ は残す"), h12)
+        with self.assertRaises(G.Stop):
+            self.named(f"#7（head {h12}）を承認します。GDM-inspection/ は残す")
 
 
 def _flat(text: str) -> str:
@@ -3860,6 +3962,73 @@ class CanonicalAdvanceTest(unittest.TestCase):
                 self.assertIn("再利用 workflow が試験を探し出す置き場（dev/）の物か、それを含む置き場が一覧にあります: "
                               f"{entry}", canon_list_problems({entry: "nothing-names-this"}, root=root))
 
+    def test_the_forms_and_guides_are_not_read_by_the_checks(self) -> None:
+        """#640 で足した、 GitHub と人が読む物（Issue Form・Pull Request の雛形・脆弱性報告のフォーム・貢献の案内）の名前は、
+        正本の検査が読む物（`CANON_READ`・写しの照合の正本と、 それらが import する `CANON_SCAN` の下の物）のどこにも出ない
+        （道で読まない。 import の走査と workflow の言葉の照らしは、 Python でない物の道の読みを捉えない）。 `basic_checks.py`
+        の伏せない道の部分の一覧（`GENERIC_PARTS`。 検査する Repository の道を伏せるときに残す名前で、 正本の物を読まない）は
+        除いて読む。 `.claude/commands/` は正本の検査が読む物として一覧に入れない（#637 の follow-up）。"""
+        root = HERE.parents[1]
+        added = (".github/ISSUE_TEMPLATE/", ".github/PULL_REQUEST_TEMPLATE.md", ".github/VULNERABILITY_REPORT.yml",
+                 "CONTRIBUTING.md")
+        for p in added:
+            self.assertIn(p, G.CANON_NOT_READ)
+            self.assertTrue((root / p).exists(), p)
+        self.assertFalse(any(G._skipped(".claude/commands/pr.md", s) for s in G.CANON_NOT_READ))
+        _cspec = importlib.util.spec_from_file_location("copy_sync_check_for_forms", HERE / "copy_sync_check.py")
+        C = importlib.util.module_from_spec(_cspec)
+        _cspec.loader.exec_module(C)
+        by_stem = {}
+        for top in CANON_SCAN:
+            for py in (root / top).rglob("*.py"):
+                by_stem.setdefault(py.stem, []).append(py.relative_to(root).as_posix())
+        # 正本の検査が読む物と、 その中の Python が import する物・名前（`<名前>.py`）で道から読み込む物（辿れるだけ辿る。
+        # 一覧の物は、 読まないことを `test_the_lists_match_the_canonical_checks` が照らすので辿らない）
+        todo, read = [*CANON_READ, *C.SHARED], set()
+        while todo:
+            rel = todo.pop()
+            if rel in read or any(G._skipped(rel, s) for s in G.CANON_NOT_READ):
+                continue
+            read.add(rel)
+            text = (root / rel).read_text(encoding="utf-8")
+            stems = set(re.findall(r"([A-Za-z0-9_]+)\.py\b", text))
+            if rel.endswith(".py"):
+                stems |= _imported(text)
+            todo += [q for n in stems for q in by_stem.get(n, ())]
+        # 検査の道具が道から読み込む部品にも届く
+        self.assertTrue({"scripts/ci/canonical_pin.py", "scripts/ci/scoped_check.py"} <= read)
+        names = {p: Path(p.rstrip("/")).stem for p in added}
+        for rel in sorted(read):
+            text = (root / rel).read_text(encoding="utf-8")
+            if rel == "scripts/ci/basic_checks.py":
+                node = next(n for n in ast.parse(text).body if isinstance(n, ast.Assign)
+                            and any(getattr(t, "id", None) == "GENERIC_PARTS" for t in n.targets))
+                lines = text.splitlines(keepends=True)
+                text = "".join(lines[:node.lineno - 1] + lines[node.end_lineno:])
+            for p, name in names.items():
+                with self.subTest(read=rel, entry=p):
+                    self.assertNotIn(name.casefold(), text.casefold())
+
+    def test_an_advance_of_the_forms_needs_no_new_check(self) -> None:
+        """Issue Form・Pull Request の雛形・脆弱性報告のフォーム・貢献の案内だけの進みは流し直さず（#640）、 Pull Request の
+        workflow がその言葉を書いていれば読む物に戻す。"""
+        files = {".github/ISSUE_TEMPLATE/bug.yml": "b2\n", ".github/PULL_REQUEST_TEMPLATE.md": "p2\n",
+                 ".github/VULNERABILITY_REPORT.yml": "v2\n", "CONTRIBUTING.md": "c2\n"}
+        w = canon_world(self)
+        rv = w.rv()
+        advance(w, files)
+        rc, out, err = w.gate(rv=rv)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("変わったファイル 4 個（`.github/ISSUE_TEMPLATE/bug.yml`・`.github/PULL_REQUEST_TEMPLATE.md`・"
+                      "`.github/VULNERABILITY_REPORT.yml`・`CONTRIBUTING.md`）は、どれも正本の検査が読まない物", out)
+        w = canon_world(self)
+        put(w.wt, {".github/workflows/own.yml": "run: cat validators/.github/ISSUE_TEMPLATE/bug.yml\n"}, "wf")
+        w.head = git("rev-parse", "HEAD", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        rv = w.rv()
+        advance(w, {".github/ISSUE_TEMPLATE/bug.yml": "b2\n"})
+        self.assertRedo(w.gate(rv=rv, rounds=seen(w.head)), "（`.github/ISSUE_TEMPLATE/bug.yml`）")
+
     def test_a_sync_pull_request_after_an_advance(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -4032,6 +4201,31 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertRefuses(self.run_tool(**extra), word, code=2)
         self.assertEqual(self.run_tool(at="2026-12-21 16:43 JST ごろ")[0], 0)
+
+    def test_the_time_must_be_real_and_not_ahead(self) -> None:
+        """日時は形のほかに、 あり得る日時で、 今（日本時間）より 5 分（`AT_AHEAD`）を超えて先でないこと（#640）。 前は形だけを
+        見て、 13 月・2 月 30 日と、 見積もった先の時刻も通した。 過去の日時は古くても通す（前からの記録の読み直し）。"""
+        now = G.datetime.datetime(2026, 12, 24, 12, 0, 30, tzinfo=G.JST)
+        with mock.patch.object(G, "_now", return_value=now):
+            for at in ("2026-13-01 10:00 JST", "2026-12-32 10:00 JST", "2026-12-24 25:00 JST", "2026-12-24 24:00 JST",
+                       "2026-12-24 10:60 JST", "2026-02-30 10:00 JST", "2026-02-29 10:00 JST", "0000-01-01 00:00 JST"):
+                with self.subTest(at=at):
+                    self.assertRefuses(self.run_tool(at=at), f"「{at[:16]}」はあり得ない日時です", code=2)
+            for at in ("2026-12-24 12:06 JST", "2026-12-24 12:06 JST ごろ", "2026-12-25 00:00 JST", "2027-01-01 09:00 JST"):
+                with self.subTest(at=at):
+                    rc, out, err = self.run_tool(at=at)
+                    self.assertRefuses((rc, out, err), f"「{at[:16]}」が、今（2026-12-24 12:00 JST）より 5 分を超えて先です",
+                                       code=2)
+                    self.assertIn("`date` で取った時刻", err)
+            for at in ("2026-12-24 12:05 JST", "2026-12-24 12:00 JST ごろ", "2026-12-24 11:59 JST", "2024-02-29 10:00 JST",
+                       "2020-01-01 00:00 JST", "2026-12-21 16:43 JST"):
+                with self.subTest(at=at):
+                    rc, out, err = self.run_tool(at=at)
+                    self.assertEqual(rc, 0, err)
+                    self.assertIn(f"- 日時: {at}\n", out)
+        # 本当の時計でも、 遠い先の日時は断る（試験の日付によらない）
+        self.assertRefuses(self.run_tool(at="9999-12-31 23:59 JST"), "5 分を超えて先です", code=2)
+        self.assertEqual(G.AT_AHEAD, G.datetime.timedelta(minutes=5))
 
     def test_the_record_is_written_for_the_owner_only(self) -> None:
         path = self.dir / "decision.json"

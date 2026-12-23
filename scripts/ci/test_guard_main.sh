@@ -1559,6 +1559,7 @@ printf '本文\nHuman Verification: PASS\n' > "$R/scratch/hv.md"
 printf '本文\n' > "$R/scratch/ok.md"
 ln -s "$R/.claude/settings.json" "$R/scratch/lnk"
 RSD="$R/MirumeAI/development-docs"
+ln -s "$RSD" "$R/scratch/rslink"
 tg() { GUARD_HOME="$R" t "$1" "$2" "${3:-$R/work_feat}" "${4:-Bash}"; }
 
 # G-1: gh の旗（-R・--repo とその値）を子命令の前と間に置く形・--admin の = の形
@@ -1774,6 +1775,57 @@ t DENY  "git http-push https://example.invalid/r.git main"
 t DENY  "git subtree push --prefix=x origin main"
 t DENY  "git subtree push --prefix=x origin feature/1-x"
 t ALLOW "git subtree split --prefix=x"
+
+# 読み込み元の clone の作業ツリーの中のファイル（共通ルールの CLAUDE.md など）への Edit・Write と shell の書き込み
+# （2026-12-23 の利用者の選択 10-a）。 そこから作った作業ツリーと、 ほかの main の clone の Edit は前のまま通す
+for tool in Edit Write MultiEdit; do
+  tg DENY  "$RSD/CLAUDE.md"                                    "$R/work_feat" "$tool"
+done
+tg DENY  "$R/MirumeAI/.github/scripts/ci/x.py"                  "$R/work_feat" Write
+tg DENY  "CLAUDE.md"                                            "$RSD"         Edit
+tg DENY  "$R/alt/dd/notes.md"                                   "$R/work_feat" Write
+tg DENY  "$R/MirumeAI/./development-docs/README.md"             "$R/work_feat" Write
+tg DENY  "$R/scratch/rslink/CLAUDE.md"                          "$R/work_feat" Edit
+tg DENY  "$RSD/x.ipynb"                                         "$R/work_feat" NotebookEdit
+tg ALLOW "$R/MirumeAI/development-docs-9/CLAUDE.md"             "$R/work_feat" Edit
+tg ALLOW "$R/MirumeAI/development-docs-10/x.md"                 "$R/work_feat" Write
+tg ALLOW "$R/MirumeAI/dev-portal/README.md"                     "$R/work_feat" Edit
+tg ALLOW "$R/scratch/notes.md"                                  "$R/work_feat" Write
+tg DENY  "echo x > ~/MirumeAI/development-docs/CLAUDE.md"
+tg DENY  "echo x >> CLAUDE.md"                                                  "$RSD"
+tg DENY  "sed -i s/x/y/ ~/MirumeAI/.github/README.md"
+tg DENY  "cp ~/scratch/g.sh ~/MirumeAI/development-docs/x.md"
+tg DENY  "cp ~/scratch/g.sh ."                                                  "$RSD"
+tg DENY  "mv ~/MirumeAI/development-docs/README.md /tmp/x"
+tg DENY  "rm ~/MirumeAI/.github/README.md"
+tg DENY  "touch ~/MirumeAI/development-docs/x"
+tg DENY  "tee -a ~/alt/dd/notes.md < /dev/null"
+tg DENY  "echo x > ~/scratch/rslink/CLAUDE.md"
+tg DENY  "python3 -c \"open('CLAUDE.md', 'w').write('x')\""                     "$RSD"
+tg DENY  "python3 -c \"import pathlib; pathlib.Path('$RSD/CLAUDE.md').write_text('x')\""
+tg DENY  "python3 -c \"import shutil; shutil.copy('/tmp/x', '$RSD/CLAUDE.md')\""
+tg DENY  "python3 - <<'EOF'"$'\n'"open('$RSD/README.md', 'a').write('x')"$'\n'"EOF"
+tg DENY  "bash -c 'echo x > ~/MirumeAI/development-docs/CLAUDE.md'"
+tg DENY  "find ~/MirumeAI/development-docs -name '*.md' -delete"
+tg DENY  "tar -xf ~/scratch/x.tar -C ~/MirumeAI/.github"
+tg DENY  "cd ~/MirumeAI/development-docs && python3 x.py > out.log"
+tg ALLOW "cat ~/MirumeAI/development-docs/CLAUDE.md"
+tg ALLOW "grep -rn x ~/MirumeAI/development-docs | head -3"
+tg ALLOW "cp ~/MirumeAI/development-docs/CLAUDE.md ~/scratch/"
+tg ALLOW "diff ~/MirumeAI/development-docs/CLAUDE.md ~/MirumeAI/development-docs-9/CLAUDE.md"
+tg ALLOW "echo x > ~/MirumeAI/development-docs-9/notes.md"
+tg ALLOW "cp ~/scratch/g.sh ~/MirumeAI/development-docs-9/x.md"
+tg ALLOW "python3 -c \"print(open('CLAUDE.md').read())\""                       "$RSD"
+tg ALLOW "python3 -c \"import json; d = json.load(open('a.json')); open('/tmp/out', 'w').write('x')\"" "$RSD"
+tg ALLOW "python3 -c \"import shutil; shutil.copy('$RSD/CLAUDE.md', '/tmp/x')\""
+tg ALLOW "cd ~/MirumeAI/development-docs && python3 scripts/x.py --check"
+tg ALLOW "cd ~/MirumeAI/development-docs && bash ~/scratch/g.sh"
+tg ALLOW "find ~/MirumeAI/development-docs -name '*.md' -exec grep -l x {} +"
+tg ALLOW "find /tmp/zz -name '*.pyc' -delete"                                    "$RSD"
+tg ALLOW "ls -la ~/MirumeAI/development-docs > ~/scratch/ls.txt"
+tg ALLOW "git -C ~/MirumeAI/development-docs worktree add ../development-docs-11 -b feature/11-z origin/main"
+tg ALLOW "git -C ~/MirumeAI/development-docs worktree remove ../development-docs-9"
+tg ALLOW "git -C ~/MirumeAI/development-docs branch -d feature/9-x"
 
 echo "== 段 4 の作り直し（#597。 1 つの読み手と 1 つの書き込みの見分けの表）=="
 # ① 引数に変数がある読むだけの命令（12-a: 引用した変数は通し、 引用しない変数は読めない形の中で止めて引用を促す）

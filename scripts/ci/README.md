@@ -162,7 +162,7 @@ python3 $G pin-bump <.github の作業ツリー> [--to <commit>] --out bump.md  
 
 **merge の命令**は作業ツリーに `cd` せず git を流さず、PR の Repository の GitHub の main と正本の main（ほかの Repository の PR は印のファイルの blob）が門の記録の時と同じときだけ、`gh pr merge <番号> -R <owner>/<名前> --squash --match-head-commit <head>` へ進みます（どの場所からでも流せる）。
 
-顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書きます。**道具が止まらないことは、門の条件を満たすことや人の確認が要らないことの根拠になりません。** 道具が見ない条件は決まりの文書の「Merge の門」にあり、人の確認が要る PR・LEGACY の長期 Branch を base にした PR・PR のコメントの形の人の判断は、同じ文書の「道具の外で書く門」で書きます。
+顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書きます。**道具が止まらないことは、門の条件を満たすことや人の確認が要らないことの根拠になりません。** 道具が見ない条件は決まりの文書の「Merge の門」にあり、人の確認が要る PR・base が main でない PR（LEGACY の長期 Branch など。道具が止まる）・PR のコメントの形の人の判断は、同じ文書の「道具の外で書く門」で書きます。
 
 ## merge の列（`merge_queue.py`）
 

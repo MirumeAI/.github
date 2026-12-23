@@ -22,7 +22,7 @@ Core の公開の面と差し込みの群（各 Core の `docs/public_api.md`。
 
 | 作れない理由など | Core への知らせ |
 |---|---|
-| 作れた | なし。作った物が 2 件目の案件でも要ると分かったら、development-docs に改善依頼を書く（下の B） |
+| 作れた | なし。作った物が 2 件目の案件でも要りそうなら、作った時に development-docs に改善依頼を書く（下の B。Core へ移すかは、2 件目の案件で要ると分かった時に汎用化の見直しが決める） |
 | Core の不具合 | Core の Issue（Bug。顧客の名前と値を除いた再現の手順）を作り、プラットフォームのセッションに知らせる（下の A） |
 | 差し込みの口が無い（公開の面と群だけでは作れない） | development-docs に改善依頼の Issue を書き、Architecture Review にして人に決定を頼み、プラットフォームのセッションに知らせる（下の C）。決まるまでは、顧客 Repository で作れる所まで作る |
 | Core の間の境界・公開の面を変える・非互換・どれか分からない | 改善依頼を Architecture Review にする（下の E） |
@@ -78,7 +78,7 @@ Core の Issue と改善依頼には、Issue の「顧客 Repository で作れ�
 3. 確認すべきコード・設定の場所
 4. `Both` の場合（案件から `Both` になるのは、両 Core にまたがる不具合か、両 Core に差し込みの口が要るときだけ。ほかは顧客 Repository で作り、改善依頼にする）: 案件のセッションが作る最初の Issue（不具合は、不具合が見えた側の Core の Issue。差し込みの口は development-docs の改善依頼の Issue を Architecture Review に。どちらも対象Component を `Both` と書く）・各 Core の Pull Request（プラットフォームのセッションが出す）・各 Core の Product Release（タグは人が打つ）・顧客 Repository の `versions.yaml` で選ぶ組合せ（撮像側の lock と合うことを確かめる。版を選び直すのは顧客 Repository の Issue）の構成案。最初の Issue が Core の Issue（不具合）のとき、もう一方の Core にも Issue が要るのは、その Core 単独で意味のある変更になり他の顧客にも影響する場合と、Core の公開 Interface を変える場合（Architecture Review の対象）だけで、プラットフォームのセッションが作る（development-docs の `03_customer_development/customer_specific_development.md` の「Bothの場合」）
    - マシンビジョンの案件の `Both`（`GDM-machine-vision` と `GDM-machine-vision-engine`）は、最初の Issue・各 Core の Pull Request・もう一方の Core の Issue は上と同じで、Product Release と `versions.yaml` の代わりに次の構成案にする: 両方の merge の後、Product Release を待たずに、その変更を含む 2 つの Core の commit を顧客 Repository の Issue で `versions.dev.yaml` に選ぶ（鍵は `gdm_machine_vision`・`gdm_machine_vision_engine`。engine の Product Release の決まりはまだ無いので、`versions.yaml` の engine の節は未選択のままにし、engine に打ったタグを Product Release と扱わない。GDM-machine-vision の Product Release を出すときは決まりのとおりで、タグは人が打つ。撮像側の lock に当たる物は無い）・実機 PC の組が editable で読む 2 つの clone をその commit に合わせ、組の venv を入れ直すこと（その都度、組と操作を示して人に聞いてから）。実機 PC の 2 つの Core の clone・作業ツリーと `versions.dev.yaml` を置く・変える人は、development-docs#1064 の決定の外で今のまま（決めるまで管理者だけ）。この実機 PC を、Core のソースと `versions.dev.yaml` を置いたまま顧客に見せる機体・据え付けた機体として使わない（同じ文書の「Bothの場合」の「マシンビジョンの案件の Both」、`04_environment/inspection_system_operation.md` の「マシンビジョンの実機 PC」、`03_customer_development/customer_repository_structure.md` の「マシンビジョンの案件の例外」）
-5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 2 件目の案件でも同じものが要る・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と作成者（Reviewer B を立てたときは Reviewer B も）で確かめる（同じ文書の「Coreへの還元」）
+5. Core へ還元すべき共通機能があるか。次のどれかに当たれば、development-docs に改善依頼の Issue（`[Feature] 改善依頼: <要約>`）を書く: 作った物が 2 件目の案件でも要りそう（作った時に書く）・2 件目の案件でも同じものが要ると分かった（1 件目の改善依頼があれば、そこに書き足す）・System Release を作るときの見直しで上げられると分かった。Core の内部を直に使わないと作れないときは、差し込みの口を足す Architecture Review を改善依頼の Issue で頼む。Core へ移すのはプラットフォームのセッションの汎用化の見直しで、その Pull Request では、顧客の値が Core に入らないことを、各 Core の混入の検査と作成者（Reviewer B を立てたときは Reviewer B も）で確かめる（同じ文書の「Coreへの還元」）
 6. Architecture Review が必要なら、決めるべき論点の一覧（Issue の本文に問い・選べる形・おすすめを書き、人の決定はコメントで受ける。ファイルにしない）
 
 ## 禁止事項に該当しないか確認する

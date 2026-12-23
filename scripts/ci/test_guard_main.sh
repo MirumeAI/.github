@@ -1891,6 +1891,13 @@ tg ALLOW "chmod 2770 \$d"                                                       
 tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
 tg DENY  "chmod -R 755 ~/.claude"
 tg DENY  "chown me ~/.claude/settings.json"
+# #596 から移した止めすぎ（#597 で直した意図した違い）: python の旗は、 流す script・-c・-m で終わる。 後ろの語は引数
+tg ALLOW "python3 ~/MirumeAI/.github/scripts/ci/x.py run -- python3 -m unittest scripts.ci.test_x"   # 前は -m を python の旗と読み、 script の道（.github）を書き先と読んで止めた
+tg ALLOW "python3 -B ~/MirumeAI/.github/scripts/ci/x.py -c y"
+tg DENY  "python3 -m json.tool ~/scratch/ok.md ~/MirumeAI/.github/x.json"       # -m の後ろの出力の道は今のまま見る
+tg DENY  "python3 -m x ~/MirumeAI/.github/.claude/settings.json"
+tg DENY  "python3 -X utf8 -c \"open('$RSD/CLAUDE.md', 'w').write('x')\""
+tg DENY  "python3 -Bc \"open('$RSD/CLAUDE.md', 'w').write('x')\""                # まとめた旗の終わりの -c のコードも見る
 # 読めない命令の頭（決定 23-2-a。 止める文に単純な形への分け方を出す）。 名前の最後の部分が字の道は、 その名前で読む
 t DENY  'for p in python3 python3.10; do $p -c 1; done'
 t ALLOW 'for v in a b; do "$V/$v/bin/python" -c 1; done'

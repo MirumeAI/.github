@@ -2821,6 +2821,46 @@ def _has(args, shorts='', longs=()):
     return False
 
 
+def _py_args(args):
+    """python の語を CPython の読み方で読む。 旗は、 最初の旗でない語（流す script）・`-`・`--` の次の語・`-c`・`-m`（まとめた
+    旗の終わりも。 `-Bc`）で終わり、 その後ろは script・モジュール・コードの引数で、 python の旗でない（前は後ろの語の `-m`・`-c`
+    も python の旗と読み、 script の道を書き先と読んで止めた。 #596 から移した止めすぎ。 #597）。 `-W`・`-X`・
+    `--check-hash-based-pycs` は値を取る。 (形, 値, 後ろの語) を返す。 形は 'c'・'m'・'script'・'-'・''（旗だけ）、 値は
+    (字, 読めたか)。 旗の所に読めない語があれば None"""
+    i, n = 0, len(args)
+    while i < n:
+        v, r = args[i]
+        if not r:
+            return None
+        if v == '--':
+            if i + 1 < n:
+                return ('script', args[i + 1], args[i + 2:]) if args[i + 1][1] else None
+            return ('', None, [])
+        if v == '-':
+            return ('-', None, args[i + 1:])
+        if v.startswith('--'):
+            i += 2 if v == '--check-hash-based-pycs' else 1
+            continue
+        if not v.startswith('-'):
+            return ('script', (v, r), args[i + 1:])
+        nxt = i + 1
+        for j in range(1, len(v)):
+            ch = v[j]
+            if ch not in 'cmWX':
+                continue
+            if j + 1 < len(v):
+                val = (v[j + 1:], True)
+            elif i + 1 < n:
+                val, nxt = args[i + 1], i + 2
+            else:
+                return ('', None, [])               # 値の無い旗（python が断る）
+            if ch in 'cm':
+                return (ch, val, args[nxt:])
+            break
+        i = nxt
+    return ('', None, [])
+
+
 def _opt_val(args, names):
     """旗 names の値（`-t DIR`・`--target-directory=DIR`・`-tDIR`）の並び"""
     out = []
@@ -3069,14 +3109,23 @@ def _g3_cmd(h, head, args, cwd):
     if h == 'zip':
         return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
     if HD_PYTHON.fullmatch(h):
-        code = _opt_val(args, ('-c',))
-        if code:
-            return _code_hit(code[0], cwd, True)
-        pos = _pos(args, ('-W', '-X', '-m', '--check-hash-based-pycs'))
-        mod = _opt_val(args, ('-m',))
-        if mod:
-            return _first(_hit(p, cwd) for p in pos[1:2]) if mod[0] == 'json.tool' else _gen(pos, cwd)
-        return _gen(pos[1:], cwd)                   # 流すスクリプトそのものは読むだけ
+        pa = _py_args(args)
+        if pa is None:                              # 旗の所に読めない語（どこまでが python の旗か読めない）: 前の読み方
+            code = _opt_val(args, ('-c',))
+            if code:
+                return _code_hit(code[0], cwd, True)
+            pos = _pos(args, ('-W', '-X', '-m', '--check-hash-based-pycs'))
+            mod = _opt_val(args, ('-m',))
+            if mod:
+                return _first(_hit(p, cwd) for p in pos[1:2]) if mod[0] == 'json.tool' else _gen(pos, cwd)
+            return _gen(pos[1:], cwd)
+        kind, val, rest = pa
+        if kind == 'c' and val[1]:
+            return _code_hit(val[0], cwd, True)
+        pos = _pos(rest)
+        if kind == 'm' and val[1] and val[0] == 'json.tool':
+            return _first(_hit(p, cwd) for p in pos[1:2])
+        return _gen(pos, cwd)                       # 流す script そのものは読むだけ。 後ろの語は script・モジュールの引数
     if h in ('perl', 'ruby', 'node', 'nodejs'):     # コードの旗（-e・-ne・-lane などのまとまりの終わりの e も）の後ろはコード
         code = []
         for k, (v, r) in enumerate(args):

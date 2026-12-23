@@ -89,6 +89,9 @@ CX_HINT = '書き込みは、 包みや括弧を使わない単純な形（cd �
 QUOTE_HINT = ('引用しない変数・置換・{a,b} は空白で割れて、 別の子命令や旗になりえます。 "$d" のように二重引用で囲んで'
               'ください（段 4 の決めること 12-a）。')
 PUSH_HINT = 'push は `git push origin <作業 Branch>` の形で流してください。'
+UHEAD_HINT = ('命令の名前（頭の語）を変数や置換で書かず、 道を書き下してください（`"$V/bin/python"` のように最後の部分を字で'
+              '書けば、 その名前で読みます）。 for などで命令を替えて流すときは、 命令ごとに別の Bash に分け、 包みや括弧を'
+              '使わない単純な形（cd と && でつないだ並び）で流してください（決定 23-2-a）。')
 API_HINT = 'Repository の内容や設定を API で直接変更しないでください。'
 
 
@@ -1283,10 +1286,10 @@ def remote_code(args):
 
 # ------------------------------------------------------------------ 読めない形と書き込み（#472 の 2-A）
 class Analysis:
-    __slots__ = ('lx', 'cx', 'wr')
+    __slots__ = ('lx', 'cx', 'wr', 'uhead')
 
-    def __init__(self, lx, cx, wr):
-        self.lx, self.cx, self.wr = lx, cx, wr
+    def __init__(self, lx, cx, wr, uhead=''):
+        self.lx, self.cx, self.wr, self.uhead = lx, cx, wr, uhead   # uhead: 読めない命令の頭（止める文に出す）
 
 
 _ANALYZED = {}
@@ -1307,10 +1310,11 @@ def analyze(text, depth=0, top=False):
         _ANALYZED[key] = r
         return r
     cx = bool(lx.flags & CX_FLAGS)
-    wr = False
+    wr, uhead = False, ''
     for k, c in enumerate(lx.cmds):
         for t in c.subs:
-            wr = analyze(t, depth + 1).wr or wr
+            sa = analyze(t, depth + 1)
+            wr, uhead = sa.wr or wr, uhead or sa.uhead
         ws, envs, ctl = strip_head(c.words)
         if ctl:
             cx = True
@@ -1319,6 +1323,7 @@ def analyze(text, depth=0, top=False):
         h = head_name(ws[0])
         if h is None:
             cx, wr = True, True                    # 読めない命令の頭（中身が git かもしれない）
+            uhead = uhead or ws[0].raw[:60]
             continue
         args = ws[1:]
         if h in MOVES:
@@ -1366,7 +1371,7 @@ def analyze(text, depth=0, top=False):
                     wr = analyze(t, depth + 1).wr or wr
             except Unreadable:
                 wr = True
-    r = Analysis(lx, cx, wr)
+    r = Analysis(lx, cx, wr, uhead)
     _ANALYZED[key] = r
     return r
 
@@ -3299,6 +3304,8 @@ def check_bash(cmd):
             if bare and (git_write(args) if h == 'git' else gh_write(args)):
                 raise Deny('読めない形の中の、 引用しない変数・置換のある ' + h + ' の命令（' + ' '.join(bare)[:80] + '）',
                            QUOTE_HINT)
+        if A.uhead:
+            raise Deny('読めない命令の頭（' + A.uhead + '）のある命令の文（中身が git・gh かもしれない）', UHEAD_HINT)
         raise Deny('読めない形の命令の中の git・gh の書き込み（包み・括弧・置換・管・複数の行などを含む）', CX_HINT)
     # 場所ごとに照らす
     total = sum(len(it[3]) for it in st.items if it[6] != 'raw')

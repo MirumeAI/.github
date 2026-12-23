@@ -1891,6 +1891,11 @@ tg ALLOW "chmod 2770 \$d"                                                       
 tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
 tg DENY  "chmod -R 755 ~/.claude"
 tg DENY  "chown me ~/.claude/settings.json"
+# 読めない命令の頭（決定 23-2-a。 止める文に単純な形への分け方を出す）。 名前の最後の部分が字の道は、 その名前で読む
+t DENY  'for p in python3 python3.10; do $p -c 1; done'
+t ALLOW 'for v in a b; do "$V/$v/bin/python" -c 1; done'
+tcheck "読めない命令の頭を止める文に、 単純な形への分け方が出ない" \
+  bash -c 'printf "%s" "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"\$PY -c 1\"}}" | bash "$1" 2>&1 >/dev/null | grep -q "別の Bash に分け"' _ "$HOOK"
 # 読めない形（bash では構文の誤り）は止める
 t DENY  'git("-c", "x=y", "status")'
 t DENY  "git push >"

@@ -1075,7 +1075,7 @@ def gh_api_write(args, strict=True):
     --field・--raw-field・--input）だけで書き込みと見る（GET では書き込みを送れない）。 graphql は query の中の
     mutation の語で見る（query を読めない・ファイルから読む・--input で渡すときは書き込みと見る）。 頭が展開の語
     （`"$EP"` など）は旗になりうるので書き込みと見る"""
-    flags, fields, endpoint, i = [], [], None, 0
+    flags, endpoint, i = [], None, 0
     while i < len(args):
         w = args[i]
         v = w.value

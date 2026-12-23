@@ -130,6 +130,7 @@ python3 <この Repository の clone>/scripts/ci/rv_slot.py run --slots 4 -- env
 - 枠の部品は正本の検査の道具の物（番号札・順番のロック・枠のロック）を使い、置き場（`MIRUME_RV_LOCK_DIR`・`mirumeai/rv-locks/`）と枠の数（`MIRUME_RV_SLOTS`）も同じです。来た順に並び、先に着いた検査を追い越しません。待つ間は、枠を持つ検査と待った時間を出します。`--no-wait` なら待たずに、`--wait-limit <秒>` を超えたら、命令を流さずに止まります
 - 優先度は正本の検査と同じく nice 10 まで下げます（`--nice`。0 なら下げない）。命令は流した環境と今の dir のまま、新しい process の組で流し、命令が終わったら組に残った後ろの処理も止めます。止められたとき（Ctrl-C・SIGTERM）は命令の組を止めてから枠を返します
 - 道具の出す行は標準エラーです。終了コードは命令の物（合図で止まったら 128 + 番号）で、道具が流せないときは 125、命令を始められないときは 126・127 です。ほかの検査には持ち主が「手元の試験（rv_slot.py）」と見え、命令と道は書きません
+- 流れている正本の検査の数は `python3 <この Repository の clone>/scripts/ci/rv_slot.py count` で数えます（#619）。`run_required_verification.py` を script として流している python の process のうち、親の process の並びに同じ process が無い物（上の層）だけを数え、標準出力に 1 行の数で出します。包みの shell・命令の文に名前が入っただけの process（`grep` など）・上の層の検査の子孫（試験の中で道具が起こす道具・道具用の venv で流し直した process）は数えません（`ps` の行を `grep -c` で数えると、これらも数えて多く出ます）
 
 ## 再利用 workflow のガードの回帰テストの広さ（`guard_test_scope.py`）
 

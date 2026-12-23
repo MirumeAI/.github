@@ -27,6 +27,8 @@
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
+  ・流れている正本の検査の上の層の数（`rv_slot.py count`。 #619）の守りを壊す行: 上の層の検査の子孫・python でない
+    process を数えないこと・旗の値を script と読まないこと・本物の process の親を読むこと・数を出すこと
   ・merge の列の道具（`merge_queue.py`）の守りを壊す行（#606）: main の取り込みを確かめた head に 1 回だけにする・衝突で
     取り込みをやめる・止まった Pull Request だけを外して続ける・顧客 Repository の列は知らせの引数を待つ・列の順・人の判断の
     名指しの照らし・同じ Repository の列の錠・.github の正本の検査が読む物の Pull Request はほかの列を待つ・検査の FAIL で
@@ -703,6 +705,33 @@ MUTATIONS = [
      "    hold[\"defer\"] = True\n    rv._kill_group(proc.pid)\n",
      "    hold[\"defer\"] = True\n",
      "scripts.ci.test_rv_slot.StopTest.test_what_the_command_leaves_behind_is_stopped"),
+    # ---- 流れている正本の検査の上の層の数（#619）。 壊すのは「上の層の検査の子孫を数えない」「python でない process を
+    # 数えない」「-c・-m で流す物を数えない」「旗の値を script と読まない」「本物の process の親を読む」の守り ----
+    ("検査の数（#619）: 上の層の検査の子孫（試験の中で起こす検査）も数える",
+     "scripts/ci/rv_slot.py",
+     "            if up in rv:\n                break\n",
+     "            if False:\n                break\n",
+     "scripts.ci.test_rv_slot.CountTest.test_wrappers_and_checks_inside_a_check_are_not_counted"),
+    ("検査の数（#619）: python でない process（包みの shell など）も数える",
+     "scripts/ci/rv_slot.py",
+     '    if not argv or not Path(argv[0]).name.startswith("python"):\n',
+     "    if not argv:\n",
+     "scripts.ci.test_rv_slot.CountTest.test_wrappers_and_checks_inside_a_check_are_not_counted"),
+    ("検査の数（#619）: 旗の値（-X utf8 など）を script の道と読む（上の層の検査を数えない）",
+     "scripts/ci/rv_slot.py",
+     "        if x in _PY_VALUE_FLAGS:\n            skip = True\n            continue\n",
+     "        if False:\n            skip = True\n            continue\n",
+     "scripts.ci.test_rv_slot.CountTest.test_wrappers_and_checks_inside_a_check_are_not_counted"),
+    ("検査の数（#619）: 親の process の番号を読み違える（本物の process で子の検査も上の層と数える）",
+     "scripts/ci/rv_slot.py",
+     '            ppid = int((d / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[1])\n',
+     '            ppid = int((d / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[2])\n',
+     "scripts.ci.test_rv_slot.CountTest.test_it_reads_the_real_processes"),
+    ("検査の数（#619）: count が数を出さない",
+     "scripts/ci/rv_slot.py",
+     "        print(len(top_checks(_procs())))\n",
+     "        pass\n",
+     "scripts.ci.test_rv_slot.CountTest.test_the_command_prints_one_number"),
     # ---- merge の列の道具（#606）。 壊すのは「取り込みは 1 回だけ」「止まった Pull Request だけを外して続ける」
     # 「顧客 Repository の知らせを待つ」「列の順」「人の判断の名指し」「錠」「検査の FAIL で止める」の守り ----
     ("merge の列: 確かめた head の後に取り込みがあっても、 2 回目の取り込みをする",

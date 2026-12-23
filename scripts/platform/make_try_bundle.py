@@ -9,7 +9,7 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
 `01_getting_started/development_standard.md` の 1 章の置き場。
 
     python3 -I -B scripts/platform/make_try_bundle.py --tree ~/MirumeAI/<Core>-<Issue 番号> --commit <40 桁>
-        --out ~/MirumeAI/try-bundles [--python <Python 3.10 の道>]
+        --out ~/MirumeAI/try-bundles [--python <Python の道>]
 
 **機体へは配らない。** 試しの束は開発の機体の試しの venv だけで使い、 据え付けた機体と顧客に見せる機体へ出さない。
 `release.json` を置かないので、 据え付けの道具（`deploy/bundle/install_venvs.py` の `check_bundle`）は試しの束を受けない。
@@ -31,7 +31,12 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
   - 撮像側: commit の `gdm_inspection.lock.json` が、 撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まりに合い
     （GDM の節は新しい名前 `gdm_inspection` を先に、 無ければ前の名前 `pdm` を読む。 両方あって中身が違えば止める）、 前の名前の
     `pdm.lock.json` が無く、 `docs/env_names.tsv` が在る
-  - `--python` が Python 3.10（渡さなければ PATH の `python3.10`）
+  - 組み立ての Python の版が決まる（MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1）: 判定側は、 祖先の Release の
+    記録（`releases/<タグ>.json`）の `build.python` と本体の wheel の札（cpXY-cpXY。 `build.python` の無い前の記録は札だけ）。
+    撮像側は、 commit の lock が選ぶ判定側の wheel の札（祖先の撮像側の Release の記録の `build.python` があれば同じでなければ
+    止める。 依存は祖先の束から入れるので、 版が違うと試しの venv を組めない）。 受ける版は 3.10 と 3.12（`PYTHONS`）
+  - `--python` がその版（渡さなければ PATH の `python<版>`。 例: python3.12。 無ければ、 何を入れればよいかを出して止める。
+    この道具は Python を入れない）
   - `--out` が `--tree` の中でなく、 Git の作業ツリーの中でなく、 家の下なら `~/MirumeAI/` の下（案件のフォルダに書かない）。
     出す所 `--out/<Core>-<12 桁>` がまだ無い
   - この道具が、 置き場の Git の HEAD の中身と同じ（記録の `build.tool_commit` を正しくするため）
@@ -43,7 +48,8 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
   - 判定側: commit の木を `git archive` で写し（`build_release.sh` の `SKIP_NUITKA=1` の形と同じく
     `src/mirumeai_gdm_inspection/cli/compile.py` を除く）、 `python -m build --wheel --no-isolation` で純な wheel を作る
     （Nuitka で組まない。 決定 1-B。 Nuitka の形は Release の組み立てで確かめる）
-  - 作った wheel を照らす: 1 つだけ・名前が Core の配布物の名前・`METADATA` の Name と Version が名前と同じ・中身が Core の
+  - 作った wheel を照らす: 1 つだけ・名前が Core の配布物の名前・CPython の版に縛られた abi の札（cpXY）なら組み立ての版・
+    `METADATA` の Name と Version が名前と同じ・中身が Core の
     名前空間の下と `<名前>-<版>.dist-info/` の下だけ・名前空間の下のどのファイルも commit の木の同じ道のファイルとバイトまで
     同じ（組んだ物・作業ツリーの物が入らない。 記録の `build.compiled` が false）
 
@@ -131,7 +137,12 @@ ENV_NAMES = "docs/env_names.tsv"
 #: 撮像側の lock が選べる判定側の配布物（撮像側の `gdm_internal.DISTS`）
 LOCK_DISTS = ("mirumeai-gdm-inspection",)
 SCHEMA = 1
-PYTHON = (3, 10)
+#: 組み立ての Python として受ける版（開発の venv の道具と据え付けの道具の PYTHONS と同じ。 MirumeAI/.github#632。 3.10 は
+#: 全部の案件が 3.12 へ移った後の段 6 で外す）
+PYTHONS = ((3, 10), (3, 12))
+#: Release の記録の build.python（X.Y.Z。 X.Y も読む）と、 CPython の版に縛られた wheel の札（cpXY。 後ろの印も版で読む）
+PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
+CP_TAG = re.compile(r"cp([0-9])([0-9]+)[a-z]*")
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -262,8 +273,9 @@ def release_tags(tree: Path) -> "list[dict]":
     return out
 
 
-def find_base(tree: Path, commit: str) -> dict:
-    """いちばん近い祖先の Release のタグと、 origin の main の `releases/<タグ>.json` を照らした記録（`base`）。"""
+def find_base(tree: Path, commit: str) -> "tuple[dict, tuple[int, int] | None]":
+    """いちばん近い祖先の Release のタグと、 origin の main の `releases/<タグ>.json` を照らした記録（`base`）と、 その Release の
+    Python の版（release_python。 読めなければ None）。"""
     tags = release_tags(tree)
     if any(t["commit"] == commit for t in tags):
         raise Refuse("--commit が Release のタグ（vX.Y.Z）の commit です（Release した版は Release の束を使う）")
@@ -300,8 +312,59 @@ def find_base(tree: Path, commit: str) -> dict:
             raise Refuse(f"releases/{t['tag']}.json の {k} が 64 桁の sha256 でありません")
     # タグの commit は --commit の真の祖先（同じ commit は上で断った）なので、 1 以上
     ahead = int(git_out(tree, "rev-list", "--count", f"{t['commit']}..{commit}"))
-    return {"tag": t["tag"], "commit": t["commit"], "sha256sums_sha256": rel["sha256sums_sha256"],
-            "wheel_sha256": rel["wheel_sha256"], "ahead": ahead}
+    return ({"tag": t["tag"], "commit": t["commit"], "sha256sums_sha256": rel["sha256sums_sha256"],
+             "wheel_sha256": rel["wheel_sha256"], "ahead": ahead}, release_python(rel, f"releases/{t['tag']}.json"))
+
+
+def wheel_python(name: str) -> "tuple[int, int] | None":
+    """wheel のファイルの名前の、 python の札と abi の札がどちらも同じ版の cpXY 1 つのときの版（X, Y）。 ほかは None。"""
+    parts = name[:-4].split("-") if name.endswith(".whl") else []
+    py, abi = (CP_TAG.fullmatch(parts[-3]), CP_TAG.fullmatch(parts[-2])) if len(parts) >= 5 else (None, None)
+    if py is None or abi is None or py.groups() != abi.groups():
+        return None
+    return int(py.group(1)), int(py.group(2))
+
+
+def py_text(version: "tuple[int, ...]") -> str:
+    return ".".join(map(str, version))
+
+
+def release_python(rel: dict, where: str) -> "tuple[int, int] | None":
+    """Release の記録の Python の版（#632）: `build.python`（X.Y.Z）と本体の wheel の札（cpXY-cpXY）。 両方あって違う・
+    `build.python` の形が違えば止める。 どちらも無い（撮像側の py3-none-any の wheel で、 前の記録）なら None。"""
+    build, recorded = rel.get("build"), None
+    if isinstance(build, dict) and "python" in build:
+        m = PY_RECORD.fullmatch(build["python"]) if isinstance(build["python"], str) else None
+        if m is None:
+            raise Refuse(f"{where} の build.python が Python の版（X.Y.Z）でありません")
+        recorded = (int(m.group(1)), int(m.group(2)))
+    tagged = wheel_python(rel["wheel"]) if isinstance(rel.get("wheel"), str) else None
+    if recorded is not None and tagged is not None and recorded != tagged:
+        raise Refuse(f"{where} の build.python（{py_text(recorded)}）が、 本体の wheel の札（{py_text(tagged)}）と違います")
+    return recorded or tagged
+
+
+def build_version(core: str, base: dict, base_python: "tuple[int, int] | None",
+                  copies: "dict[str, bytes]") -> "tuple[tuple[int, int], str]":
+    """組み立ての Python の版と、 それを決めた物の文（#632）。 判定側は祖先の Release の記録の版。 撮像側は commit の lock が
+    選ぶ判定側の wheel の札の版で、 祖先の撮像側の Release の記録の版があれば同じでなければ止める（依存は祖先の束から入れる
+    ので、 版が違うと試しの venv を組めない）。 受けない版（PYTHONS の外）・決められないときも止める。"""
+    if core == ENGINE:
+        lock = load_lock(copies[LOCK_NAME])
+        version = wheel_python(lock["wheel"])
+        why = f"commit の {LOCK_NAME} が選ぶ判定側の束 {lock['tag']} は Python {py_text(version)} の物"
+        if base_python is not None and base_python != version:
+            raise Refuse(f"祖先の撮像側の Release {base['tag']} は Python {py_text(base_python)} で組んだ束で、 {why}です（依存は"
+                         "祖先の束から入れるので、 試しの venv を組めません）")
+    else:
+        if base_python is None:
+            raise Refuse(f"祖先の Release の記録 releases/{base['tag']}.json から Python の版を読めません（build.python も、"
+                         " 本体の wheel の札 cpXY-cpXY もありません）")
+        version = base_python
+        why = f"祖先の Release {base['tag']} は Python {py_text(version)} で組んだ物"
+    if version not in PYTHONS:
+        raise Refuse(f"{why}です（組み立ての Python として受ける版は {'・'.join(map(py_text, PYTHONS))}）")
+    return version, why
 
 
 def load_lock(data: bytes) -> dict:
@@ -327,7 +390,9 @@ def load_lock(data: bytes) -> dict:
         raise Refuse(f"{LOCK_NAME} の version が X.Y.Z でありません")
     if pdm["tag"] != f"v{pdm['version']}":
         raise Refuse(f"{LOCK_NAME} の tag が v<version> でありません")
-    if pdm["wheel"] not in {f"{d.replace('-', '_')}-{pdm['version']}-cp310-cp310-linux_x86_64.whl" for d in LOCK_DISTS}:
+    # wheel の札は、 受ける版（PYTHONS）の cpXY-cpXY（#632）
+    if pdm["wheel"] not in {f"{d.replace('-', '_')}-{pdm['version']}-cp{x}{y}-cp{x}{y}-linux_x86_64.whl"
+                            for d in LOCK_DISTS for x, y in PYTHONS}:
         raise Refuse(f"{LOCK_NAME} の wheel の名前が版と合いません")
     for k in ("tag_object", "commit"):
         if not HEX40.fullmatch(pdm[k]):
@@ -407,16 +472,22 @@ def check_out(out: Path, tree: Path, name: str) -> Path:
     return bundle
 
 
-def python_version(python: str) -> "tuple[str, str]":
-    """`--python` の（道, 版〔`X.Y.Z`〕）。 3.10 でなければ止める。"""
-    exe = shutil.which(python) if os.sep not in python else python
+def python_version(python: "str | None", want: "tuple[int, int]", why: str) -> "tuple[str, str]":
+    """組み立ての Python の（道, 版〔`X.Y.Z`〕）。 python（`--python`）が無ければ PATH の python<版>。 見つからない・版が want で
+    なければ止める（この道具は Python を入れない。 #632）。"""
+    v = py_text(want)
+    name = python or f"python{v}"
+    exe = shutil.which(name) if os.sep not in name else name
     if not exe or not os.path.isfile(exe):
-        raise Refuse(f"Python が見つかりません: {python}")
+        if python:
+            raise Refuse(f"Python が見つかりません: {python}")
+        raise Refuse(f"Python {v} が見つかりません（PATH に python{v} が無い。 {why}）。 この道具は Python を入れません。"
+                     f" Python {v} を入れて（conda-forge など）PATH に置くか、 --python で渡す")
     r = subprocess.run([exe, "-I", "-c", "import platform; print(platform.python_version())"], capture_output=True,
                        text=True, env=pip_env(), timeout=60)
     got = r.stdout.strip()
-    if r.returncode != 0 or not XYZ.fullmatch(got) or tuple(int(x) for x in got.split(".")[:2]) != PYTHON:
-        raise Refuse(f"--python は Python {PYTHON[0]}.{PYTHON[1]} にします（{got or '版を読めません'}）")
+    if r.returncode != 0 or not XYZ.fullmatch(got) or tuple(int(x) for x in got.split(".")[:2]) != want:
+        raise Refuse(f"--python は Python {v} にします（{got or '版を読めません'}。 {why}）")
     return exe, got
 
 
@@ -494,15 +565,20 @@ def build_gdm(py: Path, stage: Path, made: Path) -> Path:
     return wheels[0]
 
 
-def check_wheel(wheel: Path, made: Path, tree: Path, commit: str, core: str) -> str:
-    """作った wheel を照らし、 版を返す。"""
+def check_wheel(wheel: Path, made: Path, tree: Path, commit: str, core: str,
+                python: "tuple[int, int] | None" = None) -> str:
+    """作った wheel を照らし、 版を返す。 python（組み立ての Python の版）を渡すと、 CPython の版に縛られた abi の札（cpXY）が
+    その版でなければ止める（#632）。"""
     spec = CORES[core]
     if len(list(made.glob("*.whl"))) != 1 or wheel.parent != made:
         raise Refuse("作った wheel が 1 つでありません")
     dist = spec["dist"].replace("-", "_")
-    m = re.fullmatch(rf"{re.escape(dist)}-([^-]+)-[^-]+-[^-]+-[^-]+\.whl", wheel.name)
+    m = re.fullmatch(rf"{re.escape(dist)}-([^-]+)-[^-]+-([^-]+)-[^-]+\.whl", wheel.name)
     if not m:
         raise Refuse(f"作った wheel の名前が {spec['dist']} の物でありません: {wheel.name}")
+    abi = CP_TAG.fullmatch(m.group(2))
+    if python is not None and abi is not None and (int(abi.group(1)), int(abi.group(2))) != python:
+        raise Refuse(f"作った wheel の札が、 組み立ての Python {py_text(python)} の物でありません: {wheel.name}")
     version = m.group(1)
     info = f"{dist}-{version}.dist-info/"
     head = f"{spec['package']}/"
@@ -586,20 +662,22 @@ def write_bundle(bundle: Path, files: "dict[str, bytes]", wheel: Path) -> str:
         raise
 
 
-def make(tree: Path, commit: str, out: Path, python: str) -> "tuple[str, str]":
+def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str, str]":
     """照らして作り、 （束の名前, SHA256SUMS の sha256）を返す。"""
     started = time.monotonic()
     tree, core = check_tree(tree)
     spec = CORES[core]
     name = f"{core}-{commit[:12]}"
     check_head(tree, commit)
-    base = find_base(tree, commit)
+    base, base_python = find_base(tree, commit)
     pins = read_pins(tree, commit, core)
     copies = check_sources(tree, commit, core)
-    python, py_version = python_version(python)
+    want, why = build_version(core, base, base_python, copies)
+    python, py_version = python_version(python, want, why)
     bundle = check_out(out, tree, name)
     tool_commit = tool_identity()
-    note(f"{name}: 祖先の Release {base['tag']}（{base['ahead']} commit 先）。 組み立ての venv を作ります")
+    note(f"{name}: 祖先の Release {base['tag']}（{base['ahead']} commit 先）。 組み立ての Python {py_version}（{why}）で"
+         " 組み立ての venv を作ります")
     with tempfile.TemporaryDirectory(prefix="make_try_bundle-") as td:
         work = Path(td).resolve()
         made = work / "made"
@@ -611,7 +689,7 @@ def make(tree: Path, commit: str, out: Path, python: str) -> "tuple[str, str]":
             stage = work / "stage"
             stage_tree(tree, commit, stage, work)
             wheel = build_gdm(py, stage, made)
-        version = check_wheel(wheel, made, tree, commit, core)
+        version = check_wheel(wheel, made, tree, commit, core, want)
         record = {
             "schema_version": SCHEMA, "kind": "try", "core": core, "repository": f"{ORG}/{core}", "commit": commit,
             "tree": git_out(tree, "rev-parse", f"{commit}^{{tree}}"), "version": version, "wheel": wheel.name,
@@ -638,7 +716,8 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--tree", required=True, help="~/MirumeAI/ の直下の Core の作業ツリー")
     ap.add_argument("--commit", required=True, help="試す commit（40 桁）")
     ap.add_argument("--out", required=True, help="束を作る置き場（この下に <Core>-<12 桁>/ を作る）")
-    ap.add_argument("--python", default="python3.10", help="組み立ての venv の Python 3.10（既定: PATH の python3.10）")
+    ap.add_argument("--python", help="組み立ての venv の Python（既定: 祖先の Release の記録〔撮像側は lock が選ぶ判定側の束〕の"
+                    "版の PATH の python<版>。 例: python3.12）")
     args = ap.parse_args(argv)
     if not HEX40.fullmatch(args.commit):
         print("[make_try_bundle] --commit は 40 桁の小文字の 16 進にします", file=sys.stderr)

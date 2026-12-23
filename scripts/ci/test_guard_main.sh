@@ -1929,6 +1929,8 @@ t DENY  'find $X -name x | xargs rm'
 tg ALLOW "find ~/MirumeAI -name '*.md' | xargs grep -l x"
 tg ALLOW "find ~/scratch -name '*.log' | xargs rm -f"
 tg ALLOW "wc -l \$(find ~/MirumeAI/development-docs -name '*.md')"
+tg ALLOW "for f in \$(find ~/MirumeAI -maxdepth 2 -name '*.md'); do echo \$f; done"   # for の頭の置換は渡す命令でない
+tg ALLOW "cd ~ && for g in */*/.git; do echo \$g; done"             # for の頭の語は書き先でない
 # 5. 知らない包みの引数として渡した find の消す形も、 find と同じに照らす
 tg DENY  "busybox find ~/MirumeAI -name x -delete"
 tg DENY  "strace -f find ~/MirumeAI/development-docs -name x -exec rm {} +"

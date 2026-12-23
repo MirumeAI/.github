@@ -3325,9 +3325,10 @@ def _cfg_git(args):
     return ''
 
 
-def _pairs(ws):
-    """語の (値, 読めたか)。 引用しない glob の字がある語の値は GlobPath（書き先の照らしが glob として見る。 #614）"""
-    return [((GlobPath(w.value) if w.rd and glob_word(w) else w.value), w.rd) for w in ws]
+def _pairs(ws, glob=True):
+    """語の (値, 読めたか)。 引用しない glob の字がある語の値は GlobPath（書き先の照らしが glob として見る。 #614）。
+    glob が偽なら、 glob の字も名前の字として見る（for の頭の語の並びなど、 書き先でない語）"""
+    return [((GlobPath(w.value) if glob and w.rd and glob_word(w) else w.value), w.rd) for w in ws]
 
 
 def _move1(h, args, cwd, old, stack):
@@ -3393,11 +3394,11 @@ def scan(text, cwd, depth=0, top=False):
         if h is None:
             continue
         head = ws[0].value
-        args = _pairs(ws[1:])
+        args = _pairs(ws[1:], h not in CONTROL)     # for の頭の語の並びなどは書き先でない
         if h == 'find':
             pipe_find = (args, cwd)
         # 置換の中の find の出力を、 消す・書く命令の引数にする形（`rm -rf $(find …)`。 #614）
-        if c.subs and h not in DATA_HEADS and _runs_write(h, args):
+        if c.subs and h not in DATA_HEADS and h not in CONTROL and _runs_write(h, args):
             for t in c.subs:
                 for fargs in _finds_in(t):
                     x = _find_roots_hit(fargs, cwd)

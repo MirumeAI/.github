@@ -13,6 +13,8 @@
   ・開発の venv の道具（`dev/make_venvs.py`）の、 試しの venv（--try）と組の作業ツリーの守りを壊す行（#470。 試しの置き場は #571）と、
     組の venv を配布物から入れる形（--release）の守りを壊す行（#520）
   ・顧客 Repository の変異の表を正本の clone から流す道具（`case_mutation.py`）の守りを壊す行（#446）
+  ・正本の検査の道具（`run_required_verification.py`）の venv の cache の、 鍵・決まった形の行・写すときの照らし・job が写しだけを
+    変えること・古い物と多すぎる物の片付けの守りを壊す行（#600）
   ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
     数の配列も止める守りを壊す行（#586）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
@@ -363,6 +365,115 @@ MUTATIONS = [
      "        os.umask(old)\n",
      "        pass\n",
      "scripts.ci.test_case_mutation.RunTest.test_the_checks_run_with_umask_022_and_it_is_restored"),
+    # ---- 正本の検査の道具の venv の cache（#600。 development-docs#1253 の決定 14-a の段 2） ----
+    # 壊すのは「入れる物が変われば鍵が変わる」「決まった形の行だけを使う」「写すときに一覧と照らす」「job は写しだけを変える」
+    # 「古い物を使わない・消す」「使っている物を消さない」「作れなかった物を待った job が作り直さない」の守り
+    ("venv の cache: 鍵に -r・-c が読むファイルの中身を入れない（requirements を変えても古い venv を使う）",
+     "scripts/ci/run_required_verification.py",
+     "            out.append([Path(rel).as_posix(), hashlib.sha256(data).hexdigest()])",
+     '            out.append([Path(rel).as_posix(), ""])',
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest.test_files_and_nested_files_are_hashed"),
+    ("venv の cache: requirements の中の入れ子の -r・-c を読まない（入れ子の中身が鍵に入らない）",
+     "scripts/ci/run_required_verification.py",
+     "                if not _vc_rel_ok(m.group(2)) or not read(os.path.join(os.path.dirname(path), m.group(2)), depth + 1):",
+     "                if not _vc_rel_ok(m.group(2)):",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest.test_files_and_nested_files_are_hashed"),
+    ("venv の cache: requirements の名前と版の指定でない行（-e・index・URL・$ の展開）も受ける",
+     "scripts/ci/run_required_verification.py",
+     "            elif not _VC_REQ_LINE.fullmatch(line):\n                return False\n",
+     "            elif False:\n                return False\n",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest.test_files_that_pip_could_read_differently_are_refused"),
+    ("venv の cache: 鍵に install の行の語を入れない（入れる物を足しても古い venv を使う）",
+     "scripts/ci/run_required_verification.py",
+     '    blob = json.dumps({"format": VENV_CACHE_FORMAT, "kind": kind, "python": ident, "lines": list(lines),',
+     '    blob = json.dumps({"format": VENV_CACHE_FORMAT, "kind": kind, "python": ident, "lines": [],',
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest.test_the_key_changes_with_what_is_installed"),
+    ("venv の cache: 鍵に環境変数を入れない（workflow の env を変えても古い venv を使う）",
+     "scripts/ci/run_required_verification.py",
+     '                  if k not in _VC_ENV_SKIP and not k.startswith(("GITHUB_", "LC_")))',
+     "                  if False)",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest."
+     "test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out"),
+    ("venv の cache: 鍵の環境変数の job の置き場の道を伏せない（job ごとに鍵が変わり、 使い回せない）",
+     "scripts/ci/run_required_verification.py",
+     '    return sorted([k, str(v).replace(str(jobdir), "<job>")] for k, v in senv.items()',
+     "    return sorted([k, str(v)] for k, v in senv.items()",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest."
+     "test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out"),
+    ("venv の cache: 鍵の環境変数から、 検査ごとの測りのファイルの道（#607）を外さない（検査ごとに鍵が変わり、 使い回せない）",
+     "scripts/ci/run_required_verification.py",
+     "                LOAD_ENV}\n",
+     "                }\n",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest."
+     "test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out"),
+    ("venv の cache: 段の先頭の後の install の行（ほかの命令の後の物）も cache の venv に入れる",
+     "scripts/ci/run_required_verification.py",
+     "        if not words or not _vc_install_ok(words):\n            break\n",
+     "        if not words or not _vc_install_ok(words):\n            continue\n",
+     "scripts.ci.test_run_required_verification.VenvCacheLinesTest.test_lines_after_another_line_are_not_read"),
+    ("venv の cache: 引用の外の展開の字・記号を含む語も受ける（shell の読みと違う物を入れる）",
+     "scripts/ci/run_required_verification.py",
+     "_VC_WORD = re.compile(\"[A-Za-z0-9_./=,:+-]+|'[^'\\\\n]*'|\\\"[^\\\"$`\\\\\\\\!\\\\n]*\\\"\")",
+     '_VC_WORD = re.compile(r"\\S+")',
+     "scripts.ci.test_run_required_verification.VenvCacheLinesTest."
+     "test_shapes_that_the_shell_or_pip_could_read_differently_are_not_used"),
+    ("venv の cache: 入れる物を変える pip の旗（-U・--index-url など）も受ける",
+     "scripts/ci/run_required_verification.py",
+     '        elif w.startswith("-") or not _VC_REQ_ARG.fullmatch(w):',
+     '        elif not _VC_REQ_ARG.fullmatch(w.lstrip("-")):',
+     "scripts.ci.test_run_required_verification.VenvCacheLinesTest."
+     "test_shapes_that_the_shell_or_pip_could_read_differently_are_not_used"),
+    ("venv の cache: 作った時から 24 時間を過ぎた venv も使う",
+     "scripts/ci/run_required_verification.py",
+     "    if age > VENV_CACHE_TTL or age < -60:",
+     "    if age < -60:",
+     "scripts.ci.test_run_required_verification.VenvCacheLifecycleTest.test_an_old_venv_is_made_again"),
+    ("venv の cache: 写すときに中身の sha256 を一覧と照らさない（壊れた cache を使う）",
+     "scripts/ci/run_required_verification.py",
+     "                    if _vc_copy_file(p, q, rel, old, new) != want[3]:",
+     "                    if _vc_copy_file(p, q, rel, old, new) is None:",
+     "scripts.ci.test_run_required_verification.VenvCacheCopyTest.test_a_changed_or_added_or_missing_file_is_not_copied"),
+    ("venv の cache: 写すときに一覧にある物の抜けを照らさない（消えた物のある cache を使う）",
+     "scripts/ci/run_required_verification.py",
+     "        if seen != set(manifest):",
+     "        if False:",
+     "scripts.ci.test_run_required_verification.VenvCacheCopyTest.test_a_changed_or_added_or_missing_file_is_not_copied"),
+    ("venv の cache: __pycache__ も写す（作った時の道を持つ物を job の venv に置く）",
+     "scripts/ci/run_required_verification.py",
+     '            dirnames[:] = [d for d in dirnames if d != "__pycache__"]',
+     "            dirnames[:] = list(dirnames)",
+     "scripts.ci.test_run_required_verification.VenvCacheCopyTest."
+     "test_the_copy_points_at_the_job_and_skips_the_compiled_files"),
+    ("venv の cache: 頭の行・activate・pyvenv.cfg の道を job の道に替えない（cache の置き場の python を使う）",
+     "scripts/ci/run_required_verification.py",
+     "                fo.write(data.replace(old, new))",
+     "                fo.write(data)",
+     "scripts.ci.test_run_required_verification.VenvCacheCopyTest."
+     "test_the_copy_points_at_the_job_and_skips_the_compiled_files"),
+    ("venv の cache: ファイルを写さずに hard link にする（job が写しを変えると cache も変わる）",
+     "scripts/ci/run_required_verification.py",
+     "                    if _vc_copy_file(p, q, rel, old, new) != want[3]:\n"
+     "                        raise ValueError(f\"{rel} の中身が一覧と違います\")\n",
+     "                    os.link(p, q)\n",
+     "scripts.ci.test_run_required_verification.VenvCacheCopyTest.test_the_job_changes_only_its_copy"),
+    ("venv の cache: 片付けで、 使った時の新しい順に上限を超えた物を消さない",
+     "scripts/ci/run_required_verification.py",
+     "    for _used, name in sorted(kept, reverse=True)[max(0, VENV_CACHE_KEEP - 1):]:",
+     "    for _used, name in []:",
+     "scripts.ci.test_run_required_verification.VenvCacheLifecycleTest."
+     "test_old_and_extra_venvs_are_removed_but_not_those_in_use"),
+    ("venv の cache: 片付けで、 錠を取らずに消す（ほかの job が写している物を消す）",
+     "scripts/ci/run_required_verification.py",
+     "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        _vc_remove_dir(root, name)\n",
+     "        _vc_remove_dir(root, name)\n",
+     "scripts.ci.test_run_required_verification.VenvCacheLifecycleTest."
+     "test_old_and_extra_venvs_are_removed_but_not_those_in_use"),
+    ("venv の cache: 作れなかった job を待った job が、 自分でも作り直す（失敗を 1 つずつ繰り返す）",
+     "scripts/ci/run_required_verification.py",
+     '            if waited and how == "none":',
+     "            if False:",
+     "scripts.ci.test_run_required_verification.VenvCacheLifecycleTest."
+     "test_a_job_that_waited_for_a_failed_make_does_not_make_it_again"),
     # ---- 試しの venv を案件のフォルダで作らない（#571。 development-docs#1209 の決定 1-a） ----
     ("venv の道具: 外観検査の組の試しの venv を、 試しの置き場の外（案件のフォルダ）でも作る",
      "dev/make_venvs.py",

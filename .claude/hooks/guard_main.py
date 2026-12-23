@@ -2791,8 +2791,54 @@ def _absp(p, cwd):
     return os.path.normpath(os.path.join(cwd, p))
 
 
+class GlobPath(str):
+    """引用しない glob の字（`*`・`?`・`[`）がある語の値（bash が名前を広げるので、 書いたままの道ではない。 #614）"""
+    __slots__ = ()
+
+
+def glob_word(w):
+    """語に、 引用しない glob の字があるか（`'…'`・`"…"` の中と `\\` の後ろの字は数えない）"""
+    raw, q, i = w.raw, '', 0
+    while i < len(raw):
+        ch = raw[i]
+        if q == "'":
+            q = '' if ch == "'" else q
+        elif ch == '\\':
+            i += 2
+            continue
+        elif q == '"':
+            q = '' if ch == '"' else q
+        elif ch in '\'"':
+            q = ch
+        elif ch in '*?[':
+            return True
+        i += 1
+    return False
+
+
+def _glob_dir(p):
+    """glob の語の、 glob の字の無い頭の dir（`~/MirumeAI/*/x` → `~/MirumeAI`。 頭から glob の字なら今の dir）"""
+    keep = []
+    for part in p.split('/'):
+        if GLOB.search(part):
+            break
+        keep.append(part)
+    d = '/'.join(keep)
+    return d or ('/' if p.startswith('/') else '.')
+
+
+def _glob_hit(p, cwd):
+    """glob の書き先は、 glob の字の前の dir が、 効いているガード・設定と読み込み元の clone を中に持つか・その中なら当てる
+    （名前を広げた先は読めない。 読めない物は止める。 #614）"""
+    d = _glob_dir(p)
+    r = _anc(d, cwd, True)
+    return (r[0], r[1] + '（書き先 ' + p[:80] + ' の glob の字の前の dir ' + d + '）') if r else None
+
+
 def _hit(p, cwd):
     """書き先の語 p が当たる守り（_prot。 書いたままの道と、 リンクを辿った道で見る）"""
+    if isinstance(p, GlobPath):
+        return _glob_hit(p, cwd)
     a = _absp(p, cwd)
     if a is None:
         return None
@@ -2809,6 +2855,8 @@ def _hit(p, cwd):
 def _anc(p, cwd, deep=False):
     """dir の語 p が、 効いている .claude（家・読み込み元の clone・いまのセッションの project の物。 deep なら p の
     すぐ下の物も）を中に持つか、 p そのものが当たるか（まとめて写す・消す・広げる先と元）"""
+    if isinstance(p, GlobPath):
+        return _glob_hit(p, cwd)
     a = _absp(p, cwd)
     if a is None:
         return None
@@ -3041,6 +3089,63 @@ def _cp_like(h, args, cwd):
     return None
 
 
+def _runs_write(x, args):
+    """命令 x（頭の名前）を流すと書きうるか（読むだけの命令でない・sed と perl の -i・awk の inplace。 find -exec と、
+    find の出力を渡す先の見分け。 #614）"""
+    vals = [v for v, r in args]
+    return x not in READ_HEADS or (x in ('sed', 'perl') and _inplace(x, args)) \
+        or (x in ('awk', 'gawk', 'mawk') and 'inplace' in vals)
+
+
+def _finds_in(text):
+    """文の中の find の命令の語の組（(値, 読めたか) の並び）。 読めない文は空（#614）"""
+    try:
+        lx = parse(text)
+    except Unreadable:
+        return []
+    out = []
+    for c in lx.cmds:
+        ws = strip_head(c.words)[0]
+        if ws and head_of(ws) == 'find':
+            out.append(_pairs(ws[1:]))
+    return out
+
+
+def _find_roots_hit(args, cwd):
+    """find の探す根を、 消す・書く先として照らす（-delete・-exec などの形と、 find の出力を消す命令へ渡す形）"""
+    roots, k, unread = [], 0, False           # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
+    while k < len(args):
+        v, r = args[k]
+        if r and v in ('-H', '-L', '-P'):
+            k += 1
+            continue
+        if r and v == '-D':
+            k += 2
+            continue
+        if r and v.startswith('-O'):
+            k += 1
+            continue
+        if not r or isinstance(v, GlobPath):   # 読めない根（`$w`・`"$D"`・置換・glob の字のある道。 読める頭に
+            unread = unread or v                 # 続く物も）。 今の dir を根と読まない（#597）
+            k += 1
+            continue
+        if v.startswith(('-', '(', '!', ')')):
+            break
+        roots.append(v)
+        k += 1
+    x = _first(_anc(p, cwd) for p in (roots or ([] if unread else ['.'])))
+    if x:
+        return x
+    if unread:
+        # 根に読めない部分を含む find の消す・書く形は止める（読み込み元の clone の作業ツリーや効いているガード・設定の
+        # 中を消しうる。 2026-12-23 の利用者の決定 28-a。 #603 の Reviewer B の MINOR-2。 glob の字は #614）
+        return 'find', '根（' + unread[:60] + '）を読めない find の消す・書く形'
+    if cwd is None and any(not p.startswith(('/', '~')) for p in (roots or ['.'])):
+        # 今の場所が読めない（変数の先へ移った）ときの相対の根（根の無い find は今の dir）も止める（#614）
+        return 'find', '今の場所（cd の先）を読めない find の消す・書く形'
+    return None
+
+
 def _g3_cmd(h, head, args, cwd):
     """1 つの命令の書き込みが、 効いているガードと設定（と読み込み元の clone の .git）に当たるか"""
     vals = [v for v, r in args]
@@ -3115,32 +3220,7 @@ def _g3_cmd(h, head, args, cwd):
                     bad = True
         if not bad:
             return None
-        roots, k, unread = [], 0, False           # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
-        while k < len(args):
-            v, r = args[k]
-            if r and v in ('-H', '-L', '-P'):
-                k += 1
-                continue
-            if r and v == '-D':
-                k += 2
-                continue
-            if r and v.startswith('-O'):
-                k += 1
-                continue
-            if not r:                              # 読めない根（`$w`・`"$D"`・置換のある道。 読める頭に続く物も）
-                unread = unread or v                 # 今の dir を根と読まない（#597）
-                k += 1
-                continue
-            if v.startswith(('-', '(', '!', ')')):
-                break
-            roots.append(v)
-            k += 1
-        x = _first(_anc(p, cwd) for p in (roots or ([] if unread else ['.'])))
-        if x or not unread:
-            return x
-        # 根に読めない部分を含む find の消す・書く形は止める（読み込み元の clone の作業ツリーや効いているガード・設定の
-        # 中を消しうる。 2026-12-23 の利用者の決定 28-a。 #603 の Reviewer B の MINOR-2）。 根がすべて読める物は上のとおり
-        return 'find', '根（' + unread[:60] + '）を読めない find の消す・書く形'
+        return _find_roots_hit(args, cwd)
     if h == 'zip':
         return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
     if HD_PYTHON.fullmatch(h):
@@ -3245,8 +3325,10 @@ def _cfg_git(args):
     return ''
 
 
-def _pairs(ws):
-    return [(w.value, w.rd) for w in ws]
+def _pairs(ws, glob=True):
+    """語の (値, 読めたか)。 引用しない glob の字がある語の値は GlobPath（書き先の照らしが glob として見る。 #614）。
+    glob が偽なら、 glob の字も名前の字として見る（for の頭の語の並びなど、 書き先でない語）"""
+    return [((GlobPath(w.value) if glob and w.rd and glob_word(w) else w.value), w.rd) for w in ws]
 
 
 def _move1(h, args, cwd, old, stack):
@@ -3284,11 +3366,13 @@ def scan(text, cwd, depth=0, top=False):
         lx = parse(text, top)
     except Unreadable:
         return None
-    old, stack = None, []
+    old, stack, pipe_find = None, [], None
     for c in lx.cmds:
+        if c.sep not in ('|', '|&'):
+            pipe_find = None
         for op, w in c.wt:
             if w.rd:
-                x = _hit(w.value, cwd)
+                x = _hit(GlobPath(w.value) if glob_word(w) else w.value, cwd)
                 if x:
                     return x[0], x[1] + 'への向け先'
         for st in c.subs:
@@ -3300,10 +3384,26 @@ def scan(text, cwd, depth=0, top=False):
             if CFG_NAMES.fullmatch(e):
                 CFG_EXT[0] = CFG_EXT[0] or e
         h = head_of(ws)
+        # find の出力を、 管の先の xargs で消す・書く命令へ渡す形は、 find の根を消す先として照らす（#614）
+        if pipe_find is not None and c.sep in ('|', '|&') \
+                and any(w.rd and base(w.value) == 'xargs' for w in c.words[:len(c.words) - len(ws)]) and ws \
+                and (h is None or _runs_write(h, _pairs(ws[1:]))):
+            x = _find_roots_hit(*pipe_find)
+            if x:
+                return x[0], x[1] + '（find の出力を xargs で渡す命令）'
         if h is None:
             continue
         head = ws[0].value
-        args = _pairs(ws[1:])
+        args = _pairs(ws[1:], h not in CONTROL)     # for の頭の語の並びなどは書き先でない
+        if h == 'find':
+            pipe_find = (args, cwd)
+        # 置換の中の find の出力を、 消す・書く命令の引数にする形（`rm -rf $(find …)`。 #614）
+        if c.subs and h not in DATA_HEADS and h not in CONTROL and _runs_write(h, args):
+            for t in c.subs:
+                for fargs in _finds_in(t):
+                    x = _find_roots_hit(fargs, cwd)
+                    if x:
+                        return x[0], x[1] + '（置換の中の find の出力を渡す命令）'
         if h in MOVES:
             new, ok = _move1(h, args, cwd, old, stack)
             if ok:
@@ -3329,6 +3429,13 @@ def scan(text, cwd, depth=0, top=False):
                 x = scan(code.value, cwd, depth + 1)
                 if x:
                     return x
+            if h not in ('find', 'git', 'gh'):   # 知らない包みの引数として渡した find（`busybox find …`。 #614）
+                for j, (v, r) in enumerate(args):
+                    if r and base(v) == 'find':
+                        x = _g3_cmd('find', v, args[j + 1:], cwd)
+                        if x:
+                            return x
+                        break
         if h == 'eval' and all(r for v, r in args):
             x = scan(' '.join(v for v, r in args), cwd, depth + 1)
             if x:

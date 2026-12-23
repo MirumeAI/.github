@@ -141,6 +141,8 @@ SHARED_HINT = {
     "sw": "写しの同期の道具の検査の作業の置き場。 その道具の cleanup で片付ける"
           "（python3 scripts/ci/sync_copies.py cleanup --source <正本の Pull Request の番号>）",
     "w": "検査の作業の場所。 記録が名指しする物は、 その記録を持つ案件のフォルダで、 この道具が片付ける",
+    "rv-venvs": "正本の検査の道具の venv の cache（#600）。 検査の道具が、 作った時から 24 時間を過ぎた物と、 使った時の"
+                "新しい順に 16 を超えた物を消す（手で消さない）",
 }
 #: 案件のフォルダの外の検査の記録の置き場（利用者の cache の下の `mirumeai/<これ>`。 決まりの「外では
 #: `~/.cache/mirumeai/rv-logs/`」）

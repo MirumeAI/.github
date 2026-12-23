@@ -172,10 +172,14 @@ def write_sums(release):
 
 
 def ia_bundle(release, commit, web=("numpy==2.2.6",), guard=("cryptography==50.0.2",), tag="v1", version="1.0.0",
-              dist=NEW["ia_dist"]):
-    """偽の撮像側の配布物（release.json と 2 つの lock と撮像側の wheel。どちらの lock も撮像側自身〔dist〕の行を持つ）。"""
+              dist=NEW["ia_dist"], python="3.10.20"):
+    """偽の撮像側の配布物（release.json と 2 つの lock と撮像側の wheel。どちらの lock も撮像側自身〔dist〕の行を持つ）。
+    release.json の build.python は、 束を組んだ Python（None なら書かない。 #632）。"""
     release.mkdir(parents=True, exist_ok=True)
-    (release / "release.json").write_text(json.dumps({"tag": tag, "commit": commit, "version": version}), encoding="utf-8")
+    record = {"tag": tag, "commit": commit, "version": version}
+    if python is not None:
+        record["build"] = {"tool": "scripts/build_release_bundle.py", "python": python}
+    (release / "release.json").write_text(json.dumps(record), encoding="utf-8")
     own = f"{dist}=={version}"
     for name, rows in (("requirements-web.lock", web), ("requirements-guard.lock", guard)):
         (release / name).write_text("# 注釈\n" + "".join(r + _HASH + "\n" for r in (*rows, own)), encoding="utf-8")
@@ -300,7 +304,10 @@ SAME_AS_INSTALL = ("TomlError", "_TOML_BARE", "_TOML_CTRL", "_TOML_ESCAPES", "_T
                    "read_toml", "PLAIN_KEY", "STRICT_VALUE", "STRICT_CHARS", "strict_text", "strict_line", "pip_env",
                    "normalize", "PARTS_GROUP", "FORMER_PARTS_GROUP", "PRODUCT_NAME", "DECL_NAME",
                    # versions.yaml の形の版と前の Core の鍵（MirumeAI/.github#281）、 配布物の束の置き場の旧新の名前（#274）
-                   "VERSIONS_SCHEMA", "FORMER_KEYS", "versions_schema", "BUNDLE_DIRS", "bundle_places", "tagged_bundles")
+                   "VERSIONS_SCHEMA", "FORMER_KEYS", "versions_schema", "BUNDLE_DIRS", "bundle_places", "tagged_bundles",
+                   # venv の Python の版を束の記録から読む決まり（#632）
+                   "PYTHONS", "OS_PYTHONS", "PY_RECORD", "CP_TAG", "record_python", "wheel_python", "abi_pythons",
+                   "other_pythons", "py_text", "bundle_python", "missing_python")
 
 
 class Declaration(Tmp):
@@ -1711,6 +1718,21 @@ class CaseTmp(Tmp):
         py.chmod(0o755)
         return str(py)
 
+    def use_python(self, pdm="cp312", pdm_build="3.12.16", ia_build="3.12.9", deps=()):
+        """偽の案件のフォルダの束（case）を、 PDM の本体の wheel の札 pdm（cpXY）・PDM と撮像側の記録の build.python（None
+        なら書かない）・PDM の wheelhouse に足す wheel deps の形にする（release.json は SHA256SUMS に載らない。 #632）。"""
+        house = self.tmp / "wheelhouse" / "pdm" / "v2"
+        for wheel in (house / "wheelhouse").glob("*.whl"):
+            wheel.unlink()
+        for name in (f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-{pdm}-{pdm}-linux_x86_64.whl", *deps):
+            self.write(f"wheelhouse/pdm/v2/wheelhouse/{name}", "")
+        for rj, build in ((house / "release.json", pdm_build), (self.tmp / "wheelhouse" / "ia" / "v1" / "release.json", ia_build)):
+            data = json.loads(rj.read_text(encoding="utf-8"))
+            data.pop("build", None)
+            if build is not None:
+                data["build"] = {"python": build}
+            rj.write_text(json.dumps(data), encoding="utf-8")
+
     def runner(self, cls=FakeRun, ia=None, pdm=None, place=None, **kw):
         """main に渡す偽の命令の作り方（作業ツリーとこの Repository から読まれる道を答える）と、作った物の並び。
         place は置き場（既定は組の .venvs。 試しは .venvs/try）。"""
@@ -1764,8 +1786,8 @@ class PlanTests:
     def test_plan(self):
         ia, pdm = self.case()
         with self.assertRaisesRegex(MV.Stop, "Python 3.10"):
-            MV.plan(self.tmp, self.repo, (3, 12, 1), MV.VENVS)
-        p = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+            MV.plan(self.tmp, self.repo, self.fake_python("3 12 1"), MV.VENVS)
+        p = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
         self.assertEqual(p["venvs"], self.tmp / ".venvs")
         self.assertEqual(p["trees"], {"gdm_inspection_engine": self.tmp / ".venvs" / "src" / f"{NEW['ia_clone']}-{ia[:12]}",
                                       "gdm_inspection": self.tmp / ".venvs" / "src" / f"{NEW['pdm_clone']}-{pdm[:12]}"})
@@ -1785,17 +1807,64 @@ class PlanTests:
         self.assertEqual(set(p["locks"]), set(MV.VENVS))
         self.assertEqual(p["ia_sums"], p["ia_digest"])                     # versions.yaml の値と照らした
         self.assertNoVenvs()                   # 計画は何も作らない
-        self.assertIsNone(MV.plan(self.tmp, self.repo, (3, 10, 0), ("web",))["release"])   # Web だけなら PDM を探さない
+        # Web だけなら PDM を探さない
+        self.assertIsNone(MV.plan(self.tmp, self.repo, self.fake_python("3 10 0"), ("web",))["release"])
+
+    def test_the_venv_python_is_read_from_the_bundles(self):
+        """venv の Python（#632）: 使う PDM の配布物の記録（build.python。 無い前の束は本体の wheel の札）の版で、 3.10 も 3.12 も
+        受ける。 --python が無ければ PATH の python<版>。 Web だけなら撮像側の配布物の build.python。 食い違い・受けない版・
+        別の版の wheel・版の Python が無い・版の違う Python は、 何も作る前に止まる。"""
+        self.case()
+        p = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)       # 今の 3.10 の束（前の Release も入れられる）
+        self.assertEqual((p["python"], p["want"]["ai"]["python"]), (self.fake_python(), "3.10.20"))
+        self.assertIn("PDM の配布物 v2 は Python 3.10 で組んだ物", p["why"])
+        for pdm_build in ("3.12.16", None):
+            with self.subTest(pdm_build=pdm_build):
+                self.use_python(pdm_build=pdm_build)
+                p = MV.plan(self.tmp, self.repo, self.fake_python("3 12 9"), MV.VENVS)
+                self.assertEqual({w["python"] for w in p["want"].values()}, {"3.12.9"})
+                with mock.patch.object(MV.shutil, "which", lambda n: self.fake_python("3 12 9") if n == "python3.12" else None):
+                    self.assertEqual(MV.plan(self.tmp, self.repo, None, MV.VENVS)["python"], self.fake_python("3 12 9"))
+                with mock.patch.object(MV.shutil, "which", lambda n: None), \
+                        self.assertRaisesRegex(MV.Stop, r"Python 3\.12 がありません（PATH に python3\.12 が無い。 PDM の配布物 v2 は"
+                                                        r" Python 3\.12 で組んだ物）.*python3\.12 と python3\.12-venv の package。"
+                                                        r" Python 3\.12 は Ubuntu 24\.04 の標準の python3"):
+                    MV.plan(self.tmp, self.repo, None, MV.VENVS)
+                with self.assertRaisesRegex(MV.Stop, r"Python 3\.12 で流してください（今は 3\.10\.20。 PDM の配布物 v2 は"):
+                    MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
+        # Web だけなら撮像側の配布物の build.python で決める（無ければ止まる）
+        self.use_python(pdm="cp310", pdm_build="3.10.22", ia_build="3.12.9")
+        p = MV.plan(self.tmp, self.repo, self.fake_python("3 12 9"), ("web",))
+        self.assertEqual((p["want"]["web"]["python"], p["why"]), ("3.12.9", "撮像側の配布物 v1 は Python 3.12 で組んだ物"))
+        for kw, only, says in (
+                ({"ia_build": "3.10.20"}, MV.VENVS, "撮像側の配布物 v1 は Python 3.10 で組んだ物で、 PDM の配布物 v2 の Python 3.12"
+                                                     " と違います"),
+                ({"ia_build": None}, ("web",), "撮像側の配布物 v1 の release.json に build.python が無く、 Web の venv の Python の"
+                                               "版を決められません"),
+                ({"ia_build": "3.11.4"}, ("web",), "撮像側の配布物 v1 は Python 3.11 の束です（venv の Python として受ける版は"
+                                                   " 3.10・3.12）"),
+                ({"pdm": "cp311", "pdm_build": "3.11.4", "ia_build": None}, MV.VENVS, "PDM の配布物 v2 は Python 3.11 の束です"),
+                ({"pdm_build": "3.10.22"}, MV.VENVS, "PDM の配布物 v2 の release.json の build.python（3.10）が、 本体の wheel の札"
+                                                     "（3.12）と違います"),
+                ({"deps": ("numpy-2.2.6-cp310-cp310-linux_x86_64.whl",)}, MV.VENVS,
+                 "PDM の配布物 v2 に、 Python 3.12 でない wheel があります: numpy-2.2.6-cp310-cp310-linux_x86_64.whl")):
+            with self.subTest(says):
+                self.use_python(**kw)
+                with self.assertRaisesRegex(MV.Stop, re.escape(says)):
+                    MV.plan(self.tmp, self.repo, self.fake_python("3 12 9"), only)
+        self.use_python(deps=("cryptography-50.0.2-cp38-abi3-manylinux_2_28_x86_64.whl", "six-1.17.0-py2.py3-none-any.whl"))
+        self.assertEqual(MV.plan(self.tmp, self.repo, self.fake_python("3 12 9"), MV.VENVS)["want"]["ai"]["python"], "3.12.9")
+        self.assertNoVenvs()
 
     def test_the_declaration_is_checked_before_anything(self):
         self.case()
         (self.repo / "pyproject.toml").write_text("[project]\nname = \"1x\"\n", encoding="utf-8")
         with self.assertRaisesRegex(MV.Stop, "使えない字"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+            MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
         self.product()
         (self.repo / "src" / self.package / "__init__.py").unlink()
         with self.assertRaisesRegex(MV.Stop, "__init__.py"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+            MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
 
     def test_the_ia_release_is_checked_in_the_plan(self):
         """撮像側の配布物: 計画で選び、SHA256SUMS と versions.yaml の値と照らし、lock を照らす。合わなければ何も作る前に
@@ -1805,12 +1874,12 @@ class PlanTests:
         orig = whl.read_bytes()
         whl.write_bytes(b"x")
         with self.assertRaisesRegex(MV.Stop, "SHA256SUMS と違います"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), ("web",))
+            MV.plan(self.tmp, self.repo, self.fake_python(), ("web",))
         whl.write_bytes(orig)
         self.write("wheelhouse/pdm/v2/wheelhouse/cryptography-49.0.0-cp310-abi3-manylinux_2_28_x86_64.whl", "")
         with self.assertRaisesRegex(MV.Stop, "PDM の配布物の 49.0.0"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
-        self.assertEqual(set(MV.plan(self.tmp, self.repo, (3, 10, 20), ("web",))["locks"]), {"web"})
+            MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
+        self.assertEqual(set(MV.plan(self.tmp, self.repo, self.fake_python(), ("web",))["locks"]), {"web"})
 
     def test_a_dev_pin_of_the_ia_uses_the_nearest_release(self):
         """開発中の固定で Release していない撮像側の commit を選ぶと、祖先のいちばん近い配布物を使う。その配布物が
@@ -1818,17 +1887,17 @@ class PlanTests:
         self.case()
         newer = self.advance(NEW["ia_clone"])
         self.write("repo/versions.dev.yaml", f"schema_version: 1\ngdm_inspection_engine: {newer}\n")
-        p = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+        p = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
         self.assertEqual((p["ia_release"].name, p["ia_ahead"], p["ia_sums"]), ("v1", 1, p["ia_digest"]))
         self.write("repo/versions.yaml", re.sub(r'sha256sums_sha256: "[0-9a-f]{64}"', f'sha256sums_sha256: "{"1" * 64}"',
                                                 (self.repo / "versions.yaml").read_text(encoding="utf-8")))
         with self.assertRaisesRegex(MV.Stop, "sha256sums_sha256.*と違います"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), ("web",))
+            MV.plan(self.tmp, self.repo, self.fake_python(), ("web",))
 
     def test_a_release_not_chosen_by_the_lock_is_refused(self):
         self.case(pdm_in_lock=_A)
         with self.assertRaisesRegex(MV.Stop, "の配布物ではありません"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+            MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
 
     def test_links_to_venvs_are_refused(self):
         self.case(trees=False)
@@ -1836,7 +1905,7 @@ class PlanTests:
         elsewhere.mkdir()
         (self.tmp / ".venvs").symlink_to(elsewhere)
         with self.assertRaisesRegex(MV.Stop, "リンク"):
-            MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+            MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
 
 
 class MainTests:
@@ -1865,7 +1934,7 @@ class MainTests:
         self.assertEqual(self.worktrees(), [2, 2])
         self.assertEqual([git("rev-parse", "HEAD", cwd=self.tmp / n) for n in (NEW["ia_clone"], NEW["pdm_clone"])], heads)
         self.assertEqual(made[-1].log.parent, self.tmp / ".cache" / "make_venvs")
-        want = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)["want"]
+        want = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)["want"]
         for name in MV.VENVS:
             self.assertEqual(MV.venv_state(self.tmp / ".venvs" / name, want[name]), "same")
             self.assertEqual(self.mark(name)["product_name"], self.dist)
@@ -2353,6 +2422,20 @@ class FormerNames(Tmp):
             MV.check_combination({"mode": "release", "data": {"tag": "v1.0.0"}, "release": Path("v1.0.0")}, pdm)
         self.assertIn("release.json の GDM の節（gdm_inspection。 前の名前 pdm）が無いか形が違います", str(e.exception))
 
+    def test_the_lock_wheel_is_of_an_accepted_python(self):
+        """撮像側の lock が選ぶ判定側の wheel の札は、 受ける版（3.10・3.12）の cpXY-cpXY（#632）。 ほかの版・ほかの札は止める。"""
+        def section(tags):
+            return {"version": "2.0.0", "tag": "v2.0.0", "tag_object": "8" * 40, "commit": _B,
+                    "wheel": f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-{tags}-linux_x86_64.whl",
+                    "wheel_sha256": "9" * 64, "sha256sums_sha256": "a" * 64}
+        for tags in ("cp310-cp310", "cp312-cp312"):
+            with self.subTest(tags):
+                lock = {"schema_version": 1, "gdm_inspection": section(tags)}
+                self.assertEqual(MV.gdm_lock(json.dumps(lock).encode("utf-8"), "試しの束 x "), section(tags))
+        for tags in ("cp311-cp311", "cp312-abi3", "py3-none", "cp310-cp312"):
+            with self.subTest(tags), self.assertRaisesRegex(MV.Stop, "の値の形が違います"):
+                MV.gdm_lock(json.dumps({"schema_version": 1, "gdm_inspection": section(tags)}).encode("utf-8"), "試しの束 x ")
+
     def test_the_pdm_wheel_of_the_former_name_is_not_installed(self):
         """PDM の配布物は今の名前（mirumeai-gdm-inspection）で入れる。 配布物の wheelhouse にその wheel が無ければ（前の名前の
         wheel しか無くても）止める。"""
@@ -2588,17 +2671,24 @@ class TrialCase(CaseTmp):
         p.start()
         self.addCleanup(p.stop)
 
-    def trial_case(self, ia="try", pdm="release"):
+    def trial_case(self, ia="try", pdm="release", py=None):
+        """py（例: (3, 12)）を渡すと、 2 つの Product Release の束をその版で組んだ形（PDM の本体の wheel の札と両方の
+        build.python）にする。 渡さなければ今の形（3.10 の札。 PDM の記録に build.python が無い前の束。 #632）。"""
+        self.py = py or (3, 10)
+        tag = f"cp{self.py[0]}{self.py[1]}"
         self.product()
         wh = self.tmp / "wheelhouse"
         self.pdm_rel = wh / NEW_PLACES["pdm"] / "v2.0.0"
         (self.pdm_rel / "wheelhouse").mkdir(parents=True)
-        (self.pdm_rel / "release.json").write_text(json.dumps({"tag": "v2.0.0", "commit": _R_PDM, "version": "2.0.0"}),
-                                                   encoding="utf-8")
-        (self.pdm_rel / "wheelhouse" / f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-cp310-cp310-linux_x86_64.whl").write_bytes(b"p")
+        record = {"tag": "v2.0.0", "commit": _R_PDM, "version": "2.0.0"}
+        if py is not None:
+            record["build"] = {"python": f"{py[0]}.{py[1]}.16"}
+        (self.pdm_rel / "release.json").write_text(json.dumps(record), encoding="utf-8")
+        (self.pdm_rel / "wheelhouse" / f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-{tag}-{tag}-linux_x86_64.whl").write_bytes(b"p")
         (self.pdm_rel / "wheelhouse" / "fastapi-1.0.0-py3-none-any.whl").write_bytes(b"d")
         self.pdm_sums = write_sums(self.pdm_rel)
-        self.ia_rel = ia_bundle(wh / NEW_PLACES["ia"] / "v1.0.0", _R_IA, tag="v1.0.0", version="1.0.0")
+        self.ia_rel = ia_bundle(wh / NEW_PLACES["ia"] / "v1.0.0", _R_IA, tag="v1.0.0", version="1.0.0",
+                                python=f"{self.py[0]}.{self.py[1]}.20")
         rj = json.loads((self.ia_rel / "release.json").read_text(encoding="utf-8"))
         rj["pdm"] = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
         (self.ia_rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
@@ -2623,8 +2713,8 @@ class TrialCase(CaseTmp):
     def placed(self, key):
         return self.tmp / "wheelhouse" / "try" / self.name(key)
 
-    def try_bundle(self, key):
-        """案件のフォルダの外の試しの束（試しの束を作る道具と同じ形）を作り直し、 錨を返す。"""
+    def try_bundle(self, key, tags="py3-none-any"):
+        """案件のフォルダの外の試しの束（試しの束を作る道具と同じ形。 wheel の札は tags）を作り直し、 錨を返す。"""
         ia = key == NEW["ia_key"]
         bundle = self.src(key)
         if bundle.exists():
@@ -2632,17 +2722,18 @@ class TrialCase(CaseTmp):
             shutil.rmtree(bundle)
         (bundle / "wheelhouse").mkdir(parents=True)
         dist, version = MV.DISTS[key], TRY_VERSIONS[key]
-        wheel = core_wheel(bundle / "wheelhouse" / f"{dist.replace('-', '_')}-{version}-py3-none-any.whl", dist, version)
+        wheel = core_wheel(bundle / "wheelhouse" / f"{dist.replace('-', '_')}-{version}-{tags}.whl", dist, version)
         rec = {"schema_version": 1, "kind": "try", "core": MV.CORES[key], "repository": f"MirumeAI/{MV.CORES[key]}",
                "commit": _T_IA if ia else _T_PDM, "tree": "6" * 40, "version": version, "wheel": wheel.name,
                "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
                "base": {"tag": "v1.0.0" if ia else "v2.0.0", "commit": _R_IA if ia else _R_PDM,
                         "sha256sums_sha256": self.ia_sums if ia else self.pdm_sums, "wheel_sha256": "5" * 64, "ahead": 2},
                "build": {"tool": "scripts/platform/make_try_bundle.py", "tool_commit": "7" * 40, "compiled": False,
-                         "python": "3.10.20", "built_at": "2026-12-17T00:00:00Z"}}
+                         "python": f"{self.py[0]}.{self.py[1]}.20", "built_at": "2026-12-17T00:00:00Z"}}
         if ia:
+            cp = f"cp{self.py[0]}{self.py[1]}"
             lock = {"version": "2.0.0", "tag": "v2.0.0", "tag_object": "8" * 40, "commit": _R_PDM,
-                    "wheel": f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-cp310-cp310-linux_x86_64.whl",
+                    "wheel": f"{NEW['pdm_dist'].replace('-', '_')}-2.0.0-{cp}-{cp}-linux_x86_64.whl",
                     "wheel_sha256": "9" * 64, "sha256sums_sha256": self.pdm_sums}
             (bundle / NEW["lock"]).write_text(json.dumps({"schema_version": 1, "pdm": lock}), encoding="utf-8")
             (bundle / "docs").mkdir()
@@ -2675,12 +2766,16 @@ class TrialCase(CaseTmp):
             return r
         return make, made
 
-    def trial(self, *args, run=None, anchors=None, try_from=True):
+    def trial_python(self, version=None):
+        """束の版（trial_case の py）の偽の Python（version を渡すと、 その答えの物）。"""
+        return self.fake_python(version or ("3 10 20" if self.py == (3, 10) else f"{self.py[0]} {self.py[1]} 9"))
+
+    def trial(self, *args, run=None, anchors=None, try_from=True, python=None):
         anchors = self.anchors if anchors is None else anchors
         extra = [x for k, v in anchors.items() for x in ("--try-sums", f"{k}={v}")]
         if try_from:
             extra += ["--try-from", str(self.bundles)]
-        return self.main("--python", self.fake_python(), "--try", *extra, *args, run=run or self.trial_runner()[0])
+        return self.main("--python", self.trial_python(python), "--try", *extra, *args, run=run or self.trial_runner()[0])
 
     def snapshot(self):
         """案件のフォルダの中の全部の道と中身（dir は None）。"""
@@ -2741,6 +2836,31 @@ class TrialMain(TrialCase):
         self.assertEqual(self.snapshot(), before, "止まる前に何か作った")
         self.assertFalse(MV.in_try_place(self.tmp / "repo"), "置き場の直下の下は、 置き場の直下ではない")
         self.assertTrue(MV.in_try_place(self.tmp))
+
+    def test_try_bundles_on_releases_made_with_312(self):
+        """3.12 で組んだ Product Release の束（#632）: 祖先の束の記録の版の Python で、 試しの束を置いて入れる（印の python は
+        その版）。 版の違う Python・別の版の札の試しの wheel では、 置かず・入れずに止まる。"""
+        self.trial_case(ia="try", pdm="try", py=(3, 12))
+        make, made = self.trial_runner()
+        rc, out, err = self.trial(run=make, python="3 10 20")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Python 3.12 で流してください（今は 3.10.20。 PDM の配布物 v2.0.0 は Python 3.12 で組んだ物）", err)
+        self.assertNothingTried(made)
+        pdm = NEW["pdm_key"]
+        self.anchors[pdm] = self.try_bundle(pdm, tags="cp310-cp310-linux_x86_64")
+        make, made = self.trial_runner()
+        rc, out, err = self.trial(run=make)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"試しの束 に、 Python 3.12 でない wheel があります: {MV.DISTS[pdm].replace('-', '_')}-"
+                      f"{TRY_VERSIONS[pdm]}-cp310-cp310-linux_x86_64.whl", err)
+        self.assertNothingTried(made)
+        self.anchors[pdm] = self.try_bundle(pdm, tags="cp312-cp312-linux_x86_64")
+        make, made = self.trial_runner()
+        rc, out, err = self.trial(run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"venv の Python: {self.trial_python()}（PDM の配布物 v2.0.0 は Python 3.12 で組んだ物）", out)
+        self.assertEqual({self.mark(n)["python"] for n in MV.VENVS}, {"3.12.9"})
+        self.assertEqual({c[0] for c in self.made_calls(made) if c[1:4] == ["-I", "-m", "venv"]}, {self.trial_python()})
 
     def test_makes_from_a_try_bundle_and_a_release(self):
         """撮像側は試しの束・PDM は Product Release の束: 置いて照らして入れ、 印に試しの束を残す。 2 度目は確かめだけ。"""
@@ -3163,8 +3283,8 @@ class ReleaseCase(TrialCase):
     本体の wheel とその sha256 を足し、 versions.yaml に両 Core の tag・commit・sha256sums_sha256・wheel_sha256 を書く（据え付けの
     道具が読む形）。 案件のフォルダの Core の clone は在る（移る間）が、 --release は git を流さない。"""
 
-    def release_case(self):
-        self.trial_case(ia="release", pdm="release")
+    def release_case(self, py=None):
+        self.trial_case(ia="release", pdm="release", py=py)
         self.sels = {}
         for key, rel in ((NEW["ia_key"], self.ia_rel), (NEW["pdm_key"], self.pdm_rel)):
             rj = json.loads((rel / "release.json").read_text(encoding="utf-8"))
@@ -3186,8 +3306,8 @@ class ReleaseCase(TrialCase):
                 f"  {f}: {v}\n" for f, v in sels[key].items() if v is not None)
         self.write("repo/versions.yaml", text)
 
-    def grouped(self, *args, run=None):
-        return self.main("--python", self.fake_python(), "--release", *args, run=run or self.trial_runner()[0])
+    def grouped(self, *args, run=None, python=None):
+        return self.main("--python", self.trial_python(python), "--release", *args, run=run or self.trial_runner()[0])
 
     def mark(self, name):
         return json.loads((self.tmp / ".venvs" / name / MV.MARK).read_text(encoding="utf-8"))
@@ -3217,6 +3337,23 @@ class ReleaseCase(TrialCase):
 class ReleaseGroup(ReleaseCase):
     """組の venv を versions.yaml の Release の版の配布物から入れる（--release。 #520）: 束を versions.yaml の値と照らしてから
     Core を editable でなく入れ、 印に入れた束の版と sha256 を書く。 Core の clone と .venvs/src/ を読まず・作らず・消さない。"""
+
+    def test_the_group_from_releases_made_with_312(self):
+        """3.12 で組んだ Product Release の束の組（#632）: 束の記録の版の Python で入れ、 印の python はその版。 版の違う Python
+        では、 何も作らず変えずに止まる。"""
+        self.release_case(py=(3, 12))
+        before = self.snapshot()
+        make, made = self.trial_runner()
+        rc, out, err = self.grouped(run=make, python="3 10 20")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Python 3.12 で流してください（今は 3.10.20。 PDM の配布物 v2.0.0 は Python 3.12 で組んだ物）", err)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual([c for r in made for c in r.calls], [])
+        make, made = self.trial_runner()
+        rc, out, err = self.grouped(run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual({self.mark(n)["python"] for n in MV.VENVS}, {"3.12.9"})
+        self.assertEqual({c[0] for r in made for c in r.calls if c[1:4] == ["-I", "-m", "venv"]}, {self.trial_python()})
 
     def test_makes_the_group_from_the_releases(self):
         self.release_case()
@@ -3613,7 +3750,7 @@ class BundlePlacesMain(CaseTmp):
                     src, dst = (wh / old, wh / new) if new_places else (wh / new, wh / old)
                     if src.exists():
                         src.rename(dst)
-                plan = MV.plan(self.tmp, self.repo, (3, 10, 20), MV.VENVS)
+                plan = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
                 self.assertEqual(plan["pins"], {NEW["ia_key"]: ia, NEW["pdm_key"]: pdm})
                 self.assertEqual(plan["ia_release"], wh / (NEW_PLACES["ia"] if new_places else "ia") / "v1")
                 self.assertEqual(plan["release"], wh / (NEW_PLACES["pdm"] if new_places else "pdm") / "v2")
@@ -3770,6 +3907,20 @@ class MachineVisionMain(CaseTmp):
         rc, out, err = self.main("--python", py, "--only", "web", run=self.mv_runner()[0])
         self.assertEqual(rc, 1)
         self.assertIn("--only は外観検査の組", err)
+        # マシンビジョンの組の venv は Python 3.10 のまま（外観検査の 3.12 への移りの外。 #632）。 --python が無ければ PATH の
+        # python3.10、 無ければ何を入れればよいかを出して止まる
+        rc, out, err = self.main("--python", self.fake_python("3 12 1"), "--check", run=self.mv_runner()[0])
+        self.assertEqual(rc, 1)
+        self.assertIn("Python 3.10 で流してください（今は 3.12.1。 マシンビジョンの組の venv は Python 3.10", err)
+        with mock.patch.object(MV.shutil, "which", lambda n: None):
+            rc, out, err = self.main("--check", run=self.mv_runner()[0])
+        self.assertEqual(rc, 1)
+        self.assertIn("Python 3.10 がありません（PATH に python3.10 が無い", err)
+        with mock.patch.object(MV.shutil, "which", lambda n: self.fake_python() if n == "python3.10" else None):
+            rc, out, err = self.main("--check", run=self.mv_runner()[0])
+        self.assertEqual(rc, 1, out + err)                                  # 作る前なので --check は合わない（venv が無い）
+        self.assertIn("--check なので何も作っていません", out)
+        self.assertFalse((self.tmp / ".venvs").exists())
 
     def test_places_stay_inside_the_case(self):
         outside = self.tmp.parent / (self.tmp.name + "-outside")

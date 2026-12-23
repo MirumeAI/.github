@@ -4,7 +4,7 @@
 案件に依らない共通の道具（正本は MirumeAI/.github の同じ道。 案件の Repository には写しを置く。 MirumeAI/.github#237）。
 
     python3 deploy/bundle/make_product_bundle.py [--out <束の置き場>] [--build-wheels <組み立ての道具の置き場>]
-        [--python python3.10]
+        [--python <wheel を作る Python>]
 
 この Repository の commit（HEAD）の追跡しているファイルだけを一時の場所に写し（commit の木と blob をそのまま。 手元の
 属性・filter・置き換えの ref を使わない）、 そこで製品の wheel を作って、 次の並びの束にする（PDM の Product Release の
@@ -30,6 +30,12 @@
 - 同じ版の束がもうあれば作らない（作り直しで中身が変わらないように。 版を上げてから作る）
 - 作った束のファイルとフォルダから、 書き込みの権限を外す
 - 終わりに、 System Release の記録の `product_package` に写す 3 つ（name・version・wheel_sha256）を出す
+- wheel を作る Python は、 この Repository の versions.yaml が選んだ PDM（判定側）の束（束の置き場の `gdm-inspection/<タグ>/`。
+  前の名前の置き場 `pdm/<タグ>/` も）の記録から、 入れる道具と同じ決まりで版を決める（release.json の build.python と本体の
+  wheel の札〔cpXY-cpXY〕。 受ける版は 3.10 と 3.12。 MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1）。 束は
+  SHA256SUMS の sha256・release.json の tag と commit・本体の wheel の sha256 を versions.yaml と照らす。 `--python` を渡さなければ
+  PATH の `python<版>`（例: python3.12）。 無い・版が違う・venv を作る部品（ensurepip）が無ければ、 何を入れればよいかを出して
+  止める（この道具は Python を入れない）
 
 wheel は、 index を使わずに作る。 組み立ての道具（根の pyproject.toml の [build-system].requires。 どれも版を固定した
 `名前==版`）は、 根の pyproject.toml の [tool.mirumeai.build-wheels]（wheel のファイルの名前 → sha256。 組み立ての道具の
@@ -129,6 +135,45 @@ def declared(repo: Path) -> "tuple[str, str]":
 
 def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def build_python(repo: Path, out_root: Path, given: "str | None") -> str:
+    """wheel を作る Python（MirumeAI/.github#632）: 版は、 この Repository の versions.yaml が選んだ判定側の束（束の置き場の
+    gdm-inspection/<タグ>/。 前の名前の置き場 pdm/<タグ>/ も）の記録から、 入れる道具と同じ決まり（bundle_python。 build.python と
+    本体の wheel の札）で決める。 束は、 SHA256SUMS の sha256・release.json の tag と commit・SHA256SUMS に載った本体の wheel の
+    sha256 を versions.yaml と照らす（束の全部のファイルの sha256 は、 入れる道具が機体で照らす）。 given（--python）が無ければ
+    PATH の python<版>。 無い・版が違う・venv を作る部品が無ければ止める（この道具は Python を入れない）。"""
+    iv = install_tool()
+    try:
+        pick = iv.read_versions(repo)["gdm_inspection"]
+        label = f"pdm {pick['tag']}"
+        bundle = iv.find_bundle(out_root, "gdm_inspection", pick["tag"], label)
+        sums = iv.read_sums(bundle)
+        if iv.sha256_file(bundle / "SHA256SUMS") != pick["sha256sums_sha256"]:
+            raise Stop(f"{label} の束の SHA256SUMS が versions.yaml の sha256sums_sha256 と違います")
+        release_path = bundle / "release.json"
+        try:
+            if release_path.is_symlink():
+                raise ValueError
+            release = json.loads(release_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise Stop(f"{label} の束の release.json を読めません") from None
+        wheel = release.get("wheel") if isinstance(release, dict) else None
+        if (not isinstance(wheel, str) or "/" in wheel or release.get("tag") != pick["tag"]
+                or release.get("commit") != pick["commit"] or sums.get(f"wheelhouse/{wheel}") != pick["wheel_sha256"]):
+            raise Stop(f"{label} の束の release.json の tag・commit・本体の wheel が versions.yaml と違います")
+        version = iv.bundle_python(release, wheel, label)
+        v = iv.py_text(version)
+        why = f"versions.yaml が選んだ PDM の束 {pick['tag']} は Python {v} で組んだ物"
+        python = given or shutil.which(f"python{v}")
+        if not python:
+            raise Stop(iv.missing_python(version, why))
+        got = iv.python_version(python)
+    except iv.Stop as e:
+        raise Stop(str(e)) from None
+    if tuple(got[:2]) != version:
+        raise Stop(f"--python が Python {v} ではありません（{iv.py_text(got)}。 {why}）")
+    return python
 
 
 def build_plan(repo: Path) -> "dict[str, tuple[str, str, str]]":
@@ -403,7 +448,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO) -> int:
     ap = argparse.ArgumentParser(description="製品のパッケージの束を作る")
     ap.add_argument("--out", help="束の置き場（既定は案件のフォルダの wheelhouse/）")
     ap.add_argument("--build-wheels", help="組み立ての道具の置き場（既定は束の置き場の build-wheels/）")
-    ap.add_argument("--python", default=shutil.which("python3.10") or sys.executable, help="wheel を作る Python")
+    ap.add_argument("--python", help="wheel を作る Python（既定は、 versions.yaml が選んだ PDM の束の記録の版の PATH の"
+                    " python<版>。 例: python3.12）")
     opts = ap.parse_args(argv)
     try:
         out_root = Path(opts.out).resolve() if opts.out else repo.parent / "wheelhouse"
@@ -413,7 +459,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO) -> int:
         store = Path(opts.build_wheels).absolute() if opts.build_wheels else None
         if store is not None and (store.resolve() == repo.resolve() or repo.resolve() in store.resolve().parents):
             raise Stop("組み立ての道具の置き場が、この Repository の中です（Git の外に置く）")
-        release = make(repo, out_root, opts.python, build_store=store)
+        release = make(repo, out_root, build_python(repo, out_root, opts.python), build_store=store)
         print(f"[product-bundle] 作りました: {release['product']} {release['version']}（commit {release['commit'][:12]}）")
         print("[product-bundle] System Release の記録の product_package に写す値:")
         print(f"  name: {release['product']}")

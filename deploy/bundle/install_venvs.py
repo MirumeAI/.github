@@ -11,7 +11,7 @@
 使い方（束の根で。 system の python3 で流す。 標準の部品だけを使う）:
 
     python3 deploy/bundle/install_venvs.py --machine machines/<記号>.yaml --system-release release/<名前>.yaml \\
-        [--root <案件のフォルダ>] [--wheelhouse <束の置き場>] [--python python3.10] [--check] [--rebuild]
+        [--root <案件のフォルダ>] [--wheelhouse <束の置き場>] [--python <venv の Python>] [--check] [--rebuild]
 
 案件に依る所は、 この道具の木（据え付けた機体では一式の木。 一式の道具が SHA256SUMS で照らした物）の根の `pyproject.toml`
 から読む（read_declaration）:
@@ -28,8 +28,9 @@
                                           前の頭の群も読むので、 見逃さない）
   [tool.mirumeai]                         install-set-extra は一式の道具が、 build-wheels（組み立ての道具の wheel と sha256）
                                           は製品の束を作る道具が読む。 知らない鍵は止める
-  読み手は標準の部品だけの小さな TOML の読み手（read_toml。 機体の Python 3.10 には tomllib が無く、 system の python3 で
-  ほかの部品を入れずに流すため）。 tomllib と同じ決まりで読み、 複数行の文字列などの読めない書き方と、 形の違う宣言は止める
+  読み手は標準の部品だけの小さな TOML の読み手（read_toml。 機体の system の python3 が 3.10〔Ubuntu 22.04〕の間は tomllib が
+  無く、 system の python3 でほかの部品を入れずに流すため）。 tomllib と同じ決まりで読み、 複数行の文字列などの読めない
+  書き方と、 形の違う宣言は止める
   （文字列・表・並びでない値は字の形だけを照らし、 中身を読まない。 暦に無い日付は、 tomllib は断るがこの読み手は読む。
   読む鍵には使わない）
 
@@ -75,6 +76,17 @@
     lock から写した物。 節は新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm を読む。 両方あって中身が違えば止める）
     が、 versions.yaml の PDM の節（gdm_inspection）と同じ
   - 門番の lock が、 PDM の束の wheel と同じ名前を違う版で固定していない（lock が PDM の束の版を入れ替えない）
+  - venv の Python の版（下の「venv の Python」）が決まり、 束の wheel と camera/ の wheel の札がその版に合う
+
+venv の Python（MirumeAI/.github#632。 MirumeAI/development-docs#1073 の段 1。 2026-12-24 の利用者の決定 31-a）: 2 つの venv
+は、 選んだ PDM（判定側）の束の記録から決めた版の Python で作る。 版は束の release.json の build.python（X.Y.Z）で、 本体の
+wheel の札（cpXY-cpXY）と同じでなければ止める（build.python の無い前の束は wheel の札で決める）。 受ける版は 3.10 と 3.12
+（PYTHONS。 前の 3.10 の Release も入れられる。 3.10 は全部の案件が移った後の段 6 で外す）。 撮像側の束の release.json に
+build.python があれば同じ版でなければ止め、 Core と製品の束と camera/ の wheel の CPython の版に縛られた札（abi の cpXY）が
+ほかの版なら止める。 --python を渡さなければ PATH の python<版>（例: python3.12）を使い、 無ければ、 何を入れればよいか
+（Ubuntu では python<版> と python<版>-venv の package）を出して止める（この道具は Python を入れない）。 渡した・見つけた
+Python の版が違う・venv を作る部品（ensurepip。 Ubuntu では python<版>-venv）が無いときも、 何も作らずに止める（部品が無い
+まま venv を作ると、 印の無い作りかけの dir が残る）。 --check は版と、 PATH に python<版> があるかを出す。
 
 カメラの部品（camera/ に wheel があるとき）: 名前・版・sha256 を画面に出し（配置の記録に写す）、 両方の venv の計画と印に
 入れる（入れるのは Web の venv だけ。 起動の命令 serve が 2 つの印を比べるので、 印は両方に同じ物を書く。 置いた wheel が
@@ -138,8 +150,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 MARK = ".mirume-installed-venv.json"
 SCHEMA = 1
-#: 判定の venv と Web の venv の Python（Core の配布物の wheel は cp310）
-PYTHON = (3, 10)
+#: 判定の venv と Web の venv の Python として受ける版（選んだ判定側の束の記録から決める。 MirumeAI/development-docs#1073 の
+#: 段 1・MirumeAI/.github#632。 3.10 は、 全部の案件が 3.12 へ移った後の段 6 で外す）。 開発の機体の venv の道具と同じ
+PYTHONS = ((3, 10), (3, 12))
+#: 版ごとの、 その版を標準の python3 に持つ OS（版の Python が無いときの案内に出す）
+OS_PYTHONS = {(3, 10): "Ubuntu 22.04", (3, 12): "Ubuntu 24.04"}
+#: 束の記録の build.python（X.Y.Z。 X.Y も読む）
+PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
+#: wheel の CPython の版に縛られた札（python の札と abi の札の cpXY。 後ろの印〔m・d・t など〕も版で読む）
+CP_TAG = re.compile(r"cp([0-9])([0-9]+)[a-z]*")
+#: venv の Python を照らす script（版と、 venv を作る部品 ensurepip があるか〔Ubuntu では python3.X-venv の package〕）
+_PROBE = "import importlib.util as u, sys; print(*sys.version_info[:3], int(u.find_spec('ensurepip') is not None))"
 #: 道具の中の Core の名前（versions.yaml の形の版 3 の Core の節の鍵。 段 6 で前の鍵 pdm・image_acquisition_pdm から替えた。
 #: MirumeAI/.github#281）→ 短い名前（計画の中の名前と、 据え付けの印の節の名前。 機体に残るので替えない）。 記録の検査
 #: （scripts/ci/release_record_check.py）の VERSIONS_CORES の鍵と、 開発の機体の venv の道具の CORES の鍵と同じ（その道具の
@@ -393,11 +414,80 @@ def read_product(path: Path) -> "dict[str, str]":
 
 
 
+# ---------------------------------------------------------------- venv の Python の版（MirumeAI/.github#632）
+#
+# venv の Python は、 選んだ判定側の Release の束の記録から決める（MirumeAI/development-docs#1073 の段 1）。 記録の build.python
+# と本体の wheel の札が同じでなければ止め、 build.python の無い前の束は wheel の札で決める。 受ける版は PYTHONS だけ。 開発の
+# 機体の venv の道具と同じ形（変えるときは両方を変える。 その道具の試験が並べて照らす）。
+
+def record_python(data: object, what: str) -> "tuple[int, int] | None":
+    """束の記録（release.json の中身）の build.python の版（X, Y）。 build か build.python が無ければ None（前の束。 呼び手が
+    wheel の札で決める）。 形が違えば止める。"""
+    build = data.get("build") if isinstance(data, dict) else None
+    if not isinstance(build, dict) or "python" not in build:
+        return None
+    m = PY_RECORD.fullmatch(build["python"]) if isinstance(build["python"], str) else None
+    if m is None:
+        raise Stop(f"{what} の release.json の build.python が Python の版（X.Y.Z）ではありません")
+    return int(m.group(1)), int(m.group(2))
+
+
+def wheel_python(name: str) -> "tuple[int, int] | None":
+    """wheel のファイルの名前の、 python の札と abi の札がどちらも同じ版の cpXY 1 つのときの版（X, Y）。 ほかは None。"""
+    parts = name[:-4].split("-") if name.endswith(".whl") else []
+    py, abi = (CP_TAG.fullmatch(parts[-3]), CP_TAG.fullmatch(parts[-2])) if len(parts) >= 5 else (None, None)
+    if py is None or abi is None or py.groups() != abi.groups():
+        return None
+    return int(py.group(1)), int(py.group(2))
+
+
+def abi_pythons(name: str) -> "set[tuple[int, int]]":
+    """wheel のファイルの名前の abi の札のうち、 CPython の版に縛られた物（cpXY）の版の集まり（abi3・none は入れない）。"""
+    parts = name[:-4].split("-") if name.endswith(".whl") else []
+    if len(parts) < 5:
+        return set()
+    return {(int(m.group(1)), int(m.group(2))) for m in map(CP_TAG.fullmatch, parts[-2].split(".")) if m}
+
+
+def other_pythons(names: "list[str]", version: "tuple[int, int]") -> "list[str]":
+    """wheel のファイルの名前のうち、 CPython の版に縛られた abi の札を持ち、 その中に version が無い物。"""
+    return [n for n in names if abi_pythons(n) and version not in abi_pythons(n)]
+
+
+def py_text(version: "tuple[int, ...]") -> str:
+    return ".".join(map(str, version))
+
+
+def bundle_python(data: object, wheel: str, what: str) -> "tuple[int, int]":
+    """判定側の束の Python の版。 本体の wheel の札（cpXY-cpXY）で読み、 記録の build.python があれば同じでなければ止める
+    （build.python の無い前の束は札だけで決める）。 札が cpXY-cpXY でない・受けない版（PYTHONS の外）なら止める。"""
+    tag = wheel_python(wheel)
+    if tag is None:
+        raise Stop(f"{what} の本体の wheel の札が、 CPython の版の札（cpXY-cpXY）ではありません: {wheel}")
+    recorded = record_python(data, what)
+    if recorded is not None and recorded != tag:
+        raise Stop(f"{what} の release.json の build.python（{py_text(recorded)}）が、 本体の wheel の札（{py_text(tag)}）と"
+                   "違います")
+    if tag not in PYTHONS:
+        raise Stop(f"{what} は Python {py_text(tag)} の束です（venv の Python として受ける版は "
+                   f"{'・'.join(map(py_text, PYTHONS))}）")
+    return tag
+
+
+def missing_python(version: "tuple[int, int]", why: str) -> str:
+    """版の Python が機体に無いときの案内（何を入れればよいか。 道具は入れない）。"""
+    v = py_text(version)
+    return (f"Python {v} がありません（PATH に python{v} が無い。 {why}）。 この道具は Python を入れません。 Python {v} と、 "
+            f"venv を作る部品（Ubuntu では python{v} と python{v}-venv の package。 Python {v} は {OS_PYTHONS[version]} の"
+            "標準の python3）を入れてから流すか、 入れた Python を --python で渡す")
+
+
 # ---------------------------------------------------------------- 小さな TOML の読み方（標準の部品だけ）
 #
-# 根の pyproject.toml を読む。 機体の Python 3.10 には tomllib が無く、 この道具は system の python3 でほかの部品を入れずに
-# 流すので、 標準の部品だけで書く。 決まりは tomllib（TOML 1.0）と同じ形にし（同じ鍵・表を 2 度書く・点でつないだ鍵で
-# 表を書き直す・行の中の表と並びに後から足すのを断る）、 読めない書き方は止める: 複数行の文字列（引用符 3 つ）は読まない。
+# 根の pyproject.toml を読む。 機体の system の python3 が 3.10（Ubuntu 22.04）の間は tomllib が無く、 この道具は system の
+# python3 でほかの部品を入れずに流すので、 標準の部品だけで書く。 決まりは tomllib（TOML 1.0）と同じ形にし（同じ鍵・表を
+# 2 度書く・点でつないだ鍵で表を書き直す・行の中の表と並びに後から足すのを断る）、 読めない書き方は止める: 複数行の文字列
+# （引用符 3 つ）は読まない。
 # 日付と時刻と数は形だけを照らし、 値は読まない（読む鍵ではないため）。 試験が、 tomllib のある Python で同じに読むことを
 # 照らす。
 
@@ -1219,10 +1309,25 @@ def check_own_places(root: Path) -> None:
 
 
 def python_version(python: str) -> "tuple[int, ...]":
-    r = subprocess.run([python, "-I", "-c", "import sys; print(*sys.version_info[:3])"], capture_output=True, text=True)
+    """venv を作る Python の版（X, Y, Z）。 流せない・版を読めない・venv を作る部品（ensurepip。 Ubuntu では python3.X-venv の
+    package）が無ければ止める（部品が無いまま venv を作ると、 印の無い作りかけの dir が残り、 次から止まる）。"""
+    try:
+        r = subprocess.run([python, "-I", "-c", _PROBE], capture_output=True, text=True)
+    except OSError:
+        raise Stop(f"Python を流せません: {python}") from None
     if r.returncode != 0:
         raise Stop(f"Python を流せません: {python}")
-    return tuple(int(x) for x in r.stdout.split())
+    try:
+        *version, venv_parts = (int(x) for x in r.stdout.split())
+    except ValueError:
+        raise Stop(f"Python の版を読めません: {python}") from None
+    if len(version) != 3:
+        raise Stop(f"Python の版を読めません: {python}")
+    if not venv_parts:
+        v = py_text(version[:2])
+        raise Stop(f"{python}（Python {py_text(version)}）に、 venv を作る部品（ensurepip）がありません（Ubuntu では python{v}-venv"
+                   " の package）。 この道具は入れません。 配置の持ち主が入れてから流す（何も作っていません）")
+    return tuple(version)
 
 
 # ---------------------------------------------------------------- 計画と流れ
@@ -1264,6 +1369,23 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
         locks[k], lock_pins[k] = check_lock(bundles["ia"], name, sums["ia"])
     main_pin = {s: [*wheel_dist(releases[s]), None] for s in ("ia", "product")}
     camera = read_camera(wheelhouse)
+    # venv の Python の版（選んだ判定側の束の記録から。 撮像側の束の記録と、 束と camera/ の wheel の札を照らす。 #632）
+    tags = {s: versions[k]["tag"] for k, s in CORES.items()}
+    python = bundle_python(releases["pdm"], releases["pdm"]["wheel"], f"pdm {tags['pdm']}")
+    ia_python = record_python(releases["ia"], f"ia {tags['ia']}")
+    if ia_python is not None and ia_python != python:
+        raise Stop(f"撮像側の束（ia {tags['ia']}）は Python {py_text(ia_python)} で組んだ物で、 PDM の束（pdm {tags['pdm']}）の"
+                   f" Python {py_text(python)} と違います（2 つの venv は同じ Python で作る。 組合せの正本は撮像側の lock）")
+    for s, label in (("pdm", f"pdm {tags['pdm']}"), ("ia", f"ia {tags['ia']}"), ("product", f"製品 {product['version']}")):
+        odd = other_pythons([r.split("/", 1)[1] for r in sums[s] if r.startswith("wheelhouse/") and r.endswith(".whl")],
+                            python)
+        if odd:
+            raise Stop(f"{label} の束に、 Python {py_text(python)} でない wheel があります: {odd[0]}（venv の Python は PDM の束の"
+                       "記録で決める）")
+    odd = other_pythons([c["file"] for c in camera], python)
+    if odd:
+        raise Stop(f"{CAMERA_DIR}/ の {odd[0]} は、 venv の Python {py_text(python)} の wheel ではありません（PDM の束 pdm"
+                   f" {tags['pdm']} の版に合う札〔cp{python[0]}{python[1]}〕の物を置く）")
     taken = {n for n, _, _ in lock_pins["web"]} | {main_pin["ia"][0], main_pin["product"][0]} | set(VENV_SEED)
     for c in camera:
         if c["name"] in taken:
@@ -1281,7 +1403,7 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
             "product": {"name": product["name"], "version": product["version"],
                         "wheel_sha256": product["wheel_sha256"]}}
     return {"bundles": bundles, "releases": releases, "sums": sums, "locks": locks, "pins": pins, "want": want,
-            "camera": camera, "camera_dir": wheelhouse / CAMERA_DIR, "declaration": declaration}
+            "camera": camera, "camera_dir": wheelhouse / CAMERA_DIR, "declaration": declaration, "python": python}
 
 
 def venv_want(p: dict, name: str) -> dict:
@@ -1368,7 +1490,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
     ap.add_argument("--system-release", required=True, help="System Release の記録（product_package を読む）")
     ap.add_argument("--root", help="案件のフォルダ（既定はこの Repository の 1 つ上）。 .venvs/ をここに作る")
     ap.add_argument("--wheelhouse", help="束の置き場（既定は <root>/wheelhouse）")
-    ap.add_argument("--python", default=shutil.which("python3.10") or "", help="venv を作る Python 3.10")
+    ap.add_argument("--python", help="venv を作る Python（既定は、 PDM の束の記録の版の PATH の python<版>。 例: python3.12）")
     ap.add_argument("--check", action="store_true", help="何も作らずに、 照らしと計画だけを出す")
     ap.add_argument("--rebuild", action="store_true", help="この道具の印があり、 計画と違うか途中の venv を作り直す")
     opts = ap.parse_args(argv)
@@ -1391,11 +1513,17 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                 f"sha256 {c['sha256']}（配置の記録に写す）")
         if not p["camera"] and p["camera_dir"].is_dir():
             say(f"{CAMERA_DIR}/ に wheel がありません（カメラの部品は入れません）")
+        v = py_text(p["python"])
+        why = f"PDM の束 {p['want']['pdm']['tag']} は Python {v} で組んだ物"
+        python = opts.python or shutil.which(f"python{v}") or ""
+        say(f"venv の Python: {v}（{why}。 build.python と本体の wheel の札）・"
+            + (python or f"PATH に python{v} がありません"))
         if not opts.check:
-            if not opts.python:
-                raise Stop("--python に Python 3.10 を渡してください（PATH に python3.10 がありません）")
-            if python_version(opts.python)[:2] != PYTHON:
-                raise Stop(f"--python が Python {PYTHON[0]}.{PYTHON[1]} ではありません")
+            if not python:
+                raise Stop(missing_python(p["python"], why))
+            got = python_version(python)
+            if tuple(got[:2]) != p["python"]:
+                raise Stop(f"--python が Python {v} ではありません（{py_text(got)}。 {why}）")
         check_own_places(root)
         venvs = root / ".venvs"
         logdir = root / ".cache" / "install_venvs"
@@ -1437,7 +1565,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                 venvs.mkdir(parents=True, exist_ok=True)
                 tmp = logdir / f"req-{name}"
                 tmp.mkdir(exist_ok=True)
-                run([opts.python, "-I", "-m", "venv", str(venv)], env=pip_env())
+                run([python, "-I", "-m", "venv", str(venv)], env=pip_env())
                 write_mark(venv, want, complete=False)          # 途中で落ちても、 --rebuild で作り直せる
                 build(run, venv, p, tmp)
             # venv と、 pip に読ませた要求のファイルの置き場を、 全部歩いて照らす。 先に歩き、 ほかの人が書ける物が

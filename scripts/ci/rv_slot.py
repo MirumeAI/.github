@@ -3,6 +3,7 @@
 2026-12-23 の利用者の決定 14-a の段 1）。
 
     python3 <.github の clone>/scripts/ci/rv_slot.py run [--slots N] [--nice N] [--no-wait] [--wait-limit 秒] -- <命令> [引数...]
+    python3 <.github の clone>/scripts/ci/rv_slot.py count      # 流れている正本の検査の上の層の数（#619）
 
 正本の検査は、 同じ利用者の検査で CPU の枠（使える CPU の数 − 2）を分け合う（#358）。 ところが agent が検査の外で流す手元の
 試験（`python3 -m unittest …`・`bash scripts/ci/test_guard_main.sh` など）は枠に数えられず、 枠を使い切った検査と重なって
@@ -24,6 +25,12 @@
     待った時間を出す（正本の検査と同じ）。 `--no-wait` なら待たずに、 `--wait-limit` の上限を超えたら、 命令を流さずに止める。
     ほかの検査には、 この道具が持つ枠を「手元の試験（rv_slot.py）」と出す（命令と道は書かない）
   ・この道具の出す行は、 標準エラーに出す（命令の標準出力に混ぜない）
+  ・`count` は、 今流れている正本の検査の**上の層の数**だけを、 標準出力に 1 行の数で出す（#619）。 数えるのは、
+    `run_required_verification.py` を script として流している python の process のうち、 親の process の並び（親・
+    その親…）に同じ python の process が無い物。 包みの shell（`bash -c "… run_required_verification.py …"`）・
+    命令の文に名前が入っただけの process（`grep`・`python3 -c`）と、 上の層の検査の子孫（試験の中で道具が起こす
+    道具・道具用の venv で流し直した process）は数えない。 `ps -eo args | grep -c "[r]un_required_verification.py /home"`
+    は、 これらも数えて、 1 本の検査が 3〜4 と出た（2026-12-23）
 
 終了コード: 命令の終了コード（命令が合図で止まったら 128 + 合図の番号）。 この道具が流せないとき（引数・枠の数・錠の置き場・
 `--no-wait`・`--wait-limit`）は 125、 命令を始められないときは 126（動かせない）か 127（見つからない）。 命令を流す前に
@@ -86,11 +93,76 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--no-wait", action="store_true", help="枠が空いていなければ、 待たずに止める（終了コード 125）")
     run.add_argument("--wait-limit", type=int, default=None, metavar="秒",
                      help="待つ時間の上限（1 以上の秒）。 超えたら命令を流さずに止める（終了コード 125）")
+    sub.add_parser("count", help="流れている正本の検査の上の層の数を出す（包みの shell と、 検査の中で起こす検査は数えない）")
     return ap
+
+
+#: 数える正本の検査の道具の script の名前（`count`。 #619）
+RV_NAME = "run_required_verification.py"
+#: python の旗のうち、 次の引数を値に取る物（値を script の道と読まない）
+_PY_VALUE_FLAGS = ("-W", "-X")
+
+
+def _procs(root: Path = Path("/proc")) -> dict:
+    """{process の番号: (親の番号, 引数の並び)}（Linux の /proc から読む）。 読めない・途中で消えた process は飛ばす。"""
+    got = {}
+    for d in root.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            argv = [x.decode("utf-8", "replace") for x in (d / "cmdline").read_bytes().split(b"\0") if x]
+            # stat の 2 つ目（名前）は括弧の中に空白と括弧を含みうるので、 最後の「)」の後ろから読む
+            ppid = int((d / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        got[int(d.name)] = (ppid, argv)
+    return got
+
+
+def _is_rv(argv: list) -> bool:
+    """python の process で、 script として正本の検査の道具を流しているか（`python3 [旗…] <道>/run_required_verification.py …`）。
+    `-c`・`-m` で流す物と、 python でない process（包みの shell・grep など）は当たらない。"""
+    if not argv or not Path(argv[0]).name.startswith("python"):
+        return False
+    skip = False
+    for x in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if x in ("-c", "-m"):
+            return False
+        if x in _PY_VALUE_FLAGS:
+            skip = True
+            continue
+        if x.startswith("-"):
+            continue
+        return Path(x).name == RV_NAME
+    return False
+
+
+def top_checks(procs: dict) -> list:
+    """上の層の正本の検査の process の番号（並べた物）。 親の process の並びに正本の検査の process がある物（検査の中で
+    起こした検査・道具用の venv で流し直した process）は数えない。"""
+    rv = {pid for pid, (_, argv) in procs.items() if _is_rv(argv)}
+    tops = []
+    for pid in sorted(rv):
+        seen, up = {pid}, procs[pid][0]
+        while up in procs and up not in seen:
+            if up in rv:
+                break
+            seen.add(up)
+            up = procs[up][0]
+        else:
+            tops.append(pid)
+    return tops
 
 
 def main(argv: "list | None" = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["count"]:
+        _parser().parse_args(argv)
+        print(len(top_checks(_procs())))
+        return 0
     if "--" not in argv:
         if any(x in ("-h", "--help") for x in argv):
             _parser().parse_args(argv)

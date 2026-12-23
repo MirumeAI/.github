@@ -11,6 +11,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す。 |
 | `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（Required Verification ではなく、 門の記録にも使わない。選び方の関数は、正本の検査が PR の変異の行を絞るのに読む。#514）。 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の記録の行を、Required Verification の記録と git・Pull Request の状態から作る。 |
+| `merge_queue.py` | 承認済みの Pull Request を、 Repository ごとの 1 本の列で、 main の取り込み・正本の検査・門の記録の文の用意まで進める（#606）。 |
 | `basic_checks.py` | Pull Request の機械チェック。 |
 | `import_check.py` | import しているのに宣言していない依存を見つける。 |
 | `customer_data_check.py` | 追跡しているファイルに、現場の値が混ざっていないかを見る（見る Repository は `CI_ROOT`。Core は再利用 workflow の入力 `run-customer-data-check` で正本を流す。#406）。 |
@@ -231,6 +232,28 @@ python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out mer
 - 両 Core の GitHub での改名の前の名前（`PDM`・`Image-Acquisition-PDM`）は、改名の間（#268）は新しい名前と同じ Repository として扱いましたが、名前替えの段 6 で外しました（#281。development-docs#687）。記録の行の Repository が前の名前（clone の origin が前の URL のまま）なら止まり、人の判断の言葉に前の名前を書くと、別の Repository の名指しとして断ります（GDM-inspection の作業ルートの置き場の名前として残る `PDM/` のように、後ろに `/` が続く置き場の道の形は名指しと読みません。`/` の後ろに番号の前置き・GitHub の道〔`pull`・`issues` など〕が続く形と、`a-PDM/` のように名前の一部の形は今までどおり断ります。`gate_record.FOLDER`。#384）。写しの同期（`sync_copies.py`）は、origin が前の名前の URL の clone を受けません（状態の置き場の clone を消すか、origin を今の URL に直してから流す）。記録の検査（`release_record_check.py`）は、`versions.yaml` の `repository:` の前の名前を受けません
 - 顧客 Repository の `versions.yaml` は形の版 3 で、Core の節の鍵は `gdm_inspection_engine`（撮像側）・`gdm_inspection`（GDM）です。`versions.dev.yaml` の鍵・`--dev-pin` の出力・開発の機体の venv の印の鍵・Core の写しを渡す環境の変数（`CORE_ROOT_GDM_INSPECTION_ENGINE`・`CORE_ROOT_GDM_INSPECTION`）も同じ名前です。互換の期間に受けた形の版 2・前の鍵`image_acquisition_pdm`・`pdm`・前の変数の名前（`CORE_ROOT_IMAGE_ACQUISITION_PDM`・`CORE_ROOT_PDM`）は段 6 で外し、書く・渡すと止まります（記録の検査・開発の venv の道具 `dev/make_venvs.py`・据え付けの道具 `deploy/bundle/install_venvs.py`・`install_set.py`。#281）。前の鍵の印で作った開発の venv は、作り直しが要ると言って止まります（`--rebuild` で作り直す）。配布物の束の置き場は、新しい名前 `wheelhouse/gdm-inspection-engine/`・`wheelhouse/gdm-inspection/`（development-docs#687 の名前の対応表で決めた物。v0.11.0 の Release から使います。道具の定数 `BUNDLE_DIRS` の 1 か所に持ちます）と、v0.10.0 までの束を置いた前の名前 `wheelhouse/ia/`・`wheelhouse/pdm/` の両方から探し、同じタグの束が両方にあれば止めます（#274）。据え付けの印の節の名前（`pdm`・`ia`）は機体に残るので替えません
 - 形の版 4（#317）は、製品が使う Core の組を `core_set` で宣言し、その組の Core の節だけを書きます。外観検査の組 `inspection` は形の版 3 と同じ節と照らし（撮像側の lock）、マシンビジョンの組 `machine_vision` は `gdm_machine_vision`（`MirumeAI/GDM-machine-vision`）と `gdm_machine_vision_engine`（`MirumeAI/GDM-machine-vision-engine`。無ければ未選択として読む。engine だけは選べない）の節で、タグ・commit と、書いた配布物の hash を Core の記録 `releases/vX.Y.Z.json` と照らします（Core の写しは `CORE_ROOT_GDM_MACHINE_VISION`・`CORE_ROOT_GDM_MACHINE_VISION_ENGINE`）。`versions.dev.yaml` は形の版 1 のまま、受ける Core の鍵を同じ dir の `versions.yaml` の組で決めます。開発の venv の道具は形の版 4 のマシンビジョンの組を扱い（`.venvs/mv` に 2 つの clone から editable で入れる。torch は入れない。#351）、据え付けの道具は形の版 4 の `versions.yaml` で止まります
+
+## merge の列（`merge_queue.py`）
+
+承認済みの Pull Request を、 Repository ごとの 1 本の列で、 main の取り込み・正本の検査・門の記録の文の用意まで進めます（#606。 MirumeAI/development-docs#1253 の 2026-12-23 の利用者の決定 22-1-a〜22-4-a）。 先の Pull Request の merge で main が進んだときの、 取り込みの重ね（引き継げなくなる）・同じ Repository の検査の重なり・main の動きの見落としを、 道具が防ぎます。 **道具が GitHub に書くのは、 作業 Branch への取り込みの push だけです。** 門の記録の投稿と merge は、 道具が用意した文と命令を、 Agent が中身と道具が見ない条件を確かめてから流します（決まりは今のまま）。
+
+```bash
+Q=<この Repository の clone>/scripts/ci/merge_queue.py
+python3 $Q plan --queue queue.json                 # 並べる（読むだけ。顧客 Repository は --out）
+python3 $Q next --repo MirumeAI/<名前>              # 先頭を取り込み・検査・門の記録の文の用意まで（顧客 Repository は --notified）
+python3 $Q status --repo MirumeAI/<名前>
+python3 $Q drop --repo MirumeAI/<名前> --pr 12 --reason "今日は merge しない"
+```
+
+- 列の JSON は `[{"pr": 12, "worktree": "<作業ツリー>", "record": "<門の記録の JSON>", "rv_log": "<任意>"}, ...]` です。`record` は `gate_record.py gate --record` に渡す物と同じ形（人の判断の言葉と日時・Reviewer の結果・follow-up）で、 1 つの列は 1 つの Repository です
+- `plan` は、 門の記録の道具の照らし（記録の JSON の読み・人の判断の名指し）を使い、 列に入れられない Pull Request（開いていない・作業ツリーが head と違う・commit していない変更・In-PR の残り・名指しの head が今の head でもその 1 つ目の親でもない・日時を読めない・立てた Reviewer の結果が無いか 0 でない）を理由とともに外します。 順は人の判断の日時の古い順で、 人の判断の要らない Pull Request は後に番号の順、 この Repository の Pull Request で正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）を変える物はどれよりも後です
+- `next` は列の先頭の Pull Request だけを進めます。 main が確かめた head（人が名指しした head・Reviewer が見た head）の基準から進んでいれば、 作業 Branch に main を 1 回だけ取り込む merge commit を作って push し（force しない。 衝突したら取り込みをやめる。 確かめた head の後に取り込みが既にあり main がまた進んでいれば、 2 回目は引き継げないので止める）、 新しい head で正本の検査を流し、 門の記録の道具（`gate --record`）で門の記録の文と merge の命令を列の置き場に用意します。 止まった Pull Request はその Pull Request だけ外し（理由は `status` に出る）、 次へ進みます。 検査の揺らぎの流し直しは道具はしません（3 つの条件を Pull Request に書いてから Agent が流し直し、 列に入れ直す）
+- 用意した文の Pull Request を Agent が merge したら、 もう一度 `next` を流すと済みにして次へ進みます。 まだ開いていれば待ちます（終了コード 3）
+- 顧客 Repository の列は、 merge の前に案件のセッションへ知らせたことを示す `--notified` が無ければ、 検査の後・門の記録の文の前で待ちます（終了コード 3。 知らせてから `--notified` で流すと検査は流し直さない）。 文と出力に Repository の名前を出さず、 `plan`・`status` は `--out` に書きます
+- この Repository の列で正本の検査が読む物を変える Pull Request は、 同じ利用者のほかの Repository の列に済んでいない Pull Request があれば待ちます
+- 同じ Repository の列は同じ利用者の中で 1 本だけです（利用者の cache の `mirumeai/merge-queue/<Repository の名前の hash>/lock`）。 列の状態・検査の出力・門の記録の文と merge の命令は同じ置き場に本人だけが読める形で置きます
+- **列を流す時**は決まった時（1 日 2 回）です（22-4-a。 検査の重なりを時で分ける）。 道具は時を強いません
+- 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、 試験（`test_merge_queue.py`）はこの Repository の検査だけが流し、 道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
 
 ## 顧客の間の混入の検査（`customer-profile.yaml`）
 

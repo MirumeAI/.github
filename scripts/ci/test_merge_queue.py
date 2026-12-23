@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""merge の列の道具（`merge_queue.py`。 #606）の試験。
+
+一時の dir に、 origin（bare）・clone・Pull Request ごとの作業ツリーを git で作り、 `gh` は差し替える（`pr view` だけを
+答え、 head は origin の作業 Branch から読む。 ほかの子の命令は書き込みとして記録して落とす）。 正本の検査と門の記録の道具は、
+道具の関数を差し替えて呼ばれ方を見る（本物の検査は流さない）。
+
+照らすこと: 列の順（人の判断の日時の古い順・人の判断の要らない物は後・正本の検査が読む物を変える .github の Pull Request は
+最後）・列に入れない理由・main の取り込みは確かめた head に 1 回だけで、 作業 Branch へ force でなく push する・2 回目の取り込みで
+止まる・衝突で止まりその Pull Request だけ外れて次へ進む・検査の FAIL で止まり流し直さない・投稿と merge をしない（gh は
+`pr view` だけ）・顧客 Repository の列は知らせの引数が無ければ門の記録の文の前で待ち、 名前を出さない・錠・用意した文の後の
+merge で次へ進む・取りやめ・流している列を黙って作り直さない・.github の正本の検査が読む物の Pull Request はほかの列を待つ。
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import merge_queue as mq  # noqa: E402
+
+FAKE_GH = r'''
+import json, os, subprocess, sys
+db = json.load(open(os.environ["FAKE_GH_DB"], encoding="utf-8"))
+with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+a = sys.argv[1:]
+if a[:2] != ["pr", "view"]:
+    sys.exit(1)
+pr = db["prs"].get(a[2])
+if pr is None:
+    sys.exit(1)
+head = subprocess.run(["git", "--git-dir", db["origin"], "rev-parse", "refs/heads/" + pr["branch"]],
+                      capture_output=True, text=True).stdout.strip()
+print(json.dumps({"url": "https://github.com/%s/pull/%s" % (pr["slug"], a[2]), "state": pr.get("state", "OPEN"),
+                  "headRefOid": pr.get("head") or head, "headRefName": pr["branch"],
+                  "baseRefName": pr.get("base", "main"), "isCrossRepository": pr.get("cross", False),
+                  "mergeCommit": pr.get("mergeCommit")}))
+'''
+
+DOCS = "MirumeAI/development-docs"
+DOT = "MirumeAI/.github"
+CASE = "MirumeAI/case-x"            # 名前を出さない Repository（KNOWN に無い。 架空の名前）
+OK = {"result": "PASS", "blocker": 0, "major": 0, "in_pr": 0}
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        gcfg = self.tmp / "gitconfig"
+        gcfg.write_text("", encoding="utf-8")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
+        gh.chmod(0o755)
+        self.db_path, self.gh_log = self.tmp / "gh.json", self.tmp / "gh.log"
+        self.qbase = self.tmp / "mq"
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_DB": str(self.db_path),
+               "FAKE_GH_LOG": str(self.gh_log), "GIT_CONFIG_GLOBAL": str(gcfg), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.invalid", mq.DIR_ENV: str(self.qbase)}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        self.origin = self.tmp / "origin.git"
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.clone = self.tmp / "clone"
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(self.clone))
+        self.write(self.clone, "a.txt", "a\n")
+        self.write(self.clone, "README.md", "r\n")
+        self.git(self.clone, "add", "-A")
+        self.git(self.clone, "commit", "-q", "-m", "init")
+        self.git(self.clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git(self.clone, "fetch", "-q", "origin")
+        self.prs = {}
+        self.rv_calls, self.gate_calls = [], []
+        self.rv_rc = 0
+        self.patch(mq, "run_rv", self.fake_rv)
+        self.patch(mq.G, "cmd_gate", self.fake_gate)
+
+    # ---- 手伝い
+    def patch(self, obj, name, value) -> None:
+        p = mock.patch.object(obj, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def git(self, cwd: Path, *args: str) -> str:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise AssertionError(f"git {args}: {r.stderr}")
+        return r.stdout.strip()
+
+    @staticmethod
+    def write(root: Path, rel: str, text: str) -> None:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+
+    def save_db(self) -> None:
+        self.db_path.write_text(json.dumps({"origin": str(self.origin), "prs": self.prs}), encoding="utf-8")
+
+    def make_pr(self, n: int, slug: str = DOCS, files: "dict | None" = None) -> "tuple[Path, str]":
+        """作業 Branch と作業ツリーを作り、 push して Pull Request にする。 (作業ツリー, head)。"""
+        branch = f"feature/{n}-x"
+        wt = self.tmp / f"wt{n}"
+        self.git(self.clone, "worktree", "add", "-q", "-b", branch, str(wt), "origin/main")
+        for rel, text in (files or {f"f{n}.txt": f"{n}\n"}).items():
+            self.write(wt, rel, text)
+        self.git(wt, "add", "-A")
+        self.git(wt, "commit", "-q", "-m", f"pr {n}")
+        self.git(wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        self.prs[str(n)] = {"slug": slug, "branch": branch}
+        self.save_db()
+        return wt, self.git(wt, "rev-parse", "HEAD")
+
+    def advance_main(self, rel: str = "main.txt", text: str = "m\n") -> str:
+        self.git(self.clone, "checkout", "-q", "main")
+        self.git(self.clone, "pull", "-q", "--ff-only", "origin", "main")
+        self.write(self.clone, rel, text)
+        self.git(self.clone, "add", "-A")
+        self.git(self.clone, "commit", "-q", "-m", "main")
+        self.git(self.clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+        return self.git(self.clone, "rev-parse", "HEAD")
+
+    def record(self, n: int, head: "str | None" = None, at: str = "2026-12-23 16:20 JST", **kw) -> str:
+        """門の記録の JSON（人の判断が要る形。 head を名指し）。 head が None なら人の判断が要らない形。"""
+        if head is None:
+            rec = {"reviews": "not_requested",
+                   "human_required": {"applies": False, "reason": "文書だけ", "readings": {"author": False}}}
+        else:
+            rec = {"reviews": "not_requested",
+                   "human_required": {"applies": True, "reason": "守りの境", "readings": {"author": True},
+                                      "adjudication": {"words": f"#{n} の head {head} を merge してよいです", "at": at}}}
+        rec.update(kw)
+        path = self.tmp / f"record{n}.json"
+        path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        return str(path)
+
+    def queue(self, items: list) -> str:
+        path = self.tmp / "queue.json"
+        path.write_text(json.dumps(items), encoding="utf-8")
+        return str(path)
+
+    def run_mq(self, *argv: str) -> "tuple[int, str]":
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = mq.main(list(argv))
+        return rc, out.getvalue() + err.getvalue()
+
+    def fake_rv(self, wt: Path, head: str, log: Path) -> int:
+        self.rv_calls.append(head)
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"fake rv {head}\n")
+        return self.rv_rc
+
+    def fake_gate(self, ns):
+        self.gate_calls.append(ns)
+        return SimpleNamespace(notes=[]), f"## Merge の門の記録\n- merge する head: `{head_of(ns.worktree)}`\n", "gh pr merge"
+
+    def state(self, slug: str = DOCS) -> dict:
+        return json.loads((mq.queue_dir(slug, create=False) / "state.json").read_text(encoding="utf-8"))
+
+    def entry(self, n: int, slug: str = DOCS) -> dict:
+        return next(x for x in self.state(slug)["entries"] if x["pr"] == n)
+
+    def gh_calls(self) -> list:
+        if not self.gh_log.exists():
+            return []
+        return [json.loads(ln) for ln in self.gh_log.read_text(encoding="utf-8").splitlines()]
+
+    def origin_head(self, n: int) -> str:
+        return self.git(self.tmp, "--git-dir", str(self.origin), "rev-parse", f"refs/heads/feature/{n}-x")
+
+
+def head_of(wt: str) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True).stdout.strip()
+
+
+class PlanTest(Base):
+    def test_order_is_oldest_judgment_first_and_no_judgment_after(self) -> None:
+        w1, h1 = self.make_pr(11)
+        w2, h2 = self.make_pr(12)
+        w3, _ = self.make_pr(13)
+        q = self.queue([
+            {"pr": 13, "worktree": str(w3), "record": self.record(13)},
+            {"pr": 11, "worktree": str(w1), "record": self.record(11, h1, "2026-12-23 16:20 JST ごろ")},
+            {"pr": 12, "worktree": str(w2), "record": self.record(12, h2, "2026-12-22 09:05 JST")},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([x["pr"] for x in self.state()["entries"]], [12, 11, 13])
+        self.assertIn("1. #12 待つ", out)
+        self.assertEqual(self.gh_calls() and {tuple(c[:2]) for c in self.gh_calls()}, {("pr", "view")})
+
+    def test_github_pr_that_changes_what_the_check_reads_goes_last(self) -> None:
+        w1, h1 = self.make_pr(21, DOT, {"scripts/ci/run_required_verification.py": "x\n"})
+        w2, h2 = self.make_pr(22, DOT, {"README.md": "changed\n"})
+        q = self.queue([
+            {"pr": 21, "worktree": str(w1), "record": self.record(21, h1, "2026-12-20 08:00 JST")},
+            {"pr": 22, "worktree": str(w2), "record": self.record(22, h2, "2026-12-23 08:00 JST")},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        st = self.state(DOT)
+        self.assertEqual([x["pr"] for x in st["entries"]], [22, 21])
+        self.assertTrue(self.entry(21, DOT)["reads_canon"])
+        self.assertFalse(self.entry(22, DOT)["reads_canon"])
+
+    def test_prs_that_cannot_enter_are_left_out_with_the_reason(self) -> None:
+        w1, h1 = self.make_pr(31)
+        w2, h2 = self.make_pr(32)
+        w3, h3 = self.make_pr(33)
+        w4, h4 = self.make_pr(34)
+        w5, h5 = self.make_pr(35)
+        w6, h6 = self.make_pr(36)
+        self.write(w5, "dirty.txt", "x\n")
+        bad_round = [{"name": "1", "head": h1, "a": OK, "b": OK}]    # 別の Pull Request の head を見た
+        q = self.queue([
+            {"pr": 31, "worktree": str(w1), "record": self.record(31, h2)},               # 別の head を名指し
+            {"pr": 32, "worktree": str(w2), "record": self.record(32, h2, "あした")},       # 日時を読めない
+            {"pr": 33, "worktree": str(w3), "record": self.record(33, h3, reviews="requested", rounds=bad_round,
+                                                                  human_required={"applies": False, "reason": "x",
+                                                                                  "readings": {"a": False, "b": False}})},
+            {"pr": 34, "worktree": str(w4), "record": self.record(34, h4, follow_up={"in_pr": ["直す"]})},
+            {"pr": 35, "worktree": str(w5), "record": self.record(35, h5)},
+            {"pr": 36, "worktree": str(w6), "record": self.record(36)},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        reasons = {x["pr"]: x["reason"] for x in self.state()["entries"] if x["status"] == mq.STOPPED}
+        self.assertEqual(set(reasons), {31, 32, 33, 34, 35})
+        self.assertIn("人の判断", reasons[31])
+        self.assertIn("日時", reasons[32])
+        self.assertIn("Reviewer A", reasons[33])
+        self.assertIn("In-PR", reasons[34])
+        self.assertIn("commit していない変更", reasons[35])
+        self.assertEqual(self.entry(36)["status"], mq.PENDING)
+        self.assertIn("列に入れなかった Pull Request", out)
+
+    def test_one_queue_is_one_repository(self) -> None:
+        w1, _ = self.make_pr(41)
+        w2, _ = self.make_pr(42, DOT)
+        q = self.queue([{"pr": 41, "worktree": str(w1), "record": self.record(41)},
+                        {"pr": 42, "worktree": str(w2), "record": self.record(42)}])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 2)
+        self.assertIn("1 つの列は 1 つの Repository", out)
+
+    def test_a_running_queue_is_not_replaced_silently(self) -> None:
+        w1, h1 = self.make_pr(51)
+        q = self.queue([{"pr": 51, "worktree": str(w1), "record": self.record(51, h1)}])
+        self.assertEqual(self.run_mq("plan", "--queue", q)[0], 0)
+        self.assertEqual(self.run_mq("next", "--repo", DOCS)[0], 0)
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 2)
+        self.assertIn("取り込みか検査に進んだ", out)
+        self.assertEqual(self.run_mq("plan", "--queue", q, "--replace")[0], 0)
+
+    def test_the_state_is_only_for_the_user(self) -> None:
+        w1, h1 = self.make_pr(52)
+        self.run_mq("plan", "--queue", self.queue([{"pr": 52, "worktree": str(w1), "record": self.record(52, h1)}]))
+        qdir = mq.queue_dir(DOCS, create=False)
+        self.assertEqual(os.stat(qdir).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(qdir / "state.json").st_mode & 0o777, 0o600)
+        self.assertNotIn("development-docs", qdir.name)
+
+
+class NextTest(Base):
+    def plan(self, *items) -> None:
+        rc, out = self.run_mq("plan", "--queue", self.queue(list(items)))
+        self.assertEqual(rc, 0, out)
+
+    def test_main_is_merged_once_into_the_checked_head_and_pushed_to_the_branch(self) -> None:
+        w1, h1 = self.make_pr(61)
+        self.plan({"pr": 61, "worktree": str(w1), "record": self.record(61, h1)})
+        main = self.advance_main()
+        runs = []
+        real = mq._run
+
+        def spy(args, cwd, env=None):
+            runs.append(list(args))
+            return real(args, cwd, env)
+
+        with mock.patch.object(mq, "_run", spy):
+            rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 0, out)
+        new = self.origin_head(61)
+        self.assertNotEqual(new, h1)
+        self.assertEqual(mq.parents(w1, new), [h1, main])
+        pushes = [a for a in runs if a[:2] == ["git", "push"]]
+        self.assertEqual(len(pushes), 1)
+        self.assertTrue(pushes[0][-1].endswith(":refs/heads/feature/61-x"), pushes[0])
+        self.assertFalse({"-f", "--force", "--force-with-lease"} & set(pushes[0]))
+        self.assertEqual(self.rv_calls, [new])
+        self.assertEqual(len(self.gate_calls), 1)
+        self.assertEqual(self.gate_calls[0].pr, 61)
+        self.assertFalse(self.gate_calls[0].sync)
+        e = self.entry(61)
+        self.assertEqual((e["status"], e["queue_head"]), (mq.PREPARED, new))
+        self.assertTrue(Path(e["gate"]).is_file() and Path(e["merge"]).is_file())
+        self.assertEqual(os.stat(e["merge"]).st_mode & 0o777, 0o600)
+        # 投稿と merge をしない（gh は pr view だけ）
+        self.assertEqual({tuple(c[:2]) for c in self.gh_calls()}, {("pr", "view")})
+
+    def test_no_merge_when_the_head_already_has_main(self) -> None:
+        w1, h1 = self.make_pr(62)
+        self.plan({"pr": 62, "worktree": str(w1), "record": self.record(62, h1)})
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.origin_head(62), h1)
+        self.assertEqual(self.rv_calls, [h1])
+
+    def test_a_second_merge_after_the_checked_head_stops(self) -> None:
+        w1, h1 = self.make_pr(63)
+        self.advance_main("m1.txt")
+        self.git(w1, "fetch", "-q", "origin")
+        self.git(w1, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+        self.git(w1, "push", "-q", "origin", "HEAD:refs/heads/feature/63-x")
+        merged = self.git(w1, "rev-parse", "HEAD")
+        # 人は取り込む前の head を名指しした（取り込みだけの head の変化で引き継ぐ形）
+        self.plan({"pr": 63, "worktree": str(w1), "record": self.record(63, h1)})
+        self.assertEqual(self.entry(63)["checked_head"], h1)
+        self.advance_main("m2.txt")
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        e = self.entry(63)
+        self.assertEqual(e["status"], mq.STOPPED)
+        self.assertIn("2 回目の取り込み", e["reason"])
+        self.assertEqual(self.origin_head(63), merged)
+        self.assertEqual(self.rv_calls, [])
+
+    def test_the_merged_head_needs_no_second_merge_when_main_did_not_move(self) -> None:
+        w1, h1 = self.make_pr(64)
+        self.advance_main("m1.txt")
+        self.git(w1, "fetch", "-q", "origin")
+        self.git(w1, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+        self.git(w1, "push", "-q", "origin", "HEAD:refs/heads/feature/64-x")
+        merged = self.git(w1, "rev-parse", "HEAD")
+        self.plan({"pr": 64, "worktree": str(w1), "record": self.record(64, h1)})
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.rv_calls, [merged])
+
+    def test_a_conflict_stops_only_that_pr_and_the_queue_goes_on(self) -> None:
+        w1, h1 = self.make_pr(65, files={"a.txt": "pr\n"})
+        w2, h2 = self.make_pr(66)
+        self.plan({"pr": 65, "worktree": str(w1), "record": self.record(65, h1, "2026-12-22 08:00 JST")},
+                  {"pr": 66, "worktree": str(w2), "record": self.record(66, h2, "2026-12-22 09:00 JST")})
+        main = self.advance_main("a.txt", "main\n")
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        e1, e2 = self.entry(65), self.entry(66)
+        self.assertEqual(e1["status"], mq.STOPPED)
+        self.assertIn("衝突", e1["reason"])
+        self.assertEqual(self.origin_head(65), h1)
+        self.assertEqual(self.git(w1, "rev-parse", "HEAD"), h1)
+        self.assertEqual(self.git(w1, "status", "--porcelain"), "")
+        self.assertEqual(e2["status"], mq.PREPARED)
+        self.assertEqual(mq.parents(w2, e2["queue_head"]), [h2, main])
+
+    def test_a_failed_check_stops_and_is_not_run_again(self) -> None:
+        w1, h1 = self.make_pr(67)
+        w2, h2 = self.make_pr(68)
+        self.plan({"pr": 67, "worktree": str(w1), "record": self.record(67, h1, "2026-12-22 08:00 JST")},
+                  {"pr": 68, "worktree": str(w2), "record": self.record(68, h2, "2026-12-22 09:00 JST")})
+        self.rv_rc = 1
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.rv_calls, [h1, h2])            # 67 を 1 回だけ流し、 68 へ進んだ
+        self.assertIn("揺らぎの流し直しを道具はしない", self.entry(67)["reason"])
+        self.assertEqual(self.gate_calls, [])
+
+    def test_when_the_gate_tool_stops_the_pr_is_left_out(self) -> None:
+        w1, h1 = self.make_pr(69)
+        self.plan({"pr": 69, "worktree": str(w1), "record": self.record(69, h1)})
+
+        def stop(ns):
+            raise mq.G.Stop("引き継ぎの照らしが外れた")
+
+        with mock.patch.object(mq.G, "cmd_gate", stop):
+            rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("引き継ぎの照らしが外れた", self.entry(69)["reason"])
+
+    def test_after_the_prepared_pr_is_merged_the_next_one_goes(self) -> None:
+        w1, h1 = self.make_pr(71)
+        w2, h2 = self.make_pr(72)
+        self.plan({"pr": 71, "worktree": str(w1), "record": self.record(71, h1, "2026-12-22 08:00 JST")},
+                  {"pr": 72, "worktree": str(w2), "record": self.record(72, h2, "2026-12-22 09:00 JST")})
+        self.assertEqual(self.run_mq("next", "--repo", DOCS)[0], 0)
+        self.assertEqual(self.entry(72)["status"], mq.PENDING)
+        # まだ merge していなければ待つ（道具は merge しない）
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(len(self.gate_calls), 1)
+        # Agent が merge した（main が進む）
+        main = self.advance_main("m71.txt")
+        self.prs["71"].update(state="MERGED", mergeCommit={"oid": main})
+        self.save_db()
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.entry(71)["status"], mq.MERGED)
+        e2 = self.entry(72)
+        self.assertEqual(e2["status"], mq.PREPARED)
+        self.assertEqual(mq.parents(w2, e2["queue_head"]), [h2, main])
+        self.assertEqual({tuple(c[:2]) for c in self.gh_calls()}, {("pr", "view")})
+
+    def test_a_head_changed_outside_the_tool_is_left_out(self) -> None:
+        w1, h1 = self.make_pr(73)
+        self.plan({"pr": 73, "worktree": str(w1), "record": self.record(73, h1)})
+        self.write(w1, "more.txt", "x\n")
+        self.git(w1, "add", "-A")
+        self.git(w1, "commit", "-q", "-m", "more")
+        self.git(w1, "push", "-q", "origin", "HEAD:refs/heads/feature/73-x")
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("道具の外で head が変わった", self.entry(73)["reason"])
+
+    def test_a_pr_from_main_is_never_pushed(self) -> None:
+        self.assertIsNotNone(mq.pr_problem({"state": "OPEN", "baseRefName": "main", "headRefName": "main"}))
+        x = {"checked_head": "h", "branch": "main"}
+        with self.assertRaises(mq.EntryStop):
+            with mock.patch.object(mq, "_run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="")), \
+                    mock.patch.object(mq, "_git", lambda *a: "n"), mock.patch.object(mq, "parents", lambda *a: ["h", "m"]):
+                mq.take_main(x, Path("."), "h", "m")
+
+    def test_drop_leaves_the_pr_out(self) -> None:
+        w1, h1 = self.make_pr(74)
+        self.plan({"pr": 74, "worktree": str(w1), "record": self.record(74, h1)})
+        rc, out = self.run_mq("drop", "--repo", DOCS, "--pr", "74", "--reason", "今日は merge しない")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.entry(74)["status"], mq.DROPPED)
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual((rc, self.rv_calls), (0, []))
+        self.assertIn("列は終わりました", out)
+
+    def test_the_lock_keeps_one_queue_per_repository(self) -> None:
+        w1, h1 = self.make_pr(75)
+        self.plan({"pr": 75, "worktree": str(w1), "record": self.record(75, h1)})
+        with mq.Lock(mq.queue_dir(DOCS, create=False)):
+            rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 2)
+        self.assertIn("ほかの process で流れています", out)
+        self.assertEqual(self.rv_calls, [])
+
+    def test_github_pr_that_changes_what_the_check_reads_waits_for_other_queues(self) -> None:
+        w1, h1 = self.make_pr(76)
+        self.plan({"pr": 76, "worktree": str(w1), "record": self.record(76, h1)})       # ほかの列（待つ）
+        w2, h2 = self.make_pr(77, DOT, {"scripts/ci/basic_checks.py": "x\n"})
+        self.plan({"pr": 77, "worktree": str(w2), "record": self.record(77, h2)})
+        rc, out = self.run_mq("next", "--repo", DOT)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("ほかの Repository の列の後", out)
+        self.assertEqual(self.rv_calls, [])
+        self.run_mq("drop", "--repo", DOCS, "--pr", "76", "--reason", "x")
+        self.assertEqual(self.run_mq("next", "--repo", DOT)[0], 0)
+        self.assertEqual(self.rv_calls, [h2])
+
+
+class CustomerTest(Base):
+    def test_customer_queue_waits_for_the_notice_and_hides_the_name(self) -> None:
+        w1, h1 = self.make_pr(81, CASE)
+        q = self.queue([{"pr": 81, "worktree": str(w1), "record": self.record(81, h1)}])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 2)
+        self.assertIn("--out", out)
+        report = self.tmp / "plan.txt"
+        rc, out = self.run_mq("plan", "--queue", q, "--out", str(report))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("case-x", out)
+        self.assertEqual(os.stat(report).st_mode & 0o777, 0o600)
+        self.advance_main()
+        rc, out = self.run_mq("next", "--repo", CASE)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("案件のセッションへ知らせて", out)
+        self.assertEqual(self.entry(81, CASE)["status"], mq.VERIFIED)
+        self.assertEqual(self.gate_calls, [])
+        self.assertEqual(len(self.rv_calls), 1)
+        rc, out = self.run_mq("next", "--repo", CASE, "--notified")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.rv_calls), 1)                 # 検査は流し直さない
+        self.assertEqual(len(self.gate_calls), 1)
+        self.assertEqual(self.entry(81, CASE)["status"], mq.PREPARED)
+        self.assertNotIn("case-x", out)
+
+
+class SmallTest(unittest.TestCase):
+    def test_the_judgment_time_is_read_for_ordering(self) -> None:
+        self.assertEqual(mq.parse_at("2026-12-23 16:20 JST ごろ"), "2026-12-23 16:20")
+        self.assertEqual(mq.parse_at("2026-12-23T09:05"), "2026-12-23 09:05")
+        self.assertIsNone(mq.parse_at("12/23 16:20"))
+        self.assertIsNone(mq.parse_at("2026-13-23 16:20"))
+        keys = [{"reads_canon": False, "at": None, "pr": 1}, {"reads_canon": True, "at": "2026-01-01 00:00", "pr": 2},
+                {"reads_canon": False, "at": "2026-12-23 16:20", "pr": 3},
+                {"reads_canon": False, "at": "2026-12-22 16:20", "pr": 4}]
+        self.assertEqual([k["pr"] for k in sorted(keys, key=mq.order_key)], [4, 3, 1, 2])
+
+    def test_the_tool_is_not_read_by_the_canonical_check(self) -> None:
+        for rel in ("scripts/ci/merge_queue.py", "scripts/ci/test_merge_queue.py"):
+            self.assertIn(rel, mq.G.CANON_NOT_READ)
+
+    def test_the_tool_never_names_a_github_write(self) -> None:
+        text = (HERE / "merge_queue.py").read_text(encoding="utf-8")
+        for word in ('"merge", str', "pr merge", "pr comment", "pr ready", "--admin", "api\", \"-X", "--force"):
+            self.assertNotIn(word, text.split('"""', 2)[2], word)
+
+
+if __name__ == "__main__":
+    unittest.main()

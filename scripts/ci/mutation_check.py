@@ -27,6 +27,10 @@
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
+  ・merge の列の道具（`merge_queue.py`）の守りを壊す行（#606）: main の取り込みを確かめた head に 1 回だけにする・衝突で
+    取り込みをやめる・止まった Pull Request だけを外して続ける・顧客 Repository の列は知らせの引数を待つ・列の順・人の判断の
+    名指しの照らし・同じ Repository の列の錠・.github の正本の検査が読む物の Pull Request はほかの列を待つ・検査の FAIL で
+    止める・道具の外の head の変化で止める
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -642,6 +646,59 @@ MUTATIONS = [
      "    hold[\"defer\"] = True\n    rv._kill_group(proc.pid)\n",
      "    hold[\"defer\"] = True\n",
      "scripts.ci.test_rv_slot.StopTest.test_what_the_command_leaves_behind_is_stopped"),
+    # ---- merge の列の道具（#606）。 壊すのは「取り込みは 1 回だけ」「止まった Pull Request だけを外して続ける」
+    # 「顧客 Repository の知らせを待つ」「列の順」「人の判断の名指し」「錠」「検査の FAIL で止める」の守り ----
+    ("merge の列: 確かめた head の後に取り込みがあっても、 2 回目の取り込みをする",
+     "scripts/ci/merge_queue.py",
+     "    if head != x[\"checked_head\"]:\n",
+     "    if False:\n",
+     "scripts.ci.test_merge_queue.NextTest.test_a_second_merge_after_the_checked_head_stops"),
+    ("merge の列: 取り込みが衝突しても、 取り込みをやめない",
+     "scripts/ci/merge_queue.py",
+     "    if r.returncode != 0:\n        _run([\"git\", \"merge\", \"--abort\"], wt)\n",
+     "    if False:\n        _run([\"git\", \"merge\", \"--abort\"], wt)\n",
+     "scripts.ci.test_merge_queue.NextTest.test_a_conflict_stops_only_that_pr_and_the_queue_goes_on"),
+    ("merge の列: 止まった Pull Request で列ごと止める（次の Pull Request へ進まない）",
+     "scripts/ci/merge_queue.py",
+     "。次の Pull Request へ進みます\")\n                stopped += 1\n                continue\n",
+     "。次の Pull Request へ進みます\")\n                stopped += 1\n                return STOPPED_SOME\n",
+     "scripts.ci.test_merge_queue.NextTest.test_a_conflict_stops_only_that_pr_and_the_queue_goes_on"),
+    ("merge の列: 顧客 Repository の列で、 知らせの引数が無くても門の記録の文を用意する",
+     "scripts/ci/merge_queue.py",
+     "    if st[\"masked\"] and not notified:\n",
+     "    if False:\n",
+     "scripts.ci.test_merge_queue.CustomerTest.test_customer_queue_waits_for_the_notice_and_hides_the_name"),
+    ("merge の列: 正本の検査が読む物を変える .github の Pull Request を最後にしない",
+     "scripts/ci/merge_queue.py",
+     "    return (x[\"reads_canon\"], x[\"at\"] is None, x[\"at\"] or \"\", x[\"pr\"])\n",
+     "    return (x[\"at\"] is None, x[\"at\"] or \"\", x[\"pr\"])\n",
+     "scripts.ci.test_merge_queue.PlanTest.test_github_pr_that_changes_what_the_check_reads_goes_last"),
+    ("merge の列: 人の判断の言葉が別の head を名指ししていても列に入れる",
+     "scripts/ci/merge_queue.py",
+     "            named = G.named_head(SimpleNamespace(slug=pr[\"slug\"], number=int(e[\"pr\"]), head=head), "
+     "adj[\"words\"], prev)\n",
+     "            named = head\n",
+     "scripts.ci.test_merge_queue.PlanTest.test_prs_that_cannot_enter_are_left_out_with_the_reason"),
+    ("merge の列: 同じ Repository の列の錠を、 ほかの process と分け合う",
+     "scripts/ci/merge_queue.py",
+     "            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n",
+     "            fcntl.flock(self.fd, fcntl.LOCK_SH | fcntl.LOCK_NB)\n",
+     "scripts.ci.test_merge_queue.NextTest.test_the_lock_keeps_one_queue_per_repository"),
+    ("merge の列: 正本の検査が読む物を変える .github の Pull Request を、 ほかの列を待たずに進める",
+     "scripts/ci/merge_queue.py",
+     "            if x.get(\"reads_canon\"):\n",
+     "            if False:\n",
+     "scripts.ci.test_merge_queue.NextTest.test_github_pr_that_changes_what_the_check_reads_waits_for_other_queues"),
+    ("merge の列: 正本の検査が FAIL しても門の記録の文を用意する",
+     "scripts/ci/merge_queue.py",
+     "        if run_rv(wt, head, log) != 0:\n",
+     "        if run_rv(wt, head, log) is None:\n",
+     "scripts.ci.test_merge_queue.NextTest.test_a_failed_check_stops_and_is_not_run_again"),
+    ("merge の列: 列に入れた後に道具の外で head が変わっても進める",
+     "scripts/ci/merge_queue.py",
+     "    if head not in {x[\"plan_head\"], x.get(\"queue_head\")}:\n",
+     "    if False:\n",
+     "scripts.ci.test_merge_queue.NextTest.test_a_head_changed_outside_the_tool_is_left_out"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

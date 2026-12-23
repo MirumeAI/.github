@@ -9,7 +9,7 @@
 行は Core の変異の表と同じ形 `(説明, 壊すファイル, 置換前, 置換後, 落ちるべき試験)` の 5 つの字:
 
   ・説明: 1 行。 どの守りをどう壊すか（行ごとに違える）。 顧客の名前と値を書かない（道具の出力と Pull Request の本文に出る）
-  ・壊すファイル: 根からの道（`src/case_package/...` など）。 正本の写し（`.claude/hooks/`・`scripts/ci/`・`deploy/bundle/`
+  ・壊すファイル: 根からの道（`src/case_package/...` など）。 正本の写し（`.claude/hooks/`・`deploy/bundle/`
     の写しなど）は壊さない（写しの守りは正本の表で確かめる）
   ・置換前: 壊すファイルの中にそのまま 1 つある字。 置換後: 守りを外した字で、 当てても読める形（空にするなら `pass` など）
   ・落ちるべき試験: `python -m unittest` の名前（例 `tests.product.test_launch.DeclarationTest.test_the_product`。 空白で

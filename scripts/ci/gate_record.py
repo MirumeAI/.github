@@ -34,7 +34,8 @@ A・B の読みを書かない。 立てた Pull Request は `"requested"` に�
      "question": [{"title": "<決めることの題>", "options": [{"id": "1-a", "text": "<出した文のまま>", "recommended": true}]}]}
 
 選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字。 おすすめは
-決めることごとに 1 つまで。 当たる形の決め方と断る形は、 開発の手順の「報告の形」。
+決めることごとに 1 つまで。 当たる形の決め方と断る形は、 開発の手順の「報告の形」。 人の判断と決定の記録の `at` の中の
+日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DD`）は、 あり得る日時で、 今（日本時間）より 5 分を超えて先でないこと（`at_problem`）。
 
 終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない（引数・ファイル・git・gh）。
 
@@ -48,6 +49,7 @@ development-docs の `02_github_workflow/pull_request_review.md`、 決定の記
 from __future__ import annotations
 
 import argparse
+import datetime
 import errno
 import fnmatch
 import hashlib
@@ -189,15 +191,30 @@ PR_WORDS = (r"(?:[#№]|PRs?(?![A-Za-z])|Pull[\s-]*Requests?(?![A-Za-z])|Pull(?=
 #: Repository がこの Pull Request の Repository でなければ止める
 SLUG_NUMBER = re.compile(r"(?<![\w.-])([A-Za-z0-9_.-]+)\s*/\s*([A-Za-z0-9_.-]+)\s*(?::\s*)?(?:[のでに]\s*)?" + PR_WORDS,
                          re.ASCII | re.I)
+#: `/` の後ろが名指しの続き（空白・`:`・`の`・`で`・`に` をはさんだ番号の前置き・番号を前に書いた形・GitHub の Repository の
+#: 中の道の言葉）の形。 下の `FOLDER` と `PATH_GOES_ON` の `/` の後ろに当てる
+NAMING_AFTER_SLASH = (r"\s*(?::\s*)?(?:[のでに]\s*)?(?:" + PR_WORDS + r"|[0-9]+\s*番|"
+                      r"(?:pulls?|issues|tree|blob|commits?|compare|releases|tags|branches)(?![A-Za-z0-9_.-]))")
 #: 置き場の道の形（`FOLDER_NAMES` の名前のすぐ後ろに `/` が続く形。 `PDM/`・`~/PDM/models/`・`wheelhouse/pdm/<タグ>/`）。
 #: 人の判断の言葉の中のこの形は、 Repository の名指しに数えない（#384）。 次の形は置き場と読まず、 今までどおり名指しとして断る:
 #: 名前の前が英数字・`_`・`.`・`-` の形（`a-PDM/`・`Image-Acquisition-PDM/`。 名前の一部と読む）と、 `/` の後ろに（空白・`:`・
 #: `の`・`で`・`に` をはさんでも）番号の前置き（`PR_WORDS`）・番号を前に書いた形（`7 番の PR`）・GitHub の Repository の中の
 #: 道の言葉（`pull`・`issues`・`tree`・`blob`・`commit` など）が続く形（`PDM/ #7`・`PDM/pull/7`・`PDM/commit/<head>`）。
 #: `/` の前の owner の照らし（`MirumeAI/PDM/`）と URL の照らし（`…/PDM/pull/7`）は、 この形に関わらず今までどおり
-FOLDER = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, FOLDER_NAMES)) + r")/(?!\s*(?::\s*)?(?:[のでに]\s*)?(?:"
-                    + PR_WORDS + r"|[0-9]+\s*番|(?:pulls?|issues|tree|blob|commits?|compare|releases|tags|branches)"
-                    r"(?![A-Za-z0-9_.-])))", re.ASCII | re.I)
+FOLDER = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, FOLDER_NAMES)) + r")/(?!" + NAMING_AFTER_SLASH + ")",
+                    re.ASCII | re.I)
+#: 道の一部の形（#640）。 名前を出してよい Repository の名前が道の 1 つの段で、 すぐ後ろの `/` に次の段の字が続く形
+#: （`.github/workflows/basic-checks.yml`・`docs/.github/x`・`~/.github/x`）と、 前の段の `/` の後ろで `/` で終わる形
+#: （`docs/.github/`）は、 人の判断の言葉の中の Repository の名指しに数えない（`_path_part`）。 次の形は今までどおり名指しと
+#: して断る: 名前の前が `-` の形（`a-GDM-inspection/x`。 名前の一部と読む。 `FOLDER` と同じ）・`/` の後ろが名指しの続き
+#: （`NAMING_AFTER_SLASH`。 `.github/pull/7`・`.github/tree/main`）・GitHub の URL の Repository の位置（`GITHUB_REPO_AT`。
+#: `github.com/<owner>/.github/actions`）・前の段の無い `/` で終わる形（`.github/`）・後ろに `/` の無い形（`docs/.github`）。
+#: `/` の前の owner の照らし（`MirumeAI/.github/x`）と URL の照らしは、 この形に関わらず今までどおり
+PATH_GOES_ON = re.compile(r"/(?!" + NAMING_AFTER_SLASH + r")(?P<next>[A-Za-z0-9_.*-])?", re.ASCII | re.I)
+#: GitHub の URL の Repository の位置の前（`github.com/<owner>/`・`api.github.com/repos/<owner>/`。 名前の前の短い範囲に当てる）
+GITHUB_REPO_AT = re.compile(r"github\.com\s*/\s*(?:repos\s*/\s*)?[A-Za-z0-9_.-]+\s*/\s*$", re.ASCII | re.I)
+#: 道の段の字（名前の前の段の終わりの字）
+SEGMENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
 #: owner の後に `の`・`:`・空白で続く言葉のうち、 名前として読まないもの（`MirumeAI の PR #7`・`MirumeAI の No.7` の
 #: `PR`・`No.7` と、 数字だけの言葉）。 `/` で続く形（`MirumeAI/PR-7`）には当てない（main と同じく止める）
 NOT_A_NAME = re.compile(r"(?:prs?|pull|no\.?|nums?\.?|numbers?)[0-9._-]*|[0-9._-]+", re.ASCII | re.I)
@@ -321,6 +338,11 @@ CANON_NOT_READ = {
     "scripts/platform/": "scripts/platform",
     "templates/": "templates/",
     "README.md": "README.md", "CLAUDE.md": "CLAUDE.md", "SECURITY.md": "SECURITY.md", "SUPPORT.md": "SUPPORT.md",
+    # GitHub と人が読む Issue Form・Pull Request の雛形・脆弱性報告のフォームと、 貢献の案内（#640）。 読むのは手元の道具
+    # （Issue の本文の照らし・写しの同期・顧客案件を作る道具）とこの Repository の自分の試験だけで、 正本から流す検査は
+    # 読まない（試験 `CanonicalAdvanceTest` が、 正本の検査の読む物に名前が出ないことを照らす）
+    ".github/ISSUE_TEMPLATE/": "ISSUE_TEMPLATE", ".github/PULL_REQUEST_TEMPLATE.md": "PULL_REQUEST_TEMPLATE",
+    ".github/VULNERABILITY_REPORT.yml": "VULNERABILITY_REPORT", "CONTRIBUTING.md": "CONTRIBUTING",
 }
 #: Pull Request の workflow が使う、 正本の再利用 workflow の名前
 REUSABLE = re.compile(r"MirumeAI/\.github/\.github/workflows/([A-Za-z0-9_.-]+)@", re.I)
@@ -834,6 +856,45 @@ def _review(x, where: str) -> dict:
     return x
 
 
+#: 日本時間
+JST = datetime.timezone(datetime.timedelta(hours=9), "JST")
+#: 人の判断と決定の記録の日時で、 今より先として受ける幅（#640）。 記録の日時は、 人の言葉を受けた時に `date` で取った分までの
+#: 時刻か、 それより前の「 ごろ」で（秒を切り捨てるので、 取った時計では今より先にならない）、 ふつうは道具を流す同じ機械の
+#: 時計で取る。 先になりうるのは、 別の機械（案件の機体など）の時計で取ったときのずれだけなので、 その数分を受ける幅にする。
+#: これより先の日時（見積もった時刻。 2026-12-22 に Agent が 3 回書きかけた）は断る
+AT_AHEAD = datetime.timedelta(minutes=5)
+#: 日時の文の中の、 日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DDTHH:MM`〔merge の列の道具 `merge_queue.AT` と同じ〕と、 日付だけの
+#: `YYYY-MM-DD`）。 前後に数字が続く並びは日時と読まない
+AT_SHAPE = re.compile(r"(?<![0-9])([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[ T]([0-9]{2}):([0-9]{2}))?(?![0-9])")
+
+
+def _now() -> datetime.datetime:
+    """今の日本時間（試験は差し替える）。"""
+    return datetime.datetime.now(JST)
+
+
+def at_problem(text: str) -> "str | None":
+    """日時の文（`text`）の中の日時の形（`AT_SHAPE`。 全角の数字も NFKC でそろえて読む）のどれかが、 あり得ない日時
+    （13 月・32 日・25 時・60 分・2 月 30 日など）か、 今（日本時間）より `AT_AHEAD` を超えて先なら、 その理由（無ければ None）。
+    日付だけの形は、 今の日付より後の日付を先として断る。 日時の形の無い文と、 過去の日時は照らさずに通す（前からの記録の
+    読み直しを壊さない。 #640）。 理由の文には、 見つけた日時の形だけを写す。"""
+    now = _now()
+    for m in AT_SHAPE.finditer(unicodedata.normalize("NFKC", text)):
+        y, mo, d = (int(x) for x in m.groups()[:3])
+        try:
+            if m[4] is None:
+                ahead = datetime.date(y, mo, d) > (now + AT_AHEAD).date()
+            else:
+                ahead = datetime.datetime(y, mo, d, int(m[4]), int(m[5]), tzinfo=JST) > now + AT_AHEAD
+        except ValueError:
+            return f"「{m[0]}」はあり得ない日時です（月・日・時・分の範囲と、その月の日の数を確かめてください）"
+        if ahead:
+            what = (f"今日（{now:%Y-%m-%d} JST）より後の日付" if m[4] is None else
+                    f"今（{now:%Y-%m-%d %H:%M} JST）より {int(AT_AHEAD.total_seconds() // 60)} 分を超えて先")
+            return f"「{m[0]}」が、{what}です（記録の日時は、人の言葉を受けた時に `date` で取った時刻を書く）"
+    return None
+
+
 def load_record(path: str, wt: Path) -> dict:
     try:
         rec = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -930,6 +991,9 @@ def load_record(path: str, wt: Path) -> dict:
         for k in ("words", "at"):
             if not isinstance(adj[k], str) or not adj[k].strip() or "\n" in adj[k] or "\r" in adj[k]:
                 raise Fatal(f"adjudication.{k} は空でない 1 行の文で書いてください")
+        why = at_problem(adj["at"])     # 日時の形の所は、 あり得る日時で今より先でないこと（#640）
+        if why is not None:
+            raise Fatal(f"adjudication.at の {why}")
     return rec
 
 
@@ -968,11 +1032,27 @@ def _pull_slugs(text: str) -> "list[tuple[str, str]]":
     return out
 
 
+def _path_part(text: str, start: int, end: int) -> bool:
+    """`text[start:end]` の名前が、 道の一部の形（`PATH_GOES_ON` の説明）か（#640）。"""
+    if start and text[start - 1] == "-":
+        return False                    # 名前の一部（`a-GDM-inspection/x`）
+    m = PATH_GOES_ON.match(text, end)
+    if m is None:
+        return False                    # 後ろに `/` が無い・`/` の後ろが名指しの続き
+    if GITHUB_REPO_AT.search(text, max(0, start - 100), start):
+        return False                    # GitHub の URL の Repository の位置
+    if m["next"]:
+        return True                     # `/` の後ろに次の段が続く
+    # `/` で終わる形は、 前の段の `/` の後ろのときだけ（`docs/.github/`。 `.github/` は名指しのまま）
+    return start >= 2 and text[start - 1] == "/" and text[start - 2] in SEGMENT_CHARS
+
+
 def _names_repository(text: str, name: str) -> bool:
     """文が Repository の名前 `name` を名指ししているか。 区切りは ASCII で見る（Unicode の \\w だと、 名前のすぐ後に和文が
     続くと見逃す）。 名前の前の `-` は境に数える（`a-PDM`。 #137 の Reviewer A・B）。 置き場の名前として残る前の名前の、
-    置き場の道の形（`FOLDER`。 `PDM/`）は名指しに数えない（#384）。 1 つの文の中のほかの所の名指しは、 今までどおり数える。"""
-    return any(not (name in FOLDER_NAMES and FOLDER.match(text, m.start()))
+    置き場の道の形（`FOLDER`。 `PDM/`。 #384）と、 どの名前も道の一部の形（`_path_part`。 `.github/workflows/x.yml`・
+    `docs/.github/x`。 #640）は名指しに数えない。 1 つの文の中のほかの所の名指しは、 今までどおり数える。"""
+    return any(not ((name in FOLDER_NAMES and FOLDER.match(text, m.start())) or _path_part(text, m.start(), m.end()))
                for m in re.finditer(rf"(?<![\w.]){re.escape(name)}(?![\w-])", text, re.ASCII | re.I))
 
 
@@ -2141,7 +2221,7 @@ def cmd_pin_bump(a) -> "tuple[None, str]":
 
 
 # ---------------------------------------------------------------- 決定の記録（#565）
-#: 日時の形（日本時間）
+#: 日時の形（日本時間）。 形のほかに、 あり得る日時で今より先でないことを `at_problem` で照らす（#640）
 DECISION_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} JST(?: ごろ)?")
 #: 選びの番号の形の並び（英数字を `-` でつないだ 1 つの並び）
 DECISION_TOKEN = re.compile(r"(?<![0-9A-Za-z-])[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*(?![0-9A-Za-z])", re.ASCII)
@@ -2199,6 +2279,9 @@ def load_decision(path: str) -> dict:
     _decision_text(rec["words"], "words")
     if type(rec["at"]) is not str or not DECISION_AT.fullmatch(rec["at"]):
         raise Fatal("--record の at は「2026-12-21 16:43 JST」の形（日本時間。末尾に「 ごろ」を付けてよい）で書いてください")
+    why = at_problem(rec["at"])         # 形のほかに、 あり得る日時で今より先でないこと（#640）
+    if why is not None:
+        raise Fatal(f"--record の at の {why}")
     q = rec["question"]
     if type(q) is not list or not 1 <= len(q) <= DECISION_MAX:
         raise Fatal(f"--record の question は、決めることの並び（1〜{DECISION_MAX} 個）で書いてください")

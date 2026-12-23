@@ -1897,6 +1897,44 @@ tcheck "根を読めない find の消す形を止める文に、 根の書き�
 tg ALLOW "find $R/work_feat -name __pycache__ -type d -prune -exec rm -rf {} +"       # 根を書き下した道は前と同じ
 t ALLOW 'find $X -name x -print'                                       # 消さない find は根を読めなくても通す
 t ALLOW 'find "$D" -name "*.py" -exec grep -l x {} +'
+# #614 の 5 つの形（読めない物は止める。 決定 28-a と同じ向き）
+# 1. 書き先に引用しない glob の字がある形は、 glob の字の前の dir が効いているガード・設定と読み込み元の clone を中に持つか・
+#    その中なら止める（名前を広げた先は読めない）
+tg DENY  "cp ~/scratch/ok.md ~/.claude/settings.js*"
+tg DENY  "echo x > ~/.claude/settings.js?n"
+tg DENY  "sed -i s/x/y/ ~/MirumeAI/development-docs/*.md"
+tg DENY  "rm ~/MirumeAI/*/CLAUDE.md"
+tg DENY  "touch ~/MirumeAI/.github/READ[M]E.md"
+tg DENY  "mv ~/MirumeAI/development-docs/*.md ~/scratch/"            # 動かす元も消える
+tg ALLOW "rm -f ~/scratch/*.log"
+tg ALLOW "echo x > ~/scratch/out-*.txt"
+tg ALLOW "cp ~/MirumeAI/development-docs/*.md ~/scratch/"            # 写す元は読むだけ
+tg ALLOW "rm -f ~/scratch/'*'.log"                                    # 引用した * は名前の字
+# 2. find の根に glob の字がある消す形は止める（根の読めない部分。 消さない形は通す）
+tg DENY  "find ~/MirumeAI/develop* -name x -delete"
+tg DENY  "find ~/scratch/z* -name '*.pyc' -delete"
+tg ALLOW "find ~/MirumeAI/develop* -name '*.md' -print"
+tg ALLOW "find ~/scratch -name '*.log' -delete"                       # 引用した -name の型は根でない
+# 3. 今の場所が読めない（変数の先へ移った）ときの相対の根の find の消す形は止める
+t DENY  'cd "$D" && find . -name x -delete'
+t DENY  'cd $X; find -delete'
+t ALLOW 'cd "$D" && find . -name x -print'
+t ALLOW 'cd "$D" && find /tmp/zz -name x -delete'
+# 4. find の出力を、 消す・書く命令へ渡す形（管の先の xargs・置換）は、 find の根を消す先として照らす
+tg DENY  "find ~/MirumeAI -name '*.pyc' | xargs rm -f"
+tg DENY  "find ~/MirumeAI/development-docs -name x -print0 | xargs -0 rm -rf"
+tg DENY  "find ~/MirumeAI -name x | sort | xargs -I{} rm {}"
+tg DENY  "rm -rf \$(find ~/MirumeAI -name __pycache__)"
+t DENY  'find $X -name x | xargs rm'
+tg ALLOW "find ~/MirumeAI -name '*.md' | xargs grep -l x"
+tg ALLOW "find ~/scratch -name '*.log' | xargs rm -f"
+tg ALLOW "wc -l \$(find ~/MirumeAI/development-docs -name '*.md')"
+# 5. 知らない包みの引数として渡した find の消す形も、 find と同じに照らす
+tg DENY  "busybox find ~/MirumeAI -name x -delete"
+tg DENY  "strace -f find ~/MirumeAI/development-docs -name x -exec rm {} +"
+t DENY  'uv run find $X -delete'
+tg ALLOW "busybox find ~/MirumeAI -name x -print"
+tg ALLOW "strace -f find ~/scratch -name '*.log' -delete"
 tg ALLOW "chmod 2770 \$d"                                                       "$RSD"          # 前は mode の 2770 を道と読んで止めた
 tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
 tg DENY  "chmod -R 755 ~/.claude"

@@ -50,6 +50,7 @@ class Base(unittest.TestCase):
     def put(root: Path, hook: bytes) -> None:
         (root / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
         (root / G.HOOK).write_bytes(hook)
+        (root / G.MAIN).write_bytes((ROOT / G.MAIN).read_bytes())          # 入口と組の主の script（#597）
         shutil.copy(ROOT / ".claude" / "settings.json", root / ".claude" / "settings.json")
 
     def env(self, caller: str = "ExampleOrg/example-docs", **extra: str) -> dict:
@@ -88,6 +89,21 @@ class ScopeTest(Base):
     def test_a_missing_canonical_hook_runs_everything(self) -> None:
         (self.canon / G.HOOK).unlink()
         self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x"), ("all", "正本のガードを読めない"))
+
+    def test_the_main_script_is_compared_with_the_hook(self) -> None:
+        """入口が同じでも、 主の script（#597）が違う・無い・symlink なら全部の件を流す。 正本の主が無くても全部"""
+        (self.target / G.MAIN).write_bytes((ROOT / G.MAIN).read_bytes() + b"# x\n")
+        self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x"),
+                         ("all", "呼び手のガードの主の scriptが正本のガードの主の scriptと違う"))
+        (self.target / G.MAIN).unlink()
+        self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x")[0], "all")
+        os.symlink(self.canon / G.MAIN, self.target / G.MAIN)
+        self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x")[0], "all")
+        (self.target / G.MAIN).unlink()
+        (self.target / G.MAIN).write_bytes((ROOT / G.MAIN).read_bytes())
+        self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x")[0], "caller")
+        (self.canon / G.MAIN).unlink()
+        self.assertEqual(G.scope(self.target, self.canon, "ExampleOrg/x"), ("all", "正本のガードの主の scriptを読めない"))
 
 
 class CommandLineTest(Base):

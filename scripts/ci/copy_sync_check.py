@@ -54,6 +54,9 @@ SHARED = (
     # Plan 制約で branch protection が使えない Repository では、
     # これが main を守る唯一の機械的な壁になる。 **ずれてよいものではない。**
     ".claude/hooks/guard-main.sh",
+    # ガードの主の script（入口 guard-main.sh が隣の物を流す。 #597。 段 4 の決めること 11-a の組の写し）。 入口を持つ
+    # Repository は主も持たなければならない（下の PAIRS。 主が無いと、 入口は全部の命令を拒否する）
+    ".claude/hooks/guard_main.py",
     # 版の記録の検査（`scripts/ci/release_record_check.py`）は、 #166 から顧客案件の起動の道具が `--dev-pin` で呼ぶ
     # ために写していたが、 撮像側の Core の起動の土台が開発の版の読み方を自分で持つ直し（MirumeAI/GDM-inspection-engine
     # #1028。 v0.19.0）の後に案件が乗せ替え、 各案件の写しを消したので外した（#406 の利用者の決定 3。 外す前に、 どの
@@ -81,6 +84,10 @@ SHARED = (
     # ほかの写しと同じに照合しない
     "docs/技術仕様書/.gitignore",
 )
+
+#: 組で持つ写し（前の物を持つ Repository は、 後ろの物も持つ。 #597）。 ガードの入口は主の script が無いと全部の命令を
+#: 拒否するので、 入口だけを持つ Repository を照合で止める
+PAIRS = ((".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py"),)
 
 ALLOW_FILE = ".ci-copy-allow"
 
@@ -128,6 +135,10 @@ def main() -> int:
 
     print(f"照合: {checked} ファイル"
           + (f" / 対象外 {len(allow)}" if allow else ""))
+    unpaired = [b for a, b in PAIRS if (target / a).is_file() and not (target / b).is_file()]
+    if unpaired:
+        print(f"\nNG: 組の写しが欠けています（{', '.join(unpaired)}）。 正本から組で取ってください", file=sys.stderr)
+        return 1
     if missing:
         print(f"\n正本に無いファイルがあります: {', '.join(missing)}",
               file=sys.stderr)

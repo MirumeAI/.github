@@ -1724,6 +1724,30 @@ class MutationGateTest(Base):
                 self.assertEqual(rc, 0, err)
                 self.assertIn(ALL_MUTATIONS, out)
 
+    def test_a_version_bump_of_the_version_source_is_taken(self) -> None:
+        """版の出どころのファイル（`pyproject.toml`）の差が `[project]` の版の数字の行だけなら、 検査の道具と同じく選べる物と
+        して、 絞った記録を受ける（#599）。 依存も変えたときは、 今までどおり止まる。"""
+        old = '[project]\nname = "example-core"\nversion = "0.24.0"\ndependencies = ["example-dep==1.0"]\n'
+        for after, ok in ((old.replace("0.24.0", "0.25.0"), True),
+                          (old.replace("0.24.0", "0.25.0").replace("1.0", "2.0"), False)):
+            with self.subTest(ok=ok):
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                w = World(Path(td.name))
+                w.commit("pyproject.toml", old)
+                git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+                git("fetch", "-q", "origin", cwd=w.wt)
+                w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
+                w.head = w.commit("pyproject.toml", after)
+                w.pr()["headRefOid"] = w.head
+                rc, out, err = self.gate(w, mutations="変異 選んだ 3 行／全 2859 行")
+                if ok:
+                    self.assertEqual(rc, 0, err)
+                    self.assertIn("- 変異の確かめ: Pull Request の差から選んだ行だけ（選んだ 3 行／全 2859 行。", out)
+                else:
+                    self.assertEqual((rc, out), (1, ""), err)
+                    self.assertIn("Pull Request の差に選べない変更（`pyproject.toml`）", err)
+
     def test_customer_paths_are_not_shown(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -3372,6 +3396,8 @@ CANON_READ = (
     "scripts/ci/copy_sync_check.py", "scripts/ci/basic_checks.py", "scripts/ci/import_check.py",
     "scripts/ci/release_record_check.py", "scripts/ci/customer_isolation_check.py", "scripts/ci/customer_data_check.py",
     "scripts/ci/test_guard_main.sh", "dev/test_make_venvs.py",
+    # ガードの回帰テストの広さを決める道具（#599。 再利用 workflow の段が正本から流し、 回帰テストを流す）
+    "scripts/ci/guard_test_scope.py",
     # 評価の記録の型の検査（#457 の入力 `run-evaluation-record-check`）
     "scripts/ci/evaluation_record_check.py",
     # 標準の置き場と生成物の検査（#404 の入力 `run-standard-layout-check`）と、 それが実行のときに道で読む正本の納品書類の

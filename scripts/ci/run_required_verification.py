@@ -113,7 +113,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     main の commit でない（head が基準に含まれず、 head の枝の名前が main でない）とき、 workflow の変異の行
     （`python <置き場>/mutation_check.py [--part K/N]`・`python <置き場>/mutation_engine.py self`）の表を、 先に流す道具
     （`scoped_check.py`）と同じ選び方で選んだ行だけにして流す。 選び方は `scoped_check.py` の関数を読み込んで使い、
-    ここに二重に書かない（選べない変更 `unselectable`・workflow の変更 `workflow_change`・表を読む `dump_rows`・
+    ここに二重に書かない（選べない変更 `unselectable`〔版の出どころのファイルの差が版の数字の行だけなら選べる物にする。
+    前と後の中身は `rev_reader` で merge-base と head から読む。 #599〕・workflow の変更 `workflow_change`・表を読む `dump_rows`・
     `base_rows`・行を選ぶ `select_rows`・分ける `split_rows`）。 選んだ行は、 同じ表を流す変異の行に分けて渡し
     （段の命令を、 選んだ行だけの表で仕組みの main を流す命令に替える。 `RUN_SELECTED`。 組の数は、 元の分け方の 1 つの
     job の行の数を超えない最も少ない数。 `_shares`）、 渡す行の無い変異の job
@@ -1391,19 +1392,23 @@ def _others_using(state: dict) -> "int | None":
         _drop(state, qfd)               # 記録は書いていないので、 消さない
 
 
-def _take_slots(state: dict, info: dict, need: int, wait: bool) -> tuple | None:
+def _take_slots(state: dict, info: dict, need: int, wait: bool, exact: bool = False) -> tuple | None:
     """同時に流す job の枠を、 1 つ以上・空いている分だけ（need まで）取る（#358）。 取れたら (取った数, 枠の数,
     ほかの検査が使っている数)、 `wait` が偽で 1 つも空いていなければ None。 **順番のロックを持って呼ぶ**（待つ間に
     後から来た検査が枠を取らない）。 足りない分は、 流している間に `_grow_slots` で足す。 ほかの検査が外すのを
-    待つ間は、 何を待っているかと、 間隔ごとにまだ待っていることを出し、 `--wait-limit` を超えたら None（`_waiting`）。"""
+    待つ間は、 何を待っているかと、 間隔ごとにまだ待っていることを出し、 `--wait-limit` を超えたら None（`_waiting`）。
+    exact が真なら、 need 個（枠の数まで）が全部取れるまで待つ（手元の試験の枠の道具 `rv_slot.py`。 #599。 取った分は持った
+    まま待つ。 順番のロックを持つので、 後から来た検査は枠を取らず、 流している検査は枠を足さない）。 `wait` が偽なら、 need 個に
+    足りなければ None（取った分は呼ぶ側が返す）。"""
     total = _slot_total()
     need = max(1, min(need, total))
     w = _wait_start(state, "同じ利用者の別の検査")
     while True:
         got, others = _grab_free_slots(state, info, need)
-        if got:
+        if got >= (need if exact else 1):
             break
-        fd = _open_lock(state, _slot_path(0))
+        held = {e["path"].name for e in _held_slots(state)}     # 待つ持ち主は、 自分の持たない最初の枠の物（#599）
+        fd = _open_lock(state, _slot_path(next((i for i in range(total) if _slot_path(i).name not in held), 0)))
         who = _holder(fd, info["repository"])
         _drop(state, fd)
         if not _waiting(state, w, who, wait):
@@ -2172,7 +2177,7 @@ def _narrow(a, plan, changed, merge_base, base_branch, work, real_cache, pythons
         return MutationScope("変異の表を流す段が無い")
     if bad:
         return MutationScope(f"変異の行を書き換えられない: {bad[0]}" + (f" ほか {len(bad) - 1}" if len(bad) > 1 else ""))
-    stop = sc.unselectable(changed)
+    stop = sc.unselectable(changed, sc.rev_reader(a.target, merge_base, a.head_sha))   # 版の数字の行だけの差は選べる（#599）
     if stop:
         shown = "・".join(f"{_show(p)}〔{w}〕" for p, w in stop[:3])
         return MutationScope(f"選べない変更がある: {shown}" + (f" ほか {len(stop) - 3}" if len(stop) > 3 else ""))

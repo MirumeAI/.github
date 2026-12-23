@@ -7,9 +7,9 @@
 merge の前には正本の検査を流す。 出力の終わりにも、 そう出す。
 
 **選び方の関数は、 正本の検査も読む**（#514）。 正本の検査は、 Pull Request の head の検査で変異の行を、 ここの関数
-（`unselectable`・`workflow_change`・`dump_rows`・`base_rows`・`select_rows`・`split_rows`。 試験の選び方は使わない）で選んで
-絞り、 門の記録の道具（`gate_record.py`）は `unselectable` で照らし直す。 この file を変えると正本の検査の結果が変わる
-（正本の検査が読む物。 `gate_record.CANON_NOT_READ` に入れない。 検査の道具の記録の行の「正本と同じ」にも入る）。
+（`unselectable`〔中身を読む `rev_reader` と〕・`workflow_change`・`dump_rows`・`base_rows`・`select_rows`・`split_rows`。 試験の
+選び方は使わない）で選んで絞り、 門の記録の道具（`gate_record.py`）は `unselectable`（と `rev_reader`）で照らし直す。 この
+file を変えると正本の検査の結果が変わる（正本の検査が読む物。 `gate_record.CANON_NOT_READ` に入れない。 検査の道具の記録の行の「正本と同じ」にも入る）。
 
     python3 <.github の clone>/scripts/ci/scoped_check.py <作業ツリー> [--base origin/main] [--venv <道>]
         [--python 版=道] [--all-tests] [--no-mutations] [--fail-fast] [--jobs N] [--timeout 秒] [--nice N] [--list] [--keep]
@@ -39,7 +39,10 @@ merge の前には正本の検査を流す。 出力の終わりにも、 そう
 
 **選べない変更**（`UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。 依存の固定・CI の除外と許しの一覧・ガードと Claude Code の
 設定・変異の仕組み・混入の検査の宣言・Core の版の選び・workflow の部品）があれば、 何も流さずに、 正本の検査を全部流す
-よう出して止まる（終了コード 3）。 workflow（`.github/workflows/`）は、 Pull Request で動く workflow を merge-base の物と
+よう出して止まる（終了コード 3）。 版の出どころのファイル（`VERSION_SOURCES`。 `pyproject.toml`）は、 差が `[project]` の
+`version = "<版>"` の行の値だけ（行の数もほかの行もバイトまで同じ。 `version_only`）なら、 選べない変更にせず、 ほかの
+ファイルと同じく選ぶ（#599。 前と後の中身は、 正本の検査と門の記録の道具では 2 つの commit から、 この道具では merge-base と
+作業ツリーから読む）。 workflow（`.github/workflows/`）は、 Pull Request で動く workflow を merge-base の物と
 比べ、 試験を流す行と、 前からある install の行と、 段の名前のほか（job・needs・条件・env・時間の上限・action・試験でない
 行・変異の表を流す行。 `skeleton`）が同じなら、 試験を足した・流し方を変えただけとして選ぶ（Core では、 試験を足すと
 workflow に流す行を書く決まりなので、 workflow を選べない変更にすると多くの変更で止まる）。 ほかを変えた・commit して
@@ -129,6 +132,17 @@ UNSELECTABLE_NAMES = (
     (".ci-*", "CI の除外と許しの一覧"), ("customer-profile.yaml", "顧客の間の混入の検査の宣言"),
     ("install-user-hooks.py", "ガード"), ("test_guard_main.sh", "ガードの回帰テスト"),
 )
+#: 版の出どころのファイル（file の名前 → 版の数字を書く TOML の表の名前。 #599。 MirumeAI/development-docs#1253 の 2026-12-23 の
+#: 利用者の決定 14-a の段 1）。 選べない変更の名前に当たっても、 差がその表の `version = "<版>"` の行の値だけ（行の数もほかの行も
+#: バイトまで同じ。 `version_only`）なら、 選べない変更にせず、 ほかのファイルと同じく選ぶ（そのファイルを壊す行を選ぶ）。
+#: 判定側の Core は版を `pyproject.toml` の `[project]` の `version` に書くので、 版の数字 1 行の Pull Request で変異の確かめが
+#: 全部（15 の job・合計 4,289 CPU 秒）になっていた。 依存・ビルドの設定などほかの所を変えたときは、 今までどおり選べない。
+#: 撮像側の Core の版の出どころ（根の `VERSION`）は、 もとから選べない変更の名前に当たらない
+VERSION_SOURCES = {"pyproject.toml": b"project"}
+#: TOML の表の頭の行（`[名前]`・`[[名前]]`。 点で区切った裸の名前だけ。 引用の名前の表は、 名前の分からない表として扱う）
+_TOML_TABLE = re.compile(rb"[ \t]*\[\[?[ \t]*([A-Za-z0-9_.\-]+)[ \t]*\]\]?[ \t]*(?:#.*)?\r?")
+#: 版の数字の行（行の頭から。 字下げ・注釈・引用の外の字を付けた形は数えない）
+_VERSION_LINE = re.compile(rb'version[ \t]*=[ \t]*"[0-9A-Za-z.+!_\-]+"[ \t]*\r?')
 
 #: ありふれた file の名前（中に書いた名前で選ぶとき、 file の名前だけでは数えず、 根からの道で数える）
 GENERIC_NAMES = {"__init__.py", "__main__.py", "README.md", "CLAUDE.md", ".gitignore", "conftest.py", "main.py",
@@ -211,17 +225,79 @@ def _say(text: str = "") -> None:
 
 
 # ------------------------------------------------------------------ 変えたファイル
-def unselectable(paths: list) -> list:
-    """選べない変更の (道, 理由)。"""
+def unselectable(paths: list, read=None) -> list:
+    """選べない変更の (道, 理由)。 read（道 → (前の中身, 後の中身)。 無い・普通のファイルでない・読めない側は None）を渡すと、
+    版の出どころのファイル（`VERSION_SOURCES`）で、 差が版の数字の行だけ（`version_only`）の物を選べる物にする（#599）。
+    渡さなければ、 中身を読まずに名前だけで決める。"""
     out = []
     for p in paths:
         name = PurePosixPath(p).name
         why = next((w for head, w in UNSELECTABLE_DIRS if p == head or (head.endswith("/") and p.startswith(head))), None)
         if why is None:
             why = next((w for pat, w in UNSELECTABLE_NAMES if fnmatch(name, pat)), None)
+        if why is not None and read is not None and name in VERSION_SOURCES:
+            before, after = read(p)
+            if version_only(before, after, VERSION_SOURCES[name]):
+                continue
         if why is not None:
             out.append((p, why))
     return out
+
+
+def version_only(before: "bytes | None", after: "bytes | None", table: bytes) -> bool:
+    """前と後の中身の差が、 TOML の表 table（`[project]` など）の `version = "<版>"` の行の値の 1 行だけか（#599）。 行の数も、
+    ほかの行もバイトまで同じときだけ真。 どちらかが無い・中身が同じ（mode だけの差など）・表の頭の形が読めない所（引用の
+    名前の表など）の後の行・字下げや注釈を付けた版の行・2 行以上の差は、 偽（選べない変更のまま）。 TOML を読む道具
+    （tomllib）は Python 3.10 に無いので、 行で比べる（複数行の文字列の中の行も、 表の頭と版の行として読む。 迷う形は偽）。"""
+    if before is None or after is None or before == after:
+        return False
+    old, new = before.split(b"\n"), after.split(b"\n")
+    if len(old) != len(new):
+        return False
+    current, differ = None, 0
+    for a, b in zip(old, new):
+        if a != b:
+            if current != table or not (_VERSION_LINE.fullmatch(a) and _VERSION_LINE.fullmatch(b)):
+                return False
+            differ += 1
+        elif a.lstrip(b" \t").startswith(b"["):
+            m = _TOML_TABLE.fullmatch(a)
+            current = m.group(1) if m else None
+    return differ == 1
+
+
+def git_blob(root: Path, rev: str, path: str) -> "bytes | None":
+    """commit rev の path の中身（普通のファイル〔mode 100644・100755〕の blob だけ。 無い・symlink・submodule・読めないときは
+    None）。 置き換えの ref を効かせない（#599。 選べない変更の照らしで、 正本の検査・門の記録の道具・この道具が使う）。"""
+    def git(*args: str) -> "subprocess.CompletedProcess | None":
+        try:
+            return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args], capture_output=True)
+        except OSError:
+            return None
+    p = git("ls-tree", "-z", rev, "--", path)
+    entries = [e for e in (p.stdout.split(b"\0") if p is not None and p.returncode == 0 else []) if e]
+    if len(entries) != 1:
+        return None
+    meta, _, name = entries[0].partition(b"\t")
+    parts = meta.split(b" ")
+    if len(parts) != 3 or parts[0] not in (b"100644", b"100755") or parts[1] != b"blob" or name != path.encode("utf-8"):
+        return None
+    q = git("cat-file", "blob", parts[2].decode("ascii", "replace"))
+    return q.stdout if q is not None and q.returncode == 0 else None
+
+
+def rev_reader(root: Path, before: str, after: str):
+    """`unselectable` の read: 2 つの commit の中身（#599）。"""
+    return lambda p: (git_blob(root, before, p), git_blob(root, after, p))
+
+
+def worktree_reader(root: Path, before: str):
+    """`unselectable` の read: commit before の中身と、 作業ツリーの中身（symlink と普通のファイルでない物は None。 #599）。"""
+    def read(p: str) -> tuple:
+        f = root / p
+        after = f.read_bytes() if f.is_file() and not f.is_symlink() else None
+        return git_blob(root, before, p), after
+    return read
 
 
 def changed_files(root: Path, merge_base: str) -> list:
@@ -1126,7 +1202,7 @@ def _main(a: argparse.Namespace, state: dict) -> int:
     if not plan.jobs:
         raise Stop("Pull Request で動く workflow がありません")
     versions = sorted(plan.pythons) or [f"{sys.version_info[0]}.{sys.version_info[1]}"]
-    stop = unselectable(changed)
+    stop = unselectable(changed, worktree_reader(root, merge_base))
     base_tests = None
     if any(p.startswith(WORKFLOWS) for p in changed):
         try:

@@ -25,6 +25,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+# 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
+# `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す物に書く
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 

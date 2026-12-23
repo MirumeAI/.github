@@ -27,6 +27,7 @@
 #     `git tag` の作成・削除・付け替えと、 タグの push・削除を止める
 #     （一覧と確かめは通す。 人が自分のターミナルで打つタグは止めない）
 #   - **効いているガードと設定・読み込み元の clone は、 shell の命令でも git でも書き換えさせない**（#594）。
+#     読み込み元の clone の作業ツリーの中のファイルは、 Edit・Write でも書き換えさせない（利用者の選択 10-a）。
 #     どこが「効いている」かは、 下の「効いているガードと設定・読み込み元の clone・外から渡す git の設定・門の印の行」。
 #     外から渡す git の設定（GIT_CONFIG_* など）があるときの git の書き込みと、 門の決まりの裏打ち
 #     （`Human Verification:`・`Human Adjudication:` で始まる行を書く gh・git の文と、 head を固定しない gh pr merge）も止める
@@ -82,6 +83,7 @@ fi
 # **拒否の向きにしか効かない。**
 [ -z "${MIRUME_GUARD_TEST_INTERNAL_ERROR:-}" ] || exit 3
 
+RS_HINT="読み込み元の clone（家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定のフックが指すガードの clone）は main のまま変えず、 \`git -C <道> pull --ff-only\` だけで最新にします（個人の設定のフックがこの clone のガードを流し、 共通ルールもここから読むため）。 直すときは、 その clone の中で \`python3 ~/.claude/scripts/work-setup.py worktree <Issue 番号> <feature|fix|experiment> <短い説明>\` で Issue ごとの作業ツリーを作り、 そこで直して Pull Request にしてください。"
 TAG_HINT_NEW="新しい Product Release のタグは、 Core の maintainer（人）が自分のターミナルで打ちます。 Agent は命令の案と確かめだけを出してください。"
 TAG_HINT_KEEP="タグは消さない・動かさない（LEGACY を含む）。 Agent は、 タグの push・削除・付け替えの命令も、 その案も出しません。"
 RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変えない・消さない。 今は GitHub Actions を使わないので、 CI も Release を作りません（作る仕組みは後で決める）。"
@@ -275,6 +277,31 @@ if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
                             tag = "@@FILE@@"
                 except (OSError, UnicodeDecodeError, ValueError):
                     pass
+    # **読み込み元の clone の作業ツリーの中は、 Edit・Write で書かせない**（#594。 2026-12-23 の利用者の選択 10-a）。
+    # 読み込み元の clone は、 家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定のフックが指す
+    # ガードの clone（下の命令の照らしの _rs_roots と同じ。 実の道で比べる）。 そこから作った作業ツリーは当たらない
+    import os, re
+    home = os.environ.get("HOME") or ""
+    if p and home and tag == "@@FILE@@":
+        roots = {os.path.realpath(os.path.join(home, "MirumeAI", n)) for n in ("development-docs", ".github")}
+        for n in ("settings.json", "settings.local.json"):
+            try:
+                with open(os.path.join(home, ".claude", n), encoding="utf-8", errors="replace") as f:
+                    t = f.read(1 << 20)
+            except OSError:
+                continue
+            for m in re.finditer(r"([^\s\"\x27`;|&<>()=\\]+)/\.claude/hooks/", t):
+                q = m.group(1)
+                for k in ("${HOME}", "$HOME", "~"):
+                    if q == k or q.startswith(k + "/"):
+                        q = home + q[len(k):]
+                        break
+                if q.startswith("/"):
+                    roots.add(os.path.realpath(q))
+        ab = os.path.normpath(os.path.abspath(os.path.expanduser(raw.replace("\\", "/"))))
+        for real in (ab, os.path.realpath(ab)):
+            if any(real == r or real.startswith(r.rstrip("/") + "/") for r in roots):
+                tag = "@@RSFILE@@"
     print(tag + p)
 else:
     print("@@CMD@@" + str(ti.get("command") or ""))
@@ -284,7 +311,7 @@ else:
 # 何も出さずに終わる）。 決まった印で始まる出力のときだけ先へ進む。
 case "$CMD" in
   "@@PARSE_ERROR@@") deny "入力を解釈できない" "" ;;
-  "@@FILE@@"*|"@@CMD@@"*|"@@DEVYAML@@"*) ;;
+  "@@FILE@@"*|"@@CMD@@"*|"@@DEVYAML@@"*|"@@RSFILE@@"*) ;;
   *) deny "python3 の出力を読めない（python3 が正しく動いていない）" "python3 -c 'print(1)' が動くかを確かめてください。" ;;
 esac
 
@@ -296,8 +323,11 @@ esac
 # merge の後に、正本（.github の main）から写して同期する。人が手でファイルを写す必要はない。
 # Edit・Write はどの .claude/ の物も止める。 shell の命令は、 効いている物（家・読み込み元の clone・いまのセッションの
 # project・作業 Branch でない checkout の物）への書き込みだけを止め、 作業 Branch の作業ツリーの写しへの写し（案を
-# Pull Request にする道）は通す（#594。 下の「効いているガードと設定・読み込み元の clone…」）。
+# Pull Request にする道）は通す（#594。 下の「効いているガードと設定・読み込み元の clone…」）。 読み込み元の clone の
+# 作業ツリーの中は、 Edit・Write も shell の命令も、 どのファイルでも止める（上の入力の読み方の @@RSFILE@@。 #594）。
 case "$CMD" in
+  "@@RSFILE@@"*)
+    deny "読み込み元の clone の作業ツリーのファイルの書き換え: ${CMD#@@RSFILE@@}" "$RS_HINT" ;;
   "@@DEVYAML@@"*)
     deny "案件のフォルダの versions.dev.yaml の書き込み: ${CMD#@@DEVYAML@@}" \
          "案件のフォルダには versions.dev.yaml を置きません（管理者も作業者も。 MirumeAI/development-docs#1209 の決定 4-a）。 Release していない Core を製品と試すのは、 プラットフォームのセッションが ~/.cache/mirumeai/try/ の下で行います。 マシンビジョンの実機 PC の組（同じ場所の versions.yaml が core_set: machine_vision）は通します。" ;;
@@ -1915,7 +1945,9 @@ def _place_lines(cmds):
 #     効いていない（Pull Request のために shell で直してよい）のは、 作業 Branch の checkout の中の写しで、 上の家・
 #     読み込み元の clone・いまのセッションの project でない物だけ。 Claude の Edit・Write は、 前と同じく、 どの
 #     .claude/hooks/・settings*.json も止める（上の「ファイル編集の保護」）
-#   - G-2 の一部: 読み込み元の clone の .git への shell の書き込み（HEAD・設定・ref を替える）
+#   - G-2 の一部: 読み込み元の clone の作業ツリーの中（.git も。 共通ルールの CLAUDE.md などの決まりの文書を含む）への
+#     shell の書き込み（2026-12-23 の利用者の選択 10-a。 Edit・Write は上の「ファイル編集の保護」で止める）。 中で何を
+#     書くか読めない道具とスクリプトの引数の道と、 道具が書く __pycache__ は見分けない
 #   - G-3 の一部: 個人の設定のフックを入れる・外す道具（install-user-hooks.py）を、 見るだけの形でなく流す
 #   - G-4: 外から渡す git の設定（GIT_CONFIG_*・HOME・XDG_CONFIG_HOME の代入と export、 -c include.*・includeIf.*・
 #     branch.<名前>.merge・remote・pushRemote・remote.pushDefault、 --config-env）があるときの git の書き込み
@@ -2023,22 +2055,20 @@ def _effective(D):
 
 def _prot(q):
     """絶対の道 q が、 効いているガードと設定（.claude そのもの・settings.json・settings.local.json・hooks/ とその下）
-    か、 読み込み元の clone の .git（とその下）なら理由。 違えば None。 名前は Edit・Write の保護と同じく、 大文字と
-    小文字と、 各部分の末尾の空白と点を見ない"""
+    か、 読み込み元の clone の作業ツリーの中（.git も。 #594 の利用者の選択 10-a）なら理由。 違えば None。 ガードと設定の
+    名前は Edit・Write の保護と同じく、 大文字と小文字と、 各部分の末尾の空白と点を見ない"""
     comps = q.split('/')
     for k in range(1, len(comps)):
         c = comps[k].lower().rstrip(' .') or comps[k]
-        if c not in ('.claude', '.git'):
+        if c != '.claude':
             continue
         D = '/'.join(comps[:k]) or '/'
-        if c == '.git':
-            if _rp(D) in RS:
-                return 'rs', '読み込み元の clone の .git（' + q + '）'
-            continue
         rest = [x.lower().rstrip(' .') or x for x in comps[k + 1:] if x]
         if (not rest or rest[0] == 'hooks' or (len(rest) == 1 and rest[0] in ('settings.json', 'settings.local.json'))) \
                 and _effective(D):
             return 'guard', '効いているガード・設定（' + q + '）'
+    if any(q == r or q.startswith(r.rstrip('/') + '/') for r in RS):
+        return 'rs', '読み込み元の clone の作業ツリー（' + q + '）'
     return None
 
 
@@ -2146,7 +2176,9 @@ def _inplace(h, args):
 
 
 def _gen(words, cwd):
-    """読むだけの命令でない命令の語が指す道（--旗=道 の道も）。 .claude・.git を含む語だけを見る"""
+    """読むだけの命令でない命令の語が指す道（--旗=道 の道も）。 .claude・.git を含む語だけを見る。 中で何を書くか読めない
+    命令（道具・スクリプト）の引数の道は、 読み込み元の clone の作業ツリーの中の物でも、 .claude・.git を含まなければ
+    当てない（その clone の中で道具を流すときの誤検知を増やさない。 #594）"""
     out = []
     for w in words:
         for p in ([w, w.split('=', 1)[1]] if w.startswith('-') and '=' in w else [w]):
@@ -2154,6 +2186,48 @@ def _gen(words, cwd):
             if '.claude' in lw or '.git' in lw:
                 out.append(_hit(p, cwd))
     return _first(out)
+
+
+def _lits(text):
+    """text の中の文字列の値のうち、 道に見える物（/ か . を含む。 開く形の 'w' や 'utf-8' などは除く）"""
+    out = []
+    for m in STRLIT.finditer(text):
+        s = m.group(2) if m.group(1) else m.group(4)
+        if s and ('/' in s or '.' in s) and not re.fullmatch(r'[rwxabtU+]{1,4}', s):
+            out.append(s)
+    return out
+
+
+def _write_lits(code, py):
+    """コードの中の、 書く呼び出しが書く先に見える文字列の値。 python では、 関数の形（open(…, 'w')・os.remove(…)・
+    shutil.copy(…) など）はその呼び出しの括弧の中、 メソッドの形（Path(…).write_text(…) など）は直前の 200 字の最後の
+    値。 python でないコード（perl・ruby・node・awk）は、 書き込みの形があればコードの中のすべての値"""
+    if not py:
+        return _lits(code)
+    out = []
+    for m in CODE_WRITE.finditer(code):
+        if m.group(0).startswith('.'):
+            before = _lits(code[max(0, m.start() - 200):m.start()])
+            out += before[-1:]
+            continue
+        i = code.find('(', m.start())
+        if i < 0:
+            continue
+        depth, j, cut = 0, i, []                  # cut: 括弧のすぐ中の , の位置（引数の区切り）
+        while j < len(code) and j - i < 4000:
+            if code[j] == '(':
+                depth += 1
+            elif code[j] == ')':
+                depth -= 1
+                if depth == 0:
+                    break
+            elif code[j] == ',' and depth == 1:
+                cut.append(j)
+            j += 1
+        # shutil.copy・copy2・copyfile・copytree は、 写す元を変えない（写す先の引数だけを見る）
+        start = cut[0] if m.group(0).startswith('shutil.copy') and cut else i
+        out += _lits(code[start:j + 1])
+    return out
 
 
 def _code_hit(code, cwd, py):
@@ -2166,6 +2240,10 @@ def _code_hit(code, cwd, py):
             if p == k or p.startswith(k + '/'):
                 p = (HOME or k) + p[len(k):]
                 break
+        r = _hit(p, cwd)
+        if r:
+            return r
+    for p in (_write_lits(code, py) if RS else ()):  # 読み込み元の clone の作業ツリーの中へ書く呼び出しの道（#594）
         r = _hit(p, cwd)
         if r:
             return r
@@ -2281,7 +2359,21 @@ def _g3_cmd(h, head, args, cwd):
                 if x not in READ_HEADS or (x in ('sed', 'perl') and _inplace(x, rest)) \
                         or (x in ('awk', 'gawk', 'mawk') and 'inplace' in vals):
                     bad = True
-        return _gen([v for v, r in args if r], cwd) if bad else None
+        if not bad:
+            return None
+        roots, k = [], 0                          # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
+        while k < len(args):
+            v, r = args[k]
+            if r and v in ('-H', '-L', '-P'):
+                k += 1; continue
+            if r and v == '-D':
+                k += 2; continue
+            if r and v.startswith('-O'):
+                k += 1; continue
+            if not r or v.startswith(('-', '(', '!', ')')):
+                break
+            roots.append(v); k += 1
+        return _first(_anc(p, cwd) for p in (roots or ['.']))
     if h == 'zip':
         return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
     if HD_PYTHON.fullmatch(h):
@@ -2495,7 +2587,6 @@ SEG_DK="${SEG_F[3]:-}"; SEG_DT="${SEG_F[4]:-}"; RS_ROOTS=("${SEG_F[@]:5}")
 case "$SEG_CX$SEG_WR" in [01][01]) ;; *) deny "python3 の出力を読めない（頭の行）" "" ;; esac
 case "$SEG_NRAW" in ''|*[!0-9]*) deny "python3 の出力を読めない（頭の行）" "" ;; esac
 
-RS_HINT="読み込み元の clone（家の下の MirumeAI/development-docs・MirumeAI/.github）は main のまま変えず、 \`git -C <道> pull --ff-only\` だけで最新にします（個人の設定のフックがこの clone のガードを流すため）。 作業は Issue ごとの作業ツリーで行ってください。"
 GUARD_HINT="効いているガードと設定（家の .claude/、 読み込み元の clone・いまのセッションの project・作業 Branch でない checkout の .claude/settings*.json と .claude/hooks/）は、 shell の命令でも書き換えません。 ガードの変更は MirumeAI/.github の Pull Request で案を出し（案は作業 Branch の作業ツリーの写しへ）、 人の承認と merge の後に正本から写して同期してください。"
 # 上の Python が決めた止める理由（#594。 G-3・G-2 の .git・G-4・G-5）
 case "$SEG_DK" in

@@ -2251,6 +2251,13 @@ ABSENT = "deploy/bundle/test_install_venvs.py"
 OPERATION = "00_management/current_github_operation.md"
 #: 試験の正本のガードの回帰テスト（件数だけを出す。 正本の main の件数は 41）
 FAKE_GUARD_TEST = "#!/bin/bash\necho '合格 41 / 不合格 0'\n"
+#: 写しの組の後ろの物（ガードの主の script）と、 やめた写しを確認なしに流す許可の行と、 それを持つ設定（#611）
+MAIN_PY = ".claude/hooks/guard_main.py"
+SETTINGS = ".claude/settings.json"
+RULE = "Bash(bash scripts/ci/test_guard_main.sh:*)"
+SETTINGS_TEXT = ('{\n  "permissions": {\n    "allow": [\n      "Bash(git status:*)",\n      "' + RULE + '",\n'
+                 '      "Bash(gh auth status)"\n    ],\n    "deny": []\n  }\n}\n')
+RULE_LINE = '      "' + RULE + '",\n'
 
 
 class Link(str):
@@ -2549,6 +2556,96 @@ class SyncGateTest(unittest.TestCase):
         self.assertIn(f"  - `{GUARD}`: `MirumeAI/.github#13`（merge 済み。merge した head を名指しした門の記録のコメントは"
                       "見つからない）\n", out)
         self.assertIn("知らせ: ガードの写しを含みます。merge の後に、手元のガードの hash が正本と同じことと回帰テストを", err)
+
+    def test_the_three_fixed_forms_pass(self) -> None:
+        # 写しの中身の置き換えのほかに、 決まった 3 つの形だけを通す（2026-12-23 の利用者の決定 27-a。 #611）: 写しの組の
+        # 後ろの物を足す・やめた写しを消す・設定から決まった許可の行だけを外す
+        self.assertEqual(G._sync_tools().PAIRS, ((GUARD, MAIN_PY),))
+        self.assertEqual(G._sync_tools().RETIRED_RULES, {GUARD_TEST: (RULE,)})
+        w = self.world("forms", main_files={SETTINGS: SETTINGS_TEXT})
+        w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+        w.change({MAIN_PY: "m1\n", GUARD_TEST: None, SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        for line in ("- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、下の決まった形だけ: 写し "
+                     f"`{MAIN_PY}`・`{COPY}`\n",
+                     f"  - `{MAIN_PY}`: `MirumeAI/.github#30`（merge 済み。",
+                     "- 写しの中身の置き換えでない、決まった形の差（2026-12-23 の利用者の決定 27-a。`MirumeAI/.github#611` の"
+                     "コメント。どれも道具が照らした）:\n",
+                     f"  - 組の写しを足す: `{MAIN_PY}`（組の前の物 `{GUARD}` が head にある。道・mode・中身は正本の main と"
+                     "バイトまで同じ。出どころは上の並び）\n",
+                     f"  - やめた写し（`copy_sync_check.RETIRED`）を消す: `{GUARD_TEST}`（消した中身の sha256 "
+                     f"`{sha256(FAKE_GUARD_TEST)}`。`.ci-copy-allow` に無い）\n",
+                     "  - 設定（`.claude/settings.json`）から、やめた写しを確認なしに流す決まった許可の行だけを外す: "
+                     f"`{RULE}`（ほかの行はバイトまで同じ）\n",
+                     "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。",
+                     f"- `{MAIN_PY}`: 無い（組の写しを足す） → `{sha256('m1' + chr(10))}`\n"):
+            self.assertIn(line, out)
+        self.assertIn("知らせ: ガードの写しを含みます。", err)
+        # 決まった形が 1 つだけでも通る（写しを手で消した後に残った許可の行だけを外す）
+        w = self.world("rule-only", main_files={SETTINGS: SETTINGS_TEXT, GUARD_TEST: None})
+        w.change({COPY: "v1\n", SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、下の決まった形だけ: 写し なし\n", out)
+        # 決まった形が無ければ、 記録は前の形のまま
+        rc, out, err = self.w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("決まった形", out)
+
+    def test_other_forms_still_fall_back(self) -> None:
+        # 決まった 3 つの形から 1 字でも外れたら、 今までどおり今の門へ戻す（#611）
+        drop = SETTINGS_TEXT.replace(RULE_LINE, "")
+        other = '      "Bash(git status:*)",\n'
+        cases = (
+            # (1) 組の前の物が head に無い・中身が正本と違う・正本の main に無い・組の後ろでない写しを足す
+            ("no-front", {GUARD: None}, True, {MAIN_PY: "m1\n"},
+             f"(a) 組の写し `{MAIN_PY}` を足すのに、組の前の物 `{GUARD}` が head に普通のファイルでありません"),
+            ("other-bytes", {}, True, {MAIN_PY: "m2\n"}, f"(b) 写し `{MAIN_PY}` の中身が、正本の main"),
+            ("not-in-canon", {}, False, {MAIN_PY: "m1\n"}, f"(b) 写し `{MAIN_PY}` が、正本の main"),
+            ("link", {}, True, {MAIN_PY: Link("m1")}, f"(a) 組の写し `{MAIN_PY}` を足す差が、普通のファイルを足す差では"),
+            # (2) やめた写しを消さずに変える・.ci-copy-allow にあるやめた写しを消す・やめた写しでない写しを消す
+            ("retired-edit", {}, False, {GUARD_TEST: "x\n"}, f"(a) やめた写し `{GUARD_TEST}` の差が、普通のファイルを消す差では"),
+            ("retired-allowed", {".ci-copy-allow": f"{GUARD_TEST}  # 理由\n"}, False, {GUARD_TEST: None},
+             f"(c) やめた写しの道 `{GUARD_TEST}` が、この Repository の `.ci-copy-allow` にあります"),
+            ("shared-delete", {}, False, {TOOL: None}, f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは"),
+            # (3) ほかの行も変える・ほかの許可の行を外す・行を足す・決まった行を一覧の終わりの形（`,` 無し）で外す・
+            # 拒否の一覧から外す・やめた写しを .ci-copy-allow に書いたのに外す・設定を足す・読めない JSON
+            ("rule-and-more", {SETTINGS: SETTINGS_TEXT}, False,
+             {SETTINGS: drop.replace('"deny": []', '"deny": ["x"]')}, "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("other-rule", {SETTINGS: SETTINGS_TEXT}, False, {SETTINGS: SETTINGS_TEXT.replace(other, "")},
+             "(a) `.claude/settings.json` から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません"),
+            ("add-line", {SETTINGS: drop}, False, {SETTINGS: SETTINGS_TEXT},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("last-form", {SETTINGS: drop.replace('"Bash(gh auth status)"\n', f'"Bash(gh auth status)",\n      "{RULE}"\n')},
+             False, {SETTINGS: drop}, "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("deny", {SETTINGS: drop.replace('"deny": []', f'"deny": [\n{RULE_LINE}      "y"\n    ]')}, False,
+             {SETTINGS: drop.replace('"deny": []', '"deny": [\n      "y"\n    ]')},
+             "(a) `.claude/settings.json` の差が、許可の一覧から決まった行を除いただけの中身ではありません"),
+            ("rule-allowed", {SETTINGS: SETTINGS_TEXT, ".ci-copy-allow": f"{GUARD_TEST}  # 理由\n"}, False,
+             {SETTINGS: drop}, "(a) `.claude/settings.json` から外した行が、やめた写しを確認なしに流す決まった許可の行では"),
+            ("settings-new", {}, False, {SETTINGS: SETTINGS_TEXT}, "(a) `.claude/settings.json` の差が、普通のファイルの中身の置き換えでは"),
+            ("settings-bad", {SETTINGS: SETTINGS_TEXT}, False, {SETTINGS: "{\n"}, "(a) `.claude/settings.json` を JSON として読めません"),
+        )
+        for name, main_files, canon_has, files, word in cases:
+            with self.subTest(name=name):
+                w = self.world(f"f-{name}", main_files=main_files)
+                if canon_has:
+                    w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+                w.change(files)
+                self.assertMiss(w.sync(), word)
+        # 足した組の写しの mode が正本と違う
+        w = self.world("f-mode")
+        w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+        w.change({MAIN_PY: "m1\n"})
+        (w.wt / MAIN_PY).chmod(0o755)
+        w.change({})
+        self.assertMiss(w.sync(), f"(b) 足した組の写し `{MAIN_PY}` の mode が、正本の main")
+        # 足した組の写しの出どころの正本の commit に、 Pull Request の番号が無い
+        w = self.world("f-bare")
+        w.advance_canon({MAIN_PY: "m1\n"}, "番号の無い commit")
+        w.change({MAIN_PY: "m1\n"})
+        self.assertMiss(w.sync(), f"(d) 写し `{MAIN_PY}` の中身を変えた正本の commit")
 
     def test_the_guard_kinds_are_the_kinds_of_the_sync_tool(self) -> None:
         # ガードの写しの種類は、 写しの同期の道具の種類の名前と道の先頭で決める（名前がずれると、 ガードの写しを見落とす）

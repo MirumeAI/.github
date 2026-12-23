@@ -8,7 +8,9 @@ Verification と各 Core の試験の段で流し、 各 Core の変異の job �
 
 守ること（小さな偽のリポジトリで確かめる）:
   ・壊す前から落ちる検査があれば、 壊さずに失敗を返し、 どれが落ちたかを言う。 通る検査なら壊して確かめる。
-    まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前を出す（subTest の値は出さない。 #388）
+    まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前を出す（subTest の値は出さない。 #388）。
+    まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（ファイル・行・関数と例外の名前）も出し、 試験の中の値と文は
+    出さず、 手元の道は記号にする（#625）。 外から止める試験は、 落ちたら仕組みの出力の末尾と終了コードを失敗の文に出す
   ・通ってしまった行・壊す対象が見つからない行・壊す先のファイルが無い行は失敗。 通ってしまった行は、 何が
     起きたのか（出力の末尾）を出す。 行ごとに写しを元へ戻す。 検査ごとの一時の作業ルートを渡して消し、
     バイトコードを書かせない。 `script:` の `.sh` は bash で流す
@@ -181,6 +183,65 @@ class BaselineTest(_Repo, unittest.TestCase):
         self.assertNotIn("value_of_the_test", out, "subTest の値を出した")
         # 名前の行が無ければ、 無いと言う（合否は変えない）
         self.assertIn("落ちた試験の行（FAIL:・ERROR:）が無い", E._failed_together([]))
+
+    def test_checks_that_fail_only_together_record_where_they_failed(self) -> None:
+        """まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（写しの中の
+        ファイル・行・関数）と例外の名前を出す。 例外の文・assert の文・subTest の値は出さない（#625）。"""
+        self.write("test_pair_a.py", "import builtins\nimport unittest\n\n\nclass A(unittest.TestCase):\n"
+                                     "    def test_a(self):\n        builtins.mirume_pair = True\n")
+        self.write("test_pair_b.py", "import builtins\nimport unittest\n\n\nclass B(unittest.TestCase):\n"
+                                     "    def test_b(self):\n"
+                                     "        with self.subTest(value='value_of_the_test'):\n"
+                                     "            self.assertFalse(getattr(builtins, 'mirume_pair', False), 'text_of_the_assert')\n\n"
+                                     "    def test_c(self):\n"
+                                     "        if getattr(builtins, 'mirume_pair', False):\n"
+                                     "            raise RuntimeError('text_of_the_error')\n")
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_a"),
+                ("守り 2: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_b")]
+        code, out = self.main(rows=rows)
+        self.assertEqual(code, 1, out)
+        self.assertIn("      | まとめた実行の終了コード 1。 落ちた所（試験の中の値と文は出さない。 手元の道は記号）:\n", out)
+        self.assertRegex(out, r"      \| ERROR: test_c \(test_pair_b\.B[.a-z_]*\)\n(      \|   .*\n)*"
+                              r"      \|   <写し>/test_pair_b\.py:12（test_c）\n      \|   → RuntimeError\n")
+        self.assertRegex(out, r"      \| FAIL: test_b \(test_pair_b\.B[.a-z_]*\)\n(      \|   .*\n)*"
+                              r"      \|   <写し>/test_pair_b\.py:8（test_b）\n      \|   → AssertionError\n")
+        for word in ("text_of_the_error", "text_of_the_assert", "value_of_the_test", str(self.tmp), tempfile.gettempdir()):
+            self.assertNotIn(word, out, "試験の中の文と値・手元の道を出した")
+
+    def test_failure_places_keep_only_places_and_names(self) -> None:
+        """落ちた所は、 試験ごとに内側から 12 まで・試験は 10 件まで。 道は記号にし、 例外の文は出さない（#625）。"""
+        sep, dash = "=" * 70, "-" * 70
+        copy = self.tmp / "copy"
+        inner = [f'  File "{copy}/pkg/m{i}.py", line {i + 1}, in f{i}\n    secret_line_{i}()' for i in range(20)]
+        block = "\n".join([sep, "ERROR: test_x (pkg.test_m.T) [secret_subtest] (value=1)", dash,
+                           "Traceback (most recent call last):",
+                           f'  File "{sys.prefix}/lib/subprocess.py", line 5, in wait\n    x()',
+                           '  File "/elsewhere/deep/tool.py", line 7, in run\n    y()',
+                           '  File "relative/mod.py", line 9, in g\n    z()',
+                           *inner, "subprocess.TimeoutExpired: Command 'secret_command' timed out after 20 seconds",
+                           "secret_continued_line: more", "",
+                           "During handling of the above exception, another exception occurred:", "",
+                           "Traceback (most recent call last):",
+                           f'  File "{copy}/pkg/test_m.py", line 3, in test_x\n    w()',
+                           "AssertionError: secret_assert", ""])
+        got = E.failure_places(block + "\n" + dash + "\nRan 1 test in 0.1s\n", copy)
+        self.assertEqual(got[0], "ERROR: test_x (pkg.test_m.T)")
+        self.assertEqual(len(got), 1 + E.PLACES_FRAMES + 1, got)
+        self.assertEqual(got[-2], "  <写し>/pkg/test_m.py:3（test_x）")
+        self.assertEqual(got[-1], "  → subprocess.TimeoutExpired → AssertionError")
+        self.assertIn("  <写し>/pkg/m19.py:20（f19）", got)
+        self.assertNotIn("  <写し>/pkg/m0.py:1（f0）", got, "内側から 12 までにしていない")
+        self.assertNotIn("secret", "\n".join(got))
+        self.assertNotIn(str(copy), "\n".join(got))
+        # Python の置き場・ほかの絶対の道・相対の道
+        few = E.failure_places(block.replace("\n".join(inner) + "\n", ""), copy)
+        self.assertIn("  <python>/lib/subprocess.py:5（wait）", few)
+        self.assertIn("  <道>/tool.py:7（run）", few)
+        self.assertIn("  relative/mod.py:9（g）", few)
+        # 試験は 10 件まで
+        many = E.failure_places("\n".join([block] * 12), copy)
+        self.assertEqual(sum(1 for ln in many if ln.startswith("ERROR: ")), E.PLACES_TESTS)
+        self.assertEqual(many[-1], "（ほかに落ちた試験の所は出さない。 10 件まで）")
 
     def test_a_check_that_passes_is_still_used_to_break(self) -> None:
         code, out = self.main("test_guard")
@@ -647,12 +708,19 @@ class SignalTest(_Repo, unittest.TestCase):
         self.write("test_hang.py", _hang_test(pids, 10))
         temp = self.tmp / "temp"
         temp.mkdir()
-        proc = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ENGINE), str(self.repo)],
-                                env={**os.environ, "TMPDIR": str(temp)}, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+        # 仕組みの出力は、 落ちたときに失敗の文へ出す（まとめて流したときだけ落ちたときに、 原因を追うため。 #625）
+        said = self.tmp / "driver.txt"
+        with open(said, "wb") as fh:
+            proc = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ENGINE), str(self.repo)],
+                                    env={**os.environ, "TMPDIR": str(temp)}, stdout=fh, stderr=subprocess.STDOUT)
 
         def started() -> "list[int]":
             return [int(n) for n in pids.read_text(encoding="utf-8").split()] if pids.exists() else []
+
+        def why(what: str) -> str:
+            lines = said.read_text(encoding="utf-8", errors="replace").splitlines() if said.exists() else []
+            return (f"{what}（終了コード {proc.poll()}・始めてから {time.monotonic() - t0:.1f} 秒）。 仕組みの出力の末尾:\n"
+                    + "\n".join(lines[-20:]))
 
         def kill_left() -> None:
             for pid in [proc.pid, *started()]:
@@ -660,12 +728,18 @@ class SignalTest(_Repo, unittest.TestCase):
                     os.kill(pid, signal.SIGKILL)
             proc.wait()
         self.addCleanup(kill_left)
-        end = time.monotonic() + 30
+        t0 = time.monotonic()
+        end = t0 + 30
         while len(started()) < 2 and proc.poll() is None and time.monotonic() < end:
             time.sleep(0.05)
-        self.assertEqual(len(started()), 2, "止まる検査が始まらなかった")
+        self.assertEqual(len(started()), 2, why("止まる検査が始まらなかった"))
         proc.send_signal(signal.SIGTERM)
-        self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+        sent = time.monotonic()
+        try:
+            code = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail(why(f"SIGTERM から {time.monotonic() - sent:.1f} 秒たっても終わらない"))
+        self.assertEqual(code, 128 + signal.SIGTERM, why(f"SIGTERM から {time.monotonic() - sent:.1f} 秒で終わった"))
         self.assertEqual(_left(started()), [], "外から止めたのに、 検査の処理の組が残った")
         self.assertEqual(list(temp.iterdir()), [], "外から止めたのに、 一時のフォルダ（写し）を残した")
 

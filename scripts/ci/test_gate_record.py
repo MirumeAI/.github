@@ -25,6 +25,12 @@
   ・Reviewer を立てていない記録（`reviews: "not_requested"`）は、 Reviewer の回なしに門の記録を作り、 人の判断が要る変更かは
     作成者の読みだけで受ける（当たるなら決まった形の人の判断を求める）。 立てた記録（`rounds`）は今までどおり Reviewer の
     結果を照らし、 どちらの項も無い・食い違う・知らない値の記録は止まる。 引き継ぎは人の判断だけを同じ照らしで（#477）
+  ・Pull Request の正味の差に守りの境のファイルがあれば、 作成者と Reviewer の読みに関わらず、 人の判断なしに通さない。
+    Reviewer を立てた写しの部分（正本の main と道・mode・中身まで同じで `.ci-copy-allow` に無い写し）だけは外す。 守りの境の
+    ファイルの無い Pull Request・取り込んだ main の差にだけある物・`gate --sync` は今どおり（#593 の M-1）
+  ・Reviewer の最後の結果は、 回の並びでなく見た head で決める（merge する head を見た回を先に使う。 #593 の M-2）
+  ・Pull Request のコメントに Reviewer の最後の報告の形（4 行）があれば、 `reviews: "not_requested"` と写しの同期の形を断る
+    （#593 の M-3）
 
 GitHub は、 手元の bare repository と、 gh の代わりの小さな道具でまねる。
 """
@@ -189,7 +195,7 @@ class World:
         git("init", "-q", self.canon_root)
         self.db = {"calls": [], "canonical": self.canon, "origins": {self.slug: str(self.origin)}, "prs": {"7": {
             "url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
-            "baseRefName": "main", "isDraft": True, "mergeCommit": None,
+            "baseRefName": "main", "isDraft": True, "mergeCommit": None, "comments": [],
             "body": "## 確認結果\r\n\r\n- [x] 通った\r\n\r\n" + self.line(self.first) + "\r\n\r\n## 影響範囲\r\n"}}}
         self.n = 0
 
@@ -647,7 +653,7 @@ class GateTest(Base):
             "### 人の判断が要る変更か", "",
             "当たらない（作成者・A・B の読みが同じ）。変えたのは試験だけ。", "",
             "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
-            "人の判断が要る変更の読み）は満たす。道具が見ない条件（development-docs の "
+            "人の判断が要る変更の読み・守りの境のファイル）は満たす。道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
@@ -813,9 +819,14 @@ class GateTest(Base):
         self.assertStops(self.w.gate(rounds=rounds), "Reviewer B の最後の結果が、merge する head を見ていません")
         rounds = [{"name": "1 回目", "head": self.w.head, "a": ok()}]
         self.assertStops(self.w.gate(rounds=rounds), "Reviewer B の結果がありません")
-        rounds = [{"name": "1 回目", "head": self.w.head, "a": ok(), "b": ok()},
+        rounds = [{"name": "1 回目", "head": self.w.first, "a": ok()},
                   {"name": "確かめ直し", "head": self.w.first, "a": ok(), "b": ok()}]
         self.assertStops(self.w.gate(rounds=rounds), "Reviewer A の最後の結果が")
+        # 最後の結果は、 回の並びでなく見た head で決める（#593 の M-2）。 merge する head を見た回の後に、 前の head を見た
+        # 回を並べても、 merge する head を見た回の結果を使う
+        rounds = [{"name": "1 回目", "head": self.w.head, "a": ok(), "b": ok()},
+                  {"name": "確かめ直し", "head": self.w.first, "a": ok(), "b": ok()}]
+        self.assertEqual(self.w.gate(rounds=rounds)[0], 0)
 
     def test_nonzero_counts_stop(self) -> None:
         for role in ("a", "b"):
@@ -1548,11 +1559,13 @@ class NoReviewTest(Base):
             "- External Task: 文書の PR を後に merge する", "- Backlog: 場面を足す（#9）", "",
             "### 人の判断が要る変更か", "",
             "当たらない（作成者の読み。Reviewer は立てていない）。変えたのは試験だけ。", "",
-            "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・In-PR の残り・"
-            "人の判断が要る変更の読み〔作成者の読み〕）は満たす。道具が見ない条件（development-docs の "
+            "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Pull Request のコメントに Reviewer の"
+            "最後の報告の形が無いこと・In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕・守りの境のファイル）は満たす。"
+            "道具が見ない条件（development-docs の "
             "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。人が Reviewer を頼んでいないか・"
-            "Reviewer を立てていないか〔頼まれずに立てた・頼みを取り下げたときも、立てて結果が出たら立てた Pull Request で、"
-            "reviews を requested にして結果を渡す。記録の reviews は Agent が書いた〕・follow-up の判断の中身・"
+            "Reviewer を立てていないか〔道具はコメントの報告の形だけを見分ける。頼まれずに立てた・頼みを取り下げたときも、"
+            "立てて結果が出たら立てた Pull Request で、reviews を requested にして結果を渡す。記録の reviews は Agent が書いた〕・"
+            "follow-up の判断の中身・"
             "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
@@ -1719,8 +1732,10 @@ class MutationGateTest(Base):
                 self.assertEqual((rc, out), (1, ""), err)
                 self.assertIn(f"Pull Request の差に選べない変更（`{name}`）（scoped_check の UNSELECTABLE_DIRS・"
                               "UNSELECTABLE_NAMES）があるのに、検査は変異の行を絞っています（選んだ 3 行／全 2859 行）", err)
-                # 全部を流した記録なら、 同じ差でも受ける
-                rc, out, err = self.gate(w, mutations="変異 全部")
+                # 全部を流した記録なら、 同じ差でも受ける（守りの境のファイルは、 今の head を名指しした人の判断と。 #593 の M-1）
+                hr = author_only(True, True, f"PR #7（head {w.head[:12]}）の merge を承認します") \
+                    if G.guard_boundary(name) else None
+                rc, out, err = self.gate(w, mutations="変異 全部", **({"human_required": hr} if hr else {}))
                 self.assertEqual(rc, 0, err)
                 self.assertIn(ALL_MUTATIONS, out)
 
@@ -2306,7 +2321,7 @@ class SyncWorld(World):
         gh.chmod(0o755)
         self.db_path = base / "gh.json"
         self.db["prs"]["7"] = {"url": f"https://github.com/{self.slug}/pull/7", "state": "OPEN", "headRefOid": self.head,
-                               "baseRefName": "main", "isDraft": True, "mergeCommit": None, "body": ""}
+                               "baseRefName": "main", "isDraft": True, "mergeCommit": None, "body": "", "comments": []}
         self.db["origins"] = {self.slug: str(self.origin)}
 
     def change(self, files: dict, message: str = "写しを直す") -> str:
@@ -2390,9 +2405,12 @@ class SyncGateTest(unittest.TestCase):
                      "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。development-docs#966 の利用者の決定 5 により、"
                      "正本とバイトまで同じ写しは、正本の門で判断が済んだものとして扱う（development-docs#972）。\n",
                      "Pull Request の題と本文と commit の文など）",
-                     # Reviewer を立てた同期の Pull Request は、 この形に当たらない（道具は見分けない。 development-docs#1067）
+                     # Reviewer を立てた同期の Pull Request は、 この形に当たらない（道具はコメントの報告の形だけを見分ける。
+                     # development-docs#1067。 #593 の M-3）
+                     "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Pull Request のコメントに Reviewer の"
+                     "最後の報告の形が無いこと・写しの同期の照らし〔(a)〜(d)〕）は満たす。",
                      "「Merge の門」の一覧。Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、"
-                     "`--record` で立てた Reviewer の結果を照らす。development-docs#1067〕・",
+                     "`--record` で立てた Reviewer の結果を照らす。道具はコメントの報告の形だけを見分ける。development-docs#1067〕・",
                      # 揺らぎで流し直した PASS しか無いときは、 今の門へ戻す（道具は流し直しを見分けない。 development-docs#984。 #418）
                      "・揺らぎで流し直した Required Verification の PASS の記録しか無いときでないか〔そのときは照らしが通っても"
                      "この形を使わず、今の門（`gate --record`）へ戻す。写しの部分も、照らしが外れたときと同じく中身で「人の判断が"
@@ -2788,7 +2806,7 @@ class InheritTest(Base):
                      f"言葉が名指しした Pull Request #7 と head `{prev[:12]}` のうち、head は前に確かめた head で、merge する head "
                      f"`{h}` は、それに main を取り込んだだけ（上の取り込みだけの head の変化の照らしをすべて満たす）。"
                      "人の判断を引き継ぐ。\n",
-                     "人の判断が要る変更の読み・取り込みだけの head の変化の引き継ぎ）は満たす。"):
+                     "人の判断が要る変更の読み・守りの境のファイル・取り込みだけの head の変化の引き継ぎ）は満たす。"):
             self.assertIn(line, out)
         # merge の命令は、 新しい head を固定する
         cmd = err.strip().splitlines()[-1]
@@ -3122,7 +3140,8 @@ class NoReviewInheritTest(Base):
                      f"言葉が名指しした Pull Request #7 と head `{prev[:12]}` のうち、head は前に確かめた head で、merge する head "
                      f"`{h}` は、それに main を取り込んだだけ（上の取り込みだけの head の変化の照らしをすべて満たす）。"
                      "人の判断を引き継ぐ。\n",
-                     "In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕・取り込みだけの head の変化の引き継ぎ）は満たす。"):
+                     "In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕・守りの境のファイル・取り込みだけの head の変化の"
+                     "引き継ぎ）は満たす。"):
             self.assertIn(line, out)
         self.assertNotIn("Reviewer A の結果", out)
         cmd = err.strip().splitlines()[-1]
@@ -3484,6 +3503,9 @@ def canon_world(test: unittest.TestCase, workflow: str = "", gate: bytes = GATE_
     w.head = put(w.wt, {".github/workflows/basic-checks.yml":
                         "jobs:\n  c:\n    uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main\n"}, "wf")
     w.pr()["headRefOid"] = w.head
+    # Pull Request の差の workflow は守りの境のファイルなので、 門には今の head を名指しした人の判断を渡す（#593 の M-1）
+    gate = w.gate
+    w.gate = lambda **kw: gate(**{"human_required": approve(f"PR #7（head {w.head[:12]}）の merge を承認します"), **kw})
     return w
 
 
@@ -3855,6 +3877,379 @@ class DecisionTest(unittest.TestCase):
             self.assertEqual(G.main(["decision", "--record", str(path), "--out", str(out)]), 0)
         self.assertEqual(out.stat().st_mode & 0o777, 0o600)
         self.assertTrue(out.read_text(encoding="utf-8").startswith("利用者の決定（チャット）\n"))
+
+
+# ---------------------------------------------------------------- 門の守りの穴（#593。 development-docs#1253 の M-1〜M-3）
+def guard_change(w: World, files: dict) -> str:
+    """作業 Branch に `files` を入れ（None は消す）、 Pull Request の head にする。"""
+    w.head = put(w.wt, files, "x")
+    w.pr()["headRefOid"] = w.head
+    return w.head
+
+
+def names_head(w: World, head: "str | None" = None) -> str:
+    """この Pull Request と head（既定は今の head）を名指しした人の判断の言葉。"""
+    return f"PR #7（head {(head or w.head)[:12]}）の merge を承認します"
+
+
+#: 守りの境のファイルを変える Pull Request を、 作成者の読みだけで通したときの止まる文（#593 の M-1）
+GUARD_STOP = "守りの境の変更は、作成者の読みだけで人の判断を省けません"
+
+
+class GuardBoundaryTest(Base):
+    """Pull Request の正味の差に守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`）があれば、 作成者（と Reviewer）が当たらないと
+    読んでも、 人の判断（applies: true と、 今の head を名指しした言葉）なしに門を通さない（#593 の M-1。 前は守りの境の照らしを
+    main の取り込みの引き継ぎにしか使っていなかった）。"""
+
+    def not_asked(self, w: World, hr: "dict | None" = None) -> "tuple[int, str, str]":
+        return w.gate(**{**NOT_ASKED, "human_required": hr or author_only(False, False)})
+
+    def fresh(self, name: str, **kw) -> World:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        return World(Path(td.name), **kw)
+
+    def test_guard_files_in_the_pull_request_need_the_human_judgment(self) -> None:
+        for name, files in (("ガード", {".claude/hooks/guard-main.sh": "x\n"}),
+                            ("設定", {".claude/settings.json": "{}\n"}),
+                            ("Reviewer の定義", {".claude/agents/mirumeai-reviewer-a.md": "x\n"}),
+                            ("写しの許し", {".ci-copy-allow": "a  # 理由\n"}),
+                            ("検査の対象外", {"sub/.ci-ignore": "a\n"}),
+                            ("守りの検査", {"scripts/ci/basic_checks.py": "x\n"}),
+                            ("Core の守りの検査の試験", {"tests/ci/test_x.py": "x\n"}),
+                            ("workflow", {".github/workflows/ci.yml": "on: push\n"}),
+                            ("venv の道具", {"dev/make_venvs.py": "x\n"}),
+                            ("据え付けの道具", {"deploy/bundle/install_venvs.py": "x\n"}),
+                            ("ガードを入れる道具", {"install-user-hooks.py": "x\n"}),
+                            ("大文字の違い", {".Claude/Hooks/guard-main.sh": "x\n"})):
+            with self.subTest(name=name):
+                w = self.fresh(name)
+                guard_change(w, files)
+                path = next(iter(files))
+                # Reviewer を立てていない記録
+                rc, out, err = self.not_asked(w)
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn("Pull Request の差（基準の main から head）に、守りの境のファイル（`gate_record.GUARD_DIRS`・"
+                              f"`GUARD_NAMES`）が 1 個あります（`{path}`）。{GUARD_STOP}（道具は、一覧に当たるファイルを"
+                              "「人の判断が要る変更」の守りの境に当たる物として扱う。#593）。applies を true にし、merge する "
+                              "head を名指しした人の判断を取ってください", err)
+                self.assertNotIn("gh pr merge", err)
+                # Reviewer を立てた記録（作成者・A・B とも当たらないと読んだ）
+                rc, out, err = w.gate(rounds=seen(w.head))
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn("守りの境の変更は、作成者と Reviewer の読みだけで人の判断を省けません", err)
+                # 今の head を名指しした人の判断があれば通り、 門の記録に守りの境のファイルを書く
+                rc, out, err = self.not_asked(w, author_only(True, False, names_head(w)))
+                self.assertEqual(rc, 0, err)
+                self.assertIn("当たるものとして扱う（作成者は当たらないと読んだが、人の判断に回した。Reviewer は立てていない）。", out)
+                self.assertIn(f"\n\n守りの境のファイル（道具の照らし。#593）: Pull Request の差（基準の main から head）に 1 個"
+                              f"（`{path}`）。道具は「人の判断が要る変更」の守りの境に当たる物として扱い、人の判断を求めた。\n", out)
+                self.assertIn("・守りの境のファイル）は満たす。", out)
+                self.assertTrue(err.strip().splitlines()[-1].endswith(f"--match-head-commit {w.head}"), err)
+                rc, out, err = w.gate(rounds=seen(w.head), human_required=approve(names_head(w)))
+                self.assertEqual(rc, 0, err)
+                # 前の head を名指しした判断は使えない（判断の後に head が変わった）
+                self.assertStops(self.not_asked(w, author_only(True, True, names_head(w, w.first))), "merge する head と違います")
+
+    def test_removed_and_renamed_guard_files_count_too(self) -> None:
+        # 消す・名前を変える（消すと足すに分けて、 前の道で見る）・ガードの dir の名前の symlink も当たる
+        for name, files, shown in (("消す", {".claude/hooks/guard-main.sh": None}, "`.claude/hooks/guard-main.sh`"),
+                                   ("外へ移す", {".claude/hooks/guard-main.sh": None, "notes/guard-main.sh": "g\n"},
+                                    "`.claude/hooks/guard-main.sh`"),
+                                   ("dir の名前の symlink", {".claude/hooks/guard-main.sh": None,
+                                                           "x/dev": Link("../elsewhere")}, "`x/dev`")):
+            with self.subTest(name=name):
+                w = self.fresh(name)
+                put(w.wt, {".claude/hooks/guard-main.sh": "g\n"}, "main の守り")
+                git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+                git("fetch", "-q", "origin", cwd=w.wt)
+                w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
+                guard_change(w, files)
+                rc, out, err = self.not_asked(w)
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn(GUARD_STOP, err)
+                self.assertIn(shown, err)
+                self.assertNotIn("notes/guard-main.sh", err)
+
+    def test_pull_requests_without_guard_files_pass_as_before(self) -> None:
+        # 人の判断が要らない Pull Request（版の PR・文書・ふつうのコード）は、 今どおり作成者の読みだけで通る
+        for name, files in (("版の PR", {"pyproject.toml": 'version = "0.25.0"\n', "VERSION": "0.25.0\n"}),
+                            ("文書", {"docs/guide.md": "x\n", "README.md": "x\n"}),
+                            ("コード", {"src/app/settings_view.py": "x = 1\n", "tests/test_app.py": "x\n"}),
+                            ("似た名前", {"devices/x.py": "x\n", "scripts/cid/x.py": "x\n", "my.claude/x": "x\n"})):
+            with self.subTest(name=name):
+                w = self.fresh(name)
+                guard_change(w, files)
+                rc, out, err = self.not_asked(w)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("当たらない（作成者の読み。Reviewer は立てていない）。", out)
+                self.assertNotIn("守りの境のファイル（道具の照らし", out)
+                rc, out, err = w.gate(rounds=seen(w.head))
+                self.assertEqual(rc, 0, err)
+
+    def test_guard_files_only_from_main_still_carry_over_without_a_judgment(self) -> None:
+        # main を取り込んだだけで、 守りの境のファイルが取り込んだ main の差にだけあるとき（Pull Request の正味の差には無い）は、
+        # 今どおり人の判断なしに通る（取り込んだ守りの境の変更は、 それぞれの Pull Request の門を通った物。 #496）
+        w = self.w
+        real_canon(w)
+        land(w, {".claude/hooks/guard-main.sh": "g\n", "scripts/ci/basic_checks.py": "s\n"}, 20, "main1")
+        merge_main(w)
+        rc, out, err = self.not_asked(w)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("当たらない（作成者の読み。Reviewer は立てていない）。", out)
+        self.assertNotIn("守りの境のファイル（道具の照らし", out)
+
+    def test_customer_paths_are_not_shown(self) -> None:
+        w = self.fresh("cust", repo=SECRET, wt_name=f"{SECRET}-wt")
+        guard_change(w, {f".claude/hooks/{SECRET}.sh": "x\n"})
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record",
+                             w.record(**NOT_ASKED, human_required=author_only(False, False)), "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が 1 個あります。" + GUARD_STOP, err)
+        self.assertNotIn(SECRET, err)
+        self.assertNotIn("alpha", err)
+        target = w.base / "gate.md"
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record",
+                             w.record(**NOT_ASKED, human_required=author_only(True, True, names_head(w))), "--out", target)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("守りの境のファイル（道具の照らし。#593）: Pull Request の差（基準の main から head）に 1 個。",
+                      target.read_text(encoding="utf-8"))
+        self.assertNotIn(SECRET, out + err)
+
+
+class GuardCopyTest(unittest.TestCase):
+    """写しの同期の Pull Request を今の門（`--record`）で通すとき（照らしが外れた・Reviewer を立てた）の守りの境の写し
+    （#593 の M-1。 development-docs の `02_github_workflow/pull_request_review.md` の同期の行）。 Reviewer を立てないときは、
+    写しの部分も中身で表に当てはめるので人の判断が要る。 Reviewer を立てたときは、 正本の main と道・mode・中身まで同じで
+    `.ci-copy-allow` に無い写しだけを、 写しの部分として外す。 `gate --sync` は今のまま。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.td = Path(td.name)
+        self.n = 0
+
+    def world(self, **kw) -> SyncWorld:
+        self.n += 1
+        return SyncWorld(self.td / f"w{self.n}", **kw)
+
+    def asked(self, w: SyncWorld, **kw) -> "tuple[int, str, str]":
+        return w.gate(rounds=seen(w.head), **kw)
+
+    def test_the_sync_gate_is_unchanged(self) -> None:
+        # 写しの同期の照らしが通れば、 守りの境の写し（据え付けの道具・ガード）でも今どおり人の判断を省く
+        w = self.world()
+        w.change({GUARD: "g2\n"})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("省く（写しの同期・道具の照らし）", out)
+
+    def test_without_reviewers_the_copies_need_the_judgment(self) -> None:
+        w = self.world()
+        rc, out, err = w.gate(**NOT_ASKED, human_required=author_only(False, False))
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn(f"守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が 1 個あります（`{COPY}`）。{GUARD_STOP}",
+                      err)
+        rc, out, err = w.gate(**NOT_ASKED, human_required=author_only(True, True, names_head(w)))
+        self.assertEqual(rc, 0, err)
+
+    def test_with_reviewers_copies_equal_to_the_canonical_main_are_the_copy_part(self) -> None:
+        # 置き換え（据え付けの道具・ガード）と、 足す写し（main に無い写しを正本の中身で足す）
+        for name, main_files, change, paths in (
+                ("置き換え", None, {COPY: "v2\n", GUARD: "g2\n"}, (GUARD, COPY)),
+                ("足す", {TOOL: None}, {TOOL: "t1\n"}, (COPY, TOOL))):
+            with self.subTest(name=name):
+                w = self.world(main_files=main_files)
+                w.change(change)
+                rc, out, err = self.asked(w)
+                self.assertEqual(rc, 0, err)
+                shown = "・".join(f"`{p}`" for p in sorted(paths))
+                self.assertIn(f"守りの境のファイルの写し（道具の照らし。#593）: {len(paths)} 個（{shown}）は、正本の写し"
+                              f"（`copy_sync_check.SHARED`）で、今の正本の main `{w.canon[:12]}` の同じ道と mode・中身まで同じで、"
+                              "この Repository の `.ci-copy-allow` に無く、Reviewer を立てたので、写しの部分として"
+                              "「人の判断が要る変更」の表から外した", out)
+                self.assertIn("当たらない（作成者・A・B の読みが同じ）。", out)
+                self.assertNotIn("守りの境のファイル（道具の照らし。#593）: Pull Request の差", out)
+
+    def test_with_reviewers_other_guard_changes_still_need_the_judgment(self) -> None:
+        cases = (
+            ("正本と違う中身", None, {COPY: "v3\n"}, COPY),
+            ("消す", None, {COPY: None}, COPY),
+            ("写しでない守りの境", None, {".ci-copy-allow": "# 理由だけ\n"}, ".ci-copy-allow"),
+            ("意図して違える写し", {".ci-copy-allow": f"{COPY}  # 理由\n"}, {}, COPY),
+            ("正本に無い写し", None, {ABSENT: "d2\n"}, ABSENT))
+        for name, main_files, change, path in cases:
+            with self.subTest(name=name):
+                w = self.world(main_files=main_files)
+                if change:
+                    w.change(change)
+                rc, out, err = self.asked(w)
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn(GUARD_STOP.replace("作成者の", "作成者と Reviewer の"), err)
+                self.assertIn(f"`{path}`", err.split("個あります")[1].split("。")[0] if "個あります" in err else err)
+        # mode だけ違う写し
+        w = self.world()
+        (w.wt / COPY).chmod(0o755)
+        w.change({})
+        rc, out, err = self.asked(w)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn(f"（`{COPY}`）。", err)
+        # 照らしの道具が正本の main と違うときは、 写しの部分として外さない
+        w = self.world()
+        w.advance_canon({"scripts/ci/copy_sync_check.py": "# 別の道具\n"}, "写しの一覧を変える (#15)")
+        rc, out, err = self.asked(w, rv=w.rv())
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn(GUARD_STOP.replace("作成者の", "作成者と Reviewer の"), err)
+        # 人の判断があれば通る
+        w = self.world()
+        w.change({COPY: "v3\n"})
+        rc, out, err = self.asked(w, human_required=approve(names_head(w)))
+        self.assertEqual(rc, 0, err)
+
+    def test_the_canonical_repository_has_no_copies(self) -> None:
+        # 正本（`MirumeAI/.github`）の Pull Request は写しの部分として外さない（正本の中身そのもの）
+        w = self.world(repo=".github")
+        rc, out, err = self.asked(w)
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn(f"（`{COPY}`）。" + GUARD_STOP.replace("作成者の", "作成者と Reviewer の"), err)
+
+
+class LastRoundTest(Base):
+    """Reviewer の最後の結果は、 回の並びでなく見た head で決める（#593 の M-2）。 merge する head を見た回が 1 つでもあれば、
+    その回を使い、 前の head を見た結果は、 merge する head を見た回が無いときだけ、 取り込みだけの head の変化の照らしで
+    引き継ぐ（今の照らしは変えない）。"""
+
+    FAIL = {"result": "FAIL", "blocker": 1, "major": 0, "in_pr": 1}
+
+    def setUp(self) -> None:
+        super().setUp()
+        real_canon(self.w)
+        self.prev, self.h = take_main(self.w, {"m.txt": "x\n"}, "main1")
+
+    def test_a_fail_on_the_merge_head_is_not_hidden_by_an_earlier_head(self) -> None:
+        for role in ("a", "b"):
+            with self.subTest(role=role):
+                rounds = [{"name": "merge する head", "head": self.h, "a": ok(), "b": ok(), role: self.FAIL},
+                          {"name": "前の head", "head": self.prev, "a": ok(), "b": ok()}]
+                self.assertStops(self.w.gate(rounds=rounds),
+                                 f"Reviewer {role.upper()} の BLOCKER・MAJOR・IN-PR が 0 ではありません")
+        # 前の head を見た回が merge する head を見た回の前でも同じ
+        rounds = [{"name": "前の head", "head": self.prev, "a": ok(), "b": ok()},
+                  {"name": "merge する head", "head": self.h, "a": self.FAIL, "b": ok()}]
+        self.assertStops(self.w.gate(rounds=rounds), "Reviewer A の BLOCKER・MAJOR・IN-PR が 0 ではありません")
+
+    def test_a_pass_on_the_merge_head_is_used_without_carrying_over(self) -> None:
+        rounds = [{"name": "merge する head", "head": self.h, "a": ok(), "b": ok()},
+                  {"name": "前の head", "head": self.prev, "a": self.FAIL, "b": self.FAIL}]
+        rc, out, err = self.w.gate(rounds=rounds)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("取り込みだけの head の変化の引き継ぎ（#455", out)
+
+    def test_a_role_without_a_round_on_the_merge_head_carries_over_from_the_previous_head(self) -> None:
+        # A は merge する head を見た回、 B は前の head を見た回だけ（B だけを引き継ぐ）
+        rounds = [{"name": "前の head", "head": self.prev, "a": self.FAIL, "b": ok()},
+                  {"name": "merge する head", "head": self.h, "a": ok()}]
+        rc, out, err = self.w.gate(rounds=rounds)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 引き継いだもの: Reviewer B の結果（前に確かめた head の物）\n", out)
+        # 前の head を見た回の中では、 並びの後の物（同じ head の確かめ直し）
+        rounds = [{"name": "前の head", "head": self.prev, "a": ok(), "b": ok()},
+                  {"name": "前の head の確かめ直し", "head": self.prev, "a": ok(), "b": self.FAIL}]
+        self.assertStops(self.w.gate(rounds=rounds), "Reviewer B の BLOCKER・MAJOR・IN-PR が 0 ではありません")
+        # merge する head も前の head も見ていない（もっと前の head だけ）
+        rounds = [{"name": "前の前", "head": self.w.first, "a": ok(), "b": ok()}]
+        self.assertStops(self.w.gate(rounds=rounds), "Reviewer A の最後の結果が、merge する head を見ていません")
+
+    def test_rounds_on_the_same_head_keep_the_order(self) -> None:
+        # 同じ head を見た回が 2 つ以上なら、 今どおり並びの後の物（引き継いだ MAJOR の確かめ直しなど）
+        rounds = [{"name": "1 回目", "head": self.h, "a": {"result": "FAIL", "blocker": 0, "major": 1, "in_pr": 1}, "b": ok()},
+                  {"name": "確かめ直し", "head": self.h, "a": ok("PASS WITH FOLLOW-UP"), "b": ok()}]
+        self.assertEqual(self.w.gate(rounds=rounds)[0], 0)
+        self.assertStops(self.w.gate(rounds=list(reversed(rounds))), "Reviewer A の BLOCKER・MAJOR・IN-PR が 0 ではありません")
+
+
+def report(result: str = "FAIL", blocker: int = 0, major: int = 1, in_pr: int = 1, **over) -> dict:
+    """Reviewer の最後の報告のコメント（gh の `pr view --json comments` の項の形）。"""
+    body = (f"## Reviewer A（Correctness）\n\n見た head: {'1' * 40}\n\n- External Task: なし\n\n"
+            f"Result: {result}\nBLOCKER: {blocker}\nMAJOR: {major}\nIN-PR REQUIRED FIXES: {in_pr}\n")
+    return {"body": body, "authorAssociation": "MEMBER", "isMinimized": False, **over}
+
+
+class ReviewerReportTest(Base):
+    """Pull Request のコメントに Reviewer の最後の報告の形（4 行）があれば、 Reviewer を立てた Pull Request として扱い、
+    `reviews: "not_requested"` と写しの同期の形を断る（#593 の M-3。 development-docs#1067）。"""
+
+    def not_asked(self) -> "tuple[int, str, str]":
+        return self.w.gate(**{**NOT_ASKED, "human_required": author_only(False, False)})
+
+    def test_a_report_in_the_comments_refuses_not_requested(self) -> None:
+        forms = {
+            "そのまま": report(),
+            "PASS": report("PASS", 0, 0, 0),
+            "PASS WITH FOLLOW-UP": report("PASS WITH FOLLOW-UP", 0, 0, 0),
+            "箇条書きと太字": {"body": "- **Result:** FAIL\n- **BLOCKER:** 0\n- **MAJOR:** 1\n- **IN-PR REQUIRED FIXES:** 1\n"},
+            "引用と code": {"body": "> Result: PASS\n> BLOCKER: 0\n> `MAJOR: 0`\n> IN-PR REQUIRED FIXES: 0\n"},
+            "code の塊": {"body": "```text\nResult: PASS\nBLOCKER: 0\nMAJOR: 0\nIN-PR REQUIRED FIXES: 0\n```\n"},
+            "全角と小文字": {"body": "result：ＰＡＳＳ\nblocker： ０\nmajor :0\nin-pr required fixes: 0\n"},
+            "隠したコメント": report(isMinimized=True),
+            "外の人のコメント": report(authorAssociation="NONE"),
+        }
+        for name, comment in forms.items():
+            with self.subTest(name=name):
+                self.w.pr()["comments"] = [{"body": "ほかのコメント", "authorAssociation": "MEMBER"}, comment]
+                rc, out, err = self.not_asked()
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn("Pull Request のコメントに、Reviewer の最後の報告の形（`Result:`・`BLOCKER:`・`MAJOR:`・"
+                              "`IN-PR REQUIRED FIXES:` の 4 行）が 1 個あるのに、記録が reviews: \"not_requested\" です。"
+                              "Reviewer を立てて結果が出た Pull Request は、人が頼んだか・頼みを取り下げたかに関わらず立てた "
+                              "Pull Request として扱います。reviews を \"requested\" にし、立てた Reviewer の結果を rounds に"
+                              "書いてください", err)
+                self.assertNotIn("gh pr merge", err)
+                # 立てた記録なら、 今どおり Reviewer の結果を照らして通る
+                self.assertEqual(self.w.gate()[0], 0)
+        self.w.pr()["comments"] = [report(), report("PASS", 0, 0, 0)]
+        self.assertIn("4 行）が 2 個ある", self.not_asked()[2])
+
+    def test_comments_without_the_four_lines_pass(self) -> None:
+        h = self.w.head
+        rc, request, err = self.w.run("review", self.w.wt, "--pr", 7, "--issue", 6, "--role", "a", "--rv-log", self.w.rv())
+        self.assertEqual(rc, 0, err)
+        rc, gate_record, err = self.w.gate()
+        self.assertEqual(rc, 0, err)
+        for name, body in (("報告の 3 行だけ", "Result: PASS\nBLOCKER: 0\nMAJOR: 0\n"),
+                           ("決まりの雛形", "Result: PASS / PASS WITH FOLLOW-UP / FAIL のどれか 1 つ\nBLOCKER: <数>\nMAJOR: <数>\n"
+                                           "IN-PR REQUIRED FIXES: <数>\n"),
+                           ("行の中ほど", "直した: Result: PASS・BLOCKER: 0・MAJOR: 0・IN-PR REQUIRED FIXES: 0\n"),
+                           ("Reviewer への頼み", request),
+                           ("門の記録", gate_record),
+                           ("ほかの言葉", "Results: PASSED\nBLOCKERS: 0\nMAJOR: 0\nIN-PR REQUIRED FIXES: 0\n")):
+            with self.subTest(name=name):
+                self.w.pr()["comments"] = [{"body": body, "authorAssociation": "MEMBER", "isMinimized": False}]
+                rc, out, err = self.not_asked()
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"- merge する head: `{h}`", out)
+
+    def test_comments_must_be_readable(self) -> None:
+        for value in (None, "x", {"body": "x"}):
+            with self.subTest(value=value):
+                self.w.pr()["comments"] = value
+                self.assertStops(self.not_asked(), "gh で Pull Request のコメントを読めません", 2)
+        self.w.pr()["comments"] = [None, "x", {"body": None}]
+        self.assertEqual(self.not_asked()[0], 0)
+        self.assertIn(["pr", "view", "7", "--json", "url,state,headRefOid,baseRefName,isDraft,comments"], self.w.db["calls"])
+
+    def test_a_report_on_a_sync_pull_request_falls_back(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = SyncWorld(Path(td.name))
+        w.pr()["comments"] = [report("PASS", 0, 0, 0)]
+        rc, out, err = w.sync()
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("写しの同期の照らしが通りません: Pull Request のコメントに、Reviewer の最後の報告の形（`Result:`・"
+                      "`BLOCKER:`・`MAJOR:`・`IN-PR REQUIRED FIXES:` の 4 行）が 1 個あります。Reviewer を立てた写しの同期の "
+                      "Pull Request は、この形に当たらず、`--record` で立てた Reviewer の結果を照らします", err)
+        w.pr()["comments"] = []
+        self.assertEqual(w.sync()[0], 0)
 
 
 if __name__ == "__main__":

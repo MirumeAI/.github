@@ -22,6 +22,8 @@
   ・据え付けの道具（`deploy/bundle/install_venvs.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具
     （`scripts/platform/make_try_bundle.py`）の、 撮像側の lock と束の記録（`release.json`）の GDM の節を新しい名前と前の名前の
     両方で読む守りを壊す行（#591。 試しの束を作る道具の試験は、 その置き場から読み込むので `script:` で流す）
+  ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
+    見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
@@ -509,6 +511,68 @@ MUTATIONS = [
      "    if any(f != found[0] for f in found[1:]):\n",
      "    if False:\n",
      "script:scripts/platform/test_make_try_bundle.py"),
+
+    # ---- 門の記録の道具（`gate_record.py`）の、 守りの境の Pull Request・Reviewer の最後の結果・Reviewer を立てた跡の守り（#593） ----
+    ("門の道具: Pull Request の差の守りの境のファイルを見ない（作成者の読みだけで守りの境の PR が通る）",
+     "scripts/ci/gate_record.py",
+     "    entries = [e for e in _diff_entries(ctx.wt, main, ctx.head) if guard_boundary(e[0])]\n",
+     "    entries = []\n",
+     "scripts.ci.test_gate_record.GuardBoundaryTest.test_guard_files_in_the_pull_request_need_the_human_judgment"),
+    ("門の道具: 守りの境のファイルがあっても applies: false で通す",
+     "scripts/ci/gate_record.py",
+     '    if guards and not hr["applies"]:\n',
+     "    if False:\n",
+     "scripts.ci.test_gate_record.GuardBoundaryTest.test_guard_files_in_the_pull_request_need_the_human_judgment"),
+    ("門の道具: Reviewer を立てていなくても、 守りの境の写しを写しの部分として外す",
+     "scripts/ci/gate_record.py",
+     "    if asked and ctx.slug != CANONICAL and _canonical_copies_readable(canon):\n",
+     "    if ctx.slug != CANONICAL and _canonical_copies_readable(canon):\n",
+     "scripts.ci.test_gate_record.GuardCopyTest.test_without_reviewers_the_copies_need_the_judgment"),
+    ("門の道具: 正本の Pull Request でも、 守りの境のファイルを写しの部分として外す",
+     "scripts/ci/gate_record.py",
+     "    if asked and ctx.slug != CANONICAL and _canonical_copies_readable(canon):\n",
+     "    if asked and _canonical_copies_readable(canon):\n",
+     "scripts.ci.test_gate_record.GuardCopyTest.test_the_canonical_repository_has_no_copies"),
+    ("門の道具: 写しの中身と mode を正本の main と比べずに、 写しの部分として外す",
+     "scripts/ci/gate_record.py",
+     "                    and _tree_entry(CANONICAL_ROOT, canon, path) == (dst, new):\n",
+     "                    and True:\n",
+     "scripts.ci.test_gate_record.GuardCopyTest.test_with_reviewers_other_guard_changes_still_need_the_judgment"),
+    ("門の道具: `.ci-copy-allow` の写し（意図して違える写し）も、 写しの部分として外す",
+     "scripts/ci/gate_record.py",
+     " and path not in allow \\\n",
+     " \\\n",
+     "scripts.ci.test_gate_record.GuardCopyTest.test_with_reviewers_other_guard_changes_still_need_the_judgment"),
+    ("門の道具: 照らしの道具が正本の main と違っても、 守りの境の写しを写しの部分として外す",
+     "scripts/ci/gate_record.py",
+     '    return all((HERE / Path(rel).name).read_bytes() == _blob(CANONICAL_ROOT, f"{canon}:{rel}") for rel in SYNC_TOOLS)\n',
+     "    return True\n",
+     "scripts.ci.test_gate_record.GuardCopyTest.test_with_reviewers_other_guard_changes_still_need_the_judgment"),
+    ("門の道具: Reviewer の結果で、 merge する head を見た回より前の head を見た回を先に使う（回の並びで FAIL が隠れる）",
+     "scripts/ci/gate_record.py",
+     "        if here:\n            x = here[-1]\n        elif there:\n            x = there[-1]\n",
+     "        if there:\n            x = there[-1]\n        elif here:\n            x = here[-1]\n",
+     "scripts.ci.test_gate_record.LastRoundTest.test_a_fail_on_the_merge_head_is_not_hidden_by_an_earlier_head"),
+    ("門の道具: Pull Request のコメントの Reviewer の最後の報告の形を数えない",
+     "scripts/ci/gate_record.py",
+     "        if all(p.search(body) for p in REPORT_LINES):\n",
+     "        if False:\n",
+     "scripts.ci.test_gate_record.ReviewerReportTest.test_a_report_in_the_comments_refuses_not_requested"),
+    ("門の道具: コメントに Reviewer の報告があっても reviews: not_requested を通す",
+     "scripts/ci/gate_record.py",
+     "    if reports and not asked:\n",
+     "    if False:\n",
+     "scripts.ci.test_gate_record.ReviewerReportTest.test_a_report_in_the_comments_refuses_not_requested"),
+    ("門の道具: コメントに Reviewer の報告があっても写しの同期の形（--sync）で通す",
+     "scripts/ci/gate_record.py",
+     "    if reports and a.sync:\n",
+     "    if False:\n",
+     "scripts.ci.test_gate_record.ReviewerReportTest.test_a_report_on_a_sync_pull_request_falls_back"),
+    ("門の道具: Pull Request のコメントを読めなくても、 報告が無い物として通す",
+     "scripts/ci/gate_record.py",
+     '        raise Fatal("gh で Pull Request のコメントを読めません")\n',
+     "        return 0\n",
+     "scripts.ci.test_gate_record.ReviewerReportTest.test_comments_must_be_readable"),
 
     # ---- 正本の検査を軽くする直し（#599）の守り ----
     # 壊すのは「全部の件を流すべき呼び手（.github・ガードが正本と違う・symlink）で全部を流す」「受け継いだ組の印で一部に

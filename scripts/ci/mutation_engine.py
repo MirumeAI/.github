@@ -42,6 +42,9 @@ Core の表に足さず、 この Repository の CI が `python scripts/ci/mutat
     （子の子も）を止めて「時間で止めた」と名指しし、 写しを作り直して残りの行を流す。 時間で止めた行は、 落ちた
     （捉えた）とも通ってしまった（捉えなかった）とも数えず、 守りを確かめていないので合格にしない。 壊す前の
     確かめも同じ。 終了コードは、 守りの不合格があれば 1、 時間で止めた行か検査だけなら 3（`STOPPED_EXIT`。 #475）
+  ・壊す前の確かめで、 まとめて流すと落ちて 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前（#388）に加えて、
+    まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（traceback のファイル・行・関数と例外の名前）を出す（#625）。
+    試験の中の値と文（例外の文・assert の文・ソースの行・subTest の値）は出さず、 手元の道は記号にする（`failure_places`）
 
 リポジトリは変更しない。 一時フォルダへ写して壊す。 行ごとにかかった秒と、 終わりに合計と遅い順の
 上位 10 件を出す（出すだけで、 合否は変えない）。 行ごとの結果と、 準備（写し・文法の確かめ・壊す前の確かめ）の
@@ -135,12 +138,14 @@ def git_free_env() -> "dict[str, str]":
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | None" = None) -> "tuple[bool, str]":
+def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | None" = None,
+        detail: "dict | None" = None) -> "tuple[bool, str]":
     """`(その検査が通ったか, 出力の末尾)`。 tmp（写し）を作業の場所にして流す。
 
     **通ってしまったときに何が起きたのかを出す**ため、 出力の末尾を返す（手元で再現しない環境
     〔CI でだけ通る〕では、 これが無いと追いようがない）。 names（list）を渡すと、 出力の全部から、 unittest が
-    落ちた試験の一覧に出した行（`failed_tests()`）を足す（末尾には入らないことが多い。 #388）。
+    落ちた試験の一覧に出した行（`failed_tests()`）を足す（末尾には入らないことが多い。 #388）。 detail（dict）を渡すと、
+    検査の終了コード（returncode）と、 落ちた試験ごとの落ちた所（places。 `failure_places()`）を入れる（#625）。
 
     **limit 秒を過ぎたら、 検査の処理の組（子の子も）を止め、 通らなかったとして、 出力の末尾の先頭に `STOPPED` を
     付ける**（#475。 止めた検査は、 守りを確かめていない）。 検査は自分の session（処理の組）で流し、 時間で止めたとき
@@ -191,6 +196,8 @@ def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | N
         shutil.rmtree(scratch, ignore_errors=True)
     if names is not None:
         names.extend(failed_tests(text))
+    if detail is not None:
+        detail.update(returncode=None if proc is None else proc.returncode, places=failure_places(text, tmp))
     tail = text.strip().splitlines()[-6:]
     if stopped:
         return False, "\n".join([STOPPED] + tail)
@@ -224,6 +231,62 @@ def failed_tests(text: str) -> "list[str]":
     got = [m.group(0) for prev, ln in zip(lines, lines[1:])
            if prev == UNITTEST_SEPARATOR and (m := _FAILED_TEST.match(ln))]
     return list(dict.fromkeys(got))
+
+
+#: `failure_places()` が、 落ちた試験ごとに出す所（traceback のファイル・行・関数）の数の上限（内側から）と、 出す試験の数の
+#: 上限（#625）
+PLACES_FRAMES = 12
+PLACES_TESTS = 10
+_FRAME = re.compile(r'^  File "(?P<path>[^"]+)", line (?P<line>[0-9]+), in (?P<func>\S+)$')
+_EXCEPTION = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_.]*)(?::|$)")
+
+
+def failure_places(text: str, copy: Path) -> "list[str]":
+    """unittest の出力から、 落ちた試験（区切りの次の `FAIL: <試験>`・`ERROR: <試験>`）ごとに、 落ちた所（traceback の
+    ファイル・行・関数。 内側から `PLACES_FRAMES` まで）と例外の名前を、 出す行の並びで返す（試験は `PLACES_TESTS` まで。
+    #625）。
+
+    **試験の中の値と文は出さない**（例外の文・assert の文・ソースの行・subTest の言葉と値。 #388 と同じ。 顧客 Repository の
+    試験の値を記録に出さない）。 手元の道は記号にする（`_local_path`）。 まとめて流すと落ちて 1 つずつなら通ったとき、
+    どこで・何の例外で落ちたかを、 段の記録から追えるようにする。"""
+    lines, out, tests = text.splitlines(), [], 0
+    for k, ln in enumerate(lines[:-1]):
+        m = _FAILED_TEST.match(lines[k + 1]) if ln == UNITTEST_SEPARATOR else None
+        if not m:
+            continue
+        tests += 1
+        if tests > PLACES_TESTS:
+            out.append(f"（ほかに落ちた試験の所は出さない。 {PLACES_TESTS} 件まで）")
+            break
+        frames, names, in_trace = [], [], False
+        for body in lines[k + 2:]:
+            if body == UNITTEST_SEPARATOR or body.startswith("Ran "):
+                break
+            if body.startswith("Traceback (most recent call last)"):
+                in_trace = True
+            elif (f := _FRAME.match(body)):
+                frames.append(f"{_local_path(f['path'], copy)}:{f['line']}（{f['func']}）")
+            elif in_trace and body and not body[0].isspace():
+                # traceback の後の、 字下げの無い最初の行が例外の行。 名前だけを取り、 文（値）は出さない
+                in_trace = False
+                if (e := _EXCEPTION.match(body)):
+                    names.append(e["name"])
+        out.append(m.group(0))
+        out.extend(f"  {f}" for f in frames[-PLACES_FRAMES:])
+        out.append("  → " + (" → ".join(names) if names else "例外の行が読めない"))
+    return out
+
+
+def _local_path(path: str, copy: Path) -> str:
+    """traceback のファイルの道を、 手元の道を出さない形にする（#625）。 写しの中は `<写し>/…`、 Python の置き場の中は
+    `<python>/…`、 一時の場所の中は `<一時>/…`、 そのほかの絶対の道は `<道>/<ファイルの名前>`。"""
+    marks = {str(copy): "<写し>", os.path.realpath(copy): "<写し>", sys.prefix: "<python>",
+             sys.base_prefix: "<python>", tempfile.gettempdir(): "<一時>"}
+    for prefix in sorted(marks, key=len, reverse=True):
+        root = prefix.rstrip(os.sep)
+        if len(root) > 1 and (path == root or path.startswith(root + os.sep)):
+            return marks[prefix] + path[len(root):]
+    return f"<道>/{os.path.basename(path)}" if os.path.isabs(path) else path
 
 
 #: 検査の処理の組を止めるとき、 SIGTERM の後に SIGKILL を送るまで待つ秒と、 SIGKILL の後に組が消えるのを待つ秒
@@ -688,7 +751,8 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
 
     if units:
         together: "list[str]" = []
-        ok, tail = run(src, " ".join(units), limit * len(units), together)
+        detail: dict = {}
+        ok, tail = run(src, " ".join(units), limit * len(units), together, detail)
         if not ok:
             for c in units:
                 one(c)
@@ -697,7 +761,7 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
                                "テスト同士の混ざり方を見てください）")
             elif not bad and not stopped:
                 bad.append("まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）"
-                           + _failed_together(together))
+                           + _failed_together(together) + _together_detail(detail))
     for c in scripts:
         one(c)
     return bad, stopped
@@ -708,6 +772,15 @@ def _failed_together(names: "list[str]") -> str:
     if not names:
         return "。 まとめた実行の出力に、 落ちた試験の行（FAIL:・ERROR:）が無い"
     return f"。 まとめた実行で落ちた試験（{len(names)} 件）:\n" + "\n".join(names)
+
+
+def _together_detail(detail: dict) -> str:
+    """まとめて流すと落ちて 1 つずつなら通ったときに足す、 まとめた実行の終了コードと、 落ちた試験ごとの落ちた所の文
+    （#625。 `failure_places()`。 試験の中の値と文は出さない）。 次の行から 1 行に 1 つ。"""
+    if not detail:
+        return ""
+    return (f"\nまとめた実行の終了コード {detail.get('returncode')}。 落ちた所（試験の中の値と文は出さない。 手元の道は記号）:"
+            + "".join("\n" + p for p in detail.get("places") or ["（落ちた試験の行が無い）"]))
 
 
 #: 時間のかかった行を、 遅い順に何件まで出すか
@@ -1159,13 +1232,40 @@ ENGINE_MUTATIONS = (
      ENGINE_FILE, '        if halted:\n            _say("\\n合格にしません: ', '        if False:\n            _say("\\n合格にしません: ',
      f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
     ("変異の仕組み（#475）: まとめて流す壊す前の確かめに、 上限を渡さない",
-     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units), together)\n',
-     '        ok, tail = run(src, " ".join(units), names=together)\n',
+     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units), together, detail)\n',
+     '        ok, tail = run(src, " ".join(units), names=together, detail=detail)\n',
      f"{_T}.StopTest.test_checks_that_hang_only_together_are_stopped"),
     # ---- まとめて流すと落ちて 1 つずつなら通るときの、 落ちた試験の名前（#388）
     ("変異の仕組み（#388）: まとめて流すと落ちて 1 つずつなら通るときに、 まとめた実行で落ちた試験の名前を出さない",
      ENGINE_FILE, "        names.extend(failed_tests(text))\n", "        names.extend([])\n",
      f"{_T}.BaselineTest.test_checks_that_fail_only_together_name_the_failed_tests"),
+    # ---- まとめた実行で落ちた試験の落ちた所と終了コード（#625）
+    ("変異の仕組み（#625）: まとめた実行で落ちた試験の落ちた所と終了コードを出さない",
+     ENGINE_FILE, "                           + _failed_together(together) + _together_detail(detail))\n",
+     "                           + _failed_together(together))\n",
+     f"{_T}.BaselineTest.test_checks_that_fail_only_together_record_where_they_failed"),
+    ("変異の仕組み（#625）: 検査の終了コードと落ちた所を、 呼ぶ側に渡さない",
+     ENGINE_FILE, "    if detail is not None:\n        detail.update(", "    if False:\n        detail.update(",
+     f"{_T}.BaselineTest.test_checks_that_fail_only_together_record_where_they_failed"),
+    ("変異の仕組み（#625）: 例外の行を、 文（試験の中の値）ごと出す",
+     ENGINE_FILE, '                    names.append(e["name"])\n', "                    names.append(body)\n",
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
+    ("変異の仕組み（#625）: 落ちた試験の行を、 subTest の言葉と値ごと出す",
+     ENGINE_FILE, "        out.append(m.group(0))\n", "        out.append(lines[k + 1])\n",
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
+    ("変異の仕組み（#625）: 写し・Python・一時の場所の中の道を、 記号にせずに出す",
+     ENGINE_FILE, "            return marks[prefix] + path[len(root):]\n", "            return path\n",
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
+    ("変異の仕組み（#625）: そのほかの絶対の道を、 そのまま出す",
+     ENGINE_FILE, '    return f"<道>/{os.path.basename(path)}" if os.path.isabs(path) else path\n', "    return path\n",
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
+    ("変異の仕組み（#625）: 落ちた所の数を頭打ちにしない",
+     ENGINE_FILE, '        out.extend(f"  {f}" for f in frames[-PLACES_FRAMES:])\n',
+     '        out.extend(f"  {f}" for f in frames)\n',
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
+    ("変異の仕組み（#625）: 落ちた所を出す試験の数を頭打ちにしない",
+     ENGINE_FILE, "        if tests > PLACES_TESTS:\n", "        if False:\n",
+     f"{_T}.BaselineTest.test_failure_places_keep_only_places_and_names"),
     ("変異の仕組み（#388）: 試験が自分で出した FAIL: の行を、 落ちた試験の名前と取り違える",
      ENGINE_FILE, "           if prev == UNITTEST_SEPARATOR and (m := _FAILED_TEST.match(ln))]\n",
      "           if (m := _FAILED_TEST.match(ln))]\n",

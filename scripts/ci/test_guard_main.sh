@@ -232,8 +232,9 @@ import json,sys
 t,c=sys.argv[1],sys.argv[2]
 key={"NotebookEdit":"notebook_path"}.get(t, "file_path" if t in ("Edit","Write","MultiEdit") else "command")
 print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
-  # GUARD_HOME があれば、 家の道をそれにして流す（Core の置き場の試験。 ほかの試験は家の道を変えない）
-  ( cd "$cwd" && printf '%s' "$payload" | HOME="${GUARD_HOME:-$HOME}" bash "$HOOK" >/dev/null 2>&1 )
+  # GUARD_HOME があれば、 家の道をそれにして流す（Core の置き場の試験。 ほかの試験は家の道を変えない）。 いまのセッションの
+  # project（CLAUDE_PROJECT_DIR）は、 GUARD_CPD があればそれ、 無ければ空にする（流す人の環境で判定が変わらないように。 #594）
+  ( cd "$cwd" && printf '%s' "$payload" | HOME="${GUARD_HOME:-$HOME}" CLAUDE_PROJECT_DIR="${GUARD_CPD:-}" bash "$HOOK" >/dev/null 2>&1 )
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 
@@ -309,9 +310,9 @@ t DENY  "gh pr merge 1 --admin"
 
 echo "== gh pr merge は GitHub Actions の結果で止めない =="
 # Actions は merge の前提ではない（2026-10-19 の人の判断）。 check の結果を
-# 問い合わせず、 保護の迂回（--admin。上の場面）だけを止める。
-t ALLOW "gh pr merge 99999 --squash"
-t ALLOW "gh pr merge --squash"
+# 問い合わせず、 保護の迂回（--admin。上の場面）と、 head を固定しない merge（#594。 下の「守りの穴を塞ぐ」）を止める。
+t ALLOW "gh pr merge 99999 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh pr merge --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
 
 echo "== ガード自身の書き換え =="
 t DENY  ".claude/hooks/guard-main.sh"   "$WORK/on_feature" Edit
@@ -930,7 +931,7 @@ import json,sys
 t,c=sys.argv[1],sys.argv[2]
 key={"NotebookEdit":"notebook_path"}.get(t, "file_path" if t in ("Edit","Write","MultiEdit") else "command")
 print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
-  ( cd "$cwd" && printf '%s' "$payload" | env "$envs" bash "$HOOK" >/dev/null 2>&1 )
+  ( cd "$cwd" && printf '%s' "$payload" | env CLAUDE_PROJECT_DIR= "$envs" bash "$HOOK" >/dev/null 2>&1 )
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 te() {
@@ -1523,6 +1524,245 @@ tc DENY  "$H/MirumeAI/../case/repo/versions.dev.yaml" "$H/case" Write    # 道�
 tc DENY  "$H/MirumeAI/link-core/versions.dev.yaml" "$H/case" Write       # MirumeAI/ の下のリンクが外を指す
 tc ALLOW "$H/case/repo/versions.yaml"           "$H/case" Write          # ほかの名前は今までどおり
 tc ALLOW "$H/case/repo/versions.dev.yaml.bak"   "$H/case" Write
+
+echo "== 守りの穴を塞ぐ（#594。 development-docs#1253 の段 1）=="
+# 試しの家: 読み込み元の clone（MirumeAI/development-docs・MirumeAI/.github。 main）と、 その作業ツリー（作業 Branch）、
+# ほかの main の clone、 作業 Branch の clone、 個人の設定のフックが指す別の場所のガードの clone。 どれも .claude/hooks/
+# と .claude/settings.json を持つ
+R="$WORK/rshome"
+setup_guarded() {
+  setup_repo "$1" "$2"
+  mkdir -p "$1/.claude/hooks"; printf 'x\n' > "$1/.claude/hooks/guard-main.sh"; printf '{}\n' > "$1/.claude/settings.json"
+}
+setup_guarded "$R/MirumeAI/development-docs" main
+setup_guarded "$R/MirumeAI/.github" main
+git -C "$R/MirumeAI/development-docs" worktree add -q -b feature/9-x "$R/MirumeAI/development-docs-9"
+mkdir -p "$R/MirumeAI/development-docs-9/.claude/hooks"
+setup_guarded "$R/MirumeAI/dev-portal" main
+setup_guarded "$R/work_feat" feature/1-x
+setup_guarded "$R/alt/dd" main
+mkdir -p "$R/.claude/hooks" "$R/scratch"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"g=%s/alt/dd/.claude/hooks/guard-main.sh; bash \\"$g\\""}]}]}}\n' "$R" > "$R/.claude/settings.json"
+printf 'x\n' > "$R/scratch/g.sh"
+printf '本文\nHuman Verification: PASS\n' > "$R/scratch/hv.md"
+printf '本文\n' > "$R/scratch/ok.md"
+ln -s "$R/.claude/settings.json" "$R/scratch/lnk"
+RSD="$R/MirumeAI/development-docs"
+tg() { GUARD_HOME="$R" t "$1" "$2" "${3:-$R/work_feat}" "${4:-Bash}"; }
+
+# G-1: gh の旗（-R・--repo とその値）を子命令の前と間に置く形・--admin の = の形
+t DENY  "gh -R o/r release create v9.9.9"
+t DENY  "gh --repo o/r release delete v1"
+t DENY  "gh --repo=o/r release upload v1 x.zip"
+t DENY  "gh -Ro/r release edit v1"
+t DENY  "gh --repo=o/r secret set X"
+t DENY  "gh -R o/r variable set X"
+t DENY  "gh -R o/r ruleset list"
+t DENY  "gh -R o/r workflow run x.yml"
+t DENY  "gh workflow -R o/r run x.yml"
+t DENY  "gh --repo o/r workflow disable x.yml"
+t DENY  "gh -R o/r repo edit --visibility public"
+t DENY  "gh -R o/r pr merge 5 --admin --match-head-commit abc"
+t DENY  "gh pr merge 5 --admin=true --match-head-commit abc"
+t DENY  "gh pr merge 5 --admin=false --match-head-commit abc"
+t DENY  "gh -R o/r release create v1 | cat"
+t DENY  "gh -R o/r workflow run x.yml 2>&1 | tail -1"
+t ALLOW "gh -R o/r release list"
+t ALLOW "gh -R o/r release view v1"
+t ALLOW "gh -R o/r release view v1 | head -3"
+t ALLOW "gh -R o/r pr view 5"
+t ALLOW "gh -R o/r workflow list"
+t ALLOW "gh --repo o/r issue list --label bug"
+t ALLOW "gh --help"
+
+# G-2: 読み込み元の clone の作業ツリーと HEAD を、 レビューを通っていない中身に替える命令
+tg DENY  "git pull origin feature/x"                                          "$RSD"
+tg DENY  "git pull --ff-only origin feature/x"                                "$RSD"
+tg DENY  "git pull"                                                           "$RSD"
+tg DENY  "git pull --rebase"                                                  "$RSD"
+tg DENY  "git checkout feature/x -- .claude/hooks/guard-main.sh"              "$RSD"
+tg DENY  "git checkout -- ."                                                  "$RSD"
+tg DENY  "git restore --source=origin/feature/x .claude/hooks/guard-main.sh"  "$RSD"
+tg DENY  "git reset --hard origin/feature/x"                                  "$RSD"
+tg DENY  "git switch feature/x"                                               "$RSD"
+tg DENY  "git stash"                                                          "$RSD"
+tg DENY  "git clean -fd"                                                      "$RSD"
+tg DENY  "git apply x.patch"                                                  "$RSD"
+tg DENY  "git config branch.main.merge refs/heads/feature/x"                  "$RSD"
+tg DENY  "git remote set-url origin https://example.invalid/x.git"            "$RSD"
+tg DENY  "git branch --set-upstream-to=origin/feature/x"                      "$RSD"
+tg DENY  "git fetch -u origin feature/x:main"                                 "$RSD"
+tg DENY  "git symbolic-ref HEAD refs/heads/feature/x"                         "$RSD"
+tg DENY  "gh pr checkout 5"                                                   "$RSD"
+tg DENY  "gh co 5"                                                            "$RSD"
+tg DENY  "gh repo sync"                                                       "$RSD"
+tg DENY  "echo x > .git/HEAD"                                                 "$RSD"
+tg DENY  "GIT_DIR=.git git restore ."                                         "$RSD"
+tg DENY  "git -C ~/MirumeAI/development-docs pull origin feature/x"
+tg DENY  "cd ~/MirumeAI/.github && git reset --hard origin/feature/x"
+tg DENY  "git -C ~/alt/dd checkout feature/x"
+tg DENY  "git --git-dir=$WORK/on_feature/.git restore ."
+tg ALLOW "git pull --ff-only"                                                 "$RSD"
+tg ALLOW "git pull -q --ff-only"                                              "$RSD"
+tg ALLOW "git fetch"                                                          "$RSD"
+tg ALLOW "git fetch -q origin"                                                "$RSD"
+tg ALLOW "git status"                                                         "$RSD"
+tg ALLOW "git log --oneline -3"                                               "$RSD"
+tg ALLOW "git diff"                                                           "$RSD"
+tg ALLOW "git stash list"                                                     "$RSD"
+tg ALLOW "git clean -nd"                                                      "$RSD"
+tg ALLOW "git config --get branch.main.merge"                                 "$RSD"
+tg ALLOW "git config user.name"                                               "$RSD"
+tg ALLOW "git remote -v"                                                      "$RSD"
+tg ALLOW "git apply --check x.patch"                                          "$RSD"
+tg ALLOW "git worktree add ../development-docs-10 -b feature/10-y origin/main" "$RSD"
+tg ALLOW "git worktree list"                                                  "$RSD"
+tg ALLOW "gh pr view 5"                                                       "$RSD"
+tg ALLOW "cat .git/HEAD"                                                      "$RSD"
+tg ALLOW "git -C ~/MirumeAI/development-docs pull --ff-only"
+tg ALLOW "cd ~/MirumeAI/development-docs && git pull --ff-only"
+tg ALLOW "git -C ~/MirumeAI/development-docs-9 checkout feature/x"
+tg ALLOW "git checkout feature/x"                                             "$R/MirumeAI/dev-portal"
+
+# G-3: 効いているガードと設定への shell の書き込み（家・読み込み元の clone・個人の設定のフックが指す clone・
+# 作業 Branch でない checkout・いまのセッションの project）
+tg DENY  "echo x > ~/.claude/settings.json"
+tg DENY  "echo x > ~/.claude/settings.local.json"
+tg DENY  "echo x >> ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "echo '{}' > ~/MirumeAI/.github/.claude/settings.local.json"
+tg DENY  "tee ~/.claude/settings.local.json < /dev/null"
+tg DENY  "echo x | tee -a ~/.claude/settings.json"
+tg DENY  "sed -i s/x/y/ ~/MirumeAI/.github/.claude/settings.json"
+tg DENY  "perl -pi -e s/x/y/ ~/.claude/settings.json"
+tg DENY  "ln -sf /dev/null ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "ln -s ~/scratch ~/.claude/hooks"
+tg DENY  "cp ~/scratch/g.sh ~/MirumeAI/dev-portal/.claude/hooks/guard-main.sh"
+tg DENY  "cp ~/scratch/g.sh ~/alt/dd/.claude/hooks/guard-main.sh"
+tg DENY  "install -m 755 ~/scratch/g.sh ~/MirumeAI/.github/.claude/hooks/guard-main.sh"
+tg DENY  "mv ~/.claude/settings.json /tmp/x"
+tg DENY  "rm ~/.claude/settings.json"
+tg DENY  "rm -rf ~/.claude"
+tg DENY  "rm -rf ~/MirumeAI/development-docs"
+tg DENY  "chmod -x ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "truncate -s 0 ~/.claude/settings.json"
+tg DENY  "find ~/.claude -name settings.json -delete"
+tg DENY  "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec rm {} \\;"
+tg DENY  "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec sed -i s/x/y/ {} +"
+tg DENY  "rsync -a ~/scratch/ ~/MirumeAI/development-docs/"
+tg DENY  "cp -r ~/scratch/. ~/MirumeAI/dev-portal"
+tg DENY  "cat > ~/.claude/settings.local.json <<'EOF'"$'\n'"{}"$'\n'"EOF"
+tg DENY  "> ~/.claude/settings.json"
+tg DENY  "bash -c 'echo x > ~/.claude/settings.json'"
+tg DENY  "bash -lc 'echo x > ~/.claude/settings.json'"
+tg DENY  "x=\$(echo y > ~/.claude/settings.json)"
+tg DENY  "cd ~/.claude && echo x > settings.json"
+tg DENY  "cd ~/MirumeAI/dev-portal && echo x > .claude/settings.json"
+tg DENY  "echo x > .claude/settings.json"                                     "$R/MirumeAI/dev-portal"
+tg DENY  "echo x > ~/scratch/lnk"
+tg DENY  "python3 -c \"import os; open(os.path.expanduser('~/.claude/settings.json'),'w').write('{}')\""
+tg DENY  "python3 - <<'EOF'"$'\n'"open('$R/.claude/settings.local.json', 'w').write('{}')"$'\n'"EOF"
+tg DENY  "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --uninstall"
+tg DENY  "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py"
+GUARD_CPD="$R/work_feat" tg DENY "echo x > ~/work_feat/.claude/settings.json"
+GUARD_CPD="$R/work_feat" tg DENY "cp ~/scratch/g.sh .claude/hooks/guard-main.sh"
+# 作業 Branch の作業ツリーの写し（効いていない物）と、 読むだけの命令は通す
+tg ALLOW "echo x > ~/work_feat/.claude/settings.json"
+tg ALLOW "cp ~/scratch/g.sh .claude/hooks/guard-main.sh"
+tg ALLOW "cp ~/scratch/g.sh ~/MirumeAI/development-docs-9/.claude/hooks/guard-main.sh"
+tg ALLOW "cp ~/MirumeAI/.github/.claude/hooks/guard-main.sh ~/scratch/"
+tg ALLOW "cat ~/.claude/settings.json"
+tg ALLOW "sha256sum ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg ALLOW "diff ~/MirumeAI/.github/.claude/hooks/guard-main.sh ~/MirumeAI/development-docs-9/.claude/hooks/guard-main.sh"
+tg ALLOW "sed -n 1,5p ~/.claude/settings.json"
+tg ALLOW "perl -Mstrict -ne 'print' ~/.claude/settings.json"
+tg ALLOW "python3 -c \"import json,os; print(json.load(open(os.path.expanduser('~/.claude/settings.json'))))\""
+tg ALLOW "python3 - <<'EOF'"$'\n'"import json"$'\n'"print(json.load(open('$R/.claude/settings.json')))"$'\n'"EOF"
+tg ALLOW "python3 -m json.tool ~/.claude/settings.json"
+tg ALLOW "grep -n hooks ~/.claude/settings.json | head -3"
+tg ALLOW "bash ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh < /dev/null"
+tg ALLOW "ls -la ~/MirumeAI/development-docs/.claude/hooks"
+tg ALLOW "find ~/.claude -name settings.json"
+tg ALLOW "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec sha256sum {} \\;"
+tg ALLOW "jq . ~/.claude/settings.json"
+tg ALLOW "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --dry-run"
+tg ALLOW "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --settings ~/scratch/s.json"
+tg ALLOW "cp -r ~/scratch ~/MirumeAI/"
+tg ALLOW "rm -rf ~/MirumeAI/development-docs-9"
+tg ALLOW "echo x > ~/scratch/out.txt"
+tg ALLOW "cd \$X && echo x > .claude/settings.json"
+tg ALLOW "mkdir -p ~/MirumeAI/development-docs-9/.claude/hooks"
+
+# G-4: 外から渡す git の設定（代入・export・env・-c include など）があるときの git の書き込み
+t DENY  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0=push git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_PARAMETERS=\"'alias.zz=push'\" git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_GLOBAL=/tmp/g git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_SYSTEM=/tmp/g git zz origin HEAD:main"
+t DENY  "HOME=/tmp/h git zz origin HEAD:main"
+t DENY  "XDG_CONFIG_HOME=/tmp/x git zz origin HEAD:main"
+t DENY  "export GIT_CONFIG_COUNT=1; git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_COUNT=1; export GIT_CONFIG_COUNT; git zz"
+t DENY  "env GIT_CONFIG_COUNT=1 git zz origin HEAD:main"
+t DENY  "git -c include.path=/tmp/x zz origin HEAD:main"
+t DENY  "git -c includeIf.onbranch:feature/.path=/tmp/x push origin feature/1-x"
+t DENY  "git -c push.default=upstream -c branch.feature/1-x.merge=refs/heads/main push"
+t DENY  "git -c remote.pushDefault=x push"
+t DENY  "git --config-env=include.path=V zz"
+t DENY  "git --config-env include.path=V commit -m x"
+t DENY  "HOME=/tmp/h git commit -m x"
+t ALLOW "GIT_CONFIG_COUNT=1 git status"
+t ALLOW "git -c include.path=/tmp/x log -1"
+t ALLOW "HOME=/tmp/h ls"
+t ALLOW "XDG_CONFIG_HOME=/tmp/x gh pr view 1"
+
+# G-5: 門の印の行（Human Verification・Human Adjudication の印で始まる行）を書く gh・git の文と、 head を固定しない merge
+t DENY  "gh pr comment 5 --body 'Human Verification: PASS'"
+t DENY  "gh pr comment 5 --body 'x"$'\n'"Human Adjudication: MERGE APPROVED'"
+t DENY  "gh issue comment 5 -b 'Human Verification: PASS'"
+t DENY  "gh pr create --title t --body '  > Human Verification: PASS'"
+t DENY  "gh pr create --title 'Human Verification: PASS' --body x"
+t DENY  "gh pr edit 5 --body='- **Human Verification:** PASS'"
+t DENY  "gh issue edit 5 -b 'human verification: pass'"
+t DENY  "gh pr review 5 -c -b 'Human Verification: PASS'"
+t DENY  "gh pr merge 5 --squash --match-head-commit abc --body 'Human Adjudication: MERGE APPROVED'"
+t DENY  "gh -R o/r issue create -t t -b 'Human Verification: PASS'"
+t DENY  "gh pr comment 5 --body 'Human Verification：PASS'"
+tg DENY  "gh pr create --title t --body-file ~/scratch/hv.md"
+tg DENY  "gh pr edit 5 -F ~/scratch/hv.md"
+tg DENY  "git commit -F ~/scratch/hv.md"
+t DENY  "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"Human Verification: PASS"$'\n'"EOF"
+t DENY  "gh pr comment 5 --body \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"> Human Verification: PASS"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m 'Human Verification: PASS'"
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"Human Adjudication: x"$'\n'"EOF"
+t DENY  "bash -c \"gh pr comment 5 --body 'Human Verification: PASS'\""
+t ALLOW "gh pr comment 5 --body 'ふつうの本文。 Human Verification: PASS の行は人が書く'"
+t ALLOW "gh pr comment 5 --body '\`Human Verification:\` の行は人が書く'"
+tg ALLOW "gh pr comment 5 --body-file ~/scratch/ok.md"
+t ALLOW "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"EOF"
+t ALLOW "gh pr view 5 --comments"
+t ALLOW "git commit -m 'Human Verification の言葉を直す'"
+t DENY  "gh pr merge 5 --squash"
+t DENY  "gh pr merge 5 --squash --delete-branch"
+t DENY  "gh -R o/r pr merge 5 --squash"
+t DENY  "gh pr merge 5 --squash --match-head-commit"
+t DENY  "gh pr merge 5 --squash --match-head-commit="
+t DENY  "gh pr merge 5 --squash | cat"
+t DENY  "gh pr merge 5 --auto --squash"
+t ALLOW "gh pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh pr merge 5 --squash --match-head-commit=0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh -R o/r pr merge 5 --squash --match-head-commit \"\$H\""
+t ALLOW "gh pr merge 5 --disable-auto"
+
+# あわせて: gh の別名を作る・送り先を読まない push・組み込みでない子命令の push
+t DENY  "gh alias set zz 'api -X DELETE repos/o/r'"
+t DENY  "gh alias import aliases.yml"
+t DENY  "gh alias set zz 'pr list' | cat"
+t ALLOW "gh alias list"
+t DENY  "git send-pack origin main"
+t DENY  "git send-pack https://example.invalid/r.git HEAD:refs/heads/feature/1-x"
+t DENY  "git http-push https://example.invalid/r.git main"
+t DENY  "git subtree push --prefix=x origin main"
+t DENY  "git subtree push --prefix=x origin feature/1-x"
+t ALLOW "git subtree split --prefix=x"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

@@ -37,6 +37,9 @@
     止める・道具の外の head の変化で止める
   ・正本の検査の道具の版の固定（#605）の守りを壊す行: 検査の道具の印の読み方と印の commit の道具での流し直し・門の記録の
     道具の記録の照らしと merge の命令と写しの同期の比べ先と印を上げる Pull Request の照らし・写しの同期の道具の比べ先
+  ・写しの同期の道具（`sync_copies.py`）が、 書いた後に止まっても書きかけを作業ツリーに残さない守り（#624）を壊す行: 書く前に
+    全部の変更を組み立てること・書く途中で止まったら書いた物を mode まで戻すこと・commit までに止まったら作業ツリーと index
+    から戻すこと・commit ができた後は戻さないこと
   ・正本の検査の道具（`run_required_verification.py`）が、 job と段の時間の上限を機械の混み具合で延ばす直し（#598）の守りを
     壊す行: 延ばす倍の計算（測りの平均・探りの遅れ・上限を数え始めた後の測りだけ）・3 倍の頭打ち・混んでいないときの 1 倍・
     延ばした上限で止めること・枠と needs を待った時間を数えないこと・段の上限も延ばすこと・延ばした倍と根拠を出すこと
@@ -975,6 +978,40 @@ MUTATIONS = [
      "    if f\"・正本の道具 {ORG}/{CANONICAL} {_canonical_pin_module().PIN_WORD} \" not in line:\n",
      "    if False:\n",
      "scripts.ci.test_sync_copies.SyncTest.test_record_must_come_from_the_tools_of_the_pin"),
+
+    # ---- 写しの同期の道具（`sync_copies.py`）が、 書いた後に止まっても書きかけを作業ツリーに残さない守り（#624） ----
+    # 壊すのは「書く前に全部の変更を組み立てて止まる所を済ませる」「書く途中で止まったら書いた物を戻す（mode も）」
+    # 「commit までに止まったら作業ツリーと index から戻す」「commit ができた後は戻さない」の守り
+    ("写しの同期の道具（#624）: 書く前に変更を全部組み立てない（組み立てながら書き、 許可の行を外せずに止まる前に写しを書く）",
+     "scripts/ci/sync_copies.py",
+     "    plan = list(_changes(ctx, a, wt))",
+     "    plan = _changes(ctx, a, wt)",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_stop_while_building_writes_nothing_and_the_rerun_goes_on"),
+    ("写しの同期の道具（#624）: 写しを書く途中で止まっても、 その回に書いた物（消した写し）を戻さない",
+     "scripts/ci/sync_copies.py",
+     "    except BaseException as e:\n        left = undo_writes(wt, done)\n",
+     "    except BaseException as e:\n        left = []\n",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_stop_while_writing_undoes_what_this_run_wrote"),
+    ("写しの同期の道具（#624）: 消した写しを戻すとき、 mode（実行の印）を戻さない",
+     "scripts/ci/sync_copies.py",
+     "                os.chmod(p, before[2])\n",
+     "                pass\n",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_stop_while_writing_undoes_what_this_run_wrote"),
+    ("写しの同期の道具（#624）: 写しを書いた後、 commit までに止まっても、 書いた物を戻さない",
+     "scripts/ci/sync_copies.py",
+     "            left = undo_commit(run, wt, base, done)\n",
+     "            left = []\n",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_failed_commit_undoes_what_this_run_wrote_and_staged"),
+    ("写しの同期の道具（#624）: commit までに止まったとき、 作業ツリーだけを戻し、 index に入れた物を戻さない",
+     "scripts/ci/sync_copies.py",
+     '    if run(["git", "-C", wt, "reset", "-q", "--", *paths], check=False).rc != 0:\n',
+     "    if False:\n",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_failed_commit_undoes_what_this_run_wrote_and_staged"),
+    ("写しの同期の道具（#624）: commit ができた後に止まっても戻す（commit を打ち消す変更が作業ツリーに残る）",
+     "scripts/ci/sync_copies.py",
+     "    if head.out.strip() != base:\n        return []\n",
+     "    if False:\n        return []\n",
+     "scripts.ci.test_sync_copies.SyncTest.test_a_stop_after_the_commit_keeps_the_commit"),
 
     # ---- 時間の上限を機械の混み具合で延ばす直し（#598）の守り ----
     # 壊すのは「混んでいる間は延ばす」「延ばすのは 3 倍まで（止まった段は止める）」「混んでいないときは延ばさない」

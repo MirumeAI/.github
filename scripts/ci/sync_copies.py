@@ -32,7 +32,11 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
      ガードの回帰テストが文書の件数と照らさなくなり、 件数は文書に書かない）
   2. Feature の Issue を作る（本文は正本の Issue Form の道具で確かめる）
   3. 作業ツリーに `feature/<Issue 番号>-sync-copies` を作り、 写しを正本の中身に
-     置き換えて commit する（main が進んでいれば取り込む）
+     置き換えて commit する（main が進んでいれば取り込む）。 書く前に、 その回の変更（写しの中身・消す物・設定の
+     許可の行を外した中身）を全部組み立てて照らし、 止まる所を全部済ませてから書く。 書く途中か commit までに止まったら
+     （書けない・commit の失敗・Ctrl-C）、 その回に道具が書いた物だけを作業ツリーと index から戻してから止まる（commit が
+     できていれば戻さない）。 流し直しが、 道具の書きかけを人の変更と取り違えて止まらないように（#624）。 人が書いた変更が
+     作業ツリーにあれば、 今までどおり書く前に止まる（下の「Agent は消さない・戻さない」）
   4. Required Verification（`run_required_verification.py`）を流す
   5. 作業 Branch を push し、 Draft の Pull Request を作る（head が変わったら、
      本文の記録の行を直す）
@@ -1048,9 +1052,9 @@ def bring_main(run: Runner, wt: Path) -> None:
         raise Stop(f"main の取り込みで衝突しました（作業ツリー: {wt}）。 人に知らせ、 人が手で取り込んでから流し直す")
 
 
-def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
-    """写しを正本の中身にする（組の写しは足し、 やめた写しは消す。 #604）。 変えた道を返す。"""
-    touched = []
+def _changes(ctx: Ctx, a: Analysis, wt: Path):
+    """その回の変更（道と書く中身。 消す物は None）を 1 つずつ組み立てて照らす。 作業ツリーには何も書かない。 止まる所
+    （symlink の写し・組の写しを足す dir が無い・設定の許可の行を外せない）は、 どれもここにある（#624）。"""
     remove = set(a.of("remove"))
     for rel in a.changes():
         if (wt / rel).is_symlink() and rel not in remove:
@@ -1059,18 +1063,15 @@ def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
         p = wt / rel
         if rel in remove:
             if p.is_symlink() or p.exists():
-                p.unlink()
-                touched.append(rel)
+                yield rel, None
             continue
         want = ctx.canon.blob(rel)
         if not p.exists():
             if not p.parent.is_dir() or p.parent.is_symlink():
                 raise Stop(f"組の写しを足す dir がありません（{rel}）")
-            p.write_bytes(want)
-            touched.append(rel)
+            yield rel, want
         elif p.read_bytes() != want:
-            p.write_bytes(want)
-            touched.append(rel)
+            yield rel, want
     if a.rules:
         p = wt / SETTINGS
         if p.is_symlink() or not p.is_file():
@@ -1078,9 +1079,90 @@ def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
         raw = p.read_bytes()
         new = drop_rules(raw, settings_rules(raw, a.rules))
         if new != raw:
-            p.write_bytes(new)
-            touched.append(SETTINGS)
-    return touched
+            yield SETTINGS, new
+
+
+def _before(p: Path):
+    """書く前の物（戻すため）。 無ければ None、 symlink なら ("link", 先)、 ファイルなら ("file", 中身, mode)。"""
+    if p.is_symlink():
+        return ("link", os.readlink(p))
+    if not p.exists():
+        return None
+    return ("file", p.read_bytes(), p.stat().st_mode & 0o7777)
+
+
+def undo_writes(wt: Path, done: list) -> list:
+    """この回に道具が書いた物（done: 道と書く前の物の並び）を、 後ろから書く前の物に戻す（#624）。 道具が書いた道だけを
+    戻し、 ほかの道には触らない。 戻せなかった道を返す。"""
+    left = []
+    for rel, before in reversed(done):
+        p = wt / rel
+        try:
+            if p.is_symlink() or p.exists():
+                p.unlink()
+            if before and before[0] == "link":
+                os.symlink(before[1], p)
+            elif before:
+                p.write_bytes(before[1])
+                os.chmod(p, before[2])
+        except OSError:
+            left.append(rel)
+    return left
+
+
+def _not_undone(left: list) -> str:
+    return (f"この回に道具が書いた写し（{_list(left)}）を、 作業ツリーから戻せませんでした。 人に知らせ、 人が戻してから"
+            " 流し直す（道具は、 残った物を人の変更と見分けずに止まる）")
+
+
+def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
+    """写しを正本の中身にする（組の写しは足し、 やめた写しは消す。 #604）。 変えた道と書く前の物の並びを返す。
+
+    書く前に、 その回の変更（写しの中身・消す物・設定の許可の行を外した中身）を全部組み立てて照らし、 止まる所を全部
+    済ませてから書く。 書く途中で止まったら（書けない・Ctrl-C）、 その回に書いた物を戻してから止まる（#624。 前は 1 つずつ
+    書いた後で設定の許可の行を組み立て、 そこで止まると書きかけが作業ツリーに残り、 流し直しが「commit していない変更」で
+    止まった）。"""
+    plan = list(_changes(ctx, a, wt))           # 書く前に全部を組み立てる（止まる所を全部済ませる）
+    done = []
+    rel = ""
+    try:
+        for rel, data in plan:
+            p = wt / rel
+            done.append((rel, _before(p)))
+            if data is None:
+                p.unlink()
+            else:
+                p.write_bytes(data)
+    except BaseException as e:
+        left = undo_writes(wt, done)
+        if not isinstance(e, Exception):        # Ctrl-C などは、 戻してからそのまま止める
+            raise
+        if left:
+            raise Stop(_not_undone(left)) from None
+        if isinstance(e, OSError):
+            raise Stop(f"写し（{rel}）を書けませんでした（{e.strerror or type(e).__name__}）。"
+                       " この回に書いた物は、 作業ツリーから戻しました") from None
+        raise
+    return done
+
+
+def undo_commit(run: Runner, wt: Path, base: str, done: list) -> list:
+    """写しを書いた後、 commit までに止まったとき、 その回に書いた物を作業ツリーと index から戻す（#624）。 commit が
+    できていれば（HEAD が進んだ）、 書いた物は commit にあるので戻さない（流し直しが続きから進む）。 戻せなかった道を返す。"""
+    paths = [rel for rel, _ in done]
+    head = run(["git", "-C", wt, "rev-parse", "HEAD"], check=False)
+    if head.rc != 0:
+        return paths
+    if head.out.strip() != base:
+        return []
+    if run(["git", "-C", wt, "reset", "-q", "--", *paths], check=False).rc != 0:
+        return paths
+    left = undo_writes(wt, done)
+    st = run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "--", *paths],
+             quiet=True, quiet_err=True, check=False)
+    if st.rc != 0 or st.out.strip():
+        return paths
+    return left
 
 
 #: Unix ソケットの道の上限（バイト。 sun_path の 108 バイトから終わりの NUL を引いた数。 Python は
@@ -1292,14 +1374,23 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     check_work_branch(br)
     wt = ensure_worktree(ctx, t, br)
     bring_main(run, wt)
-    touched = write_changes(ctx, t, a, wt)
+    base = run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip()
+    done = write_changes(ctx, t, a, wt)
+    touched = [rel for rel, _ in done]
     if touched:
-        msg = ctx.run_dir / "bodies" / f"{t.alias}-commit.txt"
-        msg.write_text(f"{pr_title(ctx.subject, ctx.source)}\n\n"
-                       f"- 写しを正本（{ORG}/{CANONICAL} の main の固定の印の commit {ctx.canon.commit[:12]}）の中身にする\n"
-                       + ("\n" + "\n".join(ctx.trailers) + "\n" if ctx.trailers else ""), encoding="utf-8")
-        run(["git", "-C", wt, "add", "--", *touched])
-        run(["git", "-C", wt, "commit", "-q", "-F", msg], what="commit")
+        try:
+            msg = ctx.run_dir / "bodies" / f"{t.alias}-commit.txt"
+            msg.write_text(f"{pr_title(ctx.subject, ctx.source)}\n\n"
+                           f"- 写しを正本（{ORG}/{CANONICAL} の main の固定の印の commit {ctx.canon.commit[:12]}）の中身にする\n"
+                           + ("\n" + "\n".join(ctx.trailers) + "\n" if ctx.trailers else ""), encoding="utf-8")
+            run(["git", "-C", wt, "add", "--", *touched])
+            run(["git", "-C", wt, "commit", "-q", "-F", msg], what="commit")
+        except BaseException as e:
+            # commit までに止まったら、 この回に書いた物を戻してから止まる（#624。 流し直しが書きかけで止まらないように）
+            left = undo_commit(run, wt, base, done)
+            if left and isinstance(e, Exception):
+                raise Stop(f"{e}。 {_not_undone(left)}") from None
+            raise
     head = run(["git", "-C", wt, "rev-parse", "HEAD"]).out.strip()
     # **-z で読む**（#393。 `run_required_verification.py` の `_git_paths` と同じ。 #73）。 既定では ASCII でない名前が
     # 引用と 8 進の形（`"docs/\343..."`）で返り、 日本語の道の写し（納品書類の作業場所の `.gitignore`）が写しの外の差と

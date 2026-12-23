@@ -15,6 +15,8 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `import_check.py` | import しているのに宣言していない依存を見つける。 |
 | `customer_data_check.py` | 追跡しているファイルに、現場の値が混ざっていないかを見る（見る Repository は `CI_ROOT`。Core は再利用 workflow の入力 `run-customer-data-check` で正本を流す。#406）。 |
 | `customer_isolation_check.py` | 顧客リポジトリの設定に、別の案件の値が混ざっていないかを、その案件自身の宣言（リポジトリの根の `customer-profile.yaml`）と照らして確かめる。 |
+| `rv_slot.py` | 手元の試験を、 正本の検査（`run_required_verification.py`）と同じ枠を取って流す（枠が取れるまで待ってから命令を流し、 終わったら返す。#599）。 |
+| `guard_test_scope.py` | ガードの回帰テスト（`test_guard_main.sh`）を、 呼び手に合わせた広さで流す（再利用 workflow の段。呼び手のガードが正本とバイトまで同じなら呼び手の設定の件だけ。#599）。 |
 | `copy_sync_check.py` | 各 Repository に置く写しが、正本とずれていないことを確かめる（照合の対象は `SHARED`。#406 の移りの間に受けた前の正本の中身の写し〔`PREVIOUS`〕は、全部の Repository の段 2 の後に外した）。 |
 | `sync_copies.py` | 写しを持つ Repository へ、正本（この Repository）の共通のファイルを合わせる Pull Request を、まとめて作る。`cleanup` は、検査の作業の置き場を使う process が無いことを確かめてから消し、`apply` を Ctrl-C で止めたときは子の検査の道具の後始末を待つ（#432）。 |
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
@@ -67,7 +69,7 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
 PR の head の検査では、変異の確かめ（Core の変異の表と、この Repository の `mutation_engine.py self` の行）を、PR が変えた所に関わる行だけに絞ります。各 Core の main では、1 日 1 回、表の全部を流して選び漏れを見つけます（2026-12-17 の利用者の決定「変異は 1」。Core の検査の約 8 割が変異の確かめで、何を変えても表の全部の行を流していました）。
 
 - 絞るのは、基準が main で、head が main の commit でない（head が基準に含まれず、head の枝の名前が main でない）ときです。選び方は先に流す道具（`scoped_check.py`）と同じで、その関数を読み込んで使います（変えたファイルを壊す行・変えた試験が捉える行・表に足した・直した行）。選んだ行は、同じ表を流す変異の行に分けて渡し（組の数は、元の分け方の 1 つの job の行の数〔表の全部の行 ÷ 変異の行の数〕を超えない最も少ない数。変異の job は 1 つごとに clone・venv・install で 20 秒ほどかかるので、少しの行を多くの job に散らしません）、段の命令を、選んだ行だけの表で仕組みを流す命令に替えます（表の行の数と中身が選んだ時と違えば、段は流さずに落ちます）。渡す行の無い変異の job（段が install の行と変異の行だけの job）は流さずに PASS とします（後の job の `needs` と、まとめの job の判定のため）
-- 全部を流すのは、`--all-mutations`・基準が main でない・head が main の commit・選べない変更（`scoped_check.py` の `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`）がある・workflow の変更が試験の行のほかに及ぶ・変異の行が書き換えられない形（行の継ぎ・前の環境変数・ほかの引数・`working-directory`・再利用 workflow の中）・表を読めない・表を変えたのに基準の版の表を読めない・選ぶ途中の思わぬ誤りのときです。出力に、全部を流す理由か、選んだ行と理由を出します
+- 全部を流すのは、`--all-mutations`・基準が main でない・head が main の commit・選べない変更（`scoped_check.py` の `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。版の出どころのファイル `pyproject.toml` は、差が `[project]` の `version = "<版>"` の行の値だけなら選べない変更にせず、ほかのファイルと同じく選びます。#599）がある・workflow の変更が試験の行のほかに及ぶ・変異の行が書き換えられない形（行の継ぎ・前の環境変数・ほかの引数・`working-directory`・再利用 workflow の中）・表を読めない・表を変えたのに基準の版の表を読めない・選ぶ途中の思わぬ誤りのときです。出力に、全部を流す理由か、選んだ行と理由を出します
 - 記録の行に「変異 全部」か「変異 選んだ N 行／全 M 行」が入ります。門の記録の道具（`gate_record.py gate`）は、絞った記録を、PR の差に選べない変更が無いことを自分で照らし直してから受け、門の記録に絞ったことと選んだ行の数を書きます（あれば止まります。今の道具で流し直すと全部を流します）
 - 選び方の道具（`scoped_check.py`）も正本の検査が読む物です（`gate_record.CANON_NOT_READ` に入れません）。記録の行の「正本と同じ」は、検査の道具と選び方の道具の両方が正本と同じときだけです
 - **選び漏れの形**: 変異の行の検査が名指しする試験の file のほか（試験が読み込む手伝いの module・`conftest.py`・試験が読む決まりの file など）を変えても、その行は選びません。変えたファイルを壊す行でも変えた試験が捉える行でもないからです。こうした選び漏れは、main の全部の検査が見つけます
@@ -99,12 +101,30 @@ python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリ�
 
 - 変えたファイルは、基準（`--base`。既定 origin/main）と HEAD の merge-base から作業ツリーまでの差です（commit していない変更と、追跡していないファイルも入ります）
 - 選ぶのは、Pull Request で動く workflow が流す試験のうち、変えた試験・変えたファイルを（間の module を通して）import する試験・変えたファイルの名前を中に書いている試験と、変異の表の、変えたファイルを壊す行・変えた試験が捉える行・表に足した行です。迷う形は多めに選び、選んだ理由（変えたファイルまでの鎖）を出します
-- 依存の固定・CI の除外の一覧・ガードと Claude Code の設定・変異の仕組み・混入の検査の宣言・Core の版の選びを変えたとき、workflow の試験の行のほかを変えたときは、選べないので何も流さずに止まります（終了コード 3。正本の検査を全部流します）
+- 依存の固定・CI の除外の一覧・ガードと Claude Code の設定・変異の仕組み・混入の検査の宣言・Core の版の選びを変えたとき、workflow の試験の行のほかを変えたときは、選べないので何も流さずに止まります（終了コード 3。正本の検査を全部流します）。`pyproject.toml` の差が `[project]` の版の数字の行だけ（行の数もほかの行もバイトまで同じ）なら、選べない変更にしません（正本の検査と門の記録の道具も同じ。#599）
 - venv は、`--venv` で渡した物をそのまま使うか、workflow の Python の版と install の行で作り、利用者の cache の下（`mirumeai/scoped-check/`）に置いて使い回します。試験と変異は作業ツリーの写しの中で流し、作業ツリーでは何も動かしません
 - 同時に流す数は、ほかの正本の検査が使っている枠を除いた数です（正本の検査の枠は取りません）。`--fail-fast` で、落ちた物が出たら残りを始めません
 - 終了コードは 0 が選んだ物の全部が通った、1 が落ちた物がある、2 が流せない、3 が選べない変更です。引数の細部は道具の冒頭と `--help` にあります
 - 写しを持たない Core の変異の表（下の「変異の確かめの仕組みを正本から読む」）は、仕組みをこの道具を置いた clone の物で読み、試験と変異の行を流す環境に、この clone の根を `MIRUMEAI_DOT_GITHUB` で渡します（ほかの段の `env:` は使いません。#509）。仕組みの写しも `MIRUMEAI_DOT_GITHUB` の読み方も無い表（仕組みを分ける前の形の古い版）は、変異の行を選びません
 - **作業ツリーのコードを手元で動かします。** 中身を読んでから流してください
+
+## 手元の試験の枠（`rv_slot.py`）
+
+正本の検査は、同じ利用者の検査で CPU の枠（使える CPU の数 − 2 個）を分け合います（上の「merge の前の検査」）。検査の外で流す手元の試験は枠に数えられないので、重なると機械が混み、検査の段が時間の上限で落ちます（#598）。**Agent が手元で試験を流すときは、この道具で流します**（#599）。
+
+```bash
+python3 <この Repository の clone>/scripts/ci/rv_slot.py run -- python3 -m unittest scripts.ci.test_example
+python3 <この Repository の clone>/scripts/ci/rv_slot.py run --slots 4 -- env GUARD_TEST_JOBS=4 bash scripts/ci/test_guard_main.sh
+```
+
+- 命令 1 つのために枠を 1 つ（`--slots N` なら N 個。1 から枠の数まで）取り、N 個が全部取れるまで待ってから命令を流し、終わったら返します。命令が N 個より多くの CPU を使うとき（組に分けて流す試験など）は、命令の側の数を N に合わせます
+- 枠の部品は正本の検査の道具の物（番号札・順番のロック・枠のロック）を使い、置き場（`MIRUME_RV_LOCK_DIR`・`mirumeai/rv-locks/`）と枠の数（`MIRUME_RV_SLOTS`）も同じです。来た順に並び、先に着いた検査を追い越しません。待つ間は、枠を持つ検査と待った時間を出します。`--no-wait` なら待たずに、`--wait-limit <秒>` を超えたら、命令を流さずに止まります
+- 優先度は正本の検査と同じく nice 10 まで下げます（`--nice`。0 なら下げない）。命令は流した環境と今の dir のまま、新しい process の組で流し、命令が終わったら組に残った後ろの処理も止めます。止められたとき（Ctrl-C・SIGTERM）は命令の組を止めてから枠を返します
+- 道具の出す行は標準エラーです。終了コードは命令の物（合図で止まったら 128 + 番号）で、道具が流せないときは 125、命令を始められないときは 126・127 です。ほかの検査には持ち主が「手元の試験（rv_slot.py）」と見え、命令と道は書きません
+
+## 再利用 workflow のガードの回帰テストの広さ（`guard_test_scope.py`）
+
+ガードの回帰テストの全部の件は、この Repository の検査（`basic-checks.yml` の basics。再利用 workflow を使わない）が正本のガードに流します。再利用 workflow の段「guard-main.sh の回帰テスト」は、呼び手のガード（`.claude/hooks/guard-main.sh`）が正本とバイトまで同じなら、呼び手の設定（`.claude/settings.json` のガードのフック。写しの照合の対象でない）を照らす件だけを流し、呼び手がこの Repository のとき・ガードが正本と違うとき（無い・symlink・`.ci-copy-allow` で外した物も）は全部の件を流します（#599）。ガードが正本とバイトまで同じかは、写しの照合の段（`copy_sync_check.py`）も照らします。各 Repository の workflow の入力（`run-guard-test`）は変わりません。
 
 ## 変異の確かめの仕組みを正本から読む（`MIRUMEAI_DOT_GITHUB`）
 

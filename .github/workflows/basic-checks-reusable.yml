@@ -241,7 +241,15 @@ jobs:
           fi
 
       - name: guard-main.sh の回帰テスト
+        # **ガードの回帰テストの広さ**（#599。 MirumeAI/development-docs#1253 の 2026-12-23 の利用者の決定 14-a の段 1）。 ガードの
+        # 件の全部は、 正本の Repository の検査（basic-checks.yml。 この再利用 workflow を使わない）が正本のガードに流す。 ここでは、
+        # 呼び手のガードが正本のガードとバイトまで同じなら、 呼び手の設定（.claude/settings.json のガードのフック。 写しの照合の対象で
+        # ない）を照らす件だけを流し、 呼び手が MirumeAI/.github のとき・ガードが正本と違うとき（無い・.ci-copy-allow で外した物も）は、
+        # 今までどおり全部の件を流す（決め方は guard_test_scope.py）。 ガードが正本とバイトまで同じかは、 写しの照合の段も照らす。
+        # 呼び手の Repository は、 式を run の中に書かず、 環境変数で渡す
         if: ${{ inputs.run-guard-test }}
         env:
           CI_ROOT: ${{ github.workspace }}/target
-        run: bash validators/scripts/ci/test_guard_main.sh
+          CANONICAL_ROOT: ${{ github.workspace }}/validators
+          CALLER_REPOSITORY: ${{ github.repository }}
+        run: python validators/scripts/ci/guard_test_scope.py validators/scripts/ci/test_guard_main.sh

@@ -469,6 +469,85 @@ class UnselectableTest(Base):
         self.assertNotIn("変異の行 ", text.split("流します:")[1].split("\n", 1)[1])
 
 
+#: 版の出どころのファイルの試し（#599。 判定側の Core の形を小さくした物）
+PYPROJECT = ('[build-system]\nrequires = ["setuptools>=61"]\n\n[project]\nname = "example-core"\n'
+             '# 版の出どころ\nversion = "0.24.0"\ndependencies = [\n    "example-dep==1.0",\n]\n\n'
+             '[tool.example]\nversion = "1"\n')
+
+
+class VersionOnlyTest(Base):
+    """**版の出どころのファイル（`pyproject.toml`）の差が `[project]` の版の数字の行だけなら、 選べない変更にせず、 ほかの
+    ファイルと同じく選ぶ**（#599）。 依存・ほかの表・行の数・注釈を変えたとき、 足した・消したときは、 今までどおり選べない。"""
+
+    def test_only_the_version_line_of_the_project_table_is_selectable(self) -> None:
+        old = PYPROJECT.encode()
+        new = old.replace(b'version = "0.24.0"', b'version = "0.25.0"')
+        self.assertTrue(S.version_only(old, new, b"project"))
+        self.assertTrue(S.version_only(old.replace(b"\n", b"\r\n"), new.replace(b"\n", b"\r\n"), b"project"))
+        for what, after in (
+                ("依存", old.replace(b"example-dep==1.0", b"example-dep==2.0")),
+                ("版と依存", new.replace(b"example-dep==1.0", b"example-dep==2.0")),
+                ("ほかの表の version", old.replace(b'version = "1"', b'version = "2"')),
+                ("行を足す", new + "# 足した\n".encode()),
+                ("注釈を付けた版の行", old.replace(b'version = "0.24.0"', 'version = "0.25.0"  # 版'.encode())),
+                ("字下げした版の行", old.replace(b'version = "0.24.0"', b'  version = "0.25.0"')),
+                ("版の出どころを変える", old.replace(b'version = "0.24.0"', b'version = {file = ["VERSION"]}')),
+                ("中身が同じ", old)):
+            with self.subTest(what=what):
+                self.assertFalse(S.version_only(old, after, b"project"))
+        # 終わりに改行の無いファイルの後ろに行を足す（重なる所は版の行だけが違う）
+        self.assertFalse(S.version_only(old.rstrip(b"\n"), new.rstrip(b"\n") + "\n# 足した".encode(), b"project"))
+        self.assertFalse(S.version_only(None, new, b"project"))
+        self.assertFalse(S.version_only(old, None, b"project"))
+        # 引用の名前の表の後の行は、 名前の分からない表として読む
+        quoted = old.replace(b"[tool.example]", b'["project"]')
+        self.assertFalse(S.version_only(quoted, quoted.replace(b'version = "1"', b'version = "2"'), b"project"))
+        # 版の行が [project.optional-dependencies] などの下の表にあるときも選べない
+        sub = old.replace(b"[tool.example]", b"[project.urls]")
+        self.assertFalse(S.version_only(sub, sub.replace(b'version = "1"', b'version = "2"'), b"project"))
+
+    def test_unselectable_reads_the_contents_only_for_the_version_source(self) -> None:
+        old = PYPROJECT.encode()
+        new = old.replace(b'version = "0.24.0"', b'version = "0.25.0"')
+        both = {"pyproject.toml": (old, new), "sub/pyproject.toml": (old, new), "requirements.txt": (b"a\n", b"b\n")}
+        got = S.unselectable(["pyproject.toml", "sub/pyproject.toml", "requirements.txt"], lambda p: both[p])
+        self.assertEqual(got, [("requirements.txt", "依存の固定")])
+        # 中身を読まなければ、 名前だけで選べない（今までどおり）
+        self.assertEqual(len(S.unselectable(["pyproject.toml"])), 1)
+        self.assertEqual(len(S.unselectable(["pyproject.toml"], lambda p: (old, old.replace(b"1.0", b"2.0")))), 1)
+
+    def test_the_readers_read_regular_files_of_commits_and_the_tree(self) -> None:
+        self.write("pyproject.toml", PYPROJECT)
+        self.commit()
+        base = git(self.root, "rev-parse", "HEAD").strip()
+        self.write("pyproject.toml", PYPROJECT.replace("0.24.0", "0.25.0"))
+        self.commit()
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        before, after = S.rev_reader(self.root, base, head)("pyproject.toml")
+        self.assertEqual((before, after), (PYPROJECT.encode(), PYPROJECT.replace("0.24.0", "0.25.0").encode()))
+        self.assertIsNone(S.git_blob(self.root, base, "no-such.toml"))
+        self.assertIsNone(S.git_blob(self.root, base, "src"))                       # dir は読まない
+        os.remove(self.root / "pyproject.toml")
+        os.symlink("README.md", self.root / "pyproject.toml")
+        self.commit()
+        self.assertIsNone(S.git_blob(self.root, "HEAD", "pyproject.toml"))          # symlink は読まない
+        self.assertEqual(S.worktree_reader(self.root, base)("pyproject.toml"), (PYPROJECT.encode(), None))
+
+    def test_a_version_bump_selects_like_other_files_and_a_dependency_change_stops(self) -> None:
+        self.write("pyproject.toml", PYPROJECT)
+        self.commit()
+        git(self.root, "branch", "-f", "main", "HEAD")
+        self.write("pyproject.toml", PYPROJECT.replace("0.24.0", "0.25.0"))
+        self.commit()
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("選べない変更があります", text)
+        self.write("pyproject.toml", PYPROJECT.replace("0.24.0", "0.25.0").replace("example-dep==1.0", "example-dep==2.0"))
+        code, text = self.run_tool(venv=False)
+        self.assertEqual(code, 3, text)
+        self.assertIn("  pyproject.toml（依存とパッケージの設定）", text)
+
+
 class WorkflowTest(Base):
     """workflow を変えたとき: 試験の行（と前からある install の行）だけなら選び、 ほかを変えたら選べない。"""
 

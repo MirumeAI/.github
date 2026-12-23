@@ -26,6 +26,9 @@
     両方で読む守りを壊す行（#591。 試しの束を作る道具の試験は、 その置き場から読み込むので `script:` で流す）
   ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
     見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
+  ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
+    （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
+    手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -675,6 +678,75 @@ MUTATIONS = [
      '        raise Fatal("gh で Pull Request のコメントを読めません")\n',
      "        return 0\n",
      "scripts.ci.test_gate_record.ReviewerReportTest.test_comments_must_be_readable"),
+
+    # ---- 正本の検査を軽くする直し（#599）の守り ----
+    # 壊すのは「全部の件を流すべき呼び手（.github・ガードが正本と違う・symlink）で全部を流す」「受け継いだ組の印で一部に
+    # しない」「依存やほかの表を変えた pyproject.toml を選べない変更のままにする」「手元の試験が枠を全部取るまで待つ」の守り
+    ("ガードの広さ: 呼び手が MirumeAI/.github でも、 呼び手の設定の件だけにする",
+     "scripts/ci/guard_test_scope.py",
+     "    if caller.casefold() == CANONICAL_SLUG.casefold():\n",
+     "    if False:\n",
+     "scripts.ci.test_guard_test_scope.ScopeTest.test_the_canonical_repository_runs_everything"),
+    ("ガードの広さ: 呼び手のガードが正本と違っても、 呼び手の設定の件だけにする",
+     "scripts/ci/guard_test_scope.py",
+     "    if t.read_bytes() != c.read_bytes():\n",
+     "    if False:\n",
+     "scripts.ci.test_guard_test_scope.ScopeTest.test_a_different_hook_runs_everything"),
+    ("ガードの広さ: 呼び手のガードの symlink を辿って照らす（symlink でも呼び手の設定の件だけにする）",
+     "scripts/ci/guard_test_scope.py",
+     "    return p.is_file() and not p.is_symlink()\n",
+     "    return p.is_file()\n",
+     "scripts.ci.test_guard_test_scope.ScopeTest.test_a_missing_or_linked_hook_runs_everything"),
+    ("ガードの広さ: 受け継いだ回帰テストの組の印を外さない（全部の件を流すべき呼び手で一部だけになる）",
+     "scripts/ci/guard_test_scope.py",
+     '           if not k.startswith(("GUARD_TEST_", "_GUARD_TEST_"))}\n',
+     "           }\n",
+     "scripts.ci.test_guard_test_scope.CommandLineTest.test_the_caller_part_is_passed_and_inherited_marks_are_not"),
+    ("変異の選び方: 版の数字の行の差を、 [project] の表でなくても選べる物にする",
+     "scripts/ci/scoped_check.py",
+     "            if current != table or not (_VERSION_LINE.fullmatch(a) and _VERSION_LINE.fullmatch(b)):\n",
+     "            if not (_VERSION_LINE.fullmatch(a) and _VERSION_LINE.fullmatch(b)):\n",
+     "scripts.ci.test_scoped_check.VersionOnlyTest.test_only_the_version_line_of_the_project_table_is_selectable"),
+    ("変異の選び方: 版の数字の行でない差（依存）も選べる物にする",
+     "scripts/ci/scoped_check.py",
+     "            if current != table or not (_VERSION_LINE.fullmatch(a) and _VERSION_LINE.fullmatch(b)):\n",
+     "            if current != table:\n",
+     "scripts.ci.test_scoped_check.VersionOnlyTest.test_only_the_version_line_of_the_project_table_is_selectable"),
+    ("変異の選び方: 行の数の違う差（足した行）も選べる物にする",
+     "scripts/ci/scoped_check.py",
+     "    if len(old) != len(new):\n        return False\n",
+     "",
+     "scripts.ci.test_scoped_check.VersionOnlyTest.test_only_the_version_line_of_the_project_table_is_selectable"),
+    ("変異の選び方: 中身を読む形でも、 pyproject.toml の差をどれも選べる物にする",
+     "scripts/ci/scoped_check.py",
+     "            if version_only(before, after, VERSION_SOURCES[name]):\n",
+     "            if True:\n",
+     "scripts.ci.test_scoped_check.VersionOnlyTest.test_unselectable_reads_the_contents_only_for_the_version_source"),
+    ("枠の道具: 枠を取らずに命令を流す",
+     "scripts/ci/rv_slot.py",
+     "            took = rv._take_slots(state, info, a.slots, not a.no_wait, exact=True)\n",
+     "            took = (a.slots, total, 0)\n",
+     "scripts.ci.test_rv_slot.RunTest.test_it_waits_for_a_free_slot"),
+    ("枠の道具: --slots N の N 個が全部取れる前に流す（空いた分だけで流し始める）",
+     "scripts/ci/rv_slot.py",
+     "            took = rv._take_slots(state, info, a.slots, not a.no_wait, exact=True)\n",
+     "            took = rv._take_slots(state, info, a.slots, not a.no_wait)\n",
+     "scripts.ci.test_rv_slot.RunTest.test_all_n_slots_are_taken_before_running"),
+    ("枠の部品: N 個が全部取れるまで待つ形（exact）でも、 1 つ取れたら止めて流す",
+     "scripts/ci/run_required_verification.py",
+     "        if got >= (need if exact else 1):\n",
+     "        if got:\n",
+     "scripts.ci.test_rv_slot.RunTest.test_all_n_slots_are_taken_before_running"),
+    ("枠の道具: 優先度を下げない（--nice を命令が受け継がない）",
+     "scripts/ci/rv_slot.py",
+     "        before, now = rv._lower_priority(a.nice)\n",
+     "        before = now = os.nice(0)\n",
+     "scripts.ci.test_rv_slot.RunTest.test_the_priority_is_lowered_like_the_canonical_check"),
+    ("枠の道具: 命令が残した後ろの処理を止めない（枠を返した後も CPU を使う）",
+     "scripts/ci/rv_slot.py",
+     "    hold[\"defer\"] = True\n    rv._kill_group(proc.pid)\n",
+     "    hold[\"defer\"] = True\n",
+     "scripts.ci.test_rv_slot.StopTest.test_what_the_command_leaves_behind_is_stopped"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

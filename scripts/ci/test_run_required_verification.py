@@ -4248,6 +4248,19 @@ class MutationScopeTest(E2E):
         _git(t, "branch", "release", "main")
         self.assertAll(self.run_it(t, "--base", "release"), "基準が main でない（release）")
 
+    def test_a_version_bump_of_the_version_source_is_selectable(self):
+        """版の出どころのファイル（`pyproject.toml`）の差が `[project]` の版の数字の行だけなら、 選べない変更にせず、 ほかの
+        ファイルと同じく選ぶ（#599）。 依存を変えたときは、 今までどおり全部を流す。"""
+        old = '[project]\nname = "example-core"\nversion = "0.24.0"\ndependencies = [\n    "example-dep==1.0",\n]\n'
+        new = old.replace("0.24.0", "0.25.0")
+        t = self.make({"pyproject.toml": new}, base_extra={"pyproject.toml": old})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・変異 選んだ 0 行／全 3 行・", self.record(p))
+        t = self.make({"pyproject.toml": new.replace("example-dep==1.0", "example-dep==2.0")},
+                      base_extra={"pyproject.toml": old})
+        self.assertAll(self.run_it(t), "選べない変更がある: pyproject.toml〔依存とパッケージの設定〕")
+
     def test_lines_it_cannot_rewrite_run_everything(self):
         touch = {"src/core.py": MUT_SRC["src/core.py"] + "# 直した\n"}
         wf = _mut_workflow(("python scripts/ci/mutation_check.py \\\n  --part 1/2",

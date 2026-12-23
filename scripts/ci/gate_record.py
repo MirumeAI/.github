@@ -252,7 +252,8 @@ development-docs#966 の利用者の決定 5。 照らしが通れば、 人の�
 **変異の確かめを絞った記録**（#514。 2026-12-17 の利用者の決定「変異は 1」）: 検査の道具は、 Pull Request の head の検査で
 変異の行を Pull Request の差から選んだ行に絞り、 記録の行に「変異 選んだ N 行／全 M 行」を入れる（全部を流したときは
 「変異 全部」。 この項の無い記録は前の版の道具の物で、 全部を流している）。 `gate` は、 絞った記録を受ける前に、 Pull Request の
-差（main から head まで）に選べない変更（`scoped_check.unselectable`。 `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`）が無いことを
+差（main から head まで）に選べない変更（`scoped_check.unselectable`。 `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。 版の出どころの
+ファイルの差が版の数字の行だけの物は、 検査の道具と同じく、 main と head の中身を読んで選べる物にする。 #599）が無いことを
 自分で照らし直し、 あれば止まる（今の道具で流し直すと全部を流す）。 門の記録に、 絞ったことと選んだ行の数（か、 全部）を書く。
 workflow の変更が試験の行だけかの読み（`scoped_check.workflow_change`）は検査の道具に任せる（PyYAML と正本の再利用 workflow が
 要る）。 選び漏れは、 各 Core の main の 1 日 1 回の全部の検査が見る（scripts/ci/README.md）。
@@ -974,13 +975,15 @@ def mutation_line(ctx: Ctx, m: "re.Match", main: str) -> str:
     """記録の行の変異の確かめの形を読み、 門の記録の行を返す（#514）。 変異を絞った記録は、 Pull Request の差（main から
     head まで。 main は記録の基準と同じことを照らした後）に選べない変更（`scoped_check.unselectable`。 依存の固定・ガードと
     設定・変異の仕組み・CI の一覧・混入の宣言・Core の版の選び・workflow の部品）があれば受けない（検査の道具が選べない変更で
-    全部を流すことを、 ここで照らし直す。 道は顧客 Repository では出さない）。"""
+    全部を流すことを、 ここで照らし直す。 道は顧客 Repository では出さない）。 版の出どころのファイル（`pyproject.toml`）の差が
+    版の数字の行だけの物は、 検査の道具と同じく、 main と head の中身を読んで選べる物にする（`scoped_check.rev_reader`。 #599）。"""
     got = MUTATIONS.search(m.group(0))
     if got is None or got["all"]:
         return "- 変異の確かめ: 全部（検査が変異の表の全部の行を流した）"
     picked, total = int(got["picked"]), int(got["total"])
     changed = [p for p in _git(ctx.wt, "diff", "--no-renames", "--name-only", "-z", main, ctx.head).split("\0") if p]
-    stop = _scoped_check().unselectable(changed)
+    sc = _scoped_check()
+    stop = sc.unselectable(changed, sc.rev_reader(ctx.wt, main, ctx.head))   # 版の数字の行だけの差は選べる（#599）
     if stop:
         raise Stop(f"Pull Request の差に選べない変更{_shown([p for p, _w in stop], ctx.masked)}"
                    "（scoped_check の UNSELECTABLE_DIRS・UNSELECTABLE_NAMES）があるのに、検査は変異の行を絞っています"

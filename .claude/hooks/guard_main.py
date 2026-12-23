@@ -2990,7 +2990,18 @@ def _g3_cmd(h, head, args, cwd):
             else ('-m', '-M', '-x', '-X', '--modify', '--remove', '--set', '--set-file') if h == 'setfacl' \
             else ('--reference', '--from')
         rec = h not in ('truncate', 'shred', 'touch', 'unlink', 'rmdir') and _has(args, 'rR', ('--recursive',))
-        return _first((_anc(p, cwd) if rec else _hit(p, cwd)) for p in _pos(args, valued))
+        paths = _pos(args, valued)
+        # chmod・chown・chgrp・chattr の最初の語は mode・持ち主・群・属性で、 道ではない（#597。 前は `chmod 2770 $d` の
+        # 2770 を道と読んだ）。 --reference で写す形と、 旗の形の mode（`chmod -x f`）と、 頭の語を読めないときは、 そのまま
+        if h in ('chmod', 'chown', 'chgrp', 'chattr') and paths and not _opt_val(args, ('--reference',)) \
+                and not any(v.startswith('--reference=') for v, r in args if r) \
+                and not (h == 'chmod' and any(r and re.fullmatch(r'-[rwxXst]+', v) for v, r in args)) \
+                and not (h == 'chattr' and any(r and re.fullmatch(r'-[a-zA-Z]+', v) and not v.startswith(('-R', '-V', '-f'))
+                                               for v, r in args)):
+            first = next(((v, r) for v, r in args if not (r and v.startswith('-') and v != '-')), None)
+            if first is not None and first[1] and paths[0] == first[0]:
+                paths = paths[1:]
+        return _first((_anc(p, cwd) if rec else _hit(p, cwd)) for p in paths)
     if h == 'dd':
         return _first(_hit(v[3:], cwd) for v, r in args if r and v.startswith('of='))
     if h in ('sed', 'perl') and _inplace(h, args):
@@ -3029,7 +3040,7 @@ def _g3_cmd(h, head, args, cwd):
                     bad = True
         if not bad:
             return None
-        roots, k = [], 0                          # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
+        roots, k, unread = [], 0, False           # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
         while k < len(args):
             v, r = args[k]
             if r and v in ('-H', '-L', '-P'):
@@ -3041,11 +3052,15 @@ def _g3_cmd(h, head, args, cwd):
             if r and v.startswith('-O'):
                 k += 1
                 continue
-            if not r or v.startswith(('-', '(', '!', ')')):
+            if not r:                              # 読めない根（`$w` のある道）は当てない（道が読めないときは当てない。
+                unread = True                      # #597。 前は根の並びが空になり、 今の dir を根と読んだ）
+                k += 1
+                continue
+            if v.startswith(('-', '(', '!', ')')):
                 break
             roots.append(v)
             k += 1
-        return _first(_anc(p, cwd) for p in (roots or ['.']))
+        return _first(_anc(p, cwd) for p in (roots or ([] if unread else ['.'])))
     if h == 'zip':
         return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
     if HD_PYTHON.fullmatch(h):

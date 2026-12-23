@@ -1882,6 +1882,13 @@ t DENY  "python3 -c \"import os; os.system('git push origin main')\"" # -c の�
 t DENY  "mkdir -p d && cd d && git push origin main"                  # 移れない cd の後ろも、 移ろうとした先で調べる
 t ALLOW "mkdir -p d && cd d && git status"
 t ALLOW "printf x; git の命令の例"                                     # git の子命令になりえない語（git が止める）
+# #596 の止めすぎ 2 つ（#597 で直した意図した違い）: find の読めない根を今の dir と読まない・chmod などの mode と持ち主の語を道と読まない
+tg ALLOW "find ~/MirumeAI/\$w -name __pycache__ -type d -prune -exec rm -rf {} +"   "$R/MirumeAI"   # 前は今の dir を根と読んで止めた
+tg DENY  "find ~/MirumeAI/development-docs ~/MirumeAI/\$w -name x -delete"
+tg ALLOW "chmod 2770 \$d"                                                       "$RSD"          # 前は mode の 2770 を道と読んで止めた
+tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
+tg DENY  "chmod -R 755 ~/.claude"
+tg DENY  "chown me ~/.claude/settings.json"
 # 読めない形（bash では構文の誤り）は止める
 t DENY  'git("-c", "x=y", "status")'
 t DENY  "git push >"

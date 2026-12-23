@@ -625,6 +625,32 @@ class LoadMeterTest(unittest.TestCase):
         if real is not None:
             self.assertGreaterEqual(real, 1.0)
 
+    def test_the_samples_are_published_for_the_steps(self):
+        """測るたびに、 回ごとの倍を段の中の子が読むファイルに書き、 変異の確かめの仕組みが同じ倍を読む（#607）。"""
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / R.LOAD_FILE
+            m = R.LoadMeter(16, every=0, path=path)
+            t0 = time.monotonic()
+            for load, probe in [(32.0, 1.5), (8.0, 2.5)]:
+                with mock.patch.object(R, "_load_average", return_value=load), \
+                        mock.patch.object(R, "_probe_slowdown", return_value=probe):
+                    m.poll()
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((doc["cap"], doc["cpus"]), (R.STRETCH_MAX, 16))
+            self.assertEqual([r[1:] for r in doc["samples"]], [[2.0, 32.0, 1.5], [2.5, 8.0, 2.5]])
+            self.assertFalse(path.with_name(path.name + ".tmp").exists())
+            espec = importlib.util.spec_from_file_location("mutation_engine_for_rv", HERE / "mutation_engine.py")
+            engine = importlib.util.module_from_spec(espec)
+            espec.loader.exec_module(engine)
+            self.assertEqual(engine.LOAD_ENV, R.LOAD_ENV)
+            self.assertEqual(engine.STRETCH_MAX, R.STRETCH_MAX)
+            with mock.patch.dict(os.environ, {R.LOAD_ENV: str(path)}):
+                self.assertAlmostEqual(engine.time_stretch(t0)["factor"], m.stretch(t0)["factor"])
+                self.assertAlmostEqual(engine.time_stretch(t0)["factor"], 2.25)
+        self.assertIsNone(R.LoadMeter(16).path, "道を渡さない meter は書かない")
+
     def test_a_limit_is_stretched_and_recorded(self):
         m = R.LoadMeter(16, every=0)
         now = time.monotonic()
@@ -731,6 +757,22 @@ class LoadStretchTest(E2E):
         self.assertIn("job の上限 2 秒（延ばさない。 流している間の", out)
         self.assertLess(self.stopped_secs(), 4.0, out)
         self.assertEqual(self.summary()["jobs"][0]["time_limit"]["factor"], 1.0)
+
+    def test_the_steps_get_the_samples(self):
+        """段の process に、 測りのファイル（段ごとの記録の置き場の load.json）の道を渡す。 段の中の子が、 job と段の上限と
+        同じ倍で延ばすのに読む（#607）。 外から受け継いだ値は通さない。"""
+        from unittest import mock
+        step = (f'echo "load=$MIRUME_RV_LOAD" > "{self.root}/seen"\nsleep 1\n'
+                f'cp "$MIRUME_RV_LOAD" "{self.root}/copied.json"')
+        with mock.patch.dict(os.environ, {R.LOAD_ENV: str(self.root / "outer.json")}):
+            rc, out, _ = self.in_process(self.one(step), 40.0, 1.0)
+        self.assertEqual(rc, 0, out)
+        path = self.work / "logs" / R.LOAD_FILE
+        self.assertEqual((self.root / "seen").read_text().strip(), f"load={path}")
+        copied = json.loads((self.root / "copied.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(copied["samples"]), 0)
+        self.assertEqual(copied["samples"][0][1:], [2.5, 40.0, 1.0])
+        self.assertIn("段の中の変異の確かめの行ごとの上限も同じ倍で延ばします", out)
 
     def test_a_failing_test_is_still_a_failure_on_a_busy_machine(self):
         rc, out, took = self.in_process(self.one("exit 1", job_minutes=0.02), 1600.0, 40.0)

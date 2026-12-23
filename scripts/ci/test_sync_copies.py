@@ -959,6 +959,7 @@ class SyncTest(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(S.Stop) as cm:
                     S.drop_rules(text.encode(), [rule])
+                self.assertIn("1 行の形で外せません", str(cm.exception))      # 外した後の中身の照らしより前に止める
                 self.assertIn("手で外してください", str(cm.exception))
         # 許可の一覧の外（拒否の一覧）にある同じ字は、 外した後の中身が変わるので止める
         deny = SETTINGS_TEXT.replace('"deny": []', f'"deny": [\n        "{rule}",\n      "y"\n    ]')

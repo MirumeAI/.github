@@ -104,12 +104,15 @@ class Base(unittest.TestCase):
         self.out = self.base / "out"
         self.pins_seen = []
         self.stage_seen = []
+        #: 偽の組み立ての Python が答える版と、 作り物の判定側の wheel の札（#632。 既定は 3.10 の束の形）
+        self.py_answer = "3.10.20"
+        self.gdm_tags = "cp310-cp310-linux_x86_64"
 
         def build_env(python, pins, work):
             self.pins_seen.append(list(pins))
             return Path(sys.executable)
 
-        for name, value in (("HOME", self.home), ("PLATFORM_ROOT", self.platform), ("PYTHON", sys.version_info[:2]),
+        for name, value in (("HOME", self.home), ("PLATFORM_ROOT", self.platform),
                             ("make_build_env", build_env), ("tool_identity", lambda: TOOL_COMMIT),
                             ("build_gdm", self.fake_build_gdm)):
             p = mock.patch.object(mtb, name, value)
@@ -134,7 +137,10 @@ class Base(unittest.TestCase):
         g(tree, "tag", "-a", "v0.1.0", "-m", "v0.1.0", c1)
         tag_object = g(tree, "rev-parse", "refs/tags/v0.1.0")
         rel = {"tag": "v0.1.0", "version": "0.1.0", "commit": c1, "tag_object": tag_object,
-               "sha256sums_sha256": "1" * 64, "wheel_sha256": "2" * 64}
+               "sha256sums_sha256": "1" * 64, "wheel_sha256": "2" * 64,
+               "wheel": ("mirumeai_gdm_inspection_engine-0.1.0-py3-none-any.whl" if core == mtb.ENGINE
+                         else "mirumeai_gdm_inspection-0.1.0-cp310-cp310-linux_x86_64.whl"),
+               "build": {"python": "3.10.20" if core == mtb.ENGINE else "3.10.22"}}
         rel.update(release or {})
         rel = {k: v for k, v in rel.items() if v is not None}
         c2 = put(tree, {"releases/v0.1.0.json": json.dumps(rel), **(try_files or {})}, "c2")
@@ -165,15 +171,22 @@ class Base(unittest.TestCase):
             if p.is_file():
                 files[p.relative_to(stage / "src").as_posix()] = p.read_bytes()
         self.stage_seen.append(sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()))
-        return write_wheel(made / f"mirumeai_gdm_inspection-{VERSION}-cp310-cp310-linux_x86_64.whl", files,
+        return write_wheel(made / f"mirumeai_gdm_inspection-{VERSION}-{self.gdm_tags}.whl", files,
                            "mirumeai-gdm-inspection", VERSION)
+
+    def answering_python(self) -> str:
+        """組み立ての Python の版を答える偽物（`self.py_answer` を出す。 組み立ての venv は替えてあるので、 版の照らしだけに使う）。"""
+        py = self.base / "fake-build-python"
+        py.write_text(f"#!/bin/sh\necho {self.py_answer}\n", encoding="utf-8")
+        py.chmod(0o755)
+        return str(py)
 
     # ---- 流す
     def run_tool(self, tree: Path, commit: str, out: "Path | None" = None, *extra: str) -> "tuple[int, str, str]":
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
             code = mtb.main(["--tree", str(tree), "--commit", commit, "--out", str(out or self.out),
-                             "--python", sys.executable, *extra])
+                             "--python", self.answering_python(), *extra])
         return code, o.getvalue(), e.getvalue()
 
     def refused(self, tree: Path, commit: str, words: str, out: "Path | None" = None, before_build: bool = True) -> str:
@@ -229,7 +242,7 @@ class MakesBundleTest(Base):
         self.assertEqual(build["core_tool"], mtb.CORES[core]["core_tool"])
         self.assertEqual(build["core_tool_blob"], g(tree, "rev-parse", f"{commit}:{mtb.CORES[core]['core_tool']}"))
         self.assertIs(build["compiled"], False)
-        self.assertEqual(build["python"], ".".join(map(str, sys.version_info[:3])))
+        self.assertEqual(build["python"], self.py_answer)
         self.assertRegex(build["built_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertIn(commit, (bundle / "README.md").read_text(encoding="utf-8"))
         return bundle, record
@@ -544,10 +557,14 @@ class RefusesBeforeMakingTest(Base):
         g(tree, "update-ref", "refs/remotes/origin/main", new)
         self.refused(tree, new, "pyproject.toml がありません")
 
-    def test_python_not_310(self):
+    def test_python_of_another_version(self):
+        """組み立ての Python が、 記録から決めた版でなければ止まる（#632）。"""
         tree, commit = self.core(mtb.ENGINE)
-        with mock.patch.object(mtb, "PYTHON", (2, 7)):
-            self.refused(tree, commit, "--python は Python 2.7")
+        self.py_answer = "3.12.1"
+        self.refused(tree, commit, "--python は Python 3.10 にします（3.12.1。 commit の gdm_inspection.lock.json が選ぶ判定側の束"
+                                   " v0.1.0 は Python 3.10 の物）")
+        tree, commit = self.core(mtb.GDM)
+        self.refused(tree, commit, "--python は Python 3.10 にします（3.12.1。 祖先の Release v0.1.0 は Python 3.10 で組んだ物）")
 
     def test_python_missing(self):
         tree, commit = self.core(mtb.ENGINE)
@@ -586,6 +603,107 @@ class RefusesBeforeMakingTest(Base):
         self.assertIn("既にあります", stderr)
         self.assertEqual(list((self.out / f"{mtb.ENGINE}-{commit[:12]}").iterdir()), [])
         self.assertEqual(self.pins_seen, [], "作る前の照らしの前に組み立てを始めた")
+
+
+class BuildPythonTest(Base):
+    """組み立ての Python の版を記録から決める（#632。 MirumeAI/development-docs#1073 の段 1）: 判定側は祖先の Release の記録
+    （build.python と本体の wheel の札）、 撮像側は commit の lock が選ぶ判定側の wheel の札。 3.10 も 3.12 も受ける。"""
+
+    LOCK_312 = {**PDM_LOCK, "wheel": "mirumeai_gdm_inspection-0.1.0-cp312-cp312-linux_x86_64.whl"}
+
+    def made(self, tree: Path, commit: str) -> dict:
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        name = stdout.splitlines()[0].split("=", 1)[1]
+        return json.loads((self.out / name / "try.json").read_text(encoding="utf-8"))
+
+    def test_gdm_bundles_of_both_versions(self):
+        """判定側: 祖先の Release の記録の版の Python で組み、 作った wheel の札もその版（記録に build.python が無い前の記録は
+        本体の wheel の札で決める）。"""
+        tree, commit = self.core(mtb.GDM, name="g-310")
+        self.assertEqual(self.made(tree, commit)["build"]["python"], "3.10.20")
+        self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+        for n, build in enumerate(({"python": "3.12.16"}, None)):
+            with self.subTest(build=build):
+                tree, commit = self.core(mtb.GDM, name=f"g-312-{n}", release={
+                    "wheel": "mirumeai_gdm_inspection-0.1.0-cp312-cp312-linux_x86_64.whl", "build": build})
+                record = self.made(tree, commit)
+                self.assertEqual((record["build"]["python"], record["wheel"]),
+                                 ("3.12.9", f"mirumeai_gdm_inspection-{VERSION}-cp312-cp312-linux_x86_64.whl"))
+
+    def test_engine_bundles_of_both_versions(self):
+        """撮像側: commit の lock が選ぶ判定側の wheel の札の版で組む。 祖先の撮像側の Release の記録の build.python があれば
+        同じでなければ止める（依存は祖先の束から入れる）。"""
+        lock = {"gdm_inspection.lock.json": json.dumps({"schema_version": 1, "gdm_inspection": self.LOCK_312})}
+        tree, commit = self.core(mtb.ENGINE, name="e-mixed", extra=lock)
+        self.py_answer = "3.12.9"
+        self.refused(tree, commit, "祖先の撮像側の Release v0.1.0 は Python 3.10 で組んだ束で、 commit の gdm_inspection.lock.json"
+                                   " が選ぶ判定側の束 v0.1.0 は Python 3.12 の物です（依存は祖先の束から入れるので、 試しの venv を"
+                                   "組めません）")
+        for n, build in enumerate(({"python": "3.12.9"}, None)):
+            with self.subTest(build=build):
+                tree, commit = self.core(mtb.ENGINE, name=f"e-312-{n}", extra=lock, release={"build": build})
+                self.assertEqual(self.made(tree, commit)["gdm_lock"], self.LOCK_312)
+        self.py_answer = "3.10.20"
+        tree, commit = self.core(mtb.ENGINE, name="e-310")
+        self.assertEqual(self.made(tree, commit)["build"]["python"], "3.10.20")
+
+    def test_records_that_do_not_decide_a_version_are_refused(self):
+        """祖先の記録の build.python と札が違う・形が違う・どちらも無い・受けない版なら、 作る前に止まる。"""
+        cases = (
+            ({"build": {"python": "3.12.16"}}, "releases/v0.1.0.json の build.python（3.12）が、 本体の wheel の札（3.10）と違います"),
+            ({"build": {"python": "3.12"}, "wheel": None}, "祖先の Release v0.1.0 は Python 3.12 で組んだ物"),
+            ({"build": {"python": "py3.12"}}, "releases/v0.1.0.json の build.python が Python の版（X.Y.Z）でありません"),
+            ({"build": None, "wheel": None}, "releases/v0.1.0.json から Python の版を読めません"),
+            ({"build": None, "wheel": "mirumeai_gdm_inspection-0.1.0-py3-none-any.whl"}, "から Python の版を読めません"),
+            ({"build": {"python": "3.11.9"}, "wheel": "mirumeai_gdm_inspection-0.1.0-cp311-cp311-linux_x86_64.whl"},
+             "祖先の Release v0.1.0 は Python 3.11 で組んだ物です（組み立ての Python として受ける版は 3.10・3.12）"),
+        )
+        for n, (release, words) in enumerate(cases):
+            with self.subTest(words=words):
+                tree, commit = self.core(mtb.GDM, name=f"g-{n}", release=release)
+                if "3.12 で組んだ物" in words:
+                    self.py_answer = "3.10.20"
+                    words = "--python は Python 3.12 にします（3.10.20。 " + words
+                self.refused(tree, commit, words)
+
+    def test_a_python_missing_from_path_says_what_to_install(self):
+        """--python を渡さないと PATH の python<版>。 無ければ、 何を入れればよいかを出して作る前に止まる（入れない）。"""
+        tree, commit = self.core(mtb.GDM, release={"wheel": "mirumeai_gdm_inspection-0.1.0-cp312-cp312-linux_x86_64.whl",
+                                                   "build": {"python": "3.12.16"}})
+        o, e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e), \
+                mock.patch.object(mtb.shutil, "which", lambda n: None):
+            code = mtb.main(["--tree", str(tree), "--commit", commit, "--out", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn("Python 3.12 が見つかりません（PATH に python3.12 が無い。 祖先の Release v0.1.0 は Python 3.12 で組んだ物）。"
+                      " この道具は Python を入れません", e.getvalue())
+        self.assertEqual(self.pins_seen, [])
+        self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+        seen = []
+
+        def which(n):
+            seen.append(n)
+            return self.answering_python() if n == "python3.12" else None
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(mtb.shutil, "which", which):
+            self.assertEqual(mtb.main(["--tree", str(tree), "--commit", commit, "--out", str(self.out)]), 0)
+        self.assertIn("python3.12", seen)
+
+    def test_a_built_wheel_of_another_version_is_refused(self):
+        """作った判定側の wheel の CPython の版に縛られた abi の札が、 組み立ての版でなければ止まる（束を残さない）。"""
+        tree, commit = self.core(mtb.GDM)
+        self.gdm_tags = "cp312-cp312-linux_x86_64"
+        self.refused(tree, commit, "作った wheel の札が、 組み立ての Python 3.10 の物でありません", before_build=False)
+
+    def test_the_lock_wheel_is_of_an_accepted_python(self):
+        """撮像側の lock が選ぶ判定側の wheel の札は、 受ける版（3.10・3.12）の cpXY-cpXY だけ。"""
+        for n, tags in enumerate(("cp311-cp311", "cp312-abi3", "cp310-cp312")):
+            with self.subTest(tags=tags):
+                lock = {**PDM_LOCK, "wheel": f"mirumeai_gdm_inspection-0.1.0-{tags}-linux_x86_64.whl"}
+                tree, commit = self.core(mtb.ENGINE, name=f"e-{n}", try_files={
+                    "gdm_inspection.lock.json": json.dumps({"schema_version": 1, "gdm_inspection": lock})})
+                self.refused(tree, commit, "wheel の名前が版と合いません")
 
 
 class RefusesTheBuildTest(Base):

@@ -319,9 +319,13 @@ class CountTest(unittest.TestCase):
                         break
                     time.sleep(0.1)
                 self.assertEqual(len(mine), 2, mine)
-                tops = [pid for pid in S.top_checks(S._procs()) if pid in mine]
+                # 包みの shell から下だけで数える（この試験を正本の検査の中で流すと、 外の検査が親の並びにいて、 試験の
+                # 検査は正しく上の層でなくなる）。 親の番号は /proc から読んだまま
+                procs = S._procs()
+                tree = {pid: v for pid, v in procs.items() if pid in mine or pid == wrap.pid}
+                tops = S.top_checks(tree)
                 self.assertEqual(len(tops), 1, mine)
-                self.assertEqual(S._procs()[tops[0]][0], wrap.pid, "上の層は、 包みの shell の子の検査")
+                self.assertEqual(procs[tops[0]][0], wrap.pid, "上の層は、 包みの shell の子の検査")
             finally:
                 os.killpg(wrap.pid, signal.SIGKILL)
                 wrap.wait()

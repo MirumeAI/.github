@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -20,10 +21,12 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
 # `git rebase -x` から流すと、 試験が一時の Repository に書くつもりの git が、 受け継いだ GIT_DIR の指す
@@ -36,6 +39,8 @@ RUNNER = HERE / "run_required_verification.py"
 PYVER = "%d.%d" % sys.version_info[:2]
 #: 同じ利用者の検査を重ねないロックの置き場を変える環境変数（#219。 道具の LOCK_ENV と同じことを試験で確かめる）
 LOCK_ENV = "MIRUME_RV_LOCK_DIR"
+#: venv の cache の置き場を変える環境変数（#600。 道具の VENV_CACHE_ENV と同じことを試験で確かめる）
+VENV_CACHE_ENV = "MIRUME_RV_VENV_CACHE"
 
 _spec = importlib.util.spec_from_file_location("run_required_verification", RUNNER)
 R = importlib.util.module_from_spec(_spec)
@@ -106,7 +111,9 @@ class E2E(unittest.TestCase):
         # 触れない（流している本物の検査を待たない・止めない）。 子の process にも渡る（os.environ を写す）
         from unittest import mock
         self.lock_dir = self.root / "lock"
-        patcher = mock.patch.dict(os.environ, {LOCK_ENV: str(self.lock_dir)})
+        # venv の cache（#600）も試験ごとの一時の置き場に置く（本物の利用者の cache に作らない・使わない）
+        self.venv_cache = self.root / "venv-cache"
+        patcher = mock.patch.dict(os.environ, {LOCK_ENV: str(self.lock_dir), VENV_CACHE_ENV: str(self.venv_cache)})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -243,6 +250,387 @@ class PassAndRecordTest(E2E):
         self.assertIn("main を取り込んで流し直して", p.stdout)
         # main の側の変更（docs/）は、 この PR の変更に数えない（merge-base からの差）
         self.assertIn("docs.yml（paths に合う変更が無い）", p.stdout)
+
+
+def _fake_venv(path: Path) -> Path:
+    """venv の形の小さな木（python は今の interpreter へのリンク。 写した先でも venv として動く）。 道 path を作った時の道に持つ。"""
+    real = os.path.realpath(sys.executable)
+    lib = path / "lib" / f"python{PYVER}" / "site-packages"
+    (lib / "__pycache__").mkdir(parents=True)
+    (path / "bin").mkdir()
+    (path / "bin" / "python").symlink_to(real)
+    (path / "lib64").symlink_to("lib")
+    (path / "pyvenv.cfg").write_text(f"home = {os.path.dirname(real)}\ninclude-system-site-packages = false\n"
+                                     f"command = {real} -m venv {path}\n", encoding="utf-8")
+    (path / "bin" / "pip").write_text(f"#!{path}/bin/python\nimport sys\n", encoding="utf-8")
+    (path / "bin" / "pip").chmod(0o755)
+    (path / "bin" / "activate").write_text(f'VIRTUAL_ENV="{path}"\nexport VIRTUAL_ENV\n', encoding="utf-8")
+    (path / "bin" / "tool").write_bytes(b"\x7fELF" + os.fsencode(str(path)) + b"\0bin")   # 頭の行の無い物は替えない
+    (lib / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    (lib / "secret.cfg").write_text("mode\n", encoding="utf-8")
+    (lib / "secret.cfg").chmod(0o600)
+    (lib / "__pycache__" / "mod.cpython.pyc").write_bytes(b"old " + os.fsencode(str(path)))
+    return path
+
+
+class VenvCacheLinesTest(unittest.TestCase):
+    """**venv の cache に使う install の行は、 決まった形の物だけ**（#600）。 shell や pip が違って読みうる形（展開・引用の外の
+    記号・道・URL・入れる物を変える旗）は使わず、 段の先頭の行だけを使う。"""
+
+    def test_the_leading_install_lines_of_the_cores_are_read(self):
+        engine = ("python -m pip install --quiet -r requirements.txt \\\n"
+                  "  -r .claude/skills/mirumeai-docs/scripts/requirements.txt -r requirements-build.txt httpx cryptography\n"
+                  "python scripts/ci/mutation_check.py --part 1/16\n")
+        self.assertEqual(R._vc_install_lines(engine), [[
+            "python", "-m", "pip", "install", "--quiet", "-r", "requirements.txt", "-r",
+            ".claude/skills/mirumeai-docs/scripts/requirements.txt", "-r", "requirements-build.txt", "httpx",
+            "cryptography"]])
+        gdm = ('# 注釈\n\npython -m pip install --quiet -c scripts/ci/constraints.txt opencv-python-headless numpy\n'
+               'python -m pip install --quiet "setuptools>=70.1" \'uvicorn[standard]==0.40.0\'\npython -m unittest x\n')
+        self.assertEqual(R._vc_install_lines(gdm), [
+            ["python", "-m", "pip", "install", "--quiet", "-c", "scripts/ci/constraints.txt", "opencv-python-headless",
+             "numpy"],
+            ["python", "-m", "pip", "install", "--quiet", "setuptools>=70.1", "uvicorn[standard]==0.40.0"]])
+        self.assertEqual(R._vc_install_lines("python3 -m pip install --quiet --no-index pip"),
+                         [["python3", "-m", "pip", "install", "--quiet", "--no-index", "pip"]])
+
+    def test_lines_after_another_line_are_not_read(self):
+        text = "python -m pip install ruff\npython -m ruff check .\npython -m pip install cryptography\n"
+        self.assertEqual(R._vc_install_lines(text), [["python", "-m", "pip", "install", "ruff"]])
+        self.assertEqual(R._vc_install_lines("echo x\npython -m pip install ruff\n"), [])
+
+    def test_shapes_that_the_shell_or_pip_could_read_differently_are_not_used(self):
+        for line in ("python -m pip install --quiet $(grep -E '^PyYAML==' requirements.txt)",
+                     'python -m pip install "$PKG"', "python -m pip install `cat x`", "python -m pip install numpy>=1",
+                     "python -m pip install numpy*", "python -m pip install -e .", "python -m pip install ./pkg",
+                     "python -m pip install git+https://example.invalid/x.git", "python -m pip install 'x @ https://e.invalid/x'",
+                     "python -m pip install -U x", "python -m pip install --upgrade x", "python -m pip install --index-url u x",
+                     "python -m pip install x; echo y", "python -m pip install x && echo y", "python -m pip install a'b'",
+                     "python -m pip install -r /abs/req.txt", "python -m pip install -r ../req.txt", "python -m pip install",
+                     "python -m pip install -r", "pip install x", "python -m pip download x", "python -m pip install ~/x",
+                     "python -m pip install 'x' \\\n  y", "PIP_INDEX_URL=u python -m pip install x"):
+            with self.subTest(line=line):
+                self.assertEqual(R._vc_install_lines(line + "\n"), [])
+
+
+class VenvCacheFilesAndKeyTest(unittest.TestCase):
+    """**鍵は、 入れる物（Python・行の語・-r と -c が読むファイルの中身・作業の dir・環境変数）で決まる**（#600）。 変われば
+    鍵が変わり、 作り直す。 job ごとに違う道は伏せ、 同じ物は同じ鍵になる。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ws = Path(self._tmp.name) / "ws"
+        (self.ws / "sub").mkdir(parents=True)
+        _write(self.ws, {"requirements.txt": "# 注釈\nnumpy==2.2.6  # 版\n-r sub/more.txt\n--constraint c.txt\n"
+                                             'opencv-python==4.13.0.90; sys_platform == "linux"\nuvicorn[standard]==0.40.0\n',
+                         "sub/more.txt": "httpx\n", "c.txt": "numpy<3\n"})
+        self.lines = R._vc_install_lines("python -m pip install -q -r requirements.txt cryptography\n")
+
+    def test_files_and_nested_files_are_hashed(self):
+        files = R._vc_files(self.lines, self.ws, self.ws)
+        self.assertEqual([f[0] for f in files], ["requirements.txt", "sub/more.txt", "c.txt"])
+        before = R._vc_files(self.lines, self.ws, self.ws)
+        (self.ws / "sub" / "more.txt").write_text("httpx==0.28.1\n", encoding="utf-8")
+        after = R._vc_files(self.lines, self.ws, self.ws)
+        self.assertEqual(before[0], after[0])
+        self.assertNotEqual(before[1], after[1], "入れ子のファイルの中身も鍵に入れる")
+
+    def test_files_that_pip_could_read_differently_are_refused(self):
+        outside = Path(self._tmp.name) / "outside.txt"
+        outside.write_text("numpy\n", encoding="utf-8")
+        for text in ("-e .\n", "--index-url https://e.invalid/simple\n", "numpy==${V}\n", "x @ https://e.invalid/x.whl\n",
+                     "./local\n", "https://e.invalid/x.whl\n", "-r ../outside.txt\n", "-r missing.txt\n", "numpy --hash=sha256:00\n"):
+            with self.subTest(text=text):
+                (self.ws / "requirements.txt").write_text(text, encoding="utf-8")
+                self.assertIsNone(R._vc_files(self.lines, self.ws, self.ws))
+        (self.ws / "requirements.txt").unlink()
+        (self.ws / "requirements.txt").symlink_to(outside)
+        self.assertIsNone(R._vc_files(self.lines, self.ws, self.ws), "symlink は辿らない")
+
+    def test_the_key_changes_with_what_is_installed(self):
+        ident = {"interp": "/x/python3.10", "real": "/x/python3.10", "size": 1, "mtime_ns": 2, "info": ["3.10.1"]}
+        files = R._vc_files(self.lines, self.ws, self.ws)
+        env = [["MIRUMEAI_DOT_GITHUB", "<job>/ws/.d"]]
+        key = R._vc_key("deps", ident, self.lines, files, ".", env)
+        self.assertRegex(key, r"^[0-9a-f]{32}$")
+        self.assertEqual(key, R._vc_key("deps", dict(ident), [list(x) for x in self.lines], [list(f) for f in files], ".",
+                                        [list(e) for e in env]))
+        changed_files = [[files[0][0], "0" * 64], *files[1:]]
+        for other in (R._vc_key("base", ident, self.lines, files, ".", env),
+                      R._vc_key("deps", dict(ident, info=["3.10.2"]), self.lines, files, ".", env),
+                      R._vc_key("deps", dict(ident, mtime_ns=3), self.lines, files, ".", env),
+                      R._vc_key("deps", ident, [self.lines[0] + ["httpx"]], files, ".", env),
+                      R._vc_key("deps", ident, self.lines, changed_files, ".", env),
+                      R._vc_key("deps", ident, self.lines, files, "sub", env),
+                      R._vc_key("deps", ident, self.lines, files, ".", [["PIP_INDEX_URL", "u"]])):
+            self.assertNotEqual(key, other)
+
+    def test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out(self):
+        def env(job):
+            return {"MIRUMEAI_DOT_GITHUB": f"{job}/ws/.d", "HOME": f"{job}/home", "TMPDIR": f"{job}/temp",
+                    "GITHUB_SHA": "a" * 40 if "1" in job else "b" * 40, "OMP_NUM_THREADS": "1" if "1" in job else "4",
+                    "PATH": f"{job}/venv/bin:/usr/bin", "PIP_CACHE_DIR": "/c/pip"}
+        one = R._vc_env(env("/w/1/job-01"), Path("/w/1/job-01"))
+        self.assertEqual(one, R._vc_env(env("/w/2/job-05"), Path("/w/2/job-05")))
+        self.assertEqual(one, [["MIRUMEAI_DOT_GITHUB", "<job>/ws/.d"], ["PIP_CACHE_DIR", "/c/pip"]])
+
+
+class VenvCacheCopyTest(unittest.TestCase):
+    """**cache の venv は、 写しながら一覧と照らし、 job の道に替えて新しいファイルとして写す**（#600）。 違う物は写さず、
+    `__pycache__` は写さず、 job が写しを変えても cache は変わらない。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.src = _fake_venv(self.root / "t-x" / "v")
+        self.manifest = R._vc_manifest(self.src)
+        self.dst = self.root / "job-01" / "venv-x"
+        self.dst.parent.mkdir()
+
+    def copy(self):
+        return R._vc_copy(self.src, self.manifest, str(self.src), self.dst)
+
+    def test_the_copy_points_at_the_job_and_skips_the_compiled_files(self):
+        self.assertIsNone(self.copy())
+        self.assertEqual((self.dst / "bin" / "pip").read_text(encoding="utf-8").splitlines()[0], f"#!{self.dst}/bin/python")
+        self.assertIn(f'VIRTUAL_ENV="{self.dst}"', (self.dst / "bin" / "activate").read_text(encoding="utf-8"))
+        self.assertIn(f"-m venv {self.dst}", (self.dst / "pyvenv.cfg").read_text(encoding="utf-8"))
+        self.assertEqual((self.dst / "bin" / "tool").read_bytes(), (self.src / "bin" / "tool").read_bytes(),
+                         "頭の行の無い物は替えない")
+        site = self.dst / "lib" / f"python{PYVER}" / "site-packages"
+        self.assertFalse((site / "__pycache__").exists(), "作った時の道を持つ __pycache__ は写さない")
+        self.assertEqual(os.readlink(self.dst / "lib64"), "lib")
+        self.assertEqual(stat.S_IMODE(os.stat(site / "secret.cfg").st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.dst / "bin" / "pip").st_mode), 0o755)
+
+    def test_the_job_changes_only_its_copy(self):
+        self.assertIsNone(self.copy())
+        site = self.dst / "lib" / f"python{PYVER}" / "site-packages"
+        self.assertNotEqual(os.stat(site / "mod.py").st_ino,
+                            os.stat(self.src / "lib" / f"python{PYVER}" / "site-packages" / "mod.py").st_ino)
+        with open(site / "mod.py", "a", encoding="utf-8") as f:
+            f.write("Y = 2\n")
+        (site / "new.py").write_text("", encoding="utf-8")
+        (self.dst / "bin" / "activate").unlink()
+        self.assertEqual(R._vc_manifest(self.src), self.manifest, "job が写しを変えても cache は変わらない")
+
+    def test_a_changed_or_added_or_missing_file_is_not_copied(self):
+        site = self.src / "lib" / f"python{PYVER}" / "site-packages"
+        for name, change, undo in (
+                ("中身", lambda: (site / "mod.py").write_text("X = 2\n", encoding="utf-8"),
+                 lambda: (site / "mod.py").write_text("X = 1\n", encoding="utf-8")),
+                ("足した物", lambda: (site / "extra.py").write_text("", encoding="utf-8"),
+                 lambda: (site / "extra.py").unlink()),
+                ("消した物", lambda: (site / "secret.cfg").rename(self.root / "keep.cfg"),
+                 lambda: (self.root / "keep.cfg").rename(site / "secret.cfg")),
+                ("mode", lambda: (site / "secret.cfg").chmod(0o644), lambda: (site / "secret.cfg").chmod(0o600)),
+                ("リンクの先", lambda: ((self.src / "lib64").unlink(), (self.src / "lib64").symlink_to("bin")),
+                 lambda: ((self.src / "lib64").unlink(), (self.src / "lib64").symlink_to("lib")))):
+            with self.subTest(name=name):
+                change()
+                try:
+                    self.assertIsNotNone(self.copy())
+                    self.assertFalse(os.path.lexists(self.dst), "違う物を写したら、 写した物を消す")
+                finally:
+                    undo()
+        self.assertIsNone(self.copy(), "戻せば写せる")
+
+
+class VenvCacheLifecycleTest(unittest.TestCase):
+    """**無い・古い・壊れた cache は作り直し、 同じ鍵は 1 つの job だけが作り、 古い物と多すぎる物は消す**（#600）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.vc = {"root": self.root / "cache"}
+        self.vc["root"].mkdir(mode=0o700)
+        self.fh = open(self.root / "step.log", "wb")
+        self.addCleanup(self.fh.close)
+        self.made = 0
+        self.key = "a" * 32
+
+    def make(self, venv: Path) -> bool:
+        self.made += 1
+        _fake_venv(venv)
+        return True
+
+    def obtain(self, n: int, key: "str | None" = None, make=None) -> str:
+        dst = self.root / f"job-{n}" / "venv"
+        dst.parent.mkdir(exist_ok=True)
+        return R._vc_obtain(self.vc, key or self.key, make or self.make, dst, self.fh, time.monotonic() + 60, {})
+
+    def entry(self, key: "str | None" = None) -> Path:
+        return self.vc["root"] / (key or self.key)
+
+    def test_it_is_made_once_and_then_copied(self):
+        self.assertEqual(self.obtain(1), "built")
+        self.assertEqual(self.obtain(2), "hit")
+        self.assertEqual(self.made, 1)
+        self.assertTrue((self.root / "job-2" / "venv" / "bin" / "pip").is_file())
+        self.assertEqual([p.name for p in self.vc["root"].iterdir() if p.is_dir()], [self.key], "作る途中の置き場を残さない")
+
+    def test_an_old_venv_is_made_again(self):
+        self.obtain(1)
+        meta = json.loads((self.entry() / "meta.json").read_text(encoding="utf-8"))
+        meta["built"] = time.time() - R.VENV_CACHE_TTL - 1
+        (self.entry() / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        self.assertEqual(self.obtain(2), "rebuilt")
+        self.assertEqual(self.made, 2)
+
+    def test_a_broken_venv_is_thrown_away_and_made_again(self):
+        self.obtain(1)
+        mod = self.entry() / "v" / "lib" / f"python{PYVER}" / "site-packages" / "mod.py"
+        mod.write_text("X = 9\n", encoding="utf-8")
+        self.assertEqual(self.obtain(2), "rebuilt")
+        self.assertEqual(self.made, 2)
+        self.assertEqual(mod.read_text(encoding="utf-8"), "X = 1\n")
+        self.assertIn("壊れているので捨てて作り直します", (self.root / "step.log").read_text(encoding="utf-8"))
+
+    def test_a_failed_make_leaves_nothing_and_falls_back(self):
+        self.assertEqual(self.obtain(1, make=lambda venv: False), "fallback")
+        self.assertEqual(list(self.vc["root"].iterdir()), [self.vc["root"] / f"{self.key}.lock"])
+        self.assertFalse(os.path.lexists(self.root / "job-1" / "venv"))
+
+    def test_the_cache_is_not_changed_by_the_job(self):
+        self.obtain(1)
+        self.obtain(2)
+        site = self.root / "job-2" / "venv" / "lib" / f"python{PYVER}" / "site-packages"
+        (site / "mod.py").write_text("X = 3\n", encoding="utf-8")
+        (site / "planted.py").write_text("", encoding="utf-8")
+        stored = json.loads((self.entry() / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(R._vc_manifest(self.entry() / "v"), stored)
+        self.assertEqual(self.obtain(3), "hit")
+
+    def test_a_job_waits_for_another_that_makes_it(self):
+        fd = R._vc_lock(self.vc["root"], self.key)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+        def other():
+            time.sleep(1.5)
+            R._vc_build(self.vc["root"], self.key, self.make, {})
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        t = threading.Thread(target=other)
+        t.start()
+        try:
+            self.assertEqual(self.obtain(1, make=lambda venv: self.fail("待たずに作った")), "hit")
+        finally:
+            t.join()
+
+    def test_a_job_that_waited_for_a_failed_make_does_not_make_it_again(self):
+        fd = R._vc_lock(self.vc["root"], self.key)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        threading.Timer(1.5, lambda: (fcntl.flock(fd, fcntl.LOCK_UN), os.close(fd))).start()
+        self.assertEqual(self.obtain(1, make=lambda venv: self.fail("作り直した")), "fallback")
+        self.assertIn("ほかの job が作れなかった", (self.root / "step.log").read_text(encoding="utf-8"))
+
+    def test_old_and_extra_venvs_are_removed_but_not_those_in_use(self):
+        keys = [f"{i:032x}" for i in range(1, 7)]
+        for i, k in enumerate(keys):
+            self.assertIsNone(R._vc_build(self.vc["root"], k, self.make, {}))
+            lock = self.vc["root"] / f"{k}.lock"
+            lock.touch()
+            os.utime(lock, (time.time() - 100 + i, time.time() - 100 + i))      # 後の物ほど新しく使った
+        meta = json.loads((self.entry(keys[5]) / "meta.json").read_text(encoding="utf-8"))
+        meta["built"] = time.time() - R.VENV_CACHE_TTL - 1                     # いちばん新しく使ったが、 古い
+        (self.entry(keys[5]) / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        busy = R._vc_lock(self.vc["root"], keys[0])                              # いちばん前に使ったが、 使っている
+        fcntl.flock(busy, fcntl.LOCK_SH)
+        (self.vc["root"] / "t-left").mkdir()
+        os.utime(self.vc["root"] / "t-left", (0, 0))
+        try:
+            with mock.patch.object(R, "VENV_CACHE_KEEP", 3):
+                R._vc_prune(self.vc["root"], keys[1])
+        finally:
+            os.close(busy)
+        left = sorted(p.name for p in self.vc["root"].iterdir() if p.is_dir())
+        self.assertEqual(left, sorted([keys[0], keys[1], keys[3], keys[4]]),
+                         "古い物・多すぎる物（使った時の古い順）を消し、 使っている物と作った物は残す")
+
+
+class VenvCacheTest(E2E):
+    """**検査の job は、 cache の venv を写して流れ、 段の命令と結果と記録の行は変わらない**（#600）。 入れる物が変われば
+    作り直し、 job が venv を変えても cache は変わらず、 `--no-venv-cache` なら今までどおり作る。"""
+
+    WF = f"""\
+        on: pull_request
+        jobs:
+          j:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: actions/checkout@v4
+              - uses: actions/setup-python@v5
+                with: {{python-version: "{PYVER}"}}
+              - name: 入れて試す
+                run: |
+                  python -m pip install --quiet --no-index -r requirements.txt
+                  python -c "import sys, pip; assert sys.prefix != sys.base_prefix and sys.prefix == '$VIRTUAL_ENV'"
+                  echo job > "$VIRTUAL_ENV/planted_by_job.txt"
+                  printf x >> "$VIRTUAL_ENV/bin/activate"
+              - name: 後の段
+                run: python -m pip install --quiet --no-index pip
+        """
+
+    def entries(self) -> dict:
+        root = self.venv_cache
+        return {p.name: json.loads((p / "manifest.json").read_text(encoding="utf-8"))
+                for p in root.iterdir() if p.is_dir() and R._VC_KEY.fullmatch(p.name)} if root.is_dir() else {}
+
+    def step_log(self) -> str:
+        """この回の段の記録の全部。"""
+        return "".join(p.read_text(encoding="utf-8") for p in sorted((self.work / "logs").glob("*/*.log")))
+
+    def test_the_second_run_copies_and_a_new_requirement_makes_a_new_one(self):
+        t = _repo(self.root, self.wf(self.WF), {"requirements.txt": "pip\n"})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("venv の cache: 使います", p.stdout)
+        self.assertIn("元の venv は 写した 0・作った 1", p.stdout)
+        self.assertIn("依存を入れた venv は 写した 0・作った 1", p.stdout)
+        record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1)
+        self.assertNotIn("cache", record[0], "記録の行は変えない")
+        first = self.entries()
+        self.assertEqual(len(first), 2)
+
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("元の venv は 写した 1・作った 0", p.stdout)
+        self.assertIn("依存を入れた venv は 写した 1・作った 0", p.stdout)
+        self.assertIn("venv の cache: 写した（鍵", self.step_log())
+        for name, manifest in self.entries().items():
+            self.assertEqual(R._vc_manifest(self.venv_cache / name / "v"), manifest, "job が venv を変えても cache は変わらない")
+            self.assertNotIn("planted_by_job.txt", manifest)
+
+        _write(t, {"requirements.txt": "pip  # 同じ物でも、 中身が変われば作り直す\n"})
+        _git(t, "commit", "-q", "-am", "requirements")
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("元の venv は 写した 1・作った 0", p.stdout)
+        self.assertIn("依存を入れた venv は 写した 0・作った 1", p.stdout)
+        self.assertEqual(len(self.entries()), 3)
+
+    def test_without_the_cache_the_venv_is_made_as_before(self):
+        t = _repo(self.root, self.wf(self.WF), {"requirements.txt": "pip\n"})
+        p = self.run_it(t, "--no-venv-cache")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("venv の cache: 使いません（--no-venv-cache）", p.stdout)
+        self.assertNotIn("venv の cache（#600）", p.stdout)
+        self.assertFalse(self.venv_cache.exists(), "cache を作らない")
+        self.assertNotIn("venv の cache", self.step_log())
+
+    def test_a_cache_place_that_others_can_use_is_not_used(self):
+        self.venv_cache.mkdir(mode=0o755)
+        self.venv_cache.chmod(0o755)
+        t = _repo(self.root, self.wf(self.WF), {"requirements.txt": "pip\n"})
+        p = self.run_it(t)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("この利用者だけの dir〔700〕ではありません", p.stdout)
+        self.assertEqual(list(self.venv_cache.iterdir()), [], "使わない置き場に作らない")
+        self.assertEqual(stat.S_IMODE(self.venv_cache.stat().st_mode), 0o755, "権限は変えない")
 
 
 class WorkDirIsPrivateTest(E2E):

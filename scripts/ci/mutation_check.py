@@ -400,6 +400,12 @@ MUTATIONS = [
      "    return sorted([k, str(v)] for k, v in senv.items()",
      "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest."
      "test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out"),
+    ("venv の cache: 鍵の環境変数から、 検査ごとの測りのファイルの道（#607）を外さない（検査ごとに鍵が変わり、 使い回せない）",
+     "scripts/ci/run_required_verification.py",
+     "                LOAD_ENV}\n",
+     "                }\n",
+     "scripts.ci.test_run_required_verification.VenvCacheFilesAndKeyTest."
+     "test_the_job_dir_is_hidden_and_the_values_of_the_tool_are_left_out"),
     ("venv の cache: 段の先頭の後の install の行（ほかの命令の後の物）も cache の venv に入れる",
      "scripts/ci/run_required_verification.py",
      "        if not words or not _vc_install_ok(words):\n            break\n",

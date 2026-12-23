@@ -130,8 +130,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
         行（`python -m pip install` と、 `-q`・`--quiet`・`--no-index`・`--disable-pip-version-check`・`-r`・`-c`・名前と版の
         指定だけ。 引用の外の展開の字・`-e`・道・URL があれば使わない）を入れた venv を写す。 鍵は、 元の venv の鍵の物・
         行の語・`-r`・`-c` が読むファイル（入れ子も。 作業の場所の中の、 名前と版の指定だけの物。 そうでなければ使わない）の
-        道と中身の sha256・作業の dir・環境変数（道具が job ごとに決める物のほか。 job の置き場の道は伏せる）。 **段の命令は
-        そのまま流す**（入っている物は pip が確かめる）。 先頭の後の install の行は、 今までどおり段の中で入れる
+        道と中身の sha256・作業の dir・環境変数（道具が job ごとに決める物と、 検査ごとの測りのファイルの道〔#607〕のほか。
+        job の置き場の道は伏せる）。 **段の命令はそのまま流す**（入っている物は pip が確かめる）。 先頭の後の install の
+        行は、 今までどおり段の中で入れる
       ・写すときは、 作った時の一覧（道・種類・mode・大きさ・sha256・リンクの先）と全部を照らし、 違えば写した物を消して、
         捨てて作り直す。 `__pycache__` は写さず、 作った時の道は頭の行・activate・`pyvenv.cfg`・リンクの先で job の道に替え、
         写した python が写した置き場を venv と読むことを確かめる。 ファイルは新しく写し（hard link にしない）、 **job は
@@ -2360,7 +2361,10 @@ _VC_NESTED = re.compile(r"(-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)")
 #: 段が GITHUB_ENV に書いた物も）は、 job の置き場の道を伏せて鍵に入れる。 `GITHUB_`・`LC_` で始まる物も入れない
 _VC_ENV_SKIP = {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "RUNNER_OS", "CI", "VIRTUAL_ENV", "pythonLocation",
                 "LANG", "LANGUAGE", "TERM", "USER", "LOGNAME", "SHELL", "TZ", "GIT_TERMINAL_PROMPT",
-                *THREAD_ENV, *_PROXY_ENV}
+                *THREAD_ENV, *_PROXY_ENV,
+                # 機械の混み具合の測りのファイルの道（検査ごとの記録の置き場の中。 #607）。 入れる物に関わらず、 鍵に入れると
+                # 検査ごとに鍵が変わって使い回せない
+                LOAD_ENV}
 #: interpreter の見分け（鍵に入れる。 版の文字・cache の名前・platform・ensurepip が入れる pip の版）
 _VC_IDENT_CODE = ("import ensurepip, json, platform, sys, sysconfig; print(json.dumps([sys.version, "
                   "sys.implementation.cache_tag, sysconfig.get_platform(), platform.machine(), sys.base_prefix, "

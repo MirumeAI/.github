@@ -370,7 +370,8 @@ class VenvCacheFilesAndKeyTest(unittest.TestCase):
         def env(job):
             return {"MIRUMEAI_DOT_GITHUB": f"{job}/ws/.d", "HOME": f"{job}/home", "TMPDIR": f"{job}/temp",
                     "GITHUB_SHA": "a" * 40 if "1" in job else "b" * 40, "OMP_NUM_THREADS": "1" if "1" in job else "4",
-                    "PATH": f"{job}/venv/bin:/usr/bin", "PIP_CACHE_DIR": "/c/pip"}
+                    "PATH": f"{job}/venv/bin:/usr/bin", "PIP_CACHE_DIR": "/c/pip",
+                    R.LOAD_ENV: f"{Path(job).parent}/logs/{R.LOAD_FILE}"}   # 検査ごとの測りのファイル（#607）
         one = R._vc_env(env("/w/1/job-01"), Path("/w/1/job-01"))
         self.assertEqual(one, R._vc_env(env("/w/2/job-05"), Path("/w/2/job-05")))
         self.assertEqual(one, [["MIRUMEAI_DOT_GITHUB", "<job>/ws/.d"], ["PIP_CACHE_DIR", "/c/pip"]])

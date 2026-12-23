@@ -14,13 +14,15 @@
     python3 scripts/ci/gate_record.py body <作業ツリー> --pr <番号> --rv-log <検査の出力>
         --out <ファイル>
     python3 scripts/ci/gate_record.py decision --record <JSON> [--out <ファイル>]
+    python3 scripts/ci/gate_record.py pin-bump <.github の作業ツリー> [--to <commit>] --out <ファイル>
 
 なぜ作るのか。 Pull Request ごとに、 40 桁の head・基準の main・検査の記録の行を、
 頼みと記録へ手で写していた。 head が変わるたびに書き直し、 門の記録の前に main が
 進んでいたのに気づかず merge したこともある（development-docs #254 の振り返り。 #105）。
 
 **文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view`〔`--sync` では正本の Pull Request も。 取り込みだけの head の変化の
-引き継ぎで守りの境のファイルを取り込んだときは、 取り込んだこの Repository の Pull Request も〕と、 正本の main を読む決まった `api` の GET だけ）。 投稿・本文の
+引き継ぎで守りの境のファイルを取り込んだときは、 取り込んだこの Repository の Pull Request も〕と、 正本の main とその固定の印を
+読む決まった `api` の GET だけ）。 投稿・本文の
 差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
 機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
 残り・人の判断の後の head・Pull Request の差の守りの境のファイル・Pull Request のコメントの Reviewer の最後の報告の形）は、
@@ -214,6 +216,27 @@ Required Verification。 写しの同期は `gate --sync`）を通って main �
 main を fetch する。 門の記録に、 前と今の正本の commit と変わったファイルを書く。 merge の命令は今の正本の main を
 確かめ直す）。 外れたら今までどおり、 同じ head で流し直すと出して止まる。
 
+**正本の固定の印**（#605。 MirumeAI/development-docs#1253 の 2026-12-23 の利用者の決定 21-1-a〜21-4-a）: ほかの Repository の
+検査は、 `.github` の main の固定の印（`scripts/ci/CANONICAL_PIN`。 `canonical_pin.py`）の commit の道具で流れ、 記録の行の
+正本の ref が「固定」になる。 `MirumeAI/.github` のほかの Pull Request の `gate` は、 記録の行の ref が「固定」でなければ
+止まる（固定の外の道具で流した記録と、 前の版の道具の記録は門に使わない。 21-4-a）。 記録の正本の commit を、 今の正本の
+main の印の commit（`gh api` で、 今の main の commit の印を読む。 `canonical_pin`）と比べ、 違えば（印を上げた後）、
+前の固定から今の固定までの差に上の正本の進みの照らしをそのまま使う。 正本の main が印を変えずに進んでも、 流し直しを
+求めない。 merge の命令は、 正本の main の先頭の代わりに、 正本の main の印のファイルの blob（`gh api` の contents の
+`sha`）が門の時と同じことを照らす。 写しの同期の照らしの (b)・(d) と、 Reviewer を立てた Pull Request の写しの部分の照らしは、
+固定の commit の中身と比べる。 門の記録の道具そのもの（`GATE_TOOL`）と照らしの道具（`SYNC_TOOLS`）は、 今までどおり今の
+正本の main の物と同じことを照らす（門の照らしは固定しない。 門を強める直しをすぐ効かせるため）。 `MirumeAI/.github` 自身の
+Pull Request は、 今までどおり正本の main と照らす。
+
+**固定の印を上げる Pull Request**（`pin-bump`。 21-2-a・21-3-a）: `.github` の作業ツリーの印のファイルを、 今の origin の
+main（か `--to` の commit）にして、 本文の節（前の固定から新しい固定までに入った Pull Request の番号と題・正本の検査が読む
+物が変わったか・守りの境のファイルの数と、 人の判断が要るか）を `--out` に書く（git の書き込みと GitHub への書き込みは
+しない）。 新しい固定は、 前の固定の子孫で、 origin の main の祖先で、 固定を知る commit（`canonical_pin.AWARE_REL` がある）
+だけ。 `gate` は、 正味の差が印のファイルの中身の置き換えだけの `.github` の Pull Request を、 印を上げる Pull Request として
+照らし（新しい固定が前の固定〔基準の main の印〕の子孫で、 基準の main の祖先で、 固定を知る commit）、 守りの境のファイルの
+照らしを、 印のファイルの代わりに上げる範囲（前の固定から新しい固定まで）の差に当てる（範囲に守りの境のファイルがある
+ときだけ人の判断を求める。 21-2-a）。 上げる時機（週 1 回と、 守りの直しはすぐ）は決まりの文書が持つ。
+
 `gate --sync` は、 写しの同期の Pull Request（正本〔`MirumeAI/.github` の main〕の中身をそのまま写す物）を、
 Reviewer の結果と人の判断の記録（`--record`）の代わりに、 道具の照らしで門に通す（development-docs#972。
 development-docs#966 の利用者の決定 5。 照らしが通れば、 人の判断を省き、 Reviewer A・B も立てない）。 `--record` の
@@ -320,7 +343,7 @@ RECORD = re.compile(
     re.escape(RECORD_PASS)
     + r"（(?P<slug>[^ （）]+) head (?P<head>[0-9a-f]{12})"
     r"・基準 (?P<base_ref>[^ ]+) (?P<base>[0-9a-f]{12}) を含む: (?P<has>はい|いいえ)"
-    r"・正本の道具 (?P<canon_slug>[^ ]+) [^ ]+ (?P<canon>[0-9a-f]{12})・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
+    r"・正本の道具 (?P<canon_slug>[^ ]+) (?P<canon_ref>[^ ]+) (?P<canon>[0-9a-f]{12})・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
 
 #: 両 Core の GitHub での改名の前の名前（development-docs#687）。 改名の間（#268）は後の名前と同じ Repository として
 #: 受けたが、 段 6 で外した（#281）。 今は別の Repository の名前として扱う: 記録の行の Repository が前の名前なら
@@ -502,6 +525,20 @@ def repo_main(slug: str) -> tuple:
 CANONICAL_MAIN = repo_main(CANONICAL)
 
 HERE = Path(__file__).resolve().parent
+
+
+def _canonical_pin_module():
+    """固定の印の部品（`canonical_pin.py`。 この道具と同じ置き場。 検査の道具が読む物と同じ。 #605）。"""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import canonical_pin
+    return canonical_pin
+
+
+CP = _canonical_pin_module()
+#: 正本の main の固定の印のファイルを読む gh の引数（merge の命令は `--jq .sha` で blob を照らす。 #605）
+PIN_CONTENTS = f"repos/{CANONICAL}/contents/{CP.PIN_REL}"
+PIN_SHA = ("api", PIN_CONTENTS, "--jq", ".sha")
 #: 写しの同期の照らし（`gate --sync`）で、 正本の中身を読む clone（この道具の置き場。 試験は差し替える）
 CANONICAL_ROOT = HERE.parents[1]
 #: 写しの同期の照らしが、 正本の main と同じであることを求める道具（照らしそのもの・写しの一覧と `.ci-copy-allow` の
@@ -571,6 +608,9 @@ CANON_NOT_READ = {
     "scripts/ci/test_scoped_check.py": "test_scoped_check",
     "scripts/ci/merge_queue.py": "merge_queue", "scripts/ci/test_merge_queue.py": "merge_queue",
     "scripts/ci/README.md": "README.md",
+    # 固定の印（#605）。 検査の道具は印を origin の main から読み、 固定の commit の木の印は読まない（前と今の固定の差に
+    # 印のファイルの変化〔印を上げた commit〕があっても、 固定の版の検査は変わらない）
+    "scripts/ci/CANONICAL_PIN": "CANONICAL_PIN",
     "scripts/screen_walk/": "screen_walk",
     "scripts/platform/": "scripts/platform",
     "templates/": "templates/",
@@ -743,6 +783,7 @@ class Ctx:
         self.slug = m.group(1)
         self.masked = self.slug.split("/", 1)[1] not in KNOWN
         self.canon_adv = None           # 正本の進みの照らしが通ったときの結果（#455）
+        self.pin_bump = None            # 固定の印を上げる Pull Request の照らしの結果（#605）
         if self.masked and not out:
             raise Fatal("顧客 Repository の文は画面に出しません。--out でファイルに書いてください")
 
@@ -791,6 +832,10 @@ def check_record(ctx: Ctx, m: "re.Match") -> None:
         raise Stop("記録の行の道具が正本と違います（正本の clone を最新にして流し直してください）")
     if m["canon_slug"] != CANONICAL:
         raise Stop(f"記録の行の正本が {CANONICAL} ではありません")
+    if ctx.slug != CANONICAL and m["canon_ref"] != CP.PIN_WORD:
+        raise Stop(f"記録の行の正本の道具が、固定の印の版（「{CP.PIN_WORD}」）ではありません（固定の外の道具で流した記録と、前の版の"
+                   "検査の道具の記録は、門に使いません。#605。development-docs#1253 の決定 21-4-a）。.github の clone を"
+                   " `git pull --ff-only` で最新にし、`--canonical-ref` を渡さずに流し直してください")
 
 
 def canonical_main(wt: Path) -> str:
@@ -800,6 +845,43 @@ def canonical_main(wt: Path) -> str:
     if not FULL.match(sha):
         raise Fatal(f"今の正本（{CANONICAL} の main）を gh で読めません")
     return sha
+
+
+def canonical_pin(wt: Path, main: str) -> "tuple[str, str]":
+    """今の正本の main（`main`）の固定の印の commit（40 桁）と、 印のファイルの blob（merge の命令が照らす）。 GitHub の
+    contents を `gh api` で、 その main の commit で読む（読むだけ）。 読めない・形が違えば止める（#605）。"""
+    import base64
+    r = _run(["gh", "api", f"{PIN_CONTENTS}?ref={main}"], wt)
+    try:
+        info = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        info = None
+    if not isinstance(info, dict) or info.get("type") != "file" or info.get("encoding") != "base64" \
+            or not isinstance(info.get("content"), str) or not isinstance(info.get("sha"), str):
+        raise Fatal(f"今の正本（{CANONICAL} の main）の固定の印（`{CP.PIN_REL}`）を gh で読めません")
+    try:
+        data = base64.b64decode("".join(info["content"].split()), validate=True)
+        pin = CP.parse(data)
+    except (ValueError, CP.PinError):
+        raise Stop(f"今の正本の main の固定の印（`{CP.PIN_REL}`）の形が違います（40 桁の commit と改行 1 つ）") from None
+    if CP.blob_sha(data) != info["sha"]:
+        raise Fatal(f"今の正本の main の固定の印（`{CP.PIN_REL}`）の中身と blob の名前が合いません")
+    return pin, info["sha"]
+
+
+def canonical_state(ctx: "Ctx") -> dict:
+    """門が照らす正本（#605）。 `main` は今の正本の main の commit（門と照らしの道具はこれと同じことを照らす）。 `ref` は
+    記録と比べる commit（ほかの Repository は今の main の固定の印の commit、 `MirumeAI/.github` 自身は main）。"""
+    main = canonical_main(ctx.wt)
+    if ctx.slug == CANONICAL:
+        return {"main": main, "ref": main, "pinned": False, "blob": None}
+    pin, blob = canonical_pin(ctx.wt, main)
+    return {"main": main, "ref": pin, "pinned": True, "blob": blob}
+
+
+def _canon_name(st: dict) -> str:
+    """門の記録と止める文の、 比べた正本の呼び方。"""
+    return "正本の固定の印の commit" if st["pinned"] else "正本の main"
 
 
 def _open_why(e: OSError) -> str:
@@ -1419,16 +1501,19 @@ def _pr_trace(ctx: Ctx, number: int, commit: str, cache: dict) -> str:
     return f"{name}（merge 済み。merge した head を名指しした門の記録のコメントは見つからない）"
 
 
-def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
-    """写しの同期の Pull Request の照らし（(a)〜(d)）。 1 つでも外れたら SyncMiss で止める。"""
+def check_sync(ctx: Ctx, main: str, st: dict) -> dict:
+    """写しの同期の Pull Request の照らし（(a)〜(d)）。 1 つでも外れたら SyncMiss で止める。 写しの中身は `st["ref"]`（ほかの
+    Repository では固定の印の commit。 #605）と比べ、 照らしの道具は今の正本の main（`st["main"]`）と同じことを照らす。"""
     S = _sync_tools()
-    if not _has_commit(CANONICAL_ROOT, canon):
-        _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
-        if not _has_commit(CANONICAL_ROOT, canon):
-            raise Stop("今の正本（MirumeAI/.github の main）の commit が、この道具の置き場の clone にありません（clone を最新に"
-                       "して流し直してください。照らせないまま人の判断を省きません）")
+    canon, name = st["ref"], _canon_name(st)
+    for want in dict.fromkeys((st["main"], canon)):
+        if not _has_commit(CANONICAL_ROOT, want):
+            _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
+            if not _has_commit(CANONICAL_ROOT, want):
+                raise Stop("今の正本（MirumeAI/.github の main か、その固定の印）の commit が、この道具の置き場の clone に"
+                           "ありません（clone を最新にして流し直してください。照らせないまま人の判断を省きません）")
     for rel in SYNC_TOOLS:
-        if (HERE / Path(rel).name).read_bytes() != _blob(CANONICAL_ROOT, f"{canon}:{rel}"):
+        if (HERE / Path(rel).name).read_bytes() != _blob(CANONICAL_ROOT, f"{st['main']}:{rel}"):
             raise Stop(f"照らしの道具（`{rel}`）が正本の main と違います（正本の clone を最新にして、その clone の道具で"
                        "流し直してください。照らせないまま人の判断を省きません）")
     if _git_out(ctx.wt, "merge-base", "--is-ancestor", main, ctx.head).returncode != 0:
@@ -1454,12 +1539,12 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
         before, after = _blob(ctx.wt, old), _blob(ctx.wt, new)
         if before is None or after is None:
             raise Fatal("git で差の中身を読めません")
-        # (b) 正本の今の main とバイトまで同じ
+        # (b) 正本の今の main（ほかの Repository は今の固定の印の commit。 #605）とバイトまで同じ
         want = _blob(CANONICAL_ROOT, f"{canon}:{path}")
         if want is None:
-            raise SyncMiss(f"(b) 写し `{path}` が、正本の main（`{canon[:12]}`）にありません")
+            raise SyncMiss(f"(b) 写し `{path}` が、{name}（`{canon[:12]}`）にありません")
         if after != want:
-            raise SyncMiss(f"(b) 写し `{path}` の中身が、正本の main（`{canon[:12]}`）とバイトまで同じではありません")
+            raise SyncMiss(f"(b) 写し `{path}` の中身が、{name}（`{canon[:12]}`）とバイトまで同じではありません")
         # (c) 意図して違える写しではない
         if path in allow:
             raise SyncMiss(f"(c) 写しの道 `{path}` が、この Repository の `{S.ALLOW_FILE}` にあります"
@@ -1468,7 +1553,7 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
         # merge された正本の Pull Request の物（置き換えて捨てる中身と、 写す中身の門を辿れる）
         found = _origins(canon, path, old, S.PR_SUFFIX)
         if found is None:
-            raise SyncMiss(f"(d) 写し `{path}` の前の中身が、正本の main のこの道の履歴に無く、出どころを辿れません"
+            raise SyncMiss(f"(d) 写し `{path}` の前の中身が、{name} までのこの道の履歴に無く、出どころを辿れません"
                            "（手で直した写しなど。置き換えて捨てる中身は、正本の門で判断されていない）")
         for number, commit in found:
             if number is None:
@@ -1481,23 +1566,26 @@ def check_sync(ctx: Ctx, main: str, canon: str) -> dict:
             "guards": [c for c in copies if c[2] in GUARD_KINDS]}
 
 
-def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", canon: str, s: dict, mut: str) -> str:
+def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st: dict, s: dict, mut: str) -> str:
     """照らしが通った写しの同期の Pull Request の門の記録（mut は変異の確かめの行。 `mutation_line`）。"""
     held = "・".join(f"`{p}`" for p, *_ in s["copies"])
+    canon, name = st["ref"], _canon_name(st)
+    where = (f"`{CANONICAL}` の固定の印の commit `{canon}`（今の main `{st['main'][:12]}` の `{CP.PIN_REL}`。#605）"
+             if st["pinned"] else f"`{CANONICAL}` の main `{canon}`")
     out = [SYNC_GATE_TITLE, "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}", mut, *canonical_line(ctx.canon_adv),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### 写しの同期の照らし（道具が確かめた）", "",
-           f"- 正本: `{CANONICAL}` の main `{canon}`（"
+           f"- 正本: {where}（"
            + ("検査の記録の行の正本から進んだ。進みの照らしは上の行" if ctx.canon_adv else "検査の記録の行の正本と同じ")
            + "。merge の命令でも確かめ直す）",
            f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し {held}",
-           "- (b) 変えた写しの中身は、正本の main とバイトまで同じ",
+           f"- (b) 変えた写しの中身は、{name} とバイトまで同じ",
            "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い",
-           "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）。前の写しの中身は"
-           "正本の main のこの道の版で、その後にこの道を変えた正本の commit は、どれも merge された正本の Pull Request の物",
-           "- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順。gh で読むだけで辿った。"
+           f"- (d) 中身は{name} にある（(b) で、その commit の中身と同じことを確かめた）。前の写しの中身は"
+           f"{name} までのこの道の版で、その後にこの道を変えた正本の commit は、どれも merge された正本の Pull Request の物",
+           f"- 写しの中身を変えた正本の Pull Request（前の写しの版から{name} まで。古い順。gh で読むだけで辿った。"
            "門の記録のコメントは辿った跡で、省く条件には入れない）:"]
     out += [f"  - `{path}`: {'・'.join(s['traces'][path]) or 'なし'}" for path, *_ in s["copies"]]
     out += ["", "### Reviewer と人の判断", "",
@@ -1506,7 +1594,7 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", can
     if s["guards"]:
         out += ["", "### ガードの写し", "",
                 "**ガードの写しを含む。** 決定 5 により、ほかの写しと同じく Reviewer A・B と人の判断を省く。写した中身の hash"
-                f"（sha256。前の写し → 正本の main `{canon[:12]}` と同じ中身。記録と同期の後の確かめのため）:",
+                f"（sha256。前の写し → {name} `{canon[:12]}` と同じ中身。記録と同期の後の確かめのため）:",
                 *(f"- `{path}`: `{before}` → `{after}`" for path, _, _, before, after in s["guards"]),
                 "",
                 "merge の後にすること: clone を `git pull --ff-only` で新しくしてから、手元の（有効な）ガードの hash が正本と"
@@ -1567,17 +1655,67 @@ def _tree_entry(root: Path, commit: str, path: str) -> "tuple[str, str] | None":
     return None
 
 
-def _canonical_copies_readable(canon: str) -> bool:
-    """今の正本の main（`canon`）が道具の置き場の clone にあり（無ければ origin の main を fetch する）、 写しの照らしの
-    道具（`SYNC_TOOLS`）が正本の main と同じか。 照らせなければ偽（写しの部分として外さない）。"""
-    if not _has_commit(CANONICAL_ROOT, canon):
-        _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
-        if not _has_commit(CANONICAL_ROOT, canon):
-            return False
-    return all((HERE / Path(rel).name).read_bytes() == _blob(CANONICAL_ROOT, f"{canon}:{rel}") for rel in SYNC_TOOLS)
+def _canonical_copies_readable(st: dict) -> bool:
+    """今の正本の main と、 写しと比べる commit（ほかの Repository は固定の印の commit。 #605）が道具の置き場の clone にあり
+    （無ければ origin の main を fetch する）、 写しの照らしの道具（`SYNC_TOOLS`）が今の正本の main と同じか。 照らせなければ偽
+    （写しの部分として外さない）。"""
+    for want in dict.fromkeys((st["main"], st["ref"])):
+        if not _has_commit(CANONICAL_ROOT, want):
+            _run(["git", *FETCH_MAIN], CANONICAL_ROOT)
+            if not _has_commit(CANONICAL_ROOT, want):
+                return False
+    return all((HERE / Path(rel).name).read_bytes() == _blob(CANONICAL_ROOT, f"{st['main']}:{rel}") for rel in SYNC_TOOLS)
 
 
-def pr_guards(ctx: Ctx, main: str, canon: str, asked: bool) -> "tuple[list, list]":
+def pin_bump_check(ctx: Ctx, main: str, entries: list) -> "dict | None":
+    """`MirumeAI/.github` の Pull Request の正味の差が固定の印のファイルの中身の置き換えだけなら、 印を上げる Pull Request
+    として照らす（#605。 21-2-a）。 新しい固定が、 前の固定（基準の main の印）の子孫で、 基準の main の祖先で、 固定を知る
+    commit でなければ止める。 返すのは、 上げる範囲（前の固定から新しい固定まで）の守りの境のファイルと、 範囲の commit の
+    数（印のファイルだけの Pull Request でなければ None）。"""
+    if ctx.slug != CANONICAL or len(entries) != 1:
+        return None
+    path, src, dst, old_blob, new_blob, status = entries[0]
+    if path != CP.PIN_REL:
+        return None
+    if status != "M" or src != dst or dst not in REGULAR:
+        raise Stop(f"固定の印（`{CP.PIN_REL}`）の差が、普通のファイルの中身の置き換えではありません（足す・消す・mode を変える）")
+    try:
+        old, new = CP.parse(_blob(ctx.wt, old_blob)), CP.parse(_blob(ctx.wt, new_blob))
+    except CP.PinError as e:
+        raise Stop(f"固定の印を上げる Pull Request の印の形が違います（{e}）") from None
+    if old == new:
+        raise Stop("固定の印を上げる Pull Request の印が、前の固定と同じです")
+    for c in (old, new):
+        if not _has_commit(ctx.wt, c):
+            raise Stop(f"固定の印の commit `{c[:12]}` が作業ツリーの clone にありません（origin の main を fetch してください）")
+    if not _ancestor(ctx.wt, old, new):
+        raise Stop(f"新しい固定 `{new[:12]}` が、前の固定 `{old[:12]}` の子孫ではありません（印を戻す・枝を替える Pull Request は"
+                   "この形で通しません）")
+    if not _ancestor(ctx.wt, new, main):
+        raise Stop(f"新しい固定 `{new[:12]}` が、基準の main の祖先ではありません")
+    if _blob(ctx.wt, f"{new}:{CP.AWARE_REL}") is None:
+        raise Stop(f"新しい固定 `{new[:12]}` は、固定を知らない commit です（`{CP.AWARE_REL}` が無い）")
+    changed = sorted({e[0] for e in _diff_entries(ctx.wt, old, new)})     # 名前の変更は前と後の両方の道（--no-renames）
+    count = _git_out(ctx.wt, "rev-list", "--count", "--first-parent", f"{old}..{new}").stdout.decode().strip()
+    return {"old": old, "new": new, "guards": range_guards(changed), "files": len(changed),
+            "commits": int(count or 0)}
+
+
+def range_guards(changed: list) -> list:
+    """上げる範囲の差の守りの境のファイル（#605。 21-2-a）。 範囲の中の印のファイルの変化（前に印を上げた Pull Request）は
+    数えない（それ自身の門を通っていて、 固定の版の検査は固定の commit の木の印を読まない。 `CANON_NOT_READ`）。"""
+    return [p for p in changed if guard_boundary(p) and p != CP.PIN_REL]
+
+
+def pin_bump_line(pb: dict) -> list:
+    """門の記録の、 固定の印を上げる Pull Request の行。"""
+    return [f"- 固定の印を上げる Pull Request（#605。development-docs#1253 の決定 21-2-a。道具が照らした）: `{CP.PIN_REL}` を "
+            f"`{pb['old'][:12]}` から `{pb['new'][:12]}` へ（新しい固定は前の固定の子孫・基準の main の祖先・固定を知る commit）。"
+            f"上げる範囲の main の commit {pb['commits']} 個・変わったファイル {pb['files']} 個のうち、守りの境のファイル "
+            f"{len(pb['guards'])} 個{_shown(pb['guards'], False)}。守りの境の照らしは、印のファイルの代わりに上げる範囲の差に当てた"]
+
+
+def pr_guards(ctx: Ctx, main: str, st: dict, asked: bool) -> "tuple[list, list]":
     """Pull Request の正味の差（基準の main から merge する head。 main は head の祖先）の、 守りの境のファイル
     （`guard_boundary`。 名前の変更は消すと足すに分けて前と後の両方の道）。 返すのは (人の判断が要る物, 写しの部分として
     外した物)（#593 の M-1。 前は守りの境の照らしを main の取り込みの引き継ぎにしか使わず、 作成者が当たらないと読めば
@@ -1590,11 +1728,17 @@ def pr_guards(ctx: Ctx, main: str, canon: str, asked: bool) -> "tuple[list, list
     （`MirumeAI/.github`）の Pull Request・照らしの道具が正本の main と違う・今の正本の main を読めないときは外さない。
     Reviewer を立てないときは、 写しの部分も中身で「人の判断が要る変更」の表に当てはめるので外さない。 `gate --sync` は
     この照らしを使わない（照らしが通れば、 正本の門で判断が済んだ物として人の判断を省く。 決まりの同期の行）。"""
-    entries = [e for e in _diff_entries(ctx.wt, main, ctx.head) if guard_boundary(e[0])]
+    whole = _diff_entries(ctx.wt, main, ctx.head)
+    # 固定の印を上げる Pull Request は、 印のファイルの代わりに上げる範囲の差を照らす（#605。 21-2-a）
+    ctx.pin_bump = pin_bump_check(ctx, main, whole)
+    if ctx.pin_bump is not None:
+        return list(ctx.pin_bump["guards"]), []
+    entries = [e for e in whole if guard_boundary(e[0])]
     if not entries:
         return [], []
     copies = set()
-    if asked and ctx.slug != CANONICAL and _canonical_copies_readable(canon):
+    canon = st["ref"]
+    if asked and ctx.slug != CANONICAL and _canonical_copies_readable(st):
         S = _sync_tools()
         allow = S.allowed(_blob(ctx.wt, f"{ctx.head}:{S.ALLOW_FILE}"))
         for path, _, dst, _, new, status in entries:
@@ -1798,13 +1942,20 @@ def _skipped(path: str, entry: str) -> bool:
     return path == entry or (entry.endswith("/") and path.startswith(entry))
 
 
-def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
+def canonical_advance(ctx: Ctx, short: str, canon: str, main: "str | None" = None) -> dict:
     """検査の後に正本の main が進んだとき（#455）、 進みで変わったファイルが、 どれも正本の検査が読まない物
     （`CANON_NOT_READ`）であること。 そのときだけ、 検査の道具（`RV_TOOL`）と正本の検査のファイルの中身が記録した時と同じと
     して、 検査を流し直さない。 外れたら Stop（今のまま、 同じ head で流し直す）。 正本は、 この道具の置き場の clone から読む
     （今の正本の main の commit が無ければ、 origin の main を fetch する）。"""
-    redo = (f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を流し直してください。"
-            "head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
+    pinned = main is not None              # ほかの Repository の記録（固定の印の commit と比べる。 #605）
+    if main is None:
+        main = canon
+    if pinned:
+        redo = (f"正本の固定の印（{CANONICAL} の main の `{CP.PIN_REL}`）が検査の後に上がりました（正本の clone を最新にし、"
+                "同じ head で検査を流し直してください。head が変わらなければ、Reviewer の確かめ直しは要りません。#605）")
+    else:
+        redo = (f"正本（{CANONICAL} の main）が検査の後に進みました（正本の clone を最新にし、同じ head で検査を流し直してください。"
+                "head が変わらなければ、Reviewer の確かめ直しは要りません。development-docs#762）")
 
     def miss(why: str) -> "NoReturn":
         raise Stop(f"{redo}。正本の進みの照らし（#455）: {why}")
@@ -1813,13 +1964,14 @@ def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
     if not _has_commit(root, canon):
         _run(["git", *FETCH_MAIN], root)
         if not _has_commit(root, canon):
-            miss("今の正本の main の commit が、この道具の置き場の clone にありません")
+            miss(("今の固定の印の commit" if pinned else "今の正本の main の commit") + " が、この道具の置き場の clone にありません")
     r = _git_out(root, "rev-parse", "--verify", "-q", f"{short}^{{commit}}")
     old = r.stdout.decode("ascii", "replace").strip() if r.returncode == 0 else ""
     if not FULL.match(old):
         miss("検査の記録の行の正本の commit を、この道具の置き場の clone で 1 つに決められません")
     if not _ancestor(root, old, canon):
-        miss("検査の記録の行の正本の commit が、今の正本の main の祖先ではありません")
+        miss("検査の記録の行の正本の commit が、" + ("今の固定の印の commit" if pinned else "今の正本の main")
+             + " の祖先ではありません")
     changed = [e[0] for e in _diff_entries(root, old, canon)]
     # workflow に書かれた言葉の物は、 検査が読む物に戻す（Pull Request の head の `.github/` の下と、 head が使う正本の
     # 再利用 workflow の前と後。 正本の自分の workflow は、 正本の Pull Request の検査だけが流すので見ない）
@@ -1833,20 +1985,23 @@ def canonical_advance(ctx: Ctx, short: str, canon: str) -> dict:
         miss(f"正本の検査が読むファイルが {len(read)} 個変わりました" + _shown(read, False))
     if _blob(root, f"{old}:{RV_TOOL}") != _blob(root, f"{canon}:{RV_TOOL}"):
         miss(f"検査の道具（`{RV_TOOL}`）の中身が変わりました")     # 上で外れるが、 名指しの照らしとして残す
-    check_gate_tool(canon, "検査の後に正本の main が進み、変わったのが正本の検査が読まない物だけなので、流し直さずに通そうと"
-                    "しました")
-    return {"old": old, "canon": canon, "changed": changed}
+    check_gate_tool(main, ("検査の後に正本の固定の印が上がり" if pinned else "検査の後に正本の main が進み")
+                    + "、変わったのが正本の検査が読まない物だけなので、流し直さずに通そうとしました")
+    return {"old": old, "canon": canon, "changed": changed, "pinned": pinned}
 
 
 def canonical_line(adv: "dict | None") -> list:
     """正本の進みの照らしが通ったときの、 門の記録の行。"""
     if adv is None:
         return []
-    return [f"- 正本の進み（#455）: 検査の後に正本（`{CANONICAL}` の main）が `{adv['old'][:12]}` から `{adv['canon'][:12]}` へ"
-            f"進んだ。進みで変わったファイル {len(adv['changed'])} 個{_shown(adv['changed'], False)}は、どれも正本の検査が"
+    what = (f"正本の固定の印（`{CANONICAL}` の main の `{CP.PIN_REL}`。#605）が `{adv['old'][:12]}` から `{adv['canon'][:12]}` へ"
+            "上がった。前と今の固定の差で" if adv.get("pinned") else
+            f"正本（`{CANONICAL}` の main）が `{adv['old'][:12]}` から `{adv['canon'][:12]}` へ進んだ。進みで")
+    return [f"- 正本の進み（#455）: 検査の後に{what}"
+            f"変わったファイル {len(adv['changed'])} 個{_shown(adv['changed'], False)}は、どれも正本の検査が"
             f"読まない物（`gate_record.CANON_NOT_READ`）で、検査の道具（`{RV_TOOL}`）と正本の検査のファイルの中身は記録した時と"
             f"同じ（道具が照らした。門の記録の道具〔`{GATE_TOOL}`〕も今の正本の main の物と同じ）。検査は流し直さない。merge の命令は、"
-            "今の正本の main を確かめ直す"]
+            + ("今の正本の main の固定の印を確かめ直す" if adv.get("pinned") else "今の正本の main を確かめ直す")]
 
 
 def reviewer_reports(ctx: Ctx) -> int:
@@ -1906,8 +2061,12 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     # 進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物なら、 流し直さない（#455）
     # 変異を絞った記録は、 Pull Request の差に選べない変更が無いときだけ受ける（#514）
     mut = mutation_line(ctx, m, main)
-    canon = canonical_main(ctx.wt)
-    ctx.canon_adv = None if canon.startswith(m["canon"]) else canonical_advance(ctx, m["canon"], canon)
+    # ほかの Repository は、 記録の正本の commit を今の正本の main の固定の印と比べる（印を変えずに main が進んでも、
+    # 流し直さない。 印を上げた後は、 前と今の固定の差に進みの照らし。 #605）
+    st = canonical_state(ctx)
+    canon = st["main"]
+    ctx.canon_adv = None if st["ref"].startswith(m["canon"]) else \
+        canonical_advance(ctx, m["canon"], st["ref"], canon if st["pinned"] else None)
     check_human_verification(ctx, a.rv_log, m)
     # Pull Request のコメントに Reviewer の最後の報告の形があれば、 Reviewer を立てた Pull Request として扱い、 立てていない
     # 記録と写しの同期の形を断る（#593 の M-3。 development-docs#1067 の「Reviewer を立てた Pull Request の扱い」）
@@ -1923,11 +2082,11 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                    "結果を rounds に書いてください（development-docs#1067。#593）。コメントがこの Pull Request の Reviewer の報告"
                    "でないとき（ほかの Pull Request の報告の誤った投稿など）は、進めずに人に知らせてください")
     if a.sync:
-        s = check_sync(ctx, main, canon)
+        s = check_sync(ctx, main, st)
         if s["guards"]:
             ctx.notes.append("知らせ: ガードの写しを含みます。merge の後に、手元のガードの hash が正本と同じことと回帰テストを"
                              "確かめてください（門の記録の「ガードの写し」）")
-        return ctx, sync_record(ctx, m, skipped, reason, canon, s, mut), merge_command(ctx, main, canon)
+        return ctx, sync_record(ctx, m, skipped, reason, st, s, mut), merge_command(ctx, main, st)
 
     # Reviewer ごとの最後の結果が、 merge する head を見て 0・0・0 であること（Reviewer を立てたときだけ。 立てていない
     # 記録は rounds が無く、 照らす結果も無い。 #477）。 最後の結果は、 回の並びでなく見た head で決める（#593 の M-2。 前は
@@ -1974,7 +2133,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                    + "が当たると読んだら、applies を true にして、人の判断に回してください）")
     # Pull Request の正味の差に守りの境のファイルがあれば、 読みに関わらず人の判断に回す（#593 の M-1。 決まりの
     # 「人の判断が要る変更」の守りの境の行。 一覧は表の行より広く取る）
-    guards, copies = pr_guards(ctx, main, canon, asked)
+    guards, copies = pr_guards(ctx, main, st, asked)
     if guards and not hr["applies"]:
         raise Stop(f"Pull Request の差（基準の main から head）に、守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が "
                    f"{len(guards)} 個あります{_shown(guards, ctx.masked)}。守りの境の変更は、作成者"
@@ -1993,6 +2152,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
     out = ["## Merge の門の記録（AUTO MERGE Gate）", "",
            f"- merge する head: `{ctx.head}`（基準 origin/main `{m['base']}` を含む）",
            f"- Required Verification: {m.group(0)}", mut, *canonical_line(ctx.canon_adv),
+           *(pin_bump_line(ctx.pin_bump) if ctx.pin_bump else []),
            *([f"- 飛ばした試験 {skipped} 件の理由（Agent が確かめた）: {reason}"] if skipped else []), "",
            "### Reviewer", ""]
     if asked:
@@ -2051,7 +2211,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
                 f"{_shown(guards, ctx.masked)}。道具は「人の判断が要る変更」の守りの境に当たる物として扱い、人の判断を求めた。"]
     if copies:
         out += ["", f"守りの境のファイルの写し（道具の照らし。#593）: {len(copies)} 個{_shown(copies, ctx.masked)}は、正本の写し"
-                f"（`copy_sync_check.SHARED`）で、今の正本の main `{canon[:12]}` の同じ道と mode・中身まで同じで、この Repository の "
+                f"（`copy_sync_check.SHARED`）で、今の{_canon_name(st)} `{st['ref'][:12]}` の同じ道と mode・中身まで同じで、この Repository の "
                 "`.ci-copy-allow` に無く、Reviewer を立てたので、写しの部分として「人の判断が要る変更」の表から外した"
                 "（development-docs の `02_github_workflow/pull_request_review.md` の同期の行。写す中身を入れた正本の Pull Request の"
                 "門の記録と、Reviewer がこの 3 つを確かめたことは、道具が見ない条件）。"]
@@ -2068,20 +2228,24 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
             "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
             "人の確認そのものは人が書く）。"]
-    return ctx, "\n".join(out) + "\n", merge_command(ctx, main, canon)
+    return ctx, "\n".join(out) + "\n", merge_command(ctx, main, st)
 
 
-def merge_command(ctx: Ctx, main: str, canon: str) -> str:
+def merge_command(ctx: Ctx, main: str, st: dict) -> str:
     """head を固定した merge の命令（main と正本の main が門の記録の後に進んでいたら、 merge まで進まない形）。
 
     作業ツリーに `cd` せず、 git を流さない（#515）。 Pull Request の Repository の main と正本の main は `gh api` で
     GitHub から読み、 `gh pr ready`・`gh pr merge` は `-R` で Pull Request の Repository を名指しする。 写しの同期の
     道具が状態の置き場に作る Core の作業ツリー（共通ルールの clone の隣の外）でも、 ガード（#471。 そこでの Core の
-    fetch を止める）と食い違わず、 どの場所からでもそのまま流せる。"""
+    fetch を止める）と食い違わず、 どの場所からでもそのまま流せる。 ほかの Repository の Pull Request は、 正本の main の
+    先頭の代わりに、 正本の main の固定の印のファイルの blob が門の時と同じことを照らす（印を変えずに main が進んでも
+    merge できる。 #605）。"""
     repo = shlex.quote(ctx.slug)
     ready = f"gh pr ready {ctx.number} -R {repo} && " if ctx.pr.get("isDraft") else ""
+    canon = (f"[ \"$(gh {' '.join(map(shlex.quote, PIN_SHA))})\" = \"{st['blob']}\" ]" if st["pinned"] else
+             f"[ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{st['main']}\" ]")
     return (f"[ \"$(gh {' '.join(map(shlex.quote, repo_main(ctx.slug)))})\" = \"{main}\" ]"
-            f" && [ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{canon}\" ]"
+            f" && {canon}"
             f" && {ready}gh pr merge {ctx.number} -R {repo} --squash --match-head-commit {ctx.head}")
 
 
@@ -2112,6 +2276,74 @@ def cmd_body(a) -> "tuple[Ctx, str]":
     old = parts[idx[0]]
     parts[idx[0]] = m.group(0) + old[len(old.rstrip("\r\n")):]
     return ctx, "".join(parts)
+
+
+# ---------------------------------------------------------------- 固定の印を上げる（#605）
+CANON_REPO = re.compile(r"github\.com[:/]" + re.escape(CANONICAL) + r"(?:\.git)?/?$")
+
+
+def cmd_pin_bump(a) -> "tuple[None, str]":
+    """固定の印を上げる Pull Request の印のファイルと本文の節を作る（#605。 development-docs#1253 の決定 21-2-a・21-3-a）。
+    `.github` の作業ツリー（main でない Branch）の印のファイルを書き換えるだけで、 commit・push・GitHub への書き込みはしない。"""
+    wt = Path(_git(Path(a.worktree), "rev-parse", "--show-toplevel"))
+    if not CANON_REPO.search(_git(wt, "remote", "get-url", "origin")):
+        raise Fatal(f"{CANONICAL} の作業ツリーを渡してください")
+    if _git(wt, "rev-parse", "--abbrev-ref", "HEAD") in ("main", "HEAD"):
+        raise Fatal("main か Branch の無い作業ツリーでは書きません（Issue の作業 Branch の作業ツリーを渡してください）")
+    if _run(["git", *FETCH_MAIN], wt).returncode != 0:
+        raise Fatal("origin の main を fetch できません")
+    main = _git(wt, "rev-parse", "origin/main")
+    try:
+        old = CP.parse(_blob(wt, f"{main}:{CP.PIN_REL}"))
+    except CP.PinError as e:
+        raise Stop(f"origin の main の固定の印を読めません（{e}）") from None
+    r = _git_out(wt, "rev-parse", "--verify", "-q", f"{a.to or main}^{{commit}}")
+    new = r.stdout.decode("ascii", "replace").strip() if r.returncode == 0 else ""
+    if not FULL.match(new):
+        raise Fatal("--to の commit を 1 つに決められません")
+    if new == old:
+        raise Stop(f"固定の印は、もう `{new[:12]}` です（上げる物がありません）")
+    if not _ancestor(wt, old, new):
+        raise Stop(f"新しい固定 `{new[:12]}` が、今の固定 `{old[:12]}` の子孫ではありません")
+    if not _ancestor(wt, new, main):
+        raise Stop(f"新しい固定 `{new[:12]}` が、origin の main の祖先ではありません")
+    if _blob(wt, f"{new}:{CP.AWARE_REL}") is None:
+        raise Stop(f"新しい固定 `{new[:12]}` は、固定を知らない commit です（`{CP.AWARE_REL}` が無い）")
+    log = _git_out(wt, "log", "--first-parent", "--reverse", "--format=%H%x00%s", f"{old}..{new}")
+    if log.returncode != 0:
+        raise Fatal("git log が失敗しました")
+    prs, bare = [], 0
+    for ln in log.stdout.decode("utf-8", "replace").splitlines():
+        commit, _, subject = ln.partition("\0")
+        mm = SQUASH_SUFFIX.search(subject)
+        if mm:
+            prs.append(f"#{mm.group(1)} {_one_line(subject[:mm.start()].strip(), 'commit の題', mention_ok=True)}")
+        else:
+            bare += 1
+    changed = sorted({e[0] for e in _diff_entries(wt, old, new)})
+    read = [p for p in changed if not any(_skipped(p, s) for s in CANON_NOT_READ)]
+    guards = range_guards(changed)
+    target = wt / CP.PIN_REL
+    if target.is_symlink() or not target.is_file():
+        raise Fatal(f"作業ツリーの `{CP.PIN_REL}` が普通のファイルではありません")
+    target.write_bytes(CP.render(new))
+    out = [f"### 固定の印を上げる（`{CP.PIN_REL}`。#605）", "",
+           f"- 前の固定: `{old}` → 新しい固定: `{new}`（新しい固定は前の固定の子孫・origin の main `{main[:12]}` の祖先・固定を"
+           "知る commit。道具が照らした）",
+           f"- 上げる範囲の main の commit: {len(prs) + bare} 個（first-parent）。入った Pull Request（古い順）:"]
+    out += [f"  - {x}" for x in prs] or ["  - なし"]
+    if bare:
+        out += [f"  - 題に Pull Request の番号が無い commit: {bare} 個（直 push などで門を辿れない。人に知らせる）"]
+    out += [f"- 変わったファイル: {len(changed)} 個。正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）: {len(read)} 個"
+            f"{_shown(read, False)}。"
+            + ("上げた後、ほかの Repository の門の前の記録は、同じ head で検査の流し直しが要る（門の記録の道具が止める）"
+               if read else "どれも読まない物なので、ほかの Repository の門の前の記録は流し直さずに通る（門の記録の道具が、"
+               "Pull Request ごとの workflow の言葉も見て照らす）"),
+            f"- 守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）: {len(guards)} 個{_shown(guards, False)}。"
+            + ("**人の判断が要る変更に当たる**（上げる範囲に守りの境のファイルがある。development-docs#1253 の決定 21-2-a）"
+               if guards else "人の判断が要る変更に当たらない（上げる範囲に守りの境のファイルが無い。21-2-a）"),
+            "- 門の記録の道具（`gate`）が、印のファイルだけの差を印を上げる Pull Request として照らし直す"]
+    return None, "\n".join(out) + "\n"
 
 
 # ---------------------------------------------------------------- 決定の記録（#565）
@@ -2317,6 +2549,10 @@ def main(argv: "list | None" = None) -> int:
     p = sub.add_parser("decision", help="人がチャットで決めた進め方の記録（決まった 5 行の型。#565）")
     p.add_argument("--record", required=True, help="言葉・日時・出した問いの JSON")
     p.add_argument("--out", help="記録を書くファイル")
+    p = sub.add_parser("pin-bump", help="固定の印を上げる Pull Request の印のファイルと本文の節（#605。git と GitHub へは書き込まない）")
+    p.add_argument("worktree", help="MirumeAI/.github の作業ツリー（Issue の作業 Branch）")
+    p.add_argument("--to", help="新しい固定の commit（既定は origin の main）")
+    p.add_argument("--out", help="本文の節を書くファイル")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "gate":
@@ -2335,7 +2571,7 @@ def main(argv: "list | None" = None) -> int:
                 print(cmd, file=sys.stderr)
         else:
             ctx, text = {"review": cmd_review, "merged": cmd_merged, "body": cmd_body,
-                         "decision": cmd_decision}[a.cmd](a)
+                         "decision": cmd_decision, "pin-bump": cmd_pin_bump}[a.cmd](a)
             emit(ctx, text, a.out)
     except Stop as e:
         print(f"止まりました: {e}", file=sys.stderr)

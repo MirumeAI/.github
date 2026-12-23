@@ -16,6 +16,8 @@
     Pull Request からは同期しない。 Pull Request の雛形が変わったら止まる
   ・検査の作業の場所は、 状態の置き場と別の短い道（`--work-dir`）の下に作る。 PDM の試験と
     同じ形の Unix ソケットの道が上限を超える置き場なら、 `apply` は何かを作る前に止まる（#226）
+  ・写しを書く前に止まる所を全部済ませ、 書く途中か commit までに止まったら、 その回に書いた物を作業ツリーと index
+    から戻してから止まる。 流し直しは人の手なしで前へ進み、 人が書いた変更は今までどおり止めて戻さない（#624）
 
 GitHub は、 手元の bare repository と、 gh の代わりの小さな道具でまねる。
 """
@@ -967,6 +969,139 @@ class SyncTest(unittest.TestCase):
             S.drop_rules(deny.encode(), [rule])
         with self.assertRaises(S.Stop):
             S.settings_rules(b"\xef\xbb\xbf{}", [rule])
+
+    # ------------------------------------------------------------ 書いた後に止まる回（#624）
+    def _pair_repo(self) -> "tuple[str, Path]":
+        """入口だけを持ち（主の script が無い）、 やめた写し（実行の印つき）と、 それを確認なしに流す許可の行を持つ
+        Repository（別名 c3）。 同期は、 主を足し・やめた写しを消し・許可の行を外す。"""
+        hook, _ = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        name = "customer-gamma-part"
+        self.w.add_repo(name, {hook: v(hook, 2), retired: v(retired, 1), "README.md": b"x\n",
+                               S.SETTINGS: SETTINGS_TEXT.encode()})
+        src = self.w.base / f"src-{name}"
+        (src / retired).chmod(0o755)                   # 消した物を戻すときは mode も戻す
+        git("-C", src, "commit", "-q", "-am", "実行の印")
+        git("-C", src, "push", "-q", self.w.remotes / f"{name}.git", "HEAD:main")
+        return name, self.w.wt("c3")
+
+    def assertClean(self, wt: Path) -> None:
+        """作業ツリーと index に、 commit していない変更・追跡していない物が無い。"""
+        self.assertEqual(git("-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
+
+    def test_a_stop_while_building_writes_nothing_and_the_rerun_goes_on(self) -> None:
+        """**止まる所（設定の許可の行を外せない）は、 写しを書く前に済ませる。 止まった回は作業ツリーに何も残さず、 直した
+        道具の流し直しは人の手なしで前へ進む**（#624。 2026-12-23 の波で、 写しを書いて消した後に許可の行を外せずに
+        止まり、 書きかけが残って流し直しが止まった。 #617 の形）。 人が書いた変更は、 今までどおり止めて人に聞く（道具は
+        戻さない・消さない）。"""
+        name, wt = self._pair_repo()
+        _, main_py = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        seen = []
+
+        def old_drop(raw: bytes, rules: list) -> bytes:  # #618 より前の道具: 最後の要素の形を外せない
+            seen.append(git("-C", wt, "status", "--porcelain", "--untracked-files=all"))
+            raise S.Stop(f"設定（{S.SETTINGS}）の許可の行（{rules[0]}）を、 1 行の形で外せません。 この道具の外で、"
+                         " 手で外してください")
+        with mock.patch.object(S, "drop_rules", old_drop):
+            code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 行の形で外せません", out)
+        self.assertEqual(seen, [""], "止まる所は、 写しを書く前に照らす")
+        self.assertClean(wt)
+        base = git("-C", wt, "rev-parse", "HEAD")
+        self.assertEqual(base, git("-C", wt, "rev-parse", "origin/main"))
+        # 人が作業ツリーに書いた変更（道具が書く道でも）は、 今までどおり止めて人に聞き、 戻さない・消さない
+        (wt / retired).write_bytes(b"# a person's edit\n")
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 1, out)
+        self.assertIn("commit していない変更", out)
+        self.assertEqual((wt / retired).read_bytes(), b"# a person's edit\n")
+        self.assertFalse((wt / main_py).exists())
+        self.assertNotIn(f"{S.ORG}/{name}", self.w.db["prs"])
+        git("-C", wt, "checkout", "-q", "--", retired)                 # 人が戻す
+        # 直した道具の流し直しは、 人の手なしで前へ進む
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/{name}"]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {main_py, retired, S.SETTINGS})
+        self.assertEqual(len(self.w.db["issues"][f"{S.ORG}/{name}"]), 1)
+        self.assertClean(wt)
+
+    def test_a_stop_while_writing_undoes_what_this_run_wrote(self) -> None:
+        """**写しを書く途中で止まったら（書けない）、 その回に書いた物（消した写しも、 mode まで）を戻してから止まり、
+        流し直しは前へ進む**（#624）。"""
+        name, wt = self._pair_repo()
+        _, main_py = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        real = Path.write_bytes
+
+        def full(self_, data):                         # 主の script を書くときだけ、 置き場が足りない
+            if str(self_).endswith(f"/wt/c3/{main_py}"):
+                raise OSError(28, "No space left on device")
+            return real(self_, data)
+        with mock.patch.object(Path, "write_bytes", full):
+            code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"写し（{main_py}）を書けませんでした", out)
+        self.assertIn("この回に書いた物は、 作業ツリーから戻しました", out)
+        self.assertClean(wt)
+        self.assertEqual((wt / retired).read_bytes(), v(retired, 1))      # 先に消した写しを戻した
+        self.assertEqual(stat.S_IMODE((wt / retired).stat().st_mode) & 0o111, 0o111)
+        self.assertEqual(git("-C", wt, "rev-parse", "HEAD"), git("-C", wt, "rev-parse", "origin/main"))
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/{name}"]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {main_py, retired, S.SETTINGS})
+
+    def test_a_failed_commit_undoes_what_this_run_wrote_and_staged(self) -> None:
+        """**写しを書いて index に入れた後、 commit が失敗したら、 その回に書いた物を作業ツリーと index から戻してから
+        止まり、 流し直しは前へ進む**（#624）。"""
+        name, wt = self._pair_repo()
+        _, main_py = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        self.assertEqual(self.w.main("plan", "--only", "c3")[0], 0)      # clone まで
+        clone = self.w.state / "clones" / "c3"
+        hooks = self.w.base / "hooks"                  # commit を断る hook（流す人の git の設定によらず、 clone の設定で置く）
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (hooks / "pre-commit").chmod(0o755)
+        git("-C", clone, "config", "core.hooksPath", hooks)
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 1, out)
+        self.assertIn("commit が失敗しました", out)
+        self.assertClean(wt)
+        self.assertEqual((wt / retired).read_bytes(), v(retired, 1))
+        self.assertEqual(git("-C", wt, "rev-parse", "HEAD"), git("-C", wt, "rev-parse", "origin/main"))
+        git("-C", clone, "config", "--unset", "core.hooksPath")
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/{name}"]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {main_py, retired, S.SETTINGS})
+
+    def test_a_stop_after_the_commit_keeps_the_commit(self) -> None:
+        """**commit ができた後に止まったら（Ctrl-C）、 書いた物は commit にあるので戻さず、 流し直しは続きから進む**
+        （#624。 戻すと、 commit を打ち消す変更が作業ツリーに残る）。"""
+        name, wt = self._pair_repo()
+        _, main_py = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        real = S.Runner.__call__
+
+        def stop_after_commit(self_, args, **kw):
+            r = real(self_, args, **kw)
+            if "commit" in [str(x) for x in args]:
+                raise KeyboardInterrupt
+            return r
+        with mock.patch.object(S.Runner, "__call__", stop_after_commit), self.assertRaises(KeyboardInterrupt):
+            self.w.main("apply", "--source", "97", "--only", "c3")
+        self.w.load()                                  # 止まった回の gh の代わりの記録を読み直す
+        self.assertClean(wt)
+        self.assertNotEqual(git("-C", wt, "rev-parse", "HEAD"), git("-C", wt, "rev-parse", "origin/main"))
+        self.assertFalse((wt / retired).exists())
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3")
+        self.assertEqual(code, 0, out)
+        (pr,) = self.w.db["prs"][f"{S.ORG}/{name}"]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {main_py, retired, S.SETTINGS})
 
     def test_remote_branch_with_unknown_commit_stops(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)

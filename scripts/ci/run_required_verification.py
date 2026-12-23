@@ -119,7 +119,31 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `MirumeAI/.github` 自身の検査は、 今までどおり `origin/main`（か渡した ref）の道具で流す（固定は、 ほかの
     Repository の検査の物）
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
-    で流す。** 元の clone と HOME は変えない（pip と Playwright の cache だけ共有）。
+    で流す。** 元の clone と HOME は変えない（pip と Playwright の cache と、 下の venv の cache だけ共有）。
+  ・**venv は、 入れる物の hash を鍵にした cache から写して使う**（#600。 MirumeAI/development-docs#1253 の 2026-12-23 の
+    利用者の決定 14-a の段 2。 job ごとに venv を作って依存を入れ直すと、 1 回 30 秒ほどかかり、 同じ物を 15〜17 の job が
+    入れていた）。 cache は利用者の cache の下の `mirumeai/rv-venvs/`（本人だけの 700。 置き場の上は作業の場所の置き場と
+    同じ条件で照らす。 使えなければ知らせて、 今までどおり job ごとに作る）。 `--no-venv-cache` で使わない
+      ・setup-python の段は、 Python ごとの元の venv（`<interpreter> -m venv` で作った物。 鍵は interpreter の道・リンクを
+        たどった道・大きさと時刻・版の文字・ensurepip の pip の版）を写す
+      ・setup-python の後の最初の run の段（venv がまだ setup-python の後のまま）の、 **先頭の**決まった形の `pip install` の
+        行（`python -m pip install` と、 `-q`・`--quiet`・`--no-index`・`--disable-pip-version-check`・`-r`・`-c`・名前と版の
+        指定だけ。 引用の外の展開の字・`-e`・道・URL があれば使わない）を入れた venv を写す。 鍵は、 元の venv の鍵の物・
+        行の語・`-r`・`-c` が読むファイル（入れ子も。 作業の場所の中の、 名前と版の指定だけの物。 そうでなければ使わない）の
+        道と中身の sha256・作業の dir・環境変数（道具が job ごとに決める物と、 検査ごとの測りのファイルの道〔#607〕のほか。
+        job の置き場の道は伏せる）。 **段の命令はそのまま流す**（入っている物は pip が確かめる）。 先頭の後の install の
+        行は、 今までどおり段の中で入れる
+      ・写すときは、 作った時の一覧（道・種類・mode・大きさ・sha256・リンクの先）と全部を照らし、 違えば写した物を消して、
+        捨てて作り直す。 `__pycache__` は写さず、 作った時の道は頭の行・activate・`pyvenv.cfg`・リンクの先で job の道に替え、
+        写した python が写した置き場を venv と読むことを確かめる。 ファイルは新しく写し（hard link にしない）、 **job は
+        自分の写しだけを変え、 cache の venv は書き換えない**
+      ・作った時から 24 時間（`VENV_CACHE_TTL`）を過ぎた物は使わずに作り直す（版を書かない依存の古びを 1 日までにする）。
+        作った後に、 24 時間を過ぎた物と、 使った時の新しい順に 16（`VENV_CACHE_KEEP`）を超えた物を消す（錠を取れない、
+        使っている物は消さない）
+      ・同じ鍵は、 錠（flock）で 1 つの job だけが作り、 ほかの job は作り終えるのを待って写す（写す・作る・待つ時間も、
+        段と job の時間の上限の中。 上限は段と同じく、 機械が混んでいる間は延ばして数える。 #598）。 作れない・写せない
+        ときは、 job の venv を setup-python の後の形に戻し、 今までどおり段の中で入れる。 どう使ったかは、 段の記録と
+        終わりの 1 行に出す（記録の行と `summary.json` は変えない）
     これらを置く作業の場所（`--work`）は、 本人だけが読める形にする（#231）: 無ければ
     700 で作る（足りない上のフォルダも 700 で作る。 #264）。 既にある場所は、 この利用者の空の dir で、
     グループと others の権限が無いときだけ使い、 そうでなければ権限を変えずに止める（終了コード 2。 読めずに
@@ -189,6 +213,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -2293,6 +2318,692 @@ def _kill_group(pgid: int) -> None:
             time.sleep(0.1)
 
 
+# ------------------------------------------------------------------ venv の cache（#600）
+#: job の venv の cache の置き場（利用者の cache の下の `mirumeai/<これ>`。 本人だけの 700。 #600）と、 置き場を変える環境変数
+#: （試験用。 本物の検査では使わない）。 job は cache の venv を自分の置き場へ写して使い、 cache の venv は書き換えない
+VENV_CACHE_DIR = "rv-venvs"
+VENV_CACHE_ENV = "MIRUME_RV_VENV_CACHE"
+#: cache の形の版（鍵と記録に入れる。 形を変えたら上げる。 上げると前の物は使わず、 片付けで消える）
+VENV_CACHE_FORMAT = 1
+#: 作った時からこの秒を過ぎた venv は使わずに作り直し、 作った後の片付けで消す（版を書かない依存〔`httpx` など〕を、 新しく
+#: 作る venv と違う古い版のまま使い続けるのを、 1 日までにする）
+VENV_CACHE_TTL = 24 * 3600
+#: 片付けで残す数の上限（使った時の新しい順。 撮像側の全部の依存の venv で 1 つ約 400 MB）
+VENV_CACHE_KEEP = 16
+#: 写すときに道を替えるファイル（`bin/` の頭の行と activate・`pyvenv.cfg`）の大きさの上限（大きい物は替えずに写す）
+VENV_REWRITE_MAX = 1024 * 1024
+#: 鍵に入れる requirements・constraints の大きさの上限と、 入れ子の深さの上限（超えたら cache を使わない）
+VENV_REQ_MAX = 1024 * 1024
+VENV_REQ_DEPTH = 5
+#: ほかの job が作り終えるのを待つ間に、 確かめ直す間（秒）
+VENV_CACHE_POLL = 1.0
+#: cache の venv の名前（鍵）・作る途中の置き場の名前の頭・消す途中の置き場の名前の頭
+_VC_KEY = re.compile(r"[0-9a-f]{32}")
+_VC_TMP, _VC_OLD = "t-", "old-"
+#: cache に使う install の行の語。 引用の外の語は、 shell が展開も分け直しもしない字だけ（`$`・`` ` ``・`*?[]`・`<>`・`;&|`・
+#: `()`・`{}`・`~`・`#`・`!`・`\` を含まない）。 引用は、 一重引用と、 展開の字の無い二重引用。 語は空白で分ける（続けて書いた
+#: 語〔`a'b'`〕は受けない）
+_VC_WORD = re.compile("[A-Za-z0-9_./=,:+-]+|'[^'\\n]*'|\"[^\"$`\\\\!\\n]*\"")
+#: 名前と版の指定（PEP 508 の名前・extras・版の比べ。 道・URL・`@` の指定は受けない）。 命令の行の指定は環境の印（`;`）を
+#: 受けず、 requirements の行は印を受ける（`$`・`@`・`/`・`#`・`\` は印の中でも受けない）
+_VC_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_VC_VER = r"(?:===|==|!=|~=|>=|<=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+_VC_REQ = (rf"{_VC_NAME}\s*(?:\[\s*{_VC_NAME}(?:\s*,\s*{_VC_NAME})*\s*\])?"
+           rf"(?:\s*{_VC_VER}(?:\s*,\s*{_VC_VER})*)?")
+_VC_REQ_ARG = re.compile(_VC_REQ)
+_VC_REQ_LINE = re.compile(rf"{_VC_REQ}\s*(?:;[A-Za-z0-9_.'\" <>=!~(),\t-]+)?")
+#: cache に使う install の行が受ける pip の旗（入れる物を変えない物）と、 ファイルを読む旗（次の語が道）
+_VC_FLAGS = {"-q", "--quiet", "--no-index", "--disable-pip-version-check"}
+_VC_FILE_FLAGS = {"-r", "--requirement", "-c", "--constraint"}
+#: requirements の中の入れ子の行（ほかの旗の行は受けない）
+_VC_NESTED = re.compile(r"(-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)")
+#: 鍵に入れない環境変数（道具が job ごとに決める物と、 入れる物を変えない物）。 ほかの環境変数（workflow・job・段の env と、
+#: 段が GITHUB_ENV に書いた物も）は、 job の置き場の道を伏せて鍵に入れる。 `GITHUB_`・`LC_` で始まる物も入れない
+_VC_ENV_SKIP = {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "RUNNER_OS", "CI", "VIRTUAL_ENV", "pythonLocation",
+                "LANG", "LANGUAGE", "TERM", "USER", "LOGNAME", "SHELL", "TZ", "GIT_TERMINAL_PROMPT",
+                *THREAD_ENV, *_PROXY_ENV,
+                # 機械の混み具合の測りのファイルの道（検査ごとの記録の置き場の中。 #607）。 入れる物に関わらず、 鍵に入れると
+                # 検査ごとに鍵が変わって使い回せない
+                LOAD_ENV}
+#: interpreter の見分け（鍵に入れる。 版の文字・cache の名前・platform・ensurepip が入れる pip の版）
+_VC_IDENT_CODE = ("import ensurepip, json, platform, sys, sysconfig; print(json.dumps([sys.version, "
+                  "sys.implementation.cache_tag, sysconfig.get_platform(), platform.machine(), sys.base_prefix, "
+                  "ensurepip.version()]))")
+_VC_IDENT: dict = {}
+_VC_LOCK = threading.Lock()
+#: この検査で数えた物（job のスレッドが足す。 終わりに 1 行で出す）
+_VC_STATS: dict = {}
+
+
+def _vc_count(name: str) -> None:
+    with _VC_LOCK:
+        _VC_STATS[name] = _VC_STATS.get(name, 0) + 1
+
+
+def _vc_root() -> Path:
+    """venv の cache の置き場（環境変数で渡せば、 その道。 試験用）。"""
+    d = os.environ.get(VENV_CACHE_ENV)
+    if d:
+        return Path(os.path.abspath(d))
+    cache = os.path.abspath(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return Path(cache) / "mirumeai" / VENV_CACHE_DIR
+
+
+def _vc_open() -> tuple:
+    """venv の cache を使えるか照らし、 (置き場の dict か None, 出す 1 行)。 **使えないときは止めずに、 今までどおり job
+    ごとに作る**（cache は速くするだけの物で、 無くても検査の結果は同じ）。 置き場の上（既定は `mirumeai/`）は作業の場所の
+    置き場と同じ条件（`_place_problem`）で照らし、 置き場は本人だけの 700 の dir（symlink でない）だけを使う（権限は変えない）。"""
+    root = _vc_root()
+    where = (f"利用者の cache の mirumeai/{VENV_CACHE_DIR}/" if not os.environ.get(VENV_CACHE_ENV)
+             else f"{VENV_CACHE_ENV} の置き場")
+    off = "。 job ごとに作ります（今までどおり）"
+    try:
+        why = _place_problem(os.lstat(root.parent), root.parent.name)
+    except FileNotFoundError:
+        why = None
+    except OSError as e:
+        why = f"の {root.parent.name}/ を確かめられません（{_os_why(e)}）"
+    if why:
+        return None, f"venv の cache: 使いません（{where}の上{why}）{off}"
+    try:
+        _make_private_dirs(root)
+        st = os.lstat(root)
+    except OSError as e:
+        return None, f"venv の cache: 使いません（{where}を作れません。 {_os_why(e)}）{off}"
+    if stat.S_ISLNK(st.st_mode) or _private_dir_problem(st):
+        return None, f"venv の cache: 使いません（{where}が、 この利用者だけの dir〔700〕ではありません。 権限は変えません）{off}"
+    return {"root": root}, (f"venv の cache: 使います（{where}。 作った時から {VENV_CACHE_TTL // 3600} 時間まで・"
+                            f"{VENV_CACHE_KEEP} まで。 使わないときは --no-venv-cache）")
+
+
+def _vc_words(line: str) -> list | None:
+    """install の行を語に分ける（`_VC_WORD` の形でない語があれば None）。"""
+    out, i = [], 0
+    while i < len(line):
+        if line[i] in " \t":
+            i += 1
+            continue
+        m = _VC_WORD.match(line, i)
+        if not m or (m.end() < len(line) and line[m.end()] not in " \t"):
+            return None
+        w = m.group(0)
+        out.append(w[1:-1] if w[0] in "'\"" else w)
+        i = m.end()
+    return out
+
+
+def _vc_rel_ok(rel: str) -> bool:
+    """`-r`・`-c` の道が、 作業の dir からの相対の道か（絶対の道・`~`・`..`・`\\` は受けない）。"""
+    return bool(rel) and not rel.startswith(("/", "~", "-")) and ".." not in rel.split("/") and "\\" not in rel
+
+
+def _vc_install_ok(words: list) -> bool:
+    """cache に使える `pip install` の行か（`python -m pip install` と、 決まった旗・`-r`・`-c`・名前と版の指定だけ）。"""
+    if words[:1] not in (["python"], ["python3"]) or words[1:4] != ["-m", "pip", "install"]:
+        return False
+    rest, i, wanted = words[4:], 0, 0
+    while i < len(rest):
+        w = rest[i]
+        if w in _VC_FILE_FLAGS:
+            if i + 1 >= len(rest) or not _vc_rel_ok(rest[i + 1]):
+                return False
+            i, wanted = i + 2, wanted + 1
+        elif w in _VC_FLAGS:
+            i += 1
+        elif w.startswith("-") or not _VC_REQ_ARG.fullmatch(w):
+            return False
+        else:
+            i, wanted = i + 1, wanted + 1
+    return wanted > 0
+
+
+def _vc_install_lines(text: str) -> list:
+    """段の run（式を当てた後）の**先頭の**、 cache に使える `pip install` の行（語の並び）。 空の行と注釈の行は飛ばし、
+    ほかの行（形の違う install の行も）が来たら、 そこで止める（その後の行は、 cache の venv に入れない）。 行の継ぎ
+    （行の終わりの `\\`）は bash と同じく継ぐ（引用のある行の継ぎは、 引用の中の継ぎを読み違えないよう、 そこで止める）。"""
+    out, pending = [], ""
+    for raw in text.split("\n"):
+        if raw.endswith("\\") and (len(raw) - len(raw.rstrip("\\"))) % 2:
+            if "'" in raw or '"' in raw:
+                break
+            pending += raw[:-1]
+            continue
+        line, pending = (pending + raw).strip(), ""
+        if not line or line.startswith("#"):
+            continue
+        words = _vc_words(line)
+        if not words or not _vc_install_ok(words):
+            break
+        out.append(words)
+    return out
+
+
+def _vc_files(lines: list, cwd: Path, ws: Path) -> list | None:
+    """install の行の `-r`・`-c` が読むファイル（入れ子も。 pip と同じく、 入れ子の道は読むファイルの dir から）の
+    [作業の場所からの道, 中身の sha256] の並び。 cache に使えない形（作業の場所の外・symlink を通る道・普通のファイルで
+    ない・大きすぎる・UTF-8 でない・`-r`・`-c` のほかの旗・名前と版の指定でない行〔道・URL・`$` の展開など〕）なら None。"""
+    out: list = []
+    seen: set = set()
+    ws_real = os.path.realpath(ws)
+
+    def read(path: str, depth: int) -> bool:
+        path = os.path.normpath(path)
+        rel = os.path.relpath(path, ws)
+        if depth > VENV_REQ_DEPTH or rel == "." or rel.split(os.sep)[0] == ".." or os.path.isabs(rel):
+            return False
+        if os.path.realpath(path) != os.path.join(ws_real, rel):
+            return False                            # 道の途中か先が symlink
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > VENV_REQ_MAX:
+                return False
+            with open(path, "rb") as f:
+                data = f.read(VENV_REQ_MAX + 1)
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if rel not in seen:
+            seen.add(rel)
+            out.append([Path(rel).as_posix(), hashlib.sha256(data).hexdigest()])
+        for line in re.sub(r"\\\r?\n", "", text).splitlines():
+            line = re.sub(r"(?:^|\s)#.*", "", line).strip()
+            if not line:
+                continue
+            m = _VC_NESTED.fullmatch(line)
+            if m:
+                if not _vc_rel_ok(m.group(2)) or not read(os.path.join(os.path.dirname(path), m.group(2)), depth + 1):
+                    return False
+            elif not _VC_REQ_LINE.fullmatch(line):
+                return False
+        return True
+
+    for words in lines:
+        for i, w in enumerate(words):
+            if w in _VC_FILE_FLAGS and not read(os.path.join(cwd, words[i + 1]), 0):
+                return None
+    return out
+
+
+def _vc_ident(interp: str) -> dict | None:
+    """interpreter の見分け（鍵に入れる）。 道・リンクをたどった道・大きさと時刻（同じ道の入れ替えでも変わる）と、
+    interpreter が答えた版の文字など。 読めなければ None（cache を使わない）。 interpreter ごとに 1 度だけ問う。"""
+    with _VC_LOCK:
+        if interp in _VC_IDENT:
+            return _VC_IDENT[interp]
+    ident = None
+    try:
+        real = os.path.realpath(interp)
+        st = os.stat(real)
+        p = subprocess.run([interp, "-I", "-c", _VC_IDENT_CODE], capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        if p.returncode == 0:
+            ident = {"interp": str(interp), "real": real, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                     "info": json.loads(p.stdout)}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        ident = None
+    with _VC_LOCK:
+        _VC_IDENT[interp] = ident
+    return ident
+
+
+def _vc_env(senv: dict, jobdir: Path) -> list:
+    """鍵に入れる環境変数（`_VC_ENV_SKIP` のほか。 job の置き場の道は `<job>` に伏せる。 job ごとに違わないように）。"""
+    return sorted([k, str(v).replace(str(jobdir), "<job>")] for k, v in senv.items()
+                  if k not in _VC_ENV_SKIP and not k.startswith(("GITHUB_", "LC_")))
+
+
+def _vc_key(kind: str, ident: dict, lines: list = (), files: list = (), cwd: str = "", env: list = ()) -> str:
+    """cache の鍵（形の版・種類・interpreter・install の行の語・読むファイルの道と中身の hash・作業の dir・環境変数）。"""
+    blob = json.dumps({"format": VENV_CACHE_FORMAT, "kind": kind, "python": ident, "lines": list(lines),
+                       "files": list(files), "cwd": cwd, "env": list(env)}, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+
+def _vc_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _vc_raise(e: OSError) -> None:
+    """os.walk の読めない dir を黙って飛ばさない（一覧の抜けにしない）。"""
+    raise e
+
+
+def _vc_manifest(venv: Path) -> dict:
+    """venv の中の物の一覧（`__pycache__` は除く。 写さない）。 道 → ["d", mode]・["f", mode, 大きさ, sha256]・["l", 先]。
+    普通のファイル・dir・symlink のほかの物があれば OSError。"""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(venv, onerror=_vc_raise):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        base = Path(dirpath)
+        for name in [*dirnames, *sorted(filenames)]:
+            p = base / name
+            rel = p.relative_to(venv).as_posix()
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ["l", os.readlink(p)]
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ["d", stat.S_IMODE(st.st_mode)]
+            elif stat.S_ISREG(st.st_mode):
+                out[rel] = ["f", stat.S_IMODE(st.st_mode), st.st_size, _vc_sha256(p)]
+            else:
+                raise OSError(f"venv に普通のファイルでない物があります: {rel}")
+    return out
+
+
+def _vc_rewrites(rel: str, data: bytes) -> bool:
+    """写すときに、 作った時の道を job の道に替えるファイルか（`pyvenv.cfg` と、 `bin/` の頭の行のある物と activate）。"""
+    return rel == "pyvenv.cfg" or (rel.startswith("bin/") and "/" not in rel[4:]
+                                   and (data.startswith(b"#!") or rel[4:].lower().startswith("activate")))
+
+
+def _vc_copy_file(src: Path, dst: Path, rel: str, old: bytes, new: bytes) -> str:
+    """1 つのファイルを写し、 **cache の側の中身**の sha256 を返す（一覧と照らす）。 写し先は新しく作る（`x`）。"""
+    h = hashlib.sha256()
+    with open(src, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as fi, open(dst, "xb") as fo:
+        if rel == "pyvenv.cfg" or rel.startswith("bin/"):
+            data = fi.read(VENV_REWRITE_MAX + 1)
+            h.update(data)
+            if len(data) <= VENV_REWRITE_MAX and _vc_rewrites(rel, data):
+                fo.write(data.replace(old, new))
+                return h.hexdigest()
+            fo.write(data)
+        for chunk in iter(lambda: fi.read(1 << 20), b""):
+            h.update(chunk)
+            fo.write(chunk)
+    return h.hexdigest()
+
+
+def _vc_copy(src: Path, manifest: dict, prefix: str, dst: Path) -> str | None:
+    """cache の venv（src）を job の venv（dst。 まだ無い道）へ写す。 **写しながら一覧と照らし**（種類・mode・大きさ・sha256・
+    リンクの先と、 物の過不足）、 違えば写した物を消して理由を返す。 `__pycache__` は写さない（作った時の道を持つので、
+    job が import するときに作り直す）。 作った時の道（prefix）は、 頭の行・activate・`pyvenv.cfg` とリンクの先で dst に
+    替える。 ファイルは新しい物として写し（hard link にしない）、 job が venv を変えても cache は変わらない。"""
+    old, new = os.fsencode(prefix), os.fsencode(str(dst))
+    seen, dirs = set(), []
+    try:
+        os.mkdir(dst, 0o755)
+        for dirpath, dirnames, filenames in os.walk(src, onerror=_vc_raise):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            base = Path(dirpath)
+            out_base = dst / base.relative_to(src)
+            for name in [*dirnames, *filenames]:
+                p, q = base / name, out_base / name
+                rel = p.relative_to(src).as_posix()
+                want = manifest.get(rel)
+                seen.add(rel)
+                st = os.lstat(p)
+                if stat.S_ISLNK(st.st_mode):
+                    target = os.readlink(p)
+                    if want != ["l", target]:
+                        raise ValueError(f"{rel} のリンクが一覧と違います")
+                    os.symlink(str(dst) + target[len(prefix):] if target.startswith(prefix + "/") else target, q)
+                elif stat.S_ISDIR(st.st_mode):
+                    if want != ["d", stat.S_IMODE(st.st_mode)]:
+                        raise ValueError(f"{rel} の dir が一覧と違います")
+                    os.mkdir(q, 0o700)
+                    dirs.append((q, want[1]))
+                elif stat.S_ISREG(st.st_mode):
+                    if not want or want[:3] != ["f", stat.S_IMODE(st.st_mode), st.st_size]:
+                        raise ValueError(f"{rel} が一覧と違います")
+                    if _vc_copy_file(p, q, rel, old, new) != want[3]:
+                        raise ValueError(f"{rel} の中身が一覧と違います")
+                    os.chmod(q, want[1])
+                else:
+                    raise ValueError(f"{rel} が普通のファイルではありません")
+        if seen != set(manifest):
+            raise ValueError(f"一覧にある物が {len(set(manifest) - seen)}・一覧に無い物が {len(seen - set(manifest))}")
+        for q, mode in reversed(dirs):
+            os.chmod(q, mode)
+        py = dst / "bin" / "python"
+        p = subprocess.run([str(py), "-I", "-c", "import sys; print(sys.prefix)"], capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        if p.returncode or os.path.realpath(p.stdout.strip()) != os.path.realpath(dst):
+            raise ValueError("写した venv の python が、 写した置き場を venv と読みません")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        if os.path.lexists(dst):
+            _rmtree(dst)
+        return _show(e.strerror if isinstance(e, OSError) and e.strerror else e)
+    return None
+
+
+def _vc_entry(root: Path, key: str) -> tuple:
+    """鍵の cache の venv の (記録, 一覧) と様子（"ok"・"none"〔無い〕・"stale"〔古い〕・"broken: <理由>"）。"""
+    d = root / key
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return None, "none"
+    except OSError as e:
+        return None, f"broken: {_show(e.strerror or e)}"
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        return None, "broken: この利用者の dir ではありません"
+    try:
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "broken: 記録か一覧を読めません"
+    if (not isinstance(meta, dict) or meta.get("format") != VENV_CACHE_FORMAT or meta.get("key") != key
+            or not isinstance(meta.get("prefix"), str) or not isinstance(meta.get("built"), (int, float))
+            or not isinstance(manifest, dict) or (d / "v").is_symlink() or not (d / "v").is_dir()):
+        return None, "broken: 記録か一覧の形が違います"
+    age = time.time() - meta["built"]
+    if age > VENV_CACHE_TTL or age < -60:
+        return None, "stale"
+    return (meta, manifest), "ok"
+
+
+def _vc_lock(root: Path, key: str) -> int:
+    """鍵の錠のファイル（symlink は辿らず、 この利用者だけの普通のファイル）を開く。 錠のファイルの時刻は、 使った時。"""
+    fd = os.open(root / f"{key}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+        os.close(fd)
+        raise OSError("venv の cache の錠が、 この利用者だけの普通のファイルではありません")
+    return fd
+
+
+def _vc_left(limits: list) -> float:
+    """段の上限の並び（`_Limit`。 job の上限と、 段に書いてあれば段の上限）の、 一番早く来る物までの残りの秒（機械が
+    混んでいる間は延ばした長さで数える。 #598）。"""
+    return min(lim.left() for lim in limits)
+
+
+def _vc_run(cmd: list, fh, env: "dict | None", cwd: "Path | None", limits: list) -> bool:
+    """cache の venv を作る処理を 1 つ流す（段と同じく処理の組で流し、 止めたとき・時間の上限で組ごと止める。 上限は段と
+    同じく `_wait_step` で、 機械が混んでいる間は延ばして数える。 #598）。"""
+    if _vc_left(limits) <= 0:
+        fh.write("venv の cache: 時間の上限を過ぎたので作りません\n".encode())
+        return False
+    fh.flush()
+    proc = _start(cmd, cwd=str(cwd) if cwd else None, env=env, stdout=fh, stderr=subprocess.STDOUT,
+                  stdin=subprocess.DEVNULL)
+    if proc is None:
+        return False
+    try:
+        rc, over = _wait_step(proc, limits[0].meter, limits)
+        if over is not None:
+            fh.write(f"venv の cache: 時間の上限（{over.describe()}）を過ぎたので止めました\n".encode())
+            return False
+        return rc == 0
+    finally:
+        _kill_group(proc.pid)
+        proc.wait()
+        with _LOCK:
+            _GROUPS.discard(proc.pid)
+
+
+def _vc_build(root: Path, key: str, make, extra: dict) -> str | None:
+    """作る途中の置き場（`t-*`。 本人だけの 700）で venv を作り（make(道) が真なら作れた）、 一覧と記録を書いて、 鍵の名前に
+    置く（前の物は消す）。 **排他の錠を持って呼ぶ**。 作れたら None、 作れなければ理由。"""
+    staging = Path(tempfile.mkdtemp(prefix=_VC_TMP, dir=root))
+    try:
+        venv = staging / "v"
+        if not make(venv):
+            return "作れませんでした"
+        meta = {"format": VENV_CACHE_FORMAT, "key": key, "built": time.time(), "prefix": str(venv), **extra}
+        (staging / "manifest.json").write_text(json.dumps(_vc_manifest(venv)), encoding="utf-8")
+        (staging / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        _vc_remove_dir(root, key)
+        os.rename(staging, root / key)
+        staging = None
+        return None
+    except OSError as e:
+        return _show(e.strerror or e)
+    finally:
+        if staging is not None:
+            _rmtree(staging)
+
+
+def _vc_remove_dir(root: Path, name: str) -> None:
+    """cache の中の dir を、 名前を替えてから消す（消す途中で止まっても、 鍵の名前に半分の物を残さない）。"""
+    if not os.path.lexists(root / name):
+        return
+    gone = Path(tempfile.mkdtemp(prefix=_VC_OLD, dir=root))
+    os.rename(root / name, gone / name)
+    _rmtree(gone)
+
+
+def _vc_obtain(vc: dict, key: str, make, dst: Path, fh, limits: list, extra: dict) -> str:
+    """鍵の cache の venv を dst（無い道）へ写す。 無い・古い・壊れていれば、 排他の錠を取って make で作ってから写す。
+    ほかの job が作っている間は、 作り終えるのを待つ（待った相手が作れなかったときは、 自分では作らずに使わない）。 待つ
+    のは段の上限の並び（limits。 `_vc_left`）まで。 様子（"hit"・"built"・"rebuilt"・"fallback"）を返し、 何をしたかを
+    fh（段の記録）に書く。 dst が無いまま "fallback" を返したときは、 呼ぶ側が今までどおり作る。"""
+    root = vc["root"]
+
+    def say(text: str) -> None:
+        fh.write(f"venv の cache: {text}\n".encode("utf-8", "backslashreplace"))
+        fh.flush()
+
+    try:
+        fd = _vc_lock(root, key)
+    except OSError as e:
+        say(f"錠を開けないので使いません（{_show(e.strerror or e)}）")
+        return "fallback"
+    try:
+        waited, why_before = False, None
+        while True:
+            if _STOP.is_set():
+                return "fallback"
+            if waited:      # 待つ間も機械の混み具合を測る（作っているのがほかの検査の job でも、 上限を延ばして数える。 #598）
+                limits[0].meter.poll()
+            if _vc_left(limits) <= 0:
+                say("ほかの job が作り終えるのを時間の上限まで待ちましたが、 終わらないので使いません")
+                return "fallback"
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:     # ほかの job が作っている
+                waited = True
+                time.sleep(VENV_CACHE_POLL)
+                continue
+            entry, how = _vc_entry(root, key)
+            if entry is not None:
+                t0 = time.monotonic()
+                problem = _vc_copy(root / key / "v", entry[1], entry[0]["prefix"], dst)
+                if problem is None:
+                    os.utime(fd)        # 使った時（片付けは、 使った時の新しい順に残す）
+                    built = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry[0]["built"]))
+                    say(f"写した（鍵 {key[:12]}・{built} に作った物・{time.monotonic() - t0:.1f} 秒）")
+                    return "built" if why_before == "none" else "rebuilt" if why_before else "hit"
+                how = f"broken: {problem}"
+                if why_before is not None:      # 作り直した直後の物も写せない
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    say(f"作り直した物も写せないので使いません（{problem}）")
+                    return "fallback"
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            if waited and how == "none":
+                say("ほかの job が作れなかったので使いません")
+                return "fallback"
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if how.startswith("broken"):    # 壊れた物を、 ほかの job が使っている間は捨てられない（待ち合わない）
+                    say(f"壊れているが、 ほかの job が使っているので捨てられません。 使いません（{how[len('broken: '):]}）")
+                    return "fallback"
+                waited = True
+                time.sleep(VENV_CACHE_POLL)
+                continue
+            again, _now = _vc_entry(root, key)
+            if again is not None and not how.startswith("broken"):
+                fcntl.flock(fd, fcntl.LOCK_SH)      # 錠を取る間に、 ほかの job が作った
+                continue
+            say({"none": "無いので作ります", "stale": f"作った時から {VENV_CACHE_TTL // 3600} 時間を過ぎたので作り直します"
+                 }.get(how, f"壊れているので捨てて作り直します（{how[len('broken: '):]}）") + f"（鍵 {key[:12]}）")
+            t0 = time.monotonic()
+            problem = _vc_build(root, key, make, extra)
+            if problem is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                say(f"作れないので使いません（{problem}）")
+                return "fallback"
+            os.utime(fd)
+            say(f"作った（{time.monotonic() - t0:.1f} 秒）")
+            why_before = how
+            fcntl.flock(fd, fcntl.LOCK_SH)          # 共有の錠にして、 次の回で写す（ほかの job も写せる）
+            _vc_prune(root, key)
+    finally:
+        os.close(fd)
+
+
+def _vc_prune(root: Path, keep: str) -> None:
+    """古い cache を消す（作った後に呼ぶ）。 作った時から `VENV_CACHE_TTL` を過ぎた物と、 使った時（錠のファイルの時刻）の
+    新しい順に `VENV_CACHE_KEEP` を超えた物を消す。 **使っている物（錠を取れない物）は消さない。** 作る途中・消す途中で
+    止まった置き場（`t-*`・`old-*`）も、 古ければ消す。 消せなくても止めない。"""
+    now = time.time()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    kept = []
+    for name in names:
+        p = root / name
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if name.endswith(".lock") and _VC_KEY.fullmatch(name[:-5]) and stat.S_ISREG(st.st_mode):
+            # 使い終えた鍵の錠（venv が無く、 使った時から古い物）も消す。 錠を取れたときだけ
+            if name[:-5] != keep and not os.path.lexists(root / name[:-5]) and now - st.st_mtime > VENV_CACHE_TTL:
+                _vc_try_remove(root, name[:-5], lock_too=True)
+            continue
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        if name.startswith((_VC_TMP, _VC_OLD)):
+            if now - st.st_mtime > VENV_CACHE_TTL:
+                _rmtree(p)
+            continue
+        if not _VC_KEY.fullmatch(name) or name == keep:
+            continue
+        try:
+            built = json.loads((p / "meta.json").read_text(encoding="utf-8")).get("built")
+        except (OSError, ValueError, AttributeError):
+            built = None
+        try:
+            used = os.stat(root / f"{name}.lock").st_mtime
+        except OSError:
+            used = built if isinstance(built, (int, float)) else st.st_mtime
+        if not isinstance(built, (int, float)) or now - built > VENV_CACHE_TTL:
+            _vc_try_remove(root, name)
+        else:
+            kept.append((used, name))
+    for _used, name in sorted(kept, reverse=True)[max(0, VENV_CACHE_KEEP - 1):]:
+        _vc_try_remove(root, name)
+
+
+def _vc_try_remove(root: Path, name: str, lock_too: bool = False) -> None:
+    """錠を待たずに取れたときだけ消す（ほかの job が写している・作っている物は消さない）。 lock_too なら錠のファイルも消す
+    （venv が無い鍵だけ。 消した錠を前に開いていた job がいても、 写すときに一覧と照らすので、 違う物は使わない）。"""
+    try:
+        fd = _vc_lock(root, name)
+    except OSError:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _vc_remove_dir(root, name)
+        if lock_too:
+            os.unlink(root / f"{name}.lock")
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _vc_make_venv(interp: str):
+    """作る途中の置き場に、 job と同じ形（`<interp> -m venv`）で venv を作る関数。"""
+    def make(venv: Path, fh, limits: list) -> bool:
+        return _vc_run([interp, "-m", "venv", str(venv)], fh, None, None, limits)
+    return make
+
+
+def _vc_base(vc: dict, interp: str, dst: Path, fh, limits: list, count: bool = True) -> bool:
+    """setup-python の段の venv を、 cache の元の venv（Python ごと）から写す。 写せたら真（偽なら呼ぶ側が今までどおり作る）。"""
+    ident = _vc_ident(interp)
+    if ident is None:
+        fh.write("venv の cache: interpreter を見分けられないので使いません\n".encode())
+        if count:
+            _vc_count("base_unused")
+        return False
+    make = _vc_make_venv(interp)
+    got = _vc_obtain(vc, _vc_key("base", ident), lambda venv: make(venv, fh, limits), dst, fh, limits,
+                     {"kind": "base", "python": ident["info"][0]})
+    if count:
+        _vc_count(f"base_{got}")
+    return got != "fallback" and dst.is_dir()
+
+
+def _vc_seed(vc: dict, vstate: dict, text: str, senv: dict, cwd: Path, ws: Path, jobdir: Path, fh,
+             limits: list) -> None:
+    """setup-python の後の最初の run の段の、 先頭の決まった形の `pip install` の行を入れた venv を、 cache から job の
+    venv へ写す（無ければ作る）。 段の命令はそのまま流す（入っている物は pip が確かめる）。 使えないときは、 job の
+    venv を元の形（setup-python の後のまま）にして、 今までどおり段の中で入れる。"""
+    lines = _vc_install_lines(text)
+    if not lines:
+        _vc_count("deps_none")
+        return
+    venv, interp = vstate["venv"], vstate["interp"]
+
+    def skip(why: str) -> None:
+        fh.write(f"venv の cache: 使いません（{why}）。 今までどおり段の中で入れます\n".encode("utf-8", "backslashreplace"))
+        _vc_count("deps_unused")
+
+    for words in lines:
+        found = shutil.which(words[0], path=senv.get("PATH", ""))
+        if not found or Path(found).parent != venv / "bin":
+            return skip(f"行の {words[0]} が job の venv の物ではありません")
+    try:
+        cwd_rel = os.path.relpath(cwd, ws)
+    except ValueError:
+        return skip("作業の dir が作業の場所の外です")
+    if cwd_rel.split(os.sep)[0] == "..":
+        return skip("作業の dir が作業の場所の外です")
+    files = _vc_files(lines, cwd, ws)
+    if files is None:
+        return skip("-r・-c が読むファイルが、 決まった形〔作業の場所の中の、 名前と版の指定だけの物〕ではありません")
+    ident = _vc_ident(interp)
+    if ident is None:
+        return skip("interpreter を見分けられません")
+    key = _vc_key("deps", ident, lines, files, Path(cwd_rel).as_posix(), _vc_env(senv, jobdir))
+    fh.write(f"venv の cache: 先頭の install の行 {len(lines)}・読むファイル {len(files)}（鍵 {key[:12]}）\n".encode())
+    make_venv = _vc_make_venv(interp)
+    bin_now = str(venv / "bin")
+
+    def make(stage: Path) -> bool:
+        if not make_venv(stage, fh, limits):
+            return False
+        path = senv.get("PATH", "")
+        path = str(stage / "bin") + (path[len(bin_now):] if path.startswith(bin_now) else os.pathsep + path)
+        benv = dict(senv, PATH=path, VIRTUAL_ENV=str(stage), pythonLocation=str(stage))
+        for words in lines:
+            if not _vc_run([str(stage / "bin" / words[0]), *words[1:]], fh, benv, cwd, limits):
+                return False
+        return True
+
+    _rmtree(venv)
+    got = _vc_obtain(vc, key, make, venv, fh, limits, {"kind": "deps", "python": ident["info"][0], "lines": lines,
+                                                        "files": files, "cwd": Path(cwd_rel).as_posix()})
+    _vc_count(f"deps_{got}")
+    if not venv.is_dir() and not _STOP.is_set():    # 写せなかった。 setup-python の後の形に戻す（今までどおり段の中で入れる）
+        if not _vc_base(vc, interp, venv, fh, limits, count=False):
+            p = subprocess.run([interp, "-m", "venv", str(venv)], capture_output=True, text=True)
+            fh.write(f"venv の cache: setup-python の後の形に作り直しました（{interp} -m venv）\n{p.stdout}{p.stderr}"
+                     .encode("utf-8", "backslashreplace"))
+
+
+def _vc_summary() -> str:
+    """この検査で cache をどう使ったかの 1 行（記録の行には入れない）。"""
+    with _VC_LOCK:
+        s = dict(_VC_STATS)
+
+    def part(k: str) -> str:
+        return (f"写した {s.get(k + '_hit', 0)}・作った {s.get(k + '_built', 0) + s.get(k + '_rebuilt', 0)}"
+                f"（古い・壊れていて作り直した {s.get(k + '_rebuilt', 0)}）・使えず job の中で作った "
+                f"{s.get(k + '_fallback', 0) + s.get(k + '_unused', 0)}")
+    return (f"venv の cache（#600）: 元の venv は {part('base')}。 依存を入れた venv は {part('deps')}・先頭に決まった形の"
+            f" install の行が無い段 {s.get('deps_none', 0)}")
+
+
 def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, logdir: Path,
              pythons: dict, real_cache: Path, thread_env: dict | None = None) -> dict:
     spec = job["spec"]
@@ -2330,6 +3041,7 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
     # いる間は延ばす（#598）
     job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job")
     status, results = "success", []
+    vstate: dict = {}               # job の venv の様子（venv の cache。 setup-python の後に run の段がまだ流れていないか。 #600）
     for i, step in enumerate(spec["steps"], 1):
         name = step.get("name") or step.get("uses") or str(step.get("run", "")).strip().splitlines()[0][:60]
         r = {"n": i, "name": name, "result": "skipped", "secs": 0.0, "ran": 0, "skipped_tests": 0}
@@ -2345,7 +3057,7 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
         if step.get("timeout-minutes") and not step.get("uses"):
             limits.append(_Limit(a.meter, float(step["timeout-minutes"]) * 60, "段"))
         try:
-            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, limits)
+            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, limits, vstate)
         except RuntimeError as e:
             log.write_text(f"{e}\n", encoding="utf-8")
             ok = False
@@ -2367,9 +3079,13 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
             "waited": round(max(0.0, job_limit.t0 - a.meter.started), 1)}
 
 
-def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits) -> bool:
-    """段を 1 つ流す。 limits は job の上限と、 段に書いてあれば段の上限（`_Limit`。 機械が混んでいる間は延ばす。 #598）。"""
+def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits, vstate: "dict | None" = None) -> bool:
+    """段を 1 つ流す。 limits は job の上限と、 段に書いてあれば段の上限（`_Limit`。 機械が混んでいる間は延ばす。 #598）。
+    vstate は job の venv の様子（venv の cache。 #600）。 cache の venv を写す・作る時間も、 同じ limits で数える。"""
     uses = step.get("uses")
+    vc = getattr(a, "venv_cache", None)     # venv の cache（#600。 None なら今までどおり作る）
+    if vstate is None:
+        vstate = {}
     with_ = {k: _subst(str(v), ex) for k, v in (step.get("with") or {}).items()}
     if uses:
         action = uses.split("@")[0]
@@ -2381,19 +3097,32 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits) ->
                 _clone(a.target, a.head_sha, dest, a.origin_url)
             log.write_text(f"checkout → {dest}\n", encoding="utf-8")
             return True
-        # actions/setup-python: workflow の版の新しい venv を作り、 以後の段の PATH の先頭に置く
+        # actions/setup-python: workflow の版の新しい venv を作り、 以後の段の PATH の先頭に置く。 venv の cache を使う
+        # ときは、 Python ごとの元の venv（`-m venv` で作った物）を写す（#600。 写せなければ今までどおり作る）
         ver = with_["python-version"]
         venv = jobdir / f"venv-{ver}"
-        p = subprocess.run([pythons[ver], "-m", "venv", str(venv)], capture_output=True, text=True)
-        log.write_text(f"setup-python {ver}: {pythons[ver]} → {venv}\n{p.stdout}{p.stderr}", encoding="utf-8")
-        if p.returncode:
-            return False
+        copied = False
+        if vc is not None:
+            with open(log, "wb") as fh:
+                fh.write(f"setup-python {ver}: {pythons[ver]} → {venv}\n".encode("utf-8", "backslashreplace"))
+                copied = _vc_base(vc, pythons[ver], venv, fh, limits)
+        if not copied:
+            p = subprocess.run([pythons[ver], "-m", "venv", str(venv)], capture_output=True, text=True)
+            head = log.read_text(encoding="utf-8", errors="replace") if vc is not None else ""
+            log.write_text(head or f"setup-python {ver}: {pythons[ver]} → {venv}\n", encoding="utf-8")
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(f"{p.stdout}{p.stderr}")
+            if p.returncode:
+                return False
         env["PATH"] = str(venv / "bin") + os.pathsep + env["PATH"]
         env["VIRTUAL_ENV"] = str(venv)
         env["pythonLocation"] = str(venv)
+        # 次に流れる run の段までは、 venv は setup-python の後のまま（その段の先頭の install の行を cache から入れられる）
+        vstate.update(venv=venv, interp=pythons[ver], pristine=True)
         return True
+    text = _subst(str(step["run"]), ex)
     script = temp / f"step-{log.stem}.sh"
-    script.write_text(_subst(str(step["run"]), ex), encoding="utf-8")
+    script.write_text(text, encoding="utf-8")
     shell = step.get("shell")
     # GitHub と同じ: 書かないときは bash -e、 bash と書いたときは pipefail も
     cmd = (["sh", "-e", str(script)] if shell == "sh"
@@ -2404,6 +3133,16 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits) ->
         log.write_text(f"job の時間の上限（{limits[0].describe()}）を過ぎました\n", encoding="utf-8")
         return False
     with open(log, "wb") as fh:
+        if vstate.pop("pristine", False) and vc is not None:
+            # setup-python の後の最初の run の段: 先頭の決まった形の install の行を入れた venv を cache から写す（#600）。
+            # 写す時間も段の時間に数える（今までどおり、 段の中で入れる時間と同じ上限の中。 上限は段と同じく、 機械が
+            # 混んでいる間は延ばして数える。 #598）
+            _vc_seed(vc, vstate, text, senv, cwd, ws, jobdir, fh, limits)
+            fh.flush()
+            over = min(limits, key=lambda lim: lim.left())
+            if over.left() <= 0:
+                fh.write(f"時間の上限（{over.describe()}）を過ぎました\n".encode())
+                return False
         proc = _start(cmd, cwd=str(cwd), env=senv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if proc is None:
             fh.write("止めたので流しません\n".encode())
@@ -2773,7 +3512,12 @@ def _main(argv: list | None, state: dict) -> int:
                          " 変えた所に関わる行に絞る。 #514）")
     ap.add_argument("--list", action="store_true", help="流す workflow・job・段を出すだけ")
     ap.add_argument("--keep", action="store_true", help="clone・venv・仮の HOME を消さずに残す")
+    ap.add_argument("--no-venv-cache", action="store_true",
+                    help="venv の cache（利用者の cache の下の mirumeai/rv-venvs/）を使わず、 job ごとに venv を作って入れる（#600）")
     a = ap.parse_args(argv)
+    a.venv_cache = None
+    with _VC_LOCK:
+        _VC_STATS.clear()
     if a.work:
         a.work = os.path.abspath(a.work)  # 段は clone の中で流すので、 相対の道は今の dir から決めておく
     _STOP.clear()
@@ -2998,6 +3742,12 @@ def _main(argv: list | None, state: dict) -> int:
     else:
         print(f"umask: {a.umask_now:03o}（流した人の shell と同じ。 job と段の process も同じ。 job の clone の置き場・"
               f"仮の HOME・一時の場所は {JOB_DIR_MODE:o}）", flush=True)
+    # venv の cache（#600）。 使えないときも止めずに、 今までどおり job ごとに作る（記録の行には出さない）
+    if a.no_venv_cache:
+        print("venv の cache: 使いません（--no-venv-cache）。 job ごとに作ります", flush=True)
+    else:
+        a.venv_cache, line = _vc_open()
+        print(line, flush=True)
     logs = work / "logs"
     real_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     done_jobs, outcome, blocks = {}, {}, {}
@@ -3176,6 +3926,8 @@ def _main(argv: list | None, state: dict) -> int:
     detail = (f"{a.target_slug} head {a.head_sha[:12]}・{base_note}・{canon_note}・{tool_note}・{scope.note()}・"
               f"umask {a.umask_now:03o}・workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・"
               f"飛ばした試験 {n_skip} 件・{time.monotonic() - t_all:.0f} 秒")
+    if a.venv_cache is not None:
+        print(f"\n{_vc_summary()}")         # 記録の行には入れない（#600。 記録の行と門の記録の読み方は変えない）
     print()
     if passed:
         print(f"結果: PASS（{detail}）")

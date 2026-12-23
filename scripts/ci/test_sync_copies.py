@@ -213,6 +213,7 @@ class World:
         self.rv_fail_rc_only: set = set()       # 記録の行らしい文は出たが、 終了コードが失敗
         self.form_ng_expected = False           # Issue Form の確かめで止まるのを試す（記録を出さない）
         self.rv_line: dict = {}                 # 名前 → 記録の行の差し替え（基準を含まない・道具が正本と違う）
+        self.rv_ref: dict = {}                  # 名前 → 記録の行の正本の ref の差し替え（既定は「固定」。 #605）
         self.rv_calls: list = []
         self.rv_works: list = []                # 検査の道具に渡した作業の場所
         self.on_rv = None                       # 検査の間に起きること（push 先が変わるなど）
@@ -239,16 +240,30 @@ class World:
                 (work / rel).write_bytes(v(rel, ver))
             git("-C", work, "add", "-A")
             git("-C", work, "commit", "-q", "-m", f"第 {ver} 版")
+        self._pin(work)
         bare = self.remotes / ".github.git"
         git("clone", "-q", "--bare", work, bare)
         self.canon = self.base / "canon"
         git("clone", "-q", bare, self.canon)
-        self.canon_head = git("-C", self.canon, "rev-parse", "HEAD")
+        self.canon_head = git("-C", self.canon, "rev-parse", "HEAD~1")         # 固定の印の commit（#605）
 
-    def canon_commit(self, rel: str, data: bytes, msg: str = "正本を変える") -> None:
+    @staticmethod
+    def _pin(repo: Path) -> None:
+        """正本の main の固定の印を、 今の HEAD に上げる commit を足す（#605。 写しは印の commit の中身に合わせる）。"""
+        head = git("-C", repo, "rev-parse", "HEAD")
+        pin = repo / "scripts" / "ci" / "CANONICAL_PIN"
+        pin.parent.mkdir(parents=True, exist_ok=True)
+        pin.write_text(f"{head}\n", encoding="utf-8")
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "commit", "-q", "-m", "固定の印を上げる")
+
+    def canon_commit(self, rel: str, data: bytes, msg: str = "正本を変える", pin: bool = True) -> None:
+        """正本の main に commit し、 既定ではすぐに固定の印をその commit に上げる（pin=False なら印を上げない）。"""
         (self.canon / rel).write_bytes(data)
         git("-C", self.canon, "add", "-A")
         git("-C", self.canon, "commit", "-q", "-m", msg)
+        if pin:
+            self._pin(self.canon)
         git("-C", self.canon, "push", "-q", "origin", "HEAD:main")
 
     # ---- 写しを持つ Repository
@@ -340,9 +355,10 @@ class World:
         if name in self.rv_fail:
             return 1, f"結果: FAIL（{S.ORG}/{name} head {head[:12]}）\n"
         contains, tools = self.rv_line.get(name, ("はい", "正本と同じ"))
+        ref = self.rv_ref.get(name, "固定")
         text = ("結果: PASS\n記録の行（PR に書く）:\n"
                 f"{S.RECORD}（{S.ORG}/{name} head {head[:12]}・基準 origin/main 0123456789ab を含む: {contains}・"
-                f"正本の道具 MirumeAI/.github origin/main 0123456789ab・道具 0123456789ab（{tools}）・"
+                f"正本の道具 MirumeAI/.github {ref} 0123456789ab・道具 0123456789ab（{tools}）・"
                 "試験 10 件・飛ばした試験 0 件・1 秒）\n")
         return (1 if name in self.rv_fail_rc_only else 0), text
 
@@ -655,7 +671,7 @@ class SyncTest(unittest.TestCase):
     def test_bodies_name_the_canonical_prs_that_changed_each_copy(self) -> None:
         # 写しの中身を変えた正本の Pull Request を、 ファイルごとに古い順に並べる。 `--source` の Pull Request が
         # そのファイルに触れていなくても、 触れた Pull Request が並ぶ（#315）
-        second = git("-C", self.w.canon, "rev-parse", "HEAD")[:12]        # 第 2 版（題に番号が無い）
+        second = git("-C", self.w.canon, "rev-parse", "HEAD~1")[:12]      # 第 2 版（題に番号が無い。 HEAD は印を上げた commit）
         hook, main_py = S.PAIRS[0]
         self.w.push_main("GDM-inspection", main_py, v(main_py, 1))        # 主の script の前の版を持つ
         self.w.canon_commit(hook, v(hook, 3), "ガードを変える (#98)")
@@ -802,7 +818,7 @@ class SyncTest(unittest.TestCase):
     def test_template_drift_stops_before_anything(self) -> None:
         rel = ".github/PULL_REQUEST_TEMPLATE.md"
         self.w.canon_commit(rel, (self.w.canon / rel).read_bytes() + "\n## 新しい見出し\n".encode())
-        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD")
+        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD~1")
         code, out = self.w.main("apply", "--source", "97")
         self.assertEqual(code, 2)
         self.assertIn("雛形", out)
@@ -966,6 +982,41 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(code, 1, variant)
             self.assertIn(msg, out)
             self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
+
+    def test_record_must_come_from_the_tools_of_the_pin(self) -> None:
+        """記録の行の正本の ref が「固定」でない記録（固定の外・前の版の道具）は、 門に渡せないので Pull Request を作らない
+        （#605。 development-docs#1253 の決定 21-4-a）。"""
+        for ref in ("origin/main", "固定の外:origin/main"):
+            self.w.rv_ref = {"GDM-inspection": ref}
+            code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+            self.assertEqual(code, 1, ref)
+            self.assertIn("正本の固定の印の版の道具の物ではありません", out)
+            self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
+
+    def test_copies_follow_the_pin_not_the_tip_of_main(self) -> None:
+        """写しは正本の main の固定の印の commit の中身に合わせる（ほかの Repository の写しの照合がその commit と比べる。
+        #605）。 印を上げずに main だけが進んでも、 写しの中身は印の commit の物のまま。 `--source` が印に入っていなければ止まる。"""
+        rel = "deploy/bundle/install_venvs.py"
+        self.w.canon_commit(rel, v(rel, 3), "据え付けの道具を直す (#98)", pin=False)
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"の固定の印の commit {self.w.canon_head[:12]}", out)
+        c1 = next(ln for ln in out.splitlines() if ln.startswith("c1 "))
+        self.assertIn("同期は要らない", c1, "写しが印の commit の中身と同じ Repository は、main の先の中身に合わせない")
+        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD")
+        code, out = self.w.main("apply", "--source", "97")
+        self.assertEqual(code, 2)
+        self.assertIn("正本の main の固定の印の commit", out)
+        self.assertIn("固定の印を上げる Pull Request の merge の後に同期する", out)
+        # 印が無い・形が違う正本は止まる
+        pin = self.w.canon / "scripts" / "ci" / "CANONICAL_PIN"
+        for text in ("", "x\n"):
+            pin.write_text(text, encoding="utf-8")
+            git("-C", self.w.canon, "commit", "-q", "-am", "印を壊す")
+            git("-C", self.w.canon, "push", "-q", "origin", "HEAD:main")
+            code, out = self.w.main("plan")
+            self.assertEqual(code, 2, out)
+            self.assertIn("固定の印（scripts/ci/CANONICAL_PIN）を読めません", out)
 
     def test_clone_origin_must_match(self) -> None:
         self.assertEqual(self.w.main("plan")[0], 0)

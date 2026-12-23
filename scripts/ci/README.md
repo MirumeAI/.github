@@ -9,6 +9,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | 道具 | 役目（冒頭の説明の初めの文） |
 |---|---|
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す。 |
+| `canonical_pin.py` | 正本の検査の道具の版の固定の印（`scripts/ci/CANONICAL_PIN`）の形を決めて読む、小さな部品（#605）。 |
 | `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（Required Verification ではなく、 門の記録にも使わない。選び方の関数は、正本の検査が PR の変異の行を絞るのに読む。#514）。 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の記録の行を、Required Verification の記録と git・Pull Request の状態から作る。 |
 | `basic_checks.py` | Pull Request の機械チェック。 |
@@ -58,6 +59,18 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
 - clone・venv・仮の HOME は作業の場所に置きます。`--work` を渡さなければ、利用者の cache（`XDG_CACHE_HOME` か `~/.cache`）の下の `mirumeai/w/<番号>` に作ります（#415。片付けの道具 `case_cache.py` が扱う決まった置き場）。番号は空いているいちばん小さい数を mkdir で取り（同時に流した検査・案件の包みと取り合いません）、新しく作るので空でリンクでなく、700 にします。mkdir と 700 にするのは、道の名前でなく、symlink を辿らずに開いた置き場の fd から行い、作った後に本人の・リンクでない・700 の dir であることを確かめます。置き場（`mirumeai/`・`mirumeai/w/`）は、あれば symlink でない本人の dir で、others が書けて sticky でない物でないときだけ使います（無ければ 700 で作ります。権限は変えません）。グループが書ける置き場と、others が書けても sticky の置き場は使い、1 行で知らせます。使えない置き場のときと、作業の場所の道（リンクをたどった形も）が 44 バイトを超えるときは、ロックを待つ前に何も作らず何も流さずに終了コード 2 で止まります（44 は Unix ソケットの道の上限 107 バイトから、その下の job の一時の場所で試験が足すいちばん長い道の 63 バイトを引いた数。撮像側の試験が、長い道でソケットを作れずに落ちました）。そのときは短い道を `--work` に渡します。終わったら、既定でも `--work` でも、job の clone・venv・仮の HOME を消し（`--keep` なら残す）、段ごとの記録（`logs/`。終わりの行の `段ごとの記録:` が名指しする）を残します。既定の置き場の物は、片付けの道具が、検査の出力の記録が名指しし中の `logs/summary.json` の Repository と head が合う物を片付けます。強く止められた（SIGKILL など）検査の job の物は残ります（片付けの道具は知らせるだけです）
 - `--work` で渡した道が無ければ、足りない上のフォルダとともに本人だけが読める形（700）で作り、既にあれば、この利用者の、空の、グループと others の権限が無い dir のときだけ使います。使えないとき（読めずに空と確かめられないときも）は何も流さずに終了コード 2 で止まり、既にある物を空にしたり権限を変えたりしません。道具は既にある上のフォルダを照らさないので、置き場の条件（作業の場所と、道の上のどのフォルダの名前も、ほかの人が替えられない所。案件のフォルダの中は渡さない）を満たす所の、空の本人だけの dir か無い道を渡します。条件の正本は development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」です
 - **PR のコードを手元で動かします。** 中身を読んでから流してください。仮の HOME と環境変数の取り除きは、悪意のあるコードを閉じ込める箱ではありません
+
+### 正本の検査の道具の版の固定（#605）
+
+ほかの Repository の検査は、この Repository の main に置く固定の印（`scripts/ci/CANONICAL_PIN`。40 桁の commit と改行 1 つ。読み方は `canonical_pin.py`）の commit の道具と再利用 workflow で流れます（MirumeAI/development-docs#1253 の 2026-12-23 の利用者の決定 21-1-a〜21-4-a）。この Repository の main が印を変えずに進んでも、ほかの Repository の門の前の記録は古くなりません。
+
+- 流し方は今までどおりです（clone を `git pull --ff-only` で最新にしてから、`--canonical-ref` を渡さずに流す）。道具は clone の `origin/main` の印を読み、印の commit の `scripts/ci/` を利用者の cache の下の `mirumeai/rv-tools/<commit>/`（本人だけの置き場。ファイルと dir は読むだけの形）に取り出して、そこの道具で流し直します。2 回目からは、置き場の中身が印の commit とちょうど同じことを照らして使います（違えば止まります。置き場は道具が消さないので、中身を確かめてから消して流し直します）
+- 記録の行の正本の ref は「固定」です（`正本の道具 MirumeAI/.github 固定 <commit 12 桁>・道具 <版>（正本と同じ）`。形は前と同じで、ref の欄の値だけが変わります）。「正本と同じ」は、流した道具が固定の版と同じという意味です
+- 印が無い・形が違う・commit が clone に無い・`origin/main` の祖先でない・固定を知らない commit（`canonical_pin.py` が無い。最初の固定の前）・取り出した置き場の中身が違うときは、何も流さずに止まります（終了コード 2）
+- `--canonical-ref` を渡すと、その ref の道具で流し、記録の行の ref が「固定の外:<ref>」になります。門の記録の道具はこの記録を門に使いません（21-4-a）
+- この Repository 自身の検査は、今までどおり `origin/main` の道具で流れます（固定は、ほかの Repository の検査の物）
+- 写しの照合（`copy_sync_check.py`）は、固定の commit の写しと比べます（検査が固定の commit の木を正本として渡すため）。写しの同期の道具（`sync_copies.py`）も、写しを固定の commit の中身に合わせます。写しの中身を入れた正本の Pull Request が固定に入るまでは、印を上げてから同期します
+- 印を上げるのは、印のファイルだけを変える Pull Request です。本文の節と印は `gate_record.py pin-bump <作業ツリー> [--to <commit>] --out <ファイル>` が作ります（下の「門の記録と頼みの文」）。上げる時機（週 1 回と、守りの直しはすぐ）は development-docs の決まりの文書にあります
 
 ### 変異の確かめを絞る（PR）と、main の全部の検査（#514）
 
@@ -212,7 +225,11 @@ python3 $G body <作業ツリー> --pr 42 --rv-log <検査の出力> --out body.
 python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --record record.json --out gate.md   # Reviewer を立てていない PR も（record.json に reviews: not_requested）
 python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --sync --out gate.md          # 写しの同期の PR（Reviewer の結果と人の判断の記録の代わりに道具が照らす）
 python3 $G merged <作業ツリー> --pr 42 --head <固定した head> --out merged.md
+python3 $G pin-bump <.github の作業ツリー> [--to <commit>] --out bump.md           # 固定の印を上げる Pull Request の印と本文の節（#605）
 ```
+
+- **固定の印**（#605）: ほかの Repository の Pull Request の `gate` は、記録の行の正本の ref が「固定」でなければ止まり（固定の外の記録と前の版の道具の記録は門に使わない。21-4-a）、記録の正本の commit を今の正本の main の固定の印の commit（`gh api` で、今の main の commit の印のファイルを読む）と比べます。印を変えずに main が進んでも流し直しを求めず、印を上げた後は、前の固定から今の固定までの差に下の正本の進みの照らしをそのまま当てます（範囲の印のファイルの変化は `CANON_NOT_READ`）。merge の命令は、正本の main の先頭の代わりに、印のファイルの blob（`gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha`）が門の時と同じことを照らします。写しの同期の照らしの (b)・(d) と、Reviewer を立てた Pull Request の写しの部分は、固定の commit の中身と比べます。門の記録の道具そのものと照らしの道具は、今までどおり今の正本の main の物と同じことを照らします（門の照らしは固定しない）。この Repository 自身の Pull Request は、今までどおり正本の main と照らします
+- **固定の印を上げる Pull Request**（#605。21-2-a）: `pin-bump` は、Issue の作業 Branch の作業ツリーの印のファイルを、origin の main（か `--to` の commit。前の固定の子孫・main の祖先・固定を知る commit だけ）にし、本文の節（入った Pull Request の番号と題・正本の検査が読む物が変わったか・守りの境のファイルの数と人の判断が要るか）を書きます（commit・push・GitHub への書き込みはしません）。`gate` は、正味の差が印のファイルの中身の置き換えだけのこの Repository の Pull Request を、印を上げる Pull Request として照らし直し（新しい固定が前の固定の子孫・基準の main の祖先・固定を知る commit）、守りの境のファイルの照らしを、印のファイルの代わりに上げる範囲の差に当てます（範囲に守りの境のファイルがあるときだけ人の判断を求める。範囲の中の前の印のファイルの変化は数えない）
 
 - `review` の `--look`・`--fixed`・`--human` には、人の判断・人の確認の言葉に触れるだけの文を書けます。記録の形（印の言葉の後に `:` などの区切りや、`PASS`・`承認` などの結果の言葉が来る形）は止まります。止まったら `が完了したかを確かめる`・`の完了を待つか` のように言い直します
 - `gate` は、機械で確かめられる門の条件（head と検査の記録・main の進み・正本〔`MirumeAI/.github` の main〕の進み・Reviewer の結果・In-PR の残り・人の判断の言葉がこの PR と今の head を名指ししているか・PR の差の守りの境のファイル・PR のコメントの Reviewer の最後の報告の形）が 1 つでも外れたら止まります。通れば、門の記録と head を固定した merge の命令を作ります。`--record` の形は道具の冒頭にあります

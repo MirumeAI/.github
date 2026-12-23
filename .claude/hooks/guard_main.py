@@ -191,11 +191,12 @@ CX_FLAGS = {'lines', 'bg', 'pipe', 'or', 'group', 'subst', 'ansi', 'control'}
 
 
 class Word:
-    __slots__ = ('raw', 'value', 'rd', 'bare', 'lead', 'quoted', 'subs', 'msg')
+    __slots__ = ('raw', 'value', 'rd', 'bare', 'lead', 'quoted', 'subs', 'msg', 'alts')
 
     def __init__(self, raw, value, rd=True, bare=False, lead=False, quoted=False, subs=(), msg=False):
         self.raw, self.value, self.rd, self.bare, self.lead = raw, value, rd, bare, lead
         self.quoted, self.subs, self.msg = quoted, list(subs), msg
+        self.alts = None                           # for の頭が字の値だけの変数を値ごとに広げた値の並び（#631）
 
     def __repr__(self):
         return 'W(%r%s)' % (self.value, '' if self.rd else '?')
@@ -1318,6 +1319,92 @@ class Analysis:
 _ANALYZED = {}
 
 
+#: for の頭の値に使える字（空白・glob の字・引用・展開の字を含まない。 引用しなくても 1 語のまま割れない。 #631）
+LOOP_VAL = re.compile(r'[A-Za-z0-9_./@%+,:=~-]+')
+
+
+def _bare_names(raw, quoted_too=False):
+    """語の引用しない展開の名前の並び（`$NAME`・`${NAME}` だけ）。 ほかの形の引用しない展開（置換・`${x:-…}`・`$1`・
+    `{a,b}` など）があれば None。 quoted_too なら、 二重引用の中の展開も同じに数える"""
+    out, q, i, n = [], '', 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if q == "'":
+            q = '' if ch == "'" else q
+        elif ch == '\\':
+            i += 2
+            continue
+        elif ch == '"':
+            q = '' if q == '"' else '"'
+        elif q == '' and ch == "'":
+            q = "'"
+        elif ch == '`' and (q == '' or quoted_too):
+            return None
+        elif ch == '$' and (q == '' or (quoted_too and q == '"')):
+            m = re.match(r'\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})', raw[i:])
+            if not m:
+                return None
+            out.append(m.group(1) or m.group(2))
+            i += len(m.group(0))
+            continue
+        elif ch == '{' and q == '' and re.match(r'\{[^{}]*(?:,|\.\.)[^{}]*\}', raw[i:]):
+            return None
+        i += 1
+    return out
+
+
+def safe_loop_vars(lx):
+    """for の頭の値がどれも字の値（LOOP_VAL）の変数の名前を、 その後の語の引用しない展開から外す（`for r in a .github; do
+    git -C ~/MirumeAI/$r status; done` の `$r` は割れない 1 語。 引用した変数と同じに見る）。 値を読めない for（置換・
+    glob の字・`in` の無い形）・本文で代入や read で替える変数は外さない（12-a のまま止める。 #631）"""
+    names, values = {}, {}
+    for c in lx.cmds:
+        ws = c.words
+        if len(ws) >= 3 and ws[0].rd and ws[0].value == 'for' and ws[1].rd and ws[2].rd and ws[2].value == 'in':
+            vals = ws[3:]
+            ok = all(w.rd and LOOP_VAL.fullmatch(w.value) and not w.quoted for w in vals) and bool(vals)
+            names[ws[1].value] = ok if ws[1].value not in names else False   # 同じ名前の for が 2 つなら外さない
+            values[ws[1].value] = [w.value for w in vals]
+    if not any(names.values()):
+        return
+    for c in lx.cmds:                              # 本文で替える変数は外さない
+        ws = c.words
+        heads = [w.value for w in ws[:2] if w.rd]
+        for w in ws:
+            for n in list(names):
+                if w.rd and (w.value.startswith(n + '=') or (n == w.value and heads and heads[0] in
+                                                                    ('read', 'mapfile', 'readarray', 'declare',
+                                                                     'local', 'export', 'typeset', 'let', 'unset'))):
+                    names[n] = False
+    safe = {n for n, ok in names.items() if ok}
+    if not safe:
+        return
+    for c in lx.cmds:
+        for w in list(c.words) + [w for op, w in c.wt]:
+            if w.bare:
+                got = _bare_names(w.raw)
+                if got is not None and got and all(n in safe for n in got):
+                    w.bare = False
+            if not w.rd:                           # 1 つの変数だけの語は、 値ごとに広げた値を持つ（-C の値などを読む）
+                got = _bare_names(w.raw, True)
+                if got and len(set(got)) == 1 and got[0] in safe:
+                    alts = []
+                    for v in values[got[0]]:
+                        t = re.sub(r'\$(?:' + got[0] + r'(?![A-Za-z0-9_])|\{' + got[0] + r'\})', v, w.raw)
+                        try:
+                            parts = shlex.split(t)
+                        except ValueError:
+                            parts = []
+                        if len(parts) != 1:
+                            alts = None
+                            break
+                        a = parts[0]
+                        if HOME and (t == '~' or t.startswith('~/')):     # 引用しない頭の ~ は家の道
+                            a = HOME + a[1:]
+                        alts.append(a)
+                    w.alts = alts
+
+
 def analyze(text, depth=0, top=False):
     """(読めない形か, 書き込みがあるか)。 置換・包み・shell に渡す heredoc の中も読む。 読めない文は、 書き込みの
     ある読めない形と見る（止める側）"""
@@ -1332,6 +1419,7 @@ def analyze(text, depth=0, top=False):
         r = Analysis(None, True, True)
         _ANALYZED[key] = r
         return r
+    safe_loop_vars(lx)
     cx = bool(lx.flags & CX_FLAGS)
     wr, uhead = False, ''
     for k, c in enumerate(lx.cmds):
@@ -1703,6 +1791,7 @@ def _check_git(args, envs, place, switched, exported, resolve, mode='live'):
     target = place
     cli = []                                       # 命令の文の `-c alias.<名前>=<中身>`（#472）
     other = ''                                     # --git-dir・--work-tree・GIT_DIR などで別の Repository を指した
+    alt_targets = []                               # 読めない -C の値を、 for の頭の値ごとに広げた道（#631）
     if any(e in GIT_ENVS for e in envs) or exported & GIT_ENVS:
         other = 'GIT_DIR'
     i, n = 0, len(args)
@@ -1714,6 +1803,10 @@ def _check_git(args, envs, place, switched, exported, resolve, mode='live'):
             nv = args[i + 1] if i + 1 < n else None
             if nv is not None:
                 if not nv.rd:
+                    # for の頭が字の値だけの変数の値は、 値ごとに読む（読み込み元の clone を指す値があれば下で止める。 #631）
+                    base_t = target
+                    alt_targets += [os.path.normpath(a if a.startswith('/') else os.path.join(base_t, a))
+                                    for a in (nv.alts or []) if a.startswith('/') or base_t is not None]
                     target = None
                 elif nv.value.startswith('/'):
                     target = os.path.normpath(nv.value)
@@ -1820,7 +1913,8 @@ def _check_git(args, envs, place, switched, exported, resolve, mode='live'):
                 if a in ('-m', '-M', '--move', '-c', '-C', '--copy') or a.startswith(('--mov', '--cop')):
                     raise Deny(nb + ' branch の名前の変更・写し', nh)
     # ---- 読み込み元の clone の作業ツリーと HEAD（#594 の G-2）
-    rs_here = target is not None and mode != 'raw' and in_rs(target)
+    rs_here = (target is not None and mode != 'raw' and in_rs(target)) \
+        or (mode != 'raw' and any(in_rs(a) for a in alt_targets))
     if sub and (rs_here or (other and mode != 'raw')) and rs_change(sub, rest):
         if rs_here:
             raise Deny('読み込み元の clone の作業ツリー・HEAD・設定を変える git ' + sub, RS_HINT)
@@ -2720,6 +2814,10 @@ CODE_WRITE = re.compile(r'''open\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*(?:
 OTHER_WRITE = re.compile(r'>|\b(?:write\w*|unlink\w*|rename\w*|symlink\w*|chmod\w*|copy\w*|move|rmtree|truncate|rm|rmSync|'
                          r'appendFile\w*|FileUtils)\b')
 PATH_LIT = re.compile(r'(?:~|\$\{?HOME\}?)?[A-Za-z0-9_./~-]*\.(?:claude|git)(?![A-Za-z0-9_-])[A-Za-z0-9_./-]*')
+#: 道の部分としての .claude・.git（`.github`・`.gitignore` の字の中の `.git` は当てない。 #631）
+DOT_COMP = re.compile(r'(?:^|[/{}=])\.(?:claude|git)(?:/|$)', re.I)
+#: 道の形の文字列の値（空白や文の字を含まない。 here-doc の本文や -c の文の中の文章の道の字は、 この形でない。 #631）
+PATH_SHAPED = re.compile(r'[A-Za-z0-9_./~${}:@+-]+')
 SCAN_MAX = 256                                     # 調べる書き先の数の上限（超えたら止める）
 _scan_n = [0]
 HV_SEEN, CFG_EXT = [False], ['']
@@ -2974,8 +3072,7 @@ def _gen(words, cwd):
     out = []
     for w in words:
         for p in ([w, w.split('=', 1)[1]] if w.startswith('-') and '=' in w else [w]):
-            lw = p.lower()
-            if '.claude' in lw or '.git' in lw:
+            if DOT_COMP.search(p):                 # 道の部分の .claude・.git（`.github` の字では当てない。 #631）
                 out.append(_hit(p, cwd))
     return _first(out)
 
@@ -3021,9 +3118,71 @@ def _write_lits(code, py):
     return out
 
 
+def _code_targets(code):
+    """python のコードの書く呼び出しの書く先に見える文字列の値の並び。 書く先を読めない呼び出し（変数や式に書く・
+    メソッドの形で受け手が値でない）は None を入れる（#631）"""
+    out = []
+    for m in CODE_WRITE.finditer(code):
+        if m.group(0).startswith('.'):           # メソッドの形（Path(…).write_text(…) など）
+            before = code[max(0, m.start() - 200):m.start()]
+            last = _lits(before)[-1:]
+            out += last
+            if not re.search(r'''(["'])[^"'\n]*\1\s*\)\s*$''', before):
+                out.append(None)                 # 受け手が値の呼び出しでない（`p.write_text(…)`）
+            continue
+        i = code.find('(', m.start())
+        if i < 0:
+            out.append(None)
+            continue
+        depth, j, cut = 0, i, []
+        while j < len(code) and j - i < 4000:
+            if code[j] == '(':
+                depth += 1
+            elif code[j] == ')':
+                depth -= 1
+                if depth == 0:
+                    break
+            elif code[j] == ',' and depth == 1:
+                cut.append(j)
+            j += 1
+        start = cut[0] if m.group(0).startswith('shutil.copy') and cut else i
+        lits = _lits(code[start:j + 1])
+        out += lits if lits else [None]
+    return out
+
+
+def _home_path(p):
+    """頭の ${HOME}・$HOME を家の道にする"""
+    for k in ('${HOME}', '$HOME'):
+        if p == k or p.startswith(k + '/'):
+            return (HOME or k) + p[len(k):]
+    return p
+
+
 def _code_hit(code, cwd, py):
-    """python・perl・ruby・node・awk のコードが、 効いているガードと設定へ書くか（コードの中の道と書き込みの形で見る）"""
+    """python・perl・ruby・node・awk のコードが、 効いているガードと設定（と読み込み元の clone）へ書くか。 python は、 書く
+    呼び出しの書く先の値で見て、 書く先を読めない呼び出しがあるときは、 コードの中の道の形の値（.claude・.git の部分を
+    持つ物）も書く先と見る（読めない物は止める）。 文章の中の道の字（here-doc の本文や -c の文の中の説明など）は書く先と
+    見ない（#631）"""
     if not (CODE_WRITE if py else OTHER_WRITE).search(code):
+        return None
+    if py:
+        targets = _code_targets(code)
+        for p in targets:
+            if p is not None:
+                for q in [p] + [x.group(0) for x in PATH_LIT.finditer(p) if x.group(0) != p]:
+                    r = _hit(_home_path(q), cwd)
+                    if r:
+                        return r
+        if None in targets:
+            for s in _lits(code):
+                if PATH_SHAPED.fullmatch(s) and DOT_COMP.search(s):
+                    for x in PATH_LIT.finditer(s):
+                        r = _hit(_home_path(x.group(0)), cwd)
+                        if r:
+                            return r
+        if re.search(r'''['"]\.claude['"]''', code) and re.search(r'settings|hooks', code):
+            return 'guard', 'つないだ道の .claude の設定・フックへのコードの書き込み'
         return None
     for m in PATH_LIT.finditer(code):
         p = m.group(0)
@@ -3357,6 +3516,25 @@ def _move1(h, args, cwd, old, stack):
     return p, True
 
 
+def _for_var_written(lx, ws):
+    """for の変数（`for f in …` の f）を、 同じ文のどこかで書く先に使うか（向け先の語・読むだけでない命令の引数。 git・gh
+    は別に照らす。 読めない for の形は使うと見る）。 #631"""
+    name = ws[1].value if len(ws) > 1 and ws[1].rd else ''
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+        return True
+    ref = re.compile(r'\$(?:\{)?' + name + r'(?![A-Za-z0-9_])')
+    for c in lx.cmds:
+        if any(ref.search(w.raw) for op, w in c.wt):
+            return True
+        cws = strip_head(c.words)[0]
+        ch = head_of(cws)
+        if ch is None or ch in ('for', 'git', 'gh') or ch in DATA_HEADS or ch in CONTROL:
+            continue
+        if _runs_write(ch, _pairs(cws[1:])) and any(ref.search(w.raw) for w in cws[1:]):
+            return True
+    return False
+
+
 def scan(text, cwd, depth=0, top=False):
     """命令の文を読み、 上の G-3・G-2 の .git・G-5 の止める理由（(種類, 文)）を返す。 G-4 と G-5 の印は控える。
     読めない文は、 読めない形の照らしが止めるので、 ここでは見ない"""
@@ -3440,7 +3618,12 @@ def scan(text, cwd, depth=0, top=False):
             x = scan(' '.join(v for v, r in args), cwd, depth + 1)
             if x:
                 return x
-        x = _g3_cmd(h, head, args, cwd) or _hv_cmd(h, args, cwd)
+        if h == 'for':                           # for の頭の語は、 本文がその変数の先へ書くときだけ書き先と見る（#631）
+            x = _g3_cmd(h, head, args, cwd) if _for_var_written(lx, ws) else None
+        elif h in CONTROL:                       # ほかの制御の語の頭（case・[[ など）は、 書く命令でない
+            x = None
+        else:
+            x = _g3_cmd(h, head, args, cwd) or _hv_cmd(h, args, cwd)
         if x:
             return x
     for hd in lx.hds:                              # shell に渡す本文は命令の文として、 python などに渡す本文はコードとして

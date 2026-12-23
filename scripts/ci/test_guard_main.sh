@@ -1836,7 +1836,8 @@ t ALLOW 'for d in a b; do git -C "$d" status --porcelain | head -3; done'
 t ALLOW 'for n in 1 2; do gh pr view "$n" --json state; done'
 t ALLOW 'gh api "repos/o/r/pulls/$N" | head -3'
 t ALLOW 'x=$(git -C "$d" rev-parse HEAD) && echo "$x"'
-t DENY  'for d in a b; do git -C $d fetch; done'                     # 引用しない -C の値は割れて子命令になりうる
+t ALLOW 'for d in a b; do git -C $d fetch; done'                     # for の頭が字の値だけの変数は割れない 1 語（#631）
+t DENY  'for d in $(ls); do git -C $d fetch; done'                   # 頭の値を読めない for の引用しない -C の値は割れて子命令になりうる
 t DENY  'gh api repos/o/r/pulls/$N | head -3'                        # 引用しない値は割れて旗（-X など）になりうる
 t DENY  'for d in a b; do git -C "$d" commit -m x; done'             # 読めない形の中の書き込み（2-A）
 t DENY  'for d in a b; do git -C "$d" push origin main; done'
@@ -1937,6 +1938,44 @@ tg DENY  "strace -f find ~/MirumeAI/development-docs -name x -exec rm {} +"
 t DENY  'uv run find $X -delete'
 tg ALLOW "busybox find ~/MirumeAI -name x -print"
 tg ALLOW "strace -f find ~/scratch -name '*.log' -delete"
+# #631 の止めすぎ（守りを弱めずに通す）。 1. 道具の引数の .claude・.git は道の部分として見る（`.github` の字の中の
+# `.git` では当てない）
+tg ALLOW "python3 ~/MirumeAI/.github/scripts/ci/rv_slot.py run --nice 15 -- python3 ~/MirumeAI/.github/scripts/ci/scoped_check.py ~/MirumeAI/development-docs-9"
+tg ALLOW "python3 ~/scratch/x.py ~/MirumeAI/.github f65dec2"
+tg ALLOW "cd ~/MirumeAI/development-docs-9 && umask 022 && python3 ~/MirumeAI/.github/scripts/ci/rv_slot.py run --slots 2 --nice 15 -- python3 ~/MirumeAI/.github/scripts/ci/scoped_check.py ~/MirumeAI/development-docs-9 --jobs 2 > ~/scratch/scoped-1.log 2>&1"
+tg ALLOW "python3 ~/MirumeAI/.github/scripts/ci/rv_slot.py run --slots 2 --nice 15 -- python3 ~/MirumeAI/.github/scripts/ci/scoped_check.py ~/MirumeAI/development-docs-9 --jobs 2 > ~/scratch/scoped-1.log 2>&1"
+tg DENY  "python3 ~/scratch/x.py --out ~/MirumeAI/.github/.git/config"
+tg DENY  "python3 ~/scratch/x.py ~/MirumeAI/.github/.claude/settings.json"
+# 2・3. for の頭の語は、 本文がその変数の先へ書くときだけ書き先と見る（読むだけの比べ・hash は通す）
+tg ALLOW "for f in .claude/hooks/guard-main.sh .claude/settings.json; do git show HEAD:\$f | sha256sum; done"   "$RSD"
+tg ALLOW "for p in .claude/settings.json; do diff <(git show HEAD:\$p) \$p >/dev/null && echo same; done"     "$RSD"
+tg ALLOW "for f in ~/.claude/settings.json; do sha256sum \$f; done"
+tg DENY  "for f in ~/.claude/settings.json; do echo x > \$f; done"
+tg DENY  "for f in ~/.claude/settings.json; do cp ~/scratch/ok.md \$f; done"
+tg DENY  "for f in CLAUDE.md; do sed -i s/x/y/ \$f; done"                                         "$RSD"
+# for の頭の値がどれも字の値（空白・glob の字・引用・展開を含まない）の変数は、 割れない 1 語なので、 引用しない変数
+# （12-a）と見ない。 -C の値は値ごとに読み、 読み込み元の clone を変える git は止める。 頭の値を読めない for・本文で替える
+# 変数・読めない命令の頭（23-2-a）は止め続ける
+tg ALLOW "for r in development-docs .github; do gh issue list -R MirumeAI/\$r --state open --limit 3; done"
+tg ALLOW "for r in development-docs .github; do git -C ~/MirumeAI/\$r status --short | head -3; done"
+tg ALLOW "for r in a b; do git -C ~/scratch/\$r log --oneline -1; done"
+tg DENY  "for r in development-docs .github; do git -C ~/MirumeAI/\$r pull; done"
+tg DENY  "for r in development-docs .github; do git -C ~/MirumeAI/\$r reset --hard; done"
+tg DENY  "for r in development-docs .github; do git -C ~/MirumeAI/\$r commit -m x; done"
+tg DENY  "for r in \$(ls ~/MirumeAI); do git -C ~/MirumeAI/\$r status; done"
+tg DENY  "for r in a b; do r='x -c core.hooksPath=/tmp'; git -C /tmp/\$r status; done"
+tg DENY  "for r in 'a b' c; do git -C /tmp/\$r status; done"
+tg DENY  "for r in a*b c; do git -C /tmp/\$r status; done"
+# 4. python のコードは書く呼び出しの書く先で見る。 書く先を読めない呼び出しがあるときは、 道の形の値を書く先と見る
+#    （here-doc の本文や -c の文の中の文章の道の字は、 書く先と見ない）
+tg ALLOW "python3 -c \"print('.claude/hooks/guard_main.py を読む'); open('out.txt', 'w').write('x')\""      "$R/scratch"
+tg ALLOW "python3 -c \"import pathlib; t = pathlib.Path('.claude/hooks/guard_main.py').read_text(); open('out.txt', 'w').write(t)\"" "$R/scratch"
+tg ALLOW "python3 - <<'EOF'"$'\n'"import json"$'\n'"d = {'summary': '（.claude/hooks/guard_main.py を直した）'}"$'\n'"json.dump(d, open('out.json', 'w'))"$'\n'"EOF" "$R/scratch"
+tg DENY  "python3 -c \"p = '.claude/settings.json'; open(p, 'w').write('x')\""                        "$R/scratch"   # 書く先を読めない
+tg DENY  "python3 -c \"import pathlib; pathlib.Path('.claude/settings.json').write_text('x')\""       "$R/scratch"
+tg DENY  "python3 - <<'EOF'"$'\n'"open('$R/.claude/settings.json', 'w').write('x')"$'\n'"EOF"
+tg DENY  "python3 -c \"open('out.txt', 'w').write('x')\""                                            "$RSD"         # 読み込み元の clone の中へ書く
+tg DENY  "cat > ~/.claude/settings.json <<'EOF'"$'\n'"{}"$'\n'"EOF"
 tg ALLOW "chmod 2770 \$d"                                                       "$RSD"          # 前は mode の 2770 を道と読んで止めた
 tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
 tg DENY  "chmod -R 755 ~/.claude"

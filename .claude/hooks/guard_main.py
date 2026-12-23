@@ -76,6 +76,9 @@ RS_HINT = ('読み込み元の clone（家の下の MirumeAI/development-docs・
            'ガードを流し、 共通ルールもここから読むため）。 直すときは、 その clone の中で '
            '`python3 ~/.claude/scripts/work-setup.py worktree <Issue 番号> <feature|fix|experiment> <短い説明>` で Issue ごとの'
            '作業ツリーを作り、 そこで直して Pull Request にしてください。')
+FIND_HINT = ('find の根（探す道）を変数や置換で書かず、 道を書き下してください（`find /home/<名前>/<dir> -name __pycache__ '
+             '-type d -prune -exec rm -rf {} +`）。 いくつかの dir で消すときは、 dir ごとに道を書き下した別の Bash に分けて'
+             '流してください（2026-12-23 の利用者の決定 28-a）。')
 GUARD_HINT = ('効いているガードと設定（家の .claude/、 読み込み元の clone・いまのセッションの project・作業 Branch でない '
               'checkout の .claude/settings*.json と .claude/hooks/）は、 shell の命令でも書き換えません。 ガードの変更は '
               'MirumeAI/.github の Pull Request で案を出し（案は作業 Branch の作業ツリーの写しへ）、 人の承認と merge の後に'
@@ -3124,15 +3127,20 @@ def _g3_cmd(h, head, args, cwd):
             if r and v.startswith('-O'):
                 k += 1
                 continue
-            if not r:                              # 読めない根（`$w` のある道）は当てない（道が読めないときは当てない。
-                unread = True                      # #597。 前は根の並びが空になり、 今の dir を根と読んだ）
+            if not r:                              # 読めない根（`$w`・`"$D"`・置換のある道。 読める頭に続く物も）
+                unread = unread or v                 # 今の dir を根と読まない（#597）
                 k += 1
                 continue
             if v.startswith(('-', '(', '!', ')')):
                 break
             roots.append(v)
             k += 1
-        return _first(_anc(p, cwd) for p in (roots or ([] if unread else ['.'])))
+        x = _first(_anc(p, cwd) for p in (roots or ([] if unread else ['.'])))
+        if x or not unread:
+            return x
+        # 根に読めない部分を含む find の消す・書く形は止める（読み込み元の clone の作業ツリーや効いているガード・設定の
+        # 中を消しうる。 2026-12-23 の利用者の決定 28-a。 #603 の Reviewer B の MINOR-2）。 根がすべて読める物は上のとおり
+        return 'find', '根（' + unread[:60] + '）を読めない find の消す・書く形'
     if h == 'zip':
         return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
     if HD_PYTHON.fullmatch(h):
@@ -3366,6 +3374,8 @@ def check_bash(cmd):
             raise Deny('shell の命令による書き換え: ' + text, GUARD_HINT)
         if kind == 'rs':
             raise Deny('shell の命令による書き換え: ' + text, RS_HINT)
+        if kind == 'find':
+            raise Deny('shell の命令による書き換え: ' + text, FIND_HINT)
         if kind == 'cfg':
             raise Deny(text, CFG_HINT)
         raise Deny(text, HV_HINT)

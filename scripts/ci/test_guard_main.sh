@@ -1884,9 +1884,19 @@ t DENY  "python3 -c \"import os; os.system('git push origin main')\"" # -c の�
 t DENY  "mkdir -p d && cd d && git push origin main"                  # 移れない cd の後ろも、 移ろうとした先で調べる
 t ALLOW "mkdir -p d && cd d && git status"
 t ALLOW "printf x; git の命令の例"                                     # git の子命令になりえない語（git が止める）
-# #596 の止めすぎ 2 つ（#597 で直した意図した違い）: find の読めない根を今の dir と読まない・chmod などの mode と持ち主の語を道と読まない
-tg ALLOW "find ~/MirumeAI/\$w -name __pycache__ -type d -prune -exec rm -rf {} +"   "$R/MirumeAI"   # 前は今の dir を根と読んで止めた
+# #596 の止めすぎの直し（#597 で直した意図した違い）: chmod などの mode と持ち主の語を道と読まない。 find の読めない根は
+# 今の dir と読まず、 根に読めない部分を含む find の消す・書く形は止める（2026-12-23 の利用者の決定 28-a。 #603 の Reviewer B
+# の MINOR-2）。 根を書き下した find は、 前と同じく根で照らす
+tg DENY  "find ~/MirumeAI/\$w -name __pycache__ -type d -prune -exec rm -rf {} +"   "$R/MirumeAI"
 tg DENY  "find ~/MirumeAI/development-docs ~/MirumeAI/\$w -name x -delete"
+t DENY  'find $X -delete'
+t DENY  'find "$D" -name x -exec rm -f {} +'
+t DENY  'find ~/x/$(echo y) -fprint out.txt'
+tcheck "根を読めない find の消す形を止める文に、 根の書き下し方が出ない" \
+  bash -c 'printf "%s" "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"find \$X -delete\"}}" | bash "$1" 2>&1 >/dev/null | grep -q "道を書き下して"' _ "$HOOK"
+tg ALLOW "find $R/work_feat -name __pycache__ -type d -prune -exec rm -rf {} +"       # 根を書き下した道は前と同じ
+t ALLOW 'find $X -name x -print'                                       # 消さない find は根を読めなくても通す
+t ALLOW 'find "$D" -name "*.py" -exec grep -l x {} +'
 tg ALLOW "chmod 2770 \$d"                                                       "$RSD"          # 前は mode の 2770 を道と読んで止めた
 tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
 tg DENY  "chmod -R 755 ~/.claude"

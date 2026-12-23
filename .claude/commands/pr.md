@@ -4,7 +4,7 @@ argument-hint: [関連Issue番号]
 ---
 
 現在の Branch: !`git branch --show-current`
-main からの差分: !`git diff main...HEAD --stat | tail -30`
+main からの差分: !`git diff origin/main...HEAD --stat | tail -30`
 
 ## 1. 事前チェック
 

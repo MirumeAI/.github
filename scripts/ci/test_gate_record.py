@@ -180,6 +180,10 @@ def author_only(applies: bool, author: bool, words: "str | None" = None) -> dict
 
 #: 変異の確かめを絞っていない記録（「変異 全部」か、 その項の無い前の版の記録）の門の記録の行（#514）
 ALL_MUTATIONS = "- 変異の確かめ: 全部（検査が変異の表の全部の行を流した）"
+#: 門の記録の終わりの、 道具が見ない条件の参照（一覧は決まりの文書にだけ置き、 門の記録に写さない。 #636）
+NOT_SEEN = ("道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」・同期の行）を満たし、"
+            "人の確認が要る場面（`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
+            "Agent が確かめてから、head を固定して Squash and merge する。")
 
 #: Reviewer を立てていない記録の項（#477）
 NOT_ASKED = {"reviews": "not_requested", "rounds": DROP, "summary": "文書を直し、試験を足した。"}
@@ -688,12 +692,7 @@ class GateTest(Base):
             "### 人の判断が要る変更か", "",
             "当たらない（作成者・A・B の読みが同じ）。変えたのは試験だけ。", "",
             "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Reviewer A・B の最後の結果・In-PR の残り・"
-            "人の判断が要る変更の読み・守りの境のファイル）は満たす。道具が見ない条件（development-docs の "
-            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。follow-up の判断の中身・"
-            "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
-            "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
-            "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
-            "人の確認そのものは人が書く）。", ""]))
+            "人の判断が要る変更の読み・守りの境のファイル）は満たす。" + NOT_SEEN, ""]))
         cmd = err.strip().splitlines()[-1]
         # 作業ツリーに cd せず、 git を流さない。 main と正本の main は gh で読み、 -R で Pull Request の Repository を
         # 名指しする（#515）
@@ -1603,15 +1602,7 @@ class NoReviewTest(Base):
             "当たらない（作成者の読み。Reviewer は立てていない）。変えたのは試験だけ。", "",
             "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Pull Request のコメントに Reviewer の"
             "最後の報告の形が無いこと・In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕・守りの境のファイル）は満たす。"
-            "道具が見ない条件（development-docs の "
-            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。人が Reviewer を頼んでいないか・"
-            "Reviewer を立てていないか〔道具はコメントの報告の形だけを見分ける。頼まれずに立てた・頼みを取り下げたときも、"
-            "立てて結果が出たら立てた Pull Request で、reviews を requested にして結果を渡す。記録の reviews は Agent が書いた〕・"
-            "follow-up の判断の中身・"
-            "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
-            "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
-            "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
-            "人の確認そのものは人が書く）。", ""]))
+            + NOT_SEEN, ""]))
         self.assertEqual(G.NO_REVIEW, "Reviewer: 立てていない（既定。人が頼んでいない）")
         cmd = err.strip().splitlines()[-1]
         self.assertTrue(cmd.endswith(f"gh pr ready 7 -R {self.w.slug} && gh pr merge 7 -R {self.w.slug} --squash"
@@ -2044,7 +2035,8 @@ def _flat(text: str) -> str:
 class CurrentGateTextsTest(unittest.TestCase):
     """冒頭の説明・`gate --help`・README の門の記録の節が、 今の正本の門を書く（#532）。 Reviewer A・B は既定で立てない
     （development-docs#1066）。 人の判断の言葉の名指しは、 道具が見分ける形だけを断り、 見分けない形は Agent が確かめる
-    （development-docs#1131）。 止める文は `SyncGateTest` が照らす。"""
+    （development-docs#1131）。 冒頭の説明は命令の形・記録の形・終了コードだけを書き、 照らす物は README の節、 決まりは
+    決まりの文書を指す（写しを持たない。 #636）。 止める文は `SyncGateTest` が照らす。"""
 
     #: Reviewer A・B をいつも立てる前の門の言い方と、 道具がすべての名指しの外れを断るように読める言い方
     OLD = ("Reviewer A・B と、その中身による人の判断", "Reviewer A・B と人の判断を省か",
@@ -2067,21 +2059,20 @@ class CurrentGateTextsTest(unittest.TestCase):
     def test_texts_name_the_current_gate(self) -> None:
         t = self.texts()
         for name, want in (
+                # 冒頭の説明は、 照らす物を README の節に、 決まりを決まりの文書に任せる（#636）
+                ("冒頭の説明", "`scripts/ci/README.md` の「門の記録と頼みの文（`gate_record.py`）」の節"),
+                ("冒頭の説明", "development-docs の `02_github_workflow/pull_request_review.md`"),
+                ("冒頭の説明", "\"reviews\": \"requested\""),
                 # 写しの同期の照らしが外れたときの今の門
-                ("冒頭の説明", "人の判断を省かずに今の門（`--record`。 写しの部分も中身で「人の判断が要る変更」の表に当てはめ、"
-                              " 当たるときは人の判断を取る。 Reviewer A・B は人が頼んだときだけ立てる。"),
                 ("README", "人の判断を省かずに今の門（`--record`。写しの部分も中身で「人の判断が要る変更」の表に当てはめ、"
                            "当たるときは人の判断を取る。Reviewer A・B は人が頼んだときだけ立てる。"),
                 ("gate --help", "Reviewer の結果と人の判断の記録（--record）の代わりに道具の照らしで通す"),
                 # 取り込みだけの head の変化の引き継ぎが外れたときの今の門
-                ("冒頭の説明", "今の門（Reviewer を立てたときは Reviewer の確かめ直しと、 merge する head を名指しした人の判断）"),
                 ("README", "今の門（Reviewer を立てたときは確かめ直しと、merge する head を名指しした人の判断）"),
                 # 人の判断の言葉の名指し: 道具が見分けて断る形と、 見分けずに Agent が確かめる形
-                ("冒頭の説明", "**次の形だけを見分けて断る**"),
-                ("冒頭の説明", "**見分けない形は通る**ので、 Agent が言葉を読んで確かめる"),
-                ("冒頭の説明", "いくつかの Pull Request を名指しした送信から切り出した 1 行でないか"),
                 ("README", "人の判断の言葉のほかの物の名指しは、道具が見分ける形だけを断ります。"),
-                ("README", "は通るので、Agent が言葉を読んで確かめます。")):
+                ("README", "は通るので、Agent が言葉を読んで確かめます"),
+                ("README", "いくつかの PR を名指しした送信から切り出した 1 行でないか")):
             with self.subTest(name=name, want=want):
                 self.assertIn(_flat(want), t[name])
 
@@ -2475,18 +2466,10 @@ class SyncGateTest(unittest.TestCase):
                      f"  - `{COPY}`: `MirumeAI/.github#12`（merge 済み。門の記録あり）\n",
                      "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。development-docs#966 の利用者の決定 5 により、"
                      "正本とバイトまで同じ写しは、正本の門で判断が済んだものとして扱う（development-docs#972）。\n",
-                     "Pull Request の題と本文と commit の文など）",
-                     # Reviewer を立てた同期の Pull Request は、 この形に当たらない（道具はコメントの報告の形だけを見分ける。
-                     # development-docs#1067。 #593 の M-3）
+                     # 道具が見ない条件（Reviewer を立てた同期の Pull Request でないか・揺らぎで流し直した PASS しか無い
+                     # ときでないかなど）は、 決まりの文書の一覧を指す 1 行だけ（一覧を写さない。 #636）
                      "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Pull Request のコメントに Reviewer の"
-                     "最後の報告の形が無いこと・写しの同期の照らし〔(a)〜(d)〕）は満たす。",
-                     "「Merge の門」の一覧。Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、"
-                     "`--record` で立てた Reviewer の結果を照らす。道具はコメントの報告の形だけを見分ける。development-docs#1067〕・",
-                     # 揺らぎで流し直した PASS しか無いときは、 今の門へ戻す（道具は流し直しを見分けない。 development-docs#984。 #418）
-                     "・揺らぎで流し直した Required Verification の PASS の記録しか無いときでないか〔そのときは照らしが通っても"
-                     "この形を使わず、今の門（`gate --record`）へ戻す。写しの部分も、照らしが外れたときと同じく中身で「人の判断が"
-                     "要る変更」の表に当てはめ、人の判断を省かない。道具は流し直しを見分けない。development-docs#984〕・"
-                     "Product Release の手順の間でないか・"):
+                     "最後の報告の形が無いこと・写しの同期の照らし〔(a)〜(d)〕）は満たす。" + NOT_SEEN):
             self.assertIn(line, out)
         self.assertNotIn("ガードの写し", out)
         self.assertNotIn("| 回 |", out, "Reviewer の表は無い")

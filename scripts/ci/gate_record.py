@@ -1,317 +1,47 @@
 #!/usr/bin/env python3
-"""Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の
-記録の行を、 Required Verification の記録と git・Pull Request の状態から作る。
+"""Reviewer への頼み・Merge の門の記録・merge の後の記録・Pull Request の本文の記録の行・決定の記録を、
+Required Verification の記録と git・Pull Request の状態から作る。 **文を作るだけで、 GitHub へ書き込まない**
+（`gh` は `pr view` と、 正本の main とその固定の印を読む決まった `api` の GET だけ）。 投稿・本文の差し替え・merge は、
+Agent が中身を確かめてから行う。
 
     python3 scripts/ci/gate_record.py review <作業ツリー> --pr <番号> --issue <番号> --role a|b
         --rv-log <検査の出力> [--look <見てほしいこと>] [--human <作成者の判定>]
         [--prev <前の head> --fixed <直したこと> ...] [--out <ファイル>]
     python3 scripts/ci/gate_record.py gate <作業ツリー> --pr <番号> --rv-log <検査の出力>
-        --record <JSON> [--out <ファイル>]
-    python3 scripts/ci/gate_record.py gate <作業ツリー> --pr <番号> --rv-log <検査の出力>
-        --sync [--skipped-reason <理由>] [--out <ファイル>]
-    python3 scripts/ci/gate_record.py merged <作業ツリー> --pr <番号> --head <40 桁>
-        [--note <文>] [--out <ファイル>]
-    python3 scripts/ci/gate_record.py body <作業ツリー> --pr <番号> --rv-log <検査の出力>
-        --out <ファイル>
+        (--record <JSON> | --sync [--skipped-reason <理由>]) [--out <ファイル>]
+    python3 scripts/ci/gate_record.py merged <作業ツリー> --pr <番号> --head <40 桁> [--note <文>] [--out <ファイル>]
+    python3 scripts/ci/gate_record.py body <作業ツリー> --pr <番号> --rv-log <検査の出力> --out <ファイル>
     python3 scripts/ci/gate_record.py decision --record <JSON> [--out <ファイル>]
     python3 scripts/ci/gate_record.py pin-bump <.github の作業ツリー> [--to <commit>] --out <ファイル>
 
-なぜ作るのか。 Pull Request ごとに、 40 桁の head・基準の main・検査の記録の行を、
-頼みと記録へ手で写していた。 head が変わるたびに書き直し、 門の記録の前に main が
-進んでいたのに気づかず merge したこともある（development-docs #254 の振り返り。 #105）。
+`gate --record` の JSON。 Reviewer を立てていない Pull Request（既定）は `reviews` を `"not_requested"` にし、 `rounds` と
+A・B の読みを書かない。 立てた Pull Request は `"requested"` にし、 立てた役の結果を `rounds` に、 読みを `readings` に書く
+（A だけ・B だけなら `"reviewers": ["b"]` のように立てた役も書く）。 `adjudication` は `applies` が true のときだけ書く:
 
-**文を作るだけで、 GitHub へ書き込まない**（`gh` は `pr view`〔`--sync` では正本の Pull Request も。 取り込みだけの head の変化の
-引き継ぎで守りの境のファイルを取り込んだときは、 取り込んだこの Repository の Pull Request も〕と、 正本の main とその固定の印を
-読む決まった `api` の GET だけ）。 投稿・本文の
-差し替え・merge は、 今までどおり Agent が中身を確かめてから行う。 門の条件のうち
-機械で確かめられるもの（head の一致・検査の記録・main の進み・正本の進み・Reviewer の数・In-PR の
-残り・人の判断の後の head・Pull Request の差の守りの境のファイル・Pull Request のコメントの Reviewer の最後の報告の形）は、
-文を作る前に確かめ、 1 つでも外れたら文を作らずに止まる。 確かめられないもの（Reviewer の報告の中身・Reviewer を立てたか
-〔人が頼んだか。 コメントに報告の形が無いときも〕・人の判断が要る変更かの読み〔守りの境のファイルのほか〕・follow-up の分け方）は、
-渡されたとおりに書く。
+    {"reviews": "requested",
+     "rounds": [{"name": "1 回目", "head": "<commit>",
+                 "a": {"result": "PASS | PASS WITH FOLLOW-UP | FAIL", "blocker": 0, "major": 0, "in_pr": 0}, "b": {...}}],
+     "summary": "直したこと（任意）",
+     "skipped_reason": "飛ばした試験の理由（記録の行の飛ばした試験が 0 でないときだけ。 0 なら書かない。 1 行）",
+     "follow_up": {"in_pr": [], "post_merge": [], "external": [], "backlog": []},
+     "human_required": {"applies": true, "reason": "当たる理由（1 行）", "readings": {"author": true, "a": false, "b": false},
+                        "adjudication": {"words": "人の言葉のまま（1 行）", "at": "日時"}}}
 
-**merge の命令**（#515）: `gate` が作る merge の命令は、 作業ツリーに `cd` せず、 git を流さない。 Pull Request の
-Repository の main（`gh api repos/<owner>/<名前>/commits/main`）が門の記録の時の main と同じで、 正本の main も同じときだけ、
-`gh pr ready`（draft のとき）と `gh pr merge <番号> -R <owner>/<名前> --squash --match-head-commit <head>` へ進む。 写しの
-同期の道具が状態の置き場に作る Core の作業ツリー（共通ルールの clone の隣の外。 ガードがそこでの Core の fetch を止める。
-#471）の Pull Request でも、 どの場所からでもそのまま流せる。 道具の中の照らし（作業ツリーでの main の fetch など）は
-今のまま（道具の中の git はガードを通らない）。 `merged` は、 渡した作業ツリーで `git rev-parse` と `gh pr view` を読むだけで、
-作業ツリーの head も使わず、 git の書き込みも fetch もしない（同じ Repository の clone なら、 どれを渡しても同じ）。
+`decision --record` の JSON（人がチャットで選んだ進め方を決まった 5 行の型に組み立てる。 Pull Request も git も読まない）:
 
-決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`
-（「Reviewer を頼む」の雛形と「Merge の門」）。 雛形が変わったら、 ここも合わせる。
+    {"words": "1-a 2-a",                      人が自分で書いた言葉（そのまま。 要約・言い換えをしない）
+     "at": "2026-12-21 16:43 JST",            日時（日本時間。 末尾に「 ごろ」を付けてよい）
+     "question": [{"title": "<決めることの題>", "options": [{"id": "1-a", "text": "<出した文のまま>", "recommended": true}]}]}
 
-**決定の記録**（`decision`。 #565。 development-docs#1133 の 2026-12-21 の利用者の決定 1-a・2-a）: 人がチャットで決めた
-進め方（番号の答えなど）を Issue・Pull Request に写す記録を、 決まった 5 行の型（「利用者の決定（チャット）」・日時・言葉
-〔そのまま〕・当たる形〔出した問いの「選べる形」の文を言い換えずに写す〕・「merge の承認ではない」）に組み立てる。
-Pull Request も git も読まない。 `--record` の JSON:
+選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字。 おすすめは
+決めることごとに 1 つまで。 当たる形の決め方と断る形は、 開発の手順の「報告の形」。
 
-    {
-      "words": "1-a 2-a",                      人が自分で書いた言葉（そのまま。 要約・言い換えをしない）
-      "at": "2026-12-21 16:43 JST",            日時（日本時間。 末尾に「 ごろ」を付けてよい）
-      "question": [                            出した問いの「決めること」の並び（出した順）
-        {"title": "記録の型",                    決めることの題
-         "options": [{"id": "1-a", "text": "…", "recommended": true},   選べる形（出した文のまま。 おすすめは 1 つまで）
-                     {"id": "1-b", "text": "…"}]},
-        ...
-      ]
-    }
+終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない（引数・ファイル・git・gh）。
 
-選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字（`a`・`B`）。 道具は、
-言葉の中の選びの番号の形（数字を含む英数字の並びと、 1 字の英字。 `-` でつないだ並びは 1 つ）を問いの選べる形と合わせ、
-当たる形を決める（Agent が選びを渡す欄は無い）。 言葉に選びの番号の形が無く「おすすめ」があるときは、 決めることごとの
-おすすめを当たる形にする。 次の形は断る（Agent は言葉を書き直さず、 人に選びの番号で答え直してもらう）: 言葉の中の選びの
-番号の形が問いに無い（日付の `12-28` なども選びの番号の形に数える）・1 つの決めることに 2 つ以上の選び・選びの番号の形と
-「おすすめ」の両方・どちらも無い。 言葉・題・選べる形の文のどれかに次の形があるときも断る（名前の一覧は持たない。
-#209）: 名前を出してよい Repository（`KNOWN`）の外の Repository の名前（`MirumeAI/<名前>`・GitHub の URL の
-`<owner>/<名前>`・`customer-<会社>-<部品>` の形）・IP の形（4 つの数。 現場の値の検査と同じく、 文書用の番地〔`192.0.2.x` など〕と `127.`・`0.0.0.0`・
-`255.` で始まる番地は通す。 #567）・人の確認と人の判断の印の言葉。
-断る文に、 見つけた物は写さない（顧客の名前かもしれないため）。 見分けない形（owner を付けない顧客の名前・社内の言い方・
-選べる形の文が出した文と同じか）は、 Agent が読んで確かめる。
-
-Reviewer A・B は既定で立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる（development-docs#1066 の
-2026-12-15 の利用者の決定。 #477）。 `gate` の `--record` は、 Reviewer を立てたか（`reviews`）で、 次の 2 つの形のどちらか。
-Reviewer を立てて結果が出た Pull Request は、 人が頼んだかに関わらず（頼まれずに立てたとき・頼みを後から取り下げたときも）
-立てた Pull Request として扱う（`"not_requested"` を渡さない。 development-docs#1067 の「Reviewer を立てた Pull Request の扱い」）。
-
-Reviewer を立てていない Pull Request（既定。 人が頼んでおらず、 頼まれずにも立てていない）は、 `reviews` に
-`"not_requested"` を書き、 `rounds` を書かない:
-
-    {
-      "reviews": "not_requested",
-      "summary": "直したこと（任意）",
-      "skipped_reason": "（下と同じ）",
-      "follow_up": {"in_pr": [], "post_merge": [], "external": [], "backlog": []},
-      "human_required": {"applies": false, "reason": "当たらない理由（1 行）",
-                         "readings": {"author": false}}
-    }
-
-このときの「人の判断が要る変更」の読みは作成者の読み（`readings.author`）だけで、 A・B の読みの欄は書かない（書けば
-止まる）。 作成者が当たると読んだのに `applies` が false なら止まり、 `applies` が true なら下の人の判断を今までどおり
-求める。 門の記録には「Reviewer: 立てていない（既定。人が頼んでいない）」と書く。 Pull Request のコメント（`gh pr view` の
-`comments`）に Reviewer の最後の報告の形（`Result:`・`BLOCKER:`・`MAJOR:`・`IN-PR REQUIRED FIXES:` の 4 行。 `REPORT_LINES`。
-development-docs の `02_github_workflow/pull_request_review.md` の「Reviewer の出力」）が 1 つでもあれば、 Reviewer を立てた
-Pull Request として扱い、 `"not_requested"` の記録を断る（#593 の M-3。 書いた人と、 隠されたかは問わない。 コメントを読めなければ
-止まる）。 ほかの、 Reviewer を立てていないこと（人が頼んでいないことも。 報告をコメントに残していない立てた Reviewer も）は
-道具が確かめられない（Agent が確かめて `reviews` に書く。 門の記録の「道具が見ない条件」に入れる）。
-
-Reviewer を立てた Pull Request（人が頼んだとき。 頼まれずに立てたとき・頼みを後から取り下げたときも）は、 立てた
-Reviewer A・B の結果の回を `rounds` に書く（`reviews` は書かないか `"requested"`。 立てた Reviewer の FAIL・BLOCKER・MAJOR・
-IN-PR は門に残る）。 `reviews` が `"requested"` なのに `rounds` が無い・`"not_requested"` なのに `rounds` がある・どちらの項も
-無い（書き漏れ）・知らない値は止まる:
-
-    {
-      "reviews": "requested",
-      "rounds": [
-        {"name": "1 回目", "head": "<commit>",
-         "a": {"result": "FAIL", "blocker": 0, "major": 1, "in_pr": 1},
-         "b": {"result": "PASS WITH FOLLOW-UP", "blocker": 0, "major": 0, "in_pr": 0}},
-        {"name": "確かめ直し", "head": "<commit>", "a": {...}, "b": {...}}
-      ],
-      "summary": "直したこと（任意）",
-      "skipped_reason": "飛ばした試験の理由（検査の記録の行の飛ばした試験が 0 でないときだけ。1 行）",
-      "follow_up": {"in_pr": [], "post_merge": [], "external": ["..."], "backlog": ["..."]},
-      "human_required": {"applies": false, "reason": "当たらない理由（1 行）",
-                         "readings": {"author": false, "a": false, "b": false}}
-    }
-
-Reviewer ごとの最後の結果は、 回の並びでなく見た head で決める（#593 の M-2。 前は並びの最後の回で決め、 merge する head の
-FAIL の後に前の head の PASS を並べると通った）。 merge する head を見た回が 1 つでもあれば、 その回（2 つ以上なら並びの後の
-物）を使い、 merge する head の 1 つ目の親（取り込む前の head）を見た回は、 merge する head を見た回が無いときだけ、 下の
-取り込みだけの head の変化の照らしで引き継ぐ。 どちらも無ければ止まる。
-
-`readings` は、 作成者（`author`）・Reviewer A（`a`）・B（`b`）がそれぞれ「人の判断が要る変更に当たる」と
-読んだか。 Reviewer の読みと結果は、 立てた役の物だけを書く。 A だけ・B だけを立てたときは、 記録に
-`"reviewers": ["b"]` のように立てた役を書く（書かなければ A と B の両方を立てた物。 立てた役の結果が無い・立てて
-いない役の結果か読みがある記録は止まる。 #544）。 下の「作成者・A・B」は、 立てた役だけに読み替える。
-`applies` は、 人の判断に回すか。 作成者・A・B の読みが 1 つでも「当たる」なら、 人の判断が要る
-ものとして扱う（正本の「人の判断が要る変更」）。 `applies` が false のまま読みのどれかが true のときは止まる
-（`applies` を true にして、 人の判断を取りに行く）。 `applies` が true で読みが分かれたときは、 下の人の判断が
-あれば門の記録を作り、 読みを実際のまま（作成者・A・B それぞれ）と、 分かれたので人の判断に回したことを書く
-（#324。 作成者の実際の読みを書くのは #421）。 `applies` が true で 3 つとも当たらないと読んだときは、
-「作成者・A・B とも当たらないと読んだが、 人の判断に回した」と書く。 `author` を書かない前の形では、
-`applies` を作成者の読みとして扱い（止まる条件は前と同じ）、 記録に「作成者の読みは渡されず、 人の判断に
-回すかを作成者の読みとして書いた」と添える（推した読みと書いた読みを見分けるため。 #431 の Reviewer の所見）。
-
-**守りの境のファイル**（#593 の M-1）: Pull Request の正味の差（基準の main から merge する head。 名前の変更は前と後の両方の
-道）に守りの境のファイル（`GUARD_DIRS`・`GUARD_NAMES`。 決まりの「人の判断が要る変更」の表の守りの境の行が並べる物より広く
-取る）があれば、 作成者と Reviewer の読みに関わらず「当たる」物として扱い、 `applies` が false なら止まる（前は、 守りの境の
-照らしを main の取り込みの引き継ぎにしか使わず、 作成者が当たらないと読めば人の判断なしに通った）。 `applies` が true なら
-下の人の判断を今までどおり求め、 門の記録に守りの境のファイルの数と道を書く。 取り込んだ main の差にだけある守りの境の
-ファイルは、 Pull Request の正味の差に入らないので数えない（取り込みは下の (4) で照らす）。 写しの同期の Pull Request を
-`--record` で通すとき（照らしが外れた・Reviewer を立てた）は、 決まりの同期の行のとおり、 Reviewer を立てたときだけ、 正本の
-写し（`copy_sync_check.SHARED`）を足すか置き換えて、 今の正本の main の同じ道と mode・中身まで同じで、 この Repository の
-`.ci-copy-allow` に無い物を、 写しの部分として外し、 門の記録にそう書く（写す中身を入れた正本の Pull Request の門の記録と、
-Reviewer がこの 3 つを確かめたことは道具が見ない条件。 正本の Pull Request・照らしの道具が正本の main と違う・正本の main を
-読めないときは外さない）。 Reviewer を立てないときは、 写しの部分も中身で表に当てはめるので外さない。 `gate --sync` は
-この照らしを使わない（照らしが通れば、 正本の門で判断が済んだ物として人の判断を省く）。
-
-当たるときは `"applies": true` にし、 人の言葉のまま（1 行。 改行のある言葉は流せない）と日時を
-`"adjudication": {"words": "...", "at": "..."}` に書く。 言葉そのものが、 この Pull Request（`#<番号>`・`PR <番号>` など）と
-今の head（12 桁以上）を名指ししていなければ止まる。 ほかの物の名指しは、 **次の形だけを見分けて断る**（番号だけの答え・
-古い head・別の Pull Request・別の Repository の判断を引かないため。 development-docs の
-`02_github_workflow/pull_request_review.md` の「道具が見分けて断る名指し」。 development-docs#1131）:
-(1) 番号の印の付いた番号（`#8`・`PR 8`・`Pull Request 8`・`No. 8`・`8 番の PR`・URL の `/pull/8` と、 そのすぐ後に並べた
-番号〔`#7・8` の 8〕）が、 この Pull Request の番号のほかにある（`#` の付いた Issue の番号も、 Pull Request の番号と数える）・
-(2) 名前を出してよい Repository の名前（`KNOWN`）・`owner/名前`・URL の Repository が、 この Pull Request の Repository と
-違う・(3) 12 桁以上の並びと、 a〜f を含む 7〜11 桁の並びが、 merge する head（取り込みだけの head の変化の引き継ぎでは、
-前に確かめた head）の先頭と違う。
-**見分けない形は通る**ので、 Agent が言葉を読んで確かめる（同じ文書の「道具が見分けない名指し」と「引く言葉の単位」）: 印の
-無い番号（`8 も同じく`・`Issue 8`）・owner を付けない顧客 Repository の名前・「もう 1 つの方」のような言い方・12 桁より短い
-数字だけの並びと 6 桁以下の並び（別の head の頭かもしれない物）・言葉が merge の判断を示しているか・いくつかの Pull Request を
-名指しした送信から切り出した 1 行でないか（道具は渡された言葉だけを照らす）。
-改名の前の名前のうち置き場の名前として残る物の、 置き場の道の形（`PDM/`。 `FOLDER`）は、 Repository の名指しと
-読まない（#384。 `PDM #7`・`MirumeAI/PDM`・`PDM/pull/7`・`PDM/ #7` などは今までどおり断る）。
-Agent が head を別の欄に書いて、 人が名指ししたことにする道は作らない。
-言葉を断るときは、 言葉の中に見つけた物（番号〔`#<数>`〕・Repository・head の頭 12 桁・短い head）を断りの文に添える
-（#447。 直す所をすぐ分かるように）。 言葉そのものは写さない。 Repository は、 名前を出してよい物（`KNOWN`）だけ名前を出し、
-ほかは「顧客 Repository の名前」とだけ出す。 この Pull Request の owner でない owner も名前を出さない（「別の owner」）。
-head が合わないときは、 merge する head の頭 12 桁も添える。 通す・断るは変えない。
-
-人の判断が Pull Request のコメントの形（`Human Adjudication: MERGE APPROVED` と対象の head）の
-ときも、 この道具の外（決まりの形で手で書く）。 言葉が番号（`#<番号>` など）を含まないので `gate` が止まる。
-
-**取り込みだけの head の変化の引き継ぎ**（#455。 development-docs#1053 の 2026-12-11 の利用者の決定 a）: merge する head が
-main を取り込んだ merge commit のとき、 その 1 つ目の親（取り込む前の head。 前に確かめた head）を見た Reviewer A・B の
-最後の結果と、 前に確かめた head を名指しした人の判断を、 `inherit_check` の (1)〜(4) がすべて通ったときだけ引き継ぐ
-（(1) 足された commit が main の取り込みの merge 1 つだけで、 Pull Request 側の親が前に確かめた head・(2) `git show --cc`
-が空で、 取り込みで足された差が取り込んだ main の差と同じ・(3) 取り込んだ main の差のファイルが Pull Request の差の
-ファイルと交わらない・(4) 取り込んだ main の差に守りの境のファイル〔`GUARD_DIRS`・`GUARD_NAMES`〕が無いか、 あっても、
-Pull Request の正味の差が取り込みの前と後で同じで、 取り込んだ main の commit がどれも親 1 つで、 守りの境のファイルを変えた
-物がどれも門を通った Pull Request の Squash and merge の commit〔下〕。 (5) merge する head の Required Verification の PASS は、
-今までどおり記録の行で照らす）。 門の記録に、 照らした結果・前に確かめた head・人が名指しした head・引き継いだ物（守りの境の
-ファイルを取り込んだときは、 そのことと取り込んだ Pull Request の番号も）を書き、 merge の命令は merge する head を固定する。
-1 つでも外れたら止まり、 今の門
-（Reviewer を立てたときは Reviewer の確かめ直しと、 merge する head を名指しした人の判断）へ戻す。 足した merge が
-2 つ以上（取り込みを重ねた）のときは引き継がない。 Agent が JSON に書くのは、 今までどおり Reviewer が実際に見た head と、 人の言葉のままだけ。
-Reviewer を立てていない記録（`reviews: "not_requested"`）は引き継ぐ Reviewer の結果が無いので、 人の判断の引き継ぎだけを
-同じ (1)〜(4) で照らす（#477）。
-
-守りの境のファイルを取り込んだときの引き継ぎ（#496。 development-docs#1074 の 2026-12-16 の利用者の決定 1-B。 前は、 守りの
-境のファイルがあれば引き継がなかった）: 取り込んだ守りの境の変更が、 それぞれの Pull Request の門（人の判断・Reviewer・
-Required Verification。 写しの同期は `gate --sync`）を通って main に入った物だけで、 取り込みで Pull Request の正味の差が
-変わらないときに限る。 次をすべて照らす（`_guard_imports`）:
-
-  (4a) Pull Request の正味の差（分かれ目から前に確かめた head までの差と、 main 側の親から merge する head までの差）が、
-       道・mode・中身まで同じ
-  (4b) 分かれ目から main 側の親までの commit が、 どれも親が 1 つ（main に merge commit・根の commit があれば、 Squash and
-       merge だけの取り込みと辿れないので引き継がない）
-  (4c) そのうち守りの境のファイルを変えた commit（1 つの親との差で見る）が、 どれも、 題の終わりの番号（`(#番号)`）の
-       この Repository の Pull Request の merge commit（gh の `pr view` で読むだけ。 merge 済みで、 merge commit がその commit）
-  (4d) その Pull Request に、 門の記録のコメント（`GATE_HEADING` で始まる物。 書いた人が owner・member・collaborator で、
-       隠されていない物）があり、 記録の merge する head の行（`GATE_HEAD`。 1 つだけ）が、 GitHub のその Pull Request の
-       merge した head（`headRefOid`）と同じ。 `gate --sync` の門の記録（`SYNC_GATE_TITLE`）も同じに受け、 門の記録には
-       写しの同期と書く
-
-照らせない（GitHub を読めない・題に番号が無い・merge commit でない直 push・記録が無い・形が違う）ときは、 引き継がずに今の
-門のまま（Stop）。 照らしの git は置き換えの ref を効かせない。
-
-引き継ぎか下の正本の進みの照らしを使うときは、 動いている門の道具が今の正本の main の物（`GATE_TOOL`）と同じことも
-照らし、 違えば止まる（`check_gate_tool`。 古い clone の道具の照らしで代えない。 clone を最新にして流し直す。 検査の
-流し直しは要らない）。
-
-**正本の進み**（#455）: 検査の後に正本の main が進んでいても、 進みで変わったファイルがどれも正本の検査が読まない物
-（`CANON_NOT_READ`）なら、 検査の道具と正本の検査のファイルの中身が記録した時と同じとして、 流し直しを求めない
-（`canonical_advance`。 正本の中身は、 この道具の置き場の clone から読み、 今の正本の main の commit が無ければ origin の
-main を fetch する。 門の記録に、 前と今の正本の commit と変わったファイルを書く。 merge の命令は今の正本の main を
-確かめ直す）。 外れたら今までどおり、 同じ head で流し直すと出して止まる。
-
-**正本の固定の印**（#605。 MirumeAI/development-docs#1253 の 2026-12-23 の利用者の決定 21-1-a〜21-4-a）: ほかの Repository の
-検査は、 `.github` の main の固定の印（`scripts/ci/CANONICAL_PIN`。 `canonical_pin.py`）の commit の道具で流れ、 記録の行の
-正本の ref が「固定」になる。 `MirumeAI/.github` のほかの Pull Request の `gate` は、 記録の行の ref が「固定」でなければ
-止まる（固定の外の道具で流した記録と、 前の版の道具の記録は門に使わない。 21-4-a）。 記録の正本の commit を、 今の正本の
-main の印の commit（`gh api` で、 今の main の commit の印を読む。 `canonical_pin`）と比べ、 違えば（印を上げた後）、
-前の固定から今の固定までの差に上の正本の進みの照らしをそのまま使う。 正本の main が印を変えずに進んでも、 流し直しを
-求めない。 merge の命令は、 正本の main の先頭の代わりに、 正本の main の印のファイルの blob（`gh api` の contents の
-`sha`）が門の時と同じことを照らす。 写しの同期の照らしの (b)・(d) と、 Reviewer を立てた Pull Request の写しの部分の照らしは、
-固定の commit の中身と比べる。 門の記録の道具そのもの（`GATE_TOOL`）と照らしの道具（`SYNC_TOOLS`）は、 今までどおり今の
-正本の main の物と同じことを照らす（門の照らしは固定しない。 門を強める直しをすぐ効かせるため）。 `MirumeAI/.github` 自身の
-Pull Request は、 今までどおり正本の main と照らす。
-
-**固定の印を上げる Pull Request**（`pin-bump`。 21-2-a・21-3-a）: `.github` の作業ツリーの印のファイルを、 今の origin の
-main（か `--to` の commit）にして、 本文の節（前の固定から新しい固定までに入った Pull Request の番号と題・正本の検査が読む
-物が変わったか・守りの境のファイルの数と、 人の判断が要るか）を `--out` に書く（git の書き込みと GitHub への書き込みは
-しない）。 新しい固定は、 前の固定の子孫で、 origin の main の祖先で、 固定を知る commit（`canonical_pin.AWARE_REL` がある）
-だけ。 `gate` は、 正味の差が印のファイルの中身の置き換えだけの `.github` の Pull Request を、 印を上げる Pull Request として
-照らし（新しい固定が前の固定〔基準の main の印〕の子孫で、 基準の main の祖先で、 固定を知る commit）、 守りの境のファイルの
-照らしを、 印のファイルの代わりに上げる範囲（前の固定から新しい固定まで）の差に当てる（範囲に守りの境のファイルがある
-ときだけ人の判断を求める。 21-2-a）。 上げる時機（週 1 回と、 守りの直しはすぐ）は決まりの文書が持つ。
-
-`gate --sync` は、 写しの同期の Pull Request（正本〔`MirumeAI/.github` の main〕の中身をそのまま写す物）を、
-Reviewer の結果と人の判断の記録（`--record`）の代わりに、 道具の照らしで門に通す（development-docs#972。
-development-docs#966 の利用者の決定 5。 照らしが通れば、 人の判断を省き、 Reviewer A・B も立てない）。 `--record` の
-代わりに渡す。 上の機械の条件（head・検査の記録・main と正本の進み・人の確認）に加えて、 次を全部照らす:
-
-  (a) 差（基準の main から head）が、 写し（`copy_sync_check.SHARED`）の中身の置き換えだけ。 写しを足す・消す・
-      mode や種類（symlink・submodule）を変える差も、 写しのほかの差も外れる（前に受けた回帰テストの件数の行は、
-      写しの同期の道具が直さなくなったので受けない。 #406）。 ほかに受けるのは、 決まった 3 つの形だけ（2026-12-23 の
-      利用者の決定 27-a。 #611）: (1) 写しの組（`copy_sync_check.PAIRS`）の後ろの物を足す（前の物が head に普通の
-      ファイルである。 足した物も (b)〜(d) を照らし、 mode も正本の main と同じ。 出どころは正本の main のその道の履歴を
-      全部辿る）、 (2) やめた写し（`copy_sync_check.RETIRED`）の普通のファイルを消す（`.ci-copy-allow` にある物は外れる）、
-      (3) `.claude/settings.json` から、 やめた写し（`.ci-copy-allow` に無い物）を確認なしに流す決まった許可の行
-      （`sync_copies.RETIRED_RULES`）を、 `"<行>",` だけの行で外すだけ（ほかの行が 1 字でも違う・外した後が許可の一覧
-      から行を除いただけの中身でなければ外れる）
-  (b) 変えた写しの head の中身が、 今の正本の main（gh で読んだ commit）の同じ道の中身とバイトまで同じ
-  (c) 変えた写しの道が、 対象の `.ci-copy-allow` に無い
-  (d) 中身が正本の main にあることは、 (b) で足りる（今の正本の main の commit の中身そのものと比べる）。 加えて、
-      出どころを辿れること: 前の写しの中身が正本の main のその道の版で（手で直した写しは外れる。 置き換えて捨てる
-      中身は、 正本の門で判断されていない）、 その後にその道を変えた正本の commit が、 どれも題の番号の正本の
-      Pull Request の merge commit（gh の `pr view` で読むだけ）。 その Pull Request の門の記録のコメントは、 辿った
-      跡として記録に出す（省く条件に入れない。 書いた人が owner・member・collaborator のときだけ「門の記録あり」）
-
-照らしの git は、 置き換えの ref（`refs/replace/`）を効かせない。 正本の中身は、 この道具の置き場の clone
-（`CANONICAL_ROOT`）から読む（今の正本の main の commit が無ければ、 origin の main を fetch する）。 照らしの道具
-（この道具・`copy_sync_check.py`・`sync_copies.py`）が正本の main と違えば照らさずに止まる。 全部通ったときだけ、
-門の記録に Reviewer A・B と人の判断を「省く（写しの同期・道具の照らし）」と書き、 head を固定した merge の命令を
-作る（Required Verification の PASS は今のまま要る）。 Reviewer を立てた写しの同期の Pull Request は、 この形に当たらず、
-`--record` で立てた Reviewer の結果を照らす（development-docs#1067。 Pull Request のコメントに Reviewer の最後の報告の形が
-あれば、 道具が照らしを外れた物として止める〔#593 の M-3〕。 報告の形が無いときは道具が見分けないので、 門の記録の
-「道具が見ない条件」に入れる）。 揺らぎで流し直した Required Verification の PASS の記録しか無いときも、 照らしが通ってもこの形を使わず、
-今の門（`--record`）へ戻し、 写しの部分も中身で「人の判断が要る変更」の表に当てはめて人の判断を省かない（development-docs#984
-の同期の行。 道具は記録の行から流し直しを見分けないので、 同じく「道具が見ない条件」に入れる。 `SYNC_FLAKY`。 #418）。
-1 つでも外れたら文を作らずに止まり、 人の判断を省かずに今の門（`--record`。 写しの部分も中身で「人の判断が要る変更」の
-表に当てはめ、 当たるときは人の判断を取る。 Reviewer A・B は人が頼んだときだけ立てる。 development-docs の
-`02_github_workflow/pull_request_review.md` の同期の行）へ戻すと出す（`SyncMiss`）。 ガードの写し（`.claude/hooks/` とその
-回帰テスト）も決定 5 のとおり省くが、 門の記録に前と後の中身の hash（記録と同期の後の確かめのため）と、 merge の
-後に手元のガードの hash と回帰テストを確かめることを書き添える。 飛ばした試験があれば、 理由を `--skipped-reason` に書く。
-
-検査の記録の行の飛ばした試験が 0 でなければ、 理由を確かめて `skipped_reason` に書くまで止まる
-（正本の「0 でなければ理由を確かめる」）。
-
-**変異の確かめを絞った記録**（#514。 2026-12-17 の利用者の決定「変異は 1」）: 検査の道具は、 Pull Request の head の検査で
-変異の行を Pull Request の差から選んだ行に絞り、 記録の行に「変異 選んだ N 行／全 M 行」を入れる（全部を流したときは
-「変異 全部」。 この項の無い記録は前の版の道具の物で、 全部を流している）。 `gate` は、 絞った記録を受ける前に、 Pull Request の
-差（main から head まで）に選べない変更（`scoped_check.unselectable`。 `UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。 版の出どころの
-ファイルの差が版の数字の行だけの物は、 検査の道具と同じく、 main と head の中身を読んで選べる物にする。 #599）が無いことを
-自分で照らし直し、 あれば止まる（今の道具で流し直すと全部を流す）。 門の記録に、 絞ったことと選んだ行の数（か、 全部）を書く。
-workflow の変更が試験の行だけかの読み（`scoped_check.workflow_change`）は検査の道具に任せる（PyYAML と正本の再利用 workflow が
-要る）。 選び漏れは、 各 Core の main の 1 日 1 回の全部の検査が見る（scripts/ci/README.md）。
-
-人の確認（Human Verification）が要る Pull Request は、 この道具の外（人の確認の記録は、 人が
-自分で Pull Request に書く）。 どれが要るかの正本は development-docs の
-`03_customer_development/customer_isolation_check.md` の「要る場面」。 `gate` が機械で見分けて
-止まるのは、 そのうち 2 つ（顧客 Repository の `customer-profile.yaml` を変える・検査が
-`PROFILE EXPANSION DETECTED` を出した）だけで、 **止まらないことは、 人の確認が要らない
-ことの根拠にならない**（ほかの場面に当たるかは Agent が確かめる）。 そのため `gate` は、
-検査の出力にある段ごとの記録の場所を読む。 顧客 Repository で段ごとの記録が読めなければ止まる。
-
-段ごとの記録の場所は、 中の `summary.json`（検査の道具が書く、 検査の Repository・head・結果・基準・正本の commit）が、
-この Pull Request の Repository と今の head（記録の行の head）と合い、 検査が PASS で、 基準と正本の commit が記録の行と
-合うときだけ、 この検査の物として読む。 検査の作業の場所の名前（`mirumeai/w/<番号>`）は片付けの後に使い回されるので、
-別の検査（同じ head を流し直して落ちた検査・別の基準の検査も）の段ごとの記録を照らさないため（#425）。 場所は一度だけ
-リンクを辿らずに開き、 その fd から `summary.json` を読み、 同じ fd から中を歩く（読む間に道を差し替えられても、
-照らした場所と違う場所を読まない）。 中の物もリンクを辿らず、 ふつうのファイルだけを読む。 場所がリンク・権限で開けない・
-`summary.json` が無い・リンク・ふつうのファイルでない・大きすぎる（`MAX_SUMMARY`）・読めない・形が違う・上のどれかが
-合わない・中に読めない物があるときは、 段ごとの記録が読めないものとして扱う: 顧客 Repository なら止まり、 顧客
-Repository でなければ知らせだけを出す（段ごとの記録の場所が無いときと同じく止めない。 混入の検査は顧客 Repository で
-だけ流れる）。 止める文と知らせに、 道と Repository の名前を出さない。
-
-終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない
-（引数・ファイル・git・gh）。
-
-顧客 Repository（下の `KNOWN` に無いもの）の文は画面に出さず、 `--out` のファイルに
-書く。 止まったときの文にも、 Repository の名前と git・gh の出力を出さない。 両 Core の改名の前の名前（`FORMER`）は、
-もう同じ Repository として受けず、 別の Repository の名前として断る（#281。 development-docs#687 の段 6）。
+道具が照らす物・照らさない物と止まる形は `scripts/ci/README.md` の「門の記録と頼みの文（`gate_record.py`）」の節、
+決まり（Merge の門・人の判断が要る変更・名指しの決まり・同期の行・取り込みだけの head の変化の引き継ぎ）の正本は
+development-docs の `02_github_workflow/pull_request_review.md`、 決定の記録の型は同じ Repository の開発の手順の「報告の形」。
+顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書き、 止まったときの文にも名前と git・gh の出力を出さない。
 
 このリポジトリは **Public**。 顧客名・社内 URL・IP アドレスをここに書かない。
 """
@@ -351,18 +81,15 @@ RECORD = re.compile(
     r"・基準 (?P<base_ref>[^ ]+) (?P<base>[0-9a-f]{12}) を含む: (?P<has>はい|いいえ)"
     r"・正本の道具 (?P<canon_slug>[^ ]+) (?P<canon_ref>[^ ]+) (?P<canon>[0-9a-f]{12})・道具 [0-9a-f]{12}（(?P<same>正本と同じ|正本と違う)）・.+）$")
 
-#: 両 Core の GitHub での改名の前の名前（development-docs#687）。 改名の間（#268）は後の名前と同じ Repository として
-#: 受けたが、 段 6 で外した（#281）。 今は別の Repository の名前として扱う: 記録の行の Repository が前の名前なら
-#: （clone の origin が前の URL のまま）Pull Request と違うとして止まり、 人の判断の言葉に書けば別の Repository の
-#: 名指しとして断る（前の名前の言葉を、 今の名前の Repository の判断として引かない）
+#: 両 Core の改名の前の名前。 別の Repository の名前として扱う（記録の行の Repository なら Pull Request と違うとして
+#: 止まり、 人の判断の言葉にあれば別の Repository の名指しとして断る。 #281）
 FORMER = ("PDM", "Image-Acquisition-PDM")
 #: 改名の前の名前のうち、 置き場の名前としても残る物（GDM-inspection の作業ルートの `PDM/`。 GDM-inspection の
 #: `docs/public_api.md` の「名前」の、 前の名前のまま変えない物）。 Core の Pull Request の人の判断の言葉に自然に入るので、
 #: 置き場の道の形（下の `FOLDER`）は Repository の名指しと読まない（#384）
 FOLDER_NAMES = ("PDM",)
-#: 名前を出してよい Repository（顧客の名前ではない）。 **ここに無いものは顧客 Repository として扱う**。
-#: マシンビジョンの 2 つの Core は 2026-12-09 に足した（利用者の選択 4-a。 #383。 写しの同期の道具 `sync_copies.py` と同じ）。
-#: 開発サーバの入口の Repository（dev-portal）は 2026-12-11 に足した（#422。 写しの同期の道具と同じ）
+#: 名前を出してよい Repository（顧客の名前ではない。 写しの同期の道具 `sync_copies.py` と同じ）。 **ここに無いものは顧客
+#: Repository として扱う**
 KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GDM-inspection-engine",
          "GDM-machine-vision", "GDM-machine-vision-engine", "dev-portal", *FORMER}
 
@@ -410,11 +137,8 @@ FETCH_MAIN = ("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/mai
 
 RESULTS = ("PASS", "PASS WITH FOLLOW-UP", "FAIL")
 COUNTS = ("blocker", "major", "in_pr")
-#: `--record` の `reviews` の値（Reviewer A・B を立てたか。 development-docs#1066 の 2026-12-15 の利用者の決定: 既定で
-#: 立てず、 大きい修正が入る Pull Request で人が頼んだときだけ立てる。 #477）。 `requested` は立てた（人が頼んだとき。
-#: 頼まれずに立てたとき・頼みを後から取り下げたときも。 development-docs#1067 の「Reviewer を立てた Pull Request の扱い」）、
-#: `not_requested` は頼まれておらず、 立ててもいない。 書かないときは、 `rounds` があれば立てた物として読む（前の形）。
-#: どちらも無い記録は止める（書き漏れを通さない）
+#: `--record` の `reviews` の値。 `requested` は立てた（人が頼んだかに関わらず、 立てて結果が出た物）、 `not_requested` は
+#: 頼まれておらず立ててもいない。 書かないときは `rounds` があれば立てた物として読み（前の形）、 どちらも無ければ止める
 REQUESTED, NOT_REQUESTED = "requested", "not_requested"
 #: Reviewer を立てていない記録の門の記録に書く行
 NO_REVIEW = "Reviewer: 立てていない（既定。人が頼んでいない）"
@@ -552,11 +276,10 @@ CANONICAL_ROOT = HERE.parents[1]
 SYNC_TOOLS = ("scripts/ci/gate_record.py", "scripts/ci/copy_sync_check.py", "scripts/ci/sync_copies.py")
 #: 照らしが通ったときに、 門の記録に書く Reviewer A・B と人の判断の扱い（development-docs#972）
 SYNC_SKIP = "省く（写しの同期・道具の照らし）"
-#: 照らしが通った写しの同期の門の記録の「道具が見ない条件」に書く、 揺らぎで流し直した検査の扱い（development-docs#984 の
-#: 同期の行。 道具は記録の行から流し直しを見分けないので、 Agent が確かめる。 #418）
-SYNC_FLAKY = ("揺らぎで流し直した Required Verification の PASS の記録しか無いときでないか〔そのときは照らしが通っても"
-              "この形を使わず、今の門（`gate --record`）へ戻す。写しの部分も、照らしが外れたときと同じく中身で「人の判断が"
-              "要る変更」の表に当てはめ、人の判断を省かない。道具は流し直しを見分けない。development-docs#984〕")
+#: 門の記録の終わりに書く、 道具が見ない条件の参照（一覧は決まりの文書にだけ置く）
+NOT_SEEN = ("道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」・同期の行）を満たし、"
+            "人の確認が要る場面（`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
+            "Agent が確かめてから、head を固定して Squash and merge する。")
 #: 門の記録に、 前と後の中身の hash と merge の後の確かめを書き添える写しの種類（`sync_copies.KINDS` の名前。
 #: 決定 5 のとおり省く。 development-docs#972）
 GUARD_KINDS = ("ガード", "ガードの回帰テスト")
@@ -571,38 +294,15 @@ GATE_HEAD = re.compile(r"^- merge する head: `([0-9a-f]{40})`", re.M)
 #: Squash and merge の commit の題の終わりの Pull Request の番号（`sync_copies.PR_SUFFIX` と同じ形）
 SQUASH_SUFFIX = re.compile(r"\(#([0-9]+)\)\s*$")
 
-#: 守りの境のファイル（development-docs の `02_github_workflow/pull_request_review.md` の「人の判断が要る変更」の表の
-#: 守りの境の行が並べる物: ガード `.claude/hooks/` とその回帰テスト・`.claude/settings*.json`・ガードを入れる道具
-#: `install-user-hooks.py`・Reviewer の定義 `.claude/agents/`・CI の守りの検査とその試験と `.ci-copy-allow`・それを走らせる
-#: workflow・差し込みの部品を入れて照らす道具と部品を守る試験〔`dev/`・`deploy/bundle/`〕）。 守りの検査の対象外と許しの
-#: 一覧（`.ci-` で始まる名前の物: `.ci-copy-allow`〔写しの照合〕・`.ci-ignore`〔機械チェックと秘密の走査〕・
-#: `.ci-leak-allow`〔顧客の値の混入〕・`.ci-imports-allow`〔依存の宣言〕。 これから足す物も）と、 `scripts/ci/` の外に置いた
-#: 守りの検査の試験（Core の `tests/ci/`）も入れる（#460 の Reviewer A の MAJOR-1・B の B-2）。 取り込みだけの head の変化の
-#: 引き継ぎ（#455）で、 取り込んだ main の差に 1 つでもあれば、 それを変えた main の commit がどれも門を通った Pull Request の
-#: Squash and merge の commit で、 Pull Request の正味の差が変わらないときだけ引き継ぐ（#496。 前は引き継がなかった）。
-#: **決まりの文はこの一覧を指す。** 表の行を
-#: 変えたら、 同じ時にここも直す。 表の行より広く取る（`.claude/`・`.github/`・`scripts/ci/`・`tests/ci/` は下の物を全部。
-#: 人の確認が要る宣言 `customer-profile.yaml` も）。 広く取っても、 取り込んだ Pull Request の門を GitHub で辿るか、 引き継がずに
-#: 今の門へ戻るか、 Pull Request の正味の差にあれば人の判断に回すだけ（#593 の M-1。 `pr_guards`。 守りを緩める向きには
-#: 働かない）。 道のどの段の下でも当て
-#: （雛形の下の物も。 dir の名前そのものの道〔そこに置く symlink や submodule〕も）、 NFC にそろえ、 大文字と小文字を
-#: 区別しない。 名前は glob の形（`*`）でも書ける。 名前の変更は、 消すと足すに分けて前と後の両方の道で見る
+#: 守りの境のファイル。 **決まりの文（Merge の門の 6）はこの一覧を指す**ので、「人の判断が要る変更」の表の守りの境の行を
+#: 変えたら同じ時に直す。 表の行より広く取る（`.ci-*` の許しの一覧と Core の `tests/ci/` も）。 道のどの段の下でも〔dir の名前
+#: そのものの道も〕・NFC・大文字小文字を区別せずに当て、 名前は glob も書け、 名前の変更は前と後の両方の道で見る
 GUARD_DIRS = (".claude/", ".github/", "scripts/ci/", "tests/ci/", "dev/", "deploy/bundle/")
 GUARD_NAMES = ("install-user-hooks.py", "test_install_user_hooks.py", "test_guard_main.sh", ".ci-*", ".ci-copy-allow",
                ".ci-ignore", ".ci-leak-allow", ".ci-imports-allow", PROFILE, "settings.json", "settings.local.json")
-#: 正本（`MirumeAI/.github`）の中で、 Required Verification が流す検査が読まない物（人と Agent の道具とその試験・
-#: 人の読む文書）。 検査の後に正本の main が進んだとき（#455）、 進みで変わったファイルがどれもこれなら、 検査の道具と
-#: 正本の検査のファイルの中身が記録した時と同じとして、 検査を流し直さない。 **ここに無い物は全部、 検査が読む物として
-#: 扱う**（新しいファイルも）。 値は、 workflow（Pull Request の head の `.github/` の下と、 head が使う正本の再利用
-#: workflow の前と後）に書かれていたら、 その物を検査が読む物に戻す言葉（正本の自分の workflow は、 正本の Pull Request の
-#: 検査だけが流すので見ない）。 正本から流す検査（再利用 workflow の `copy_sync_check.py`・`basic_checks.py`・
-#: `import_check.py`・`release_record_check.py`・`customer_isolation_check.py`・`customer_data_check.py`・
-#: `test_guard_main.sh`・`dev/` の試験〔`dev/test_make_venvs.py`〕と、 Core の workflow が正本を checkout して流す
-#: `release_record_check.py`・`mutation_engine.py`〔#406 の段 2 から〕）と、 それが import か道で読む物
-#: （`dev/make_venvs.py`・`deploy/bundle/install_venvs.py` など）が、 ここに無く、 ここの物を読まないことは試験が照らす
-#: （`scripts/`・`dev/`・`deploy/bundle/` の import・workflow の言葉・`dev/` の試験の探し出し・読む物の並び。 写しの照合の
-#: 対象〔`copy_sync_check.SHARED`〕に頼らない。 #467）。 検査がここの物を読むように変える Pull Request は、 同じ時にここから
-#: 外す（正本から流す検査を足す Pull Request は、 試験の読む物の並びにも足す）
+#: 正本の検査が読まない物（人と Agent の道具とその試験・人の読む文書）。 正本の進みがこれだけなら検査を流し直さない（#455）。
+#: **ここに無い物は全部、 読む物として扱う**。 値は、 workflow に書かれていたらその物を読む物に戻す言葉。 正本から流す検査が
+#: ここの物を読まないことは試験が照らす（#467）ので、 読むように変える・検査を足す Pull Request は同じ時にここから外す
 CANON_NOT_READ = {
     "scripts/ci/gate_record.py": "gate_record", "scripts/ci/test_gate_record.py": "gate_record",
     "scripts/ci/case_cache.py": "case_cache", "scripts/ci/test_case_cache.py": "case_cache",
@@ -1711,14 +1411,7 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st:
                 "「ガードを変える」。個人設定のガードは development-docs の clone のファイルを指すので、development-docs の"
                 "同期の Pull Request の merge の後に新しくなる）。"]
     out += ["", "道具が確かめた条件（head の一致・検査の記録・main の進み・正本の進み・Pull Request のコメントに Reviewer の"
-            "最後の報告の形が無いこと・写しの同期の照らし〔(a)〜(d)〕）は満たす。"
-            "道具が見ない条件（development-docs の `02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
-            "Reviewer を立てた同期の Pull Request でないか〔立てたら `--sync` の形に当たらず、`--record` で立てた Reviewer の"
-            "結果を照らす。道具はコメントの報告の形だけを見分ける。development-docs#1067〕・" + SYNC_FLAKY
-            + "・Product Release の手順の間でないか・"
-            "Pull Request の題と本文と commit の文など）と、人の確認が要る場面（development-docs の "
-            "`03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを Agent が確かめてから、"
-            "head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。人の確認そのものは人が書く）。"]
+            "最後の報告の形が無いこと・写しの同期の照らし〔(a)〜(d)〕）は満たす。" + NOT_SEEN]
     return "\n".join(out) + "\n"
 
 
@@ -2328,15 +2021,7 @@ def cmd_gate(a) -> "tuple[Ctx, str, str]":
             + ("Reviewer A・B の最後の結果・In-PR の残り・人の判断が要る変更の読み" if asked else
                "Pull Request のコメントに Reviewer の最後の報告の形が無いこと・In-PR の残り・人の判断が要る変更の読み〔作成者の読み〕")
             + "・守りの境のファイル" + ("・取り込みだけの head の変化の引き継ぎ" if chk else "")
-            + "）は満たす。道具が見ない条件（development-docs の "
-            "`02_github_workflow/pull_request_review.md` の「Merge の門」の一覧。"
-            + ("" if asked else "人が Reviewer を頼んでいないか・Reviewer を立てていないか〔道具はコメントの報告の形だけを"
-               "見分ける。頼まれずに立てた・頼みを取り下げたときも、立てて結果が出たら立てた Pull Request で、reviews を "
-               "requested にして結果を渡す。記録の reviews は Agent が書いた〕・") + "follow-up の判断の中身・"
-            "Product Release の手順の間でないか・人の言葉が人自身のものか・渡した記録が報告と人の言葉に合うかなど）と、人の確認が要る場面"
-            "（development-docs の `03_customer_development/customer_isolation_check.md` の「要る場面」）に当たらないことを"
-            "Agent が確かめてから、head を固定して Squash and merge する（人の確認が要る Pull Request は、この道具の外。"
-            "人の確認そのものは人が書く）。"]
+            + "）は満たす。" + NOT_SEEN]
     return ctx, "\n".join(out) + "\n", merge_command(ctx, main, st)
 
 

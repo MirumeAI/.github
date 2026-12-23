@@ -109,6 +109,12 @@ class _Repo:
         self.addCleanup(td.cleanup)
         self.tmp = Path(td.name)
         self.repo = self.tmp / "repo"
+        # 正本の検査の道具の段の中で流しても、 道具の機械の混み具合の測りで上限を延ばさない（#607。 延ばす試験は
+        # StretchTest が自分の測りを置く）
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(E.LOAD_ENV, None)
         self.write("pkg/__init__.py", "")
         self.write("pkg/guard.py", GUARD)
         self.write("test_guard.py", TEST_GUARD)
@@ -435,6 +441,131 @@ def _left(pids: "list[int]", secs: float = 1.0) -> "list[int]":
         if not left or time.monotonic() >= end:
             return left
         time.sleep(0.05)
+
+
+class StretchTest(_Repo, unittest.TestCase):
+    """**機械が混んでいる間は、 行の上限（壊す前の確かめの上限も）を延ばす**（#607）。 倍は、 正本の検査の道具が段に
+    環境変数 `LOAD_ENV` で渡す測りのファイルの、 上限を数え始めてから後の回の倍の平均で、 3 倍まで（道具が job と段の
+    上限を延ばすのと同じ決め方）。 環境変数・ファイル・測りが無い・混んでいないときは延ばさない。 延ばした倍と根拠を
+    出し、 合否は変えない（守りの不合格は不合格、 延ばした上限で止めた行は時間で止めた行）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.load = self.tmp / "load.json"
+        self.pids = self.tmp / "pids.txt"
+        self.addCleanup(self.kill_left)
+
+    def kill_left(self) -> None:
+        if self.pids.exists():
+            for pid in [int(n) for n in self.pids.read_text(encoding="utf-8").split()]:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+
+    def publish(self, rows: list, cap: float = 3.0, cpus: int = 16) -> None:
+        """測りのファイル（道具が書く形）を置いて、 環境変数で名指しする。 rows は [測った時刻, 倍, load average, 探りの遅れ]。"""
+        doc = {"cap": cap, "cpus": cpus, "every": 5.0, "samples": rows}
+        self.load.write_text(json.dumps(doc), encoding="utf-8")
+        os.environ[E.LOAD_ENV] = str(self.load)
+
+    def busy(self, factor: float) -> None:
+        """これから始める上限に数える測りを 1 回置く（時刻は先にする）。"""
+        self.publish([[time.monotonic() + 3600, factor, 40.0, 1.2]])
+
+    def test_without_the_samples_nothing_is_stretched(self) -> None:
+        """環境変数が無い・ファイルが無い・読めない・混んでいない（どの回も 1）ときは 1（今の上限のまま）。"""
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.assertEqual(E.time_stretch(0.0)["samples"], 0)
+        os.environ[E.LOAD_ENV] = str(self.tmp / "none.json")
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.load.write_text("{", encoding="utf-8")
+        os.environ[E.LOAD_ENV] = str(self.load)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.publish([[10.0, 1.0, 4.0, 1.0], [20.0, 1.0, None, None]])
+        st = E.time_stretch(0.0)
+        self.assertEqual((st["factor"], st["samples"]), (1.0, 2))
+        self.assertEqual(E.stretch_words(E.limit_record(180.0, st, 10.0)), "")
+
+    def test_the_factor_is_the_mean_of_the_samples_after_the_start(self) -> None:
+        """上限を数え始めてから後の回の倍の平均。 前の回は使わない。"""
+        self.publish([[100.0, 3.0, 48.0, None], [300.0, 2.0, 32.0, 1.5], [400.0, 1.0, 4.0, 1.1]])
+        st = E.time_stretch(200.0)
+        self.assertEqual((st["factor"], st["samples"], st["cpus"]), (1.5, 2, 16))
+        self.assertAlmostEqual(st["load"], 18.0)
+        self.assertAlmostEqual(st["probe"], 1.3)
+        self.assertEqual(E.time_stretch(50.0)["factor"], 2.0)
+        self.assertEqual(E.time_stretch(500.0)["factor"], 1.0)
+
+    def test_the_factor_is_capped(self) -> None:
+        """どれほど混んでいても 3 倍まで（道具の上限が小さければ、 その値まで）。"""
+        self.assertEqual(E.STRETCH_MAX, 3.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]])
+        self.assertEqual(E.time_stretch(0.0)["factor"], 3.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]], cap=2.0)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 2.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]], cap=9.0)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 3.0)
+
+    def test_a_stuck_check_stops_at_the_stretched_limit(self) -> None:
+        """延ばした上限（0.5 秒 × 2 倍 = 1 秒）で待つのをやめる。 早く終わる検査は待たない。"""
+        self.busy(2.0)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        t0 = time.monotonic()
+        stopped, rec = E.wait_stretched(proc, 0.5, every=0.1)
+        took = time.monotonic() - t0
+        self.assertTrue(stopped)
+        self.assertGreaterEqual(took, 0.95)
+        self.assertLess(took, 6)
+        self.assertEqual((rec["base"], rec["factor"], rec["allowed"], rec["over_base"]), (0.5, 2.0, 1.0, True))
+        quick = subprocess.Popen([sys.executable, "-c", "pass"])
+        stopped, rec = E.wait_stretched(quick, 30.0, every=0.1)
+        self.assertFalse(stopped)
+        self.assertEqual(quick.returncode, 0)
+        self.assertFalse(rec["over_base"])
+
+    def slow_test(self, secs: float) -> None:
+        """いつも secs 秒かかり、 守りを壊すと落ちる試験。"""
+        self.write("test_slow.py", "import time\nimport unittest\nfrom pkg.guard import ok\n\n\n"
+                                   "class T(unittest.TestCase):\n"
+                                   "    def test_negative_is_refused(self):\n"
+                                   f"        time.sleep({secs})\n"
+                                   "        self.assertFalse(ok(-1))\n")
+
+    def test_a_slow_row_on_a_busy_machine_runs_on_and_is_reported(self) -> None:
+        """行の上限 1.5 秒・混み具合 3 倍なら、 2.5 秒の行（と壊す前の確かめ）を止めずに流し、 延ばした倍と根拠を出す。
+        混んでいなければ、 同じ行は時間で止める。"""
+        self.slow_test(2.5)
+        code, out = self.main(check="test_slow", row_timeout=1.5)
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        self.busy(3.0)
+        code, out = self.main(check="test_slow", row_timeout=1.5)
+        self.assertEqual(code, 0, out)
+        self.assertIn("行 1 つの上限: 1.5 秒（機械が混んでいる間は、 正本の検査の道具の測りで 3 倍まで延ばす。 #607）", out)
+        self.assertRegex(out, r"\n  OK  守り: 負の数も通す → test_slow は落ちた（[0-9.]+ 秒）\n"
+                              r"        行 1 つの上限 1\.5 秒を超えて流した（上限 1\.5 秒を、 機械の混み具合で 3\.00 倍の "
+                              r"\d+ 秒に延ばした。 流している間の 1 回の測りの平均: load average 40\.0・CPU 16・"
+                              r"探りの遅れ 1\.20 倍。 3 倍で頭打ち）\n")
+        self.assertIn("\n機械の混み具合で行の上限を延ばして流した行: 1 件（延ばす前の上限 1.5 秒を超えた。", out)
+        self.assertEqual(set(E.seconds_of([out])[0]), {"test_slow"}, "秒の表を作る道具が行を読めない")
+        self.assertNotIn("時間の上限", out)
+
+    def test_a_stopped_row_on_a_busy_machine_names_the_stretched_limit(self) -> None:
+        """延ばした上限（1 秒 × 2 倍）でも終わらない行は時間で止め（合格にしない）、 延ばした倍と根拠を名指しする。"""
+        self.write("test_hang.py", _hang_test(self.pids, 10))
+        self.busy(2.0)
+        rows = [("守り: 長く止まる", "pkg/guard.py", "return x > 0", "return True", "test_hang")]
+        with mock.patch.object(E, "STOP_GRACE", 0.5):
+            code, out = self.main(rows=rows, row_timeout=1.0)
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        m = re.search(r"  TO  守り: 長く止まる → test_hang は\*\*時間で止めた\*\*（([0-9.]+) 秒。 行 1 つの上限 1 秒）", out)
+        self.assertIsNotNone(m, out)
+        self.assertGreaterEqual(float(m.group(1)), 1.9, out)
+        self.assertLess(float(m.group(1)), 10, out)
+        self.assertIn("  守り: 長く止まる: test_hang は 2 秒を過ぎたので止めた（上限 1 秒を、 機械の混み具合で 2.00 倍の"
+                      " 2 秒に延ばした。 流している間の 1 回の測りの平均: load average 40.0・CPU 16・探りの遅れ 1.20 倍）"
+                      "（守りを確かめていない）", out)
+        self.assertNotIn("時間の上限", out)
 
 
 class StopTest(_Repo, unittest.TestCase):

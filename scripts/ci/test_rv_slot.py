@@ -11,6 +11,8 @@
   ・命令が残した後ろの処理を止める。 止められたら命令の組を止めて枠を返す（128 + 合図の番号）
   ・環境を変えずに命令へ渡す（正本の検査の道具の読み込みが外す GIT_ の変数も）
   ・引数の誤り・枠の数を超える `--slots`・使えない枠の数の環境変数は 125、 見つからない命令は 127
+  ・`count` は、 流れている正本の検査の上の層の数だけを出す。 包みの shell・名前が命令の文に入っただけの process・
+    上の層の検査の子孫（試験の中で起こす検査）は数えない（#619）
 
 錠の置き場は試験ごとの一時の置き場（`MIRUME_RV_LOCK_DIR`）で、 本物の利用者の置き場に触れない。
 """
@@ -274,6 +276,64 @@ class ArgumentTest(Base):
         p = self.run_tool("run", "--help")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("--slots", p.stdout)
+
+
+class CountTest(unittest.TestCase):
+    """`count` は、 流れている正本の検査の上の層の数だけを出す（#619）。"""
+
+    RV = "/w/scripts/ci/run_required_verification.py"
+
+    def test_wrappers_and_checks_inside_a_check_are_not_counted(self) -> None:
+        """1 本の検査（包みの shell → 検査 → 段の shell → 試験 → 試験の中の検査、 道具用の venv で流し直した検査）は 1。"""
+        procs = {
+            5: (1, ["bash", "-c", f"cd /w && nice -n 10 python3 {self.RV} --head x"]),
+            10: (5, ["python3", "-u", self.RV, "--head", "x"]),
+            11: (10, ["/c/required-verification-venv/bin/python3", self.RV, "--head", "x"]),
+            20: (11, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "/t/step.sh"]),
+            21: (20, ["python3", "-m", "unittest", "scripts.ci.test_run_required_verification"]),
+            22: (21, ["/usr/bin/python3", self.RV, "--work", "/t/w"]),
+            30: (1, ["grep", "-c", "[r]un_required_verification.py /home"]),
+            31: (1, ["python3", "-c", f"print('{self.RV}')"]),
+            32: (1, ["bash", self.RV]),
+        }
+        self.assertEqual(S.top_checks(procs), [10])
+        # 別の上の層の検査（親が検査でない）は数える。 親を辿れない（親が消えた）物も上の層
+        procs[40] = (1, ["python3", "-X", "utf8", self.RV, "--head", "y"])
+        procs[41] = (999, ["python3.12", self.RV])
+        self.assertEqual(S.top_checks(procs), [10, 40, 41])
+
+    def test_it_reads_the_real_processes(self) -> None:
+        """本物の process で: 包みの shell の下の検査を 1 つと数え、 その子の検査を数えない。"""
+        with tempfile.TemporaryDirectory() as td:
+            tool = Path(td) / S.RV_NAME
+            tool.write_text("import subprocess, sys, time\n"
+                            "if sys.argv[1:] == ['top']:\n"
+                            "    subprocess.Popen([sys.executable, __file__, 'child'])\n"
+                            "time.sleep(30)\n", encoding="utf-8")
+            wrap = subprocess.Popen(["bash", "-c", f'"{sys.executable}" "{tool}" top; true'], start_new_session=True)
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    mine = {pid: v for pid, v in S._procs().items() if S._is_rv(v[1]) and str(tool) in v[1]}
+                    if len(mine) == 2 or time.monotonic() > deadline:
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(len(mine), 2, mine)
+                # 包みの shell から下だけで数える（この試験を正本の検査の中で流すと、 外の検査が親の並びにいて、 試験の
+                # 検査は正しく上の層でなくなる）。 親の番号は /proc から読んだまま
+                procs = S._procs()
+                tree = {pid: v for pid, v in procs.items() if pid in mine or pid == wrap.pid}
+                tops = S.top_checks(tree)
+                self.assertEqual(len(tops), 1, mine)
+                self.assertEqual(procs[tops[0]][0], wrap.pid, "上の層は、 包みの shell の子の検査")
+            finally:
+                os.killpg(wrap.pid, signal.SIGKILL)
+                wrap.wait()
+
+    def test_the_command_prints_one_number(self) -> None:
+        r = subprocess.run([sys.executable, str(TOOL), "count"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"\A[0-9]+\n\Z")
 
 
 class SharedPartsTest(unittest.TestCase):

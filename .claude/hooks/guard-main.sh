@@ -26,6 +26,11 @@
 #   - **Product Release のタグは人（Core の maintainer）が打つ。** Agent の
 #     `git tag` の作成・削除・付け替えと、 タグの push・削除を止める
 #     （一覧と確かめは通す。 人が自分のターミナルで打つタグは止めない）
+#   - **効いているガードと設定・読み込み元の clone は、 shell の命令でも git でも書き換えさせない**（#594）。
+#     読み込み元の clone の作業ツリーの中のファイルは、 Edit・Write でも書き換えさせない（利用者の選択 10-a）。
+#     どこが「効いている」かは、 下の「効いているガードと設定・読み込み元の clone・外から渡す git の設定・門の印の行」。
+#     外から渡す git の設定（GIT_CONFIG_* など）があるときの git の書き込みと、 門の決まりの裏打ち
+#     （`Human Verification:`・`Human Adjudication:` で始まる行を書く gh・git の文と、 head を固定しない gh pr merge）も止める
 #
 # **守るのは、 作業 Branch の形でない Branch すべて**（development-docs #220）。 作業 Branch は
 # `feature/`・`fix/`・`experiment/` で始まる名前（Issue 番号つき。 開発の手順の Branch の名前）。
@@ -78,9 +83,12 @@ fi
 # **拒否の向きにしか効かない。**
 [ -z "${MIRUME_GUARD_TEST_INTERNAL_ERROR:-}" ] || exit 3
 
+RS_HINT="読み込み元の clone（家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定のフックが指すガードの clone）は main のまま変えず、 \`git -C <道> pull --ff-only\` だけで最新にします（個人の設定のフックがこの clone のガードを流し、 共通ルールもここから読むため）。 直すときは、 その clone の中で \`python3 ~/.claude/scripts/work-setup.py worktree <Issue 番号> <feature|fix|experiment> <短い説明>\` で Issue ごとの作業ツリーを作り、 そこで直して Pull Request にしてください。"
 TAG_HINT_NEW="新しい Product Release のタグは、 Core の maintainer（人）が自分のターミナルで打ちます。 Agent は命令の案と確かめだけを出してください。"
 TAG_HINT_KEEP="タグは消さない・動かさない（LEGACY を含む）。 Agent は、 タグの push・削除・付け替えの命令も、 その案も出しません。"
 RELEASE_HINT="GitHub Release は、 人も Agent も手で作らない・変えない・消さない。 今は GitHub Actions を使わないので、 CI も Release を作りません（作る仕組みは後で決める）。"
+# gh の組み込みの命令（下の Python の GH_TOP と同じ。 ほかは別名か拡張）
+GH_TOP_LIST="agent-task alias api attestation auth browse cache codespace completion config copilot discussion extension gist gpg-key help issue label licenses org pr preview project release repo ruleset run search secret skill ssh-key status variable version workflow"
 
 # $1 が $2 の略（$3 文字以上の頭）か。 git は紛れの無い旗の略を受け付ける（--tag・--del など）
 prefix_of() { [ "${#1}" -ge "$3" ] && [ "${2#"$1"}" != "$2" ]; }
@@ -191,8 +199,10 @@ core_dest_check() {
 
 # $1 が git の組み込みの子命令か（git は別名より組み込みを先に使う）。 一覧を取れない git では偽（別名を解く側・
 # 止める側へ倒す。 #472）
+_GIT_BUILTINS=""                             # 一覧を 1 度だけ取る（同じ処理の中で git は替わらない）
 is_git_builtin() {
-  case " $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac
+  [ -n "$_GIT_BUILTINS" ] || _GIT_BUILTINS=" $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') "
+  case "$_GIT_BUILTINS" in *" $1 "*) return 0 ;; esac
   return 1
 }
 # git の組み込みの子命令の一覧を取れるか（取れない git では、 別名を解く前の子命令でも調べる。 #472）
@@ -267,6 +277,31 @@ if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
                             tag = "@@FILE@@"
                 except (OSError, UnicodeDecodeError, ValueError):
                     pass
+    # **読み込み元の clone の作業ツリーの中は、 Edit・Write で書かせない**（#594。 2026-12-23 の利用者の選択 10-a）。
+    # 読み込み元の clone は、 家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定のフックが指す
+    # ガードの clone（下の命令の照らしの _rs_roots と同じ。 実の道で比べる）。 そこから作った作業ツリーは当たらない
+    import os, re
+    home = os.environ.get("HOME") or ""
+    if p and home and tag == "@@FILE@@":
+        roots = {os.path.realpath(os.path.join(home, "MirumeAI", n)) for n in ("development-docs", ".github")}
+        for n in ("settings.json", "settings.local.json"):
+            try:
+                with open(os.path.join(home, ".claude", n), encoding="utf-8", errors="replace") as f:
+                    t = f.read(1 << 20)
+            except OSError:
+                continue
+            for m in re.finditer(r"([^\s\"\x27`;|&<>()=\\]+)/\.claude/hooks/", t):
+                q = m.group(1)
+                for k in ("${HOME}", "$HOME", "~"):
+                    if q == k or q.startswith(k + "/"):
+                        q = home + q[len(k):]
+                        break
+                if q.startswith("/"):
+                    roots.add(os.path.realpath(q))
+        ab = os.path.normpath(os.path.abspath(os.path.expanduser(raw.replace("\\", "/"))))
+        for real in (ab, os.path.realpath(ab)):
+            if any(real == r or real.startswith(r.rstrip("/") + "/") for r in roots):
+                tag = "@@RSFILE@@"
     print(tag + p)
 else:
     print("@@CMD@@" + str(ti.get("command") or ""))
@@ -276,7 +311,7 @@ else:
 # 何も出さずに終わる）。 決まった印で始まる出力のときだけ先へ進む。
 case "$CMD" in
   "@@PARSE_ERROR@@") deny "入力を解釈できない" "" ;;
-  "@@FILE@@"*|"@@CMD@@"*|"@@DEVYAML@@"*) ;;
+  "@@FILE@@"*|"@@CMD@@"*|"@@DEVYAML@@"*|"@@RSFILE@@"*) ;;
   *) deny "python3 の出力を読めない（python3 が正しく動いていない）" "python3 -c 'print(1)' が動くかを確かめてください。" ;;
 esac
 
@@ -286,7 +321,13 @@ esac
 # settings.local.json に disableAllHooks を書くと、個人設定のガードまで止まるため、同じく守る。
 # ガードの変更は MirumeAI/.github の Pull Request で案を出し、人の承認（Human Adjudication）と
 # merge の後に、正本（.github の main）から写して同期する。人が手でファイルを写す必要はない。
+# Edit・Write はどの .claude/ の物も止める。 shell の命令は、 効いている物（家・読み込み元の clone・いまのセッションの
+# project・作業 Branch でない checkout の物）への書き込みだけを止め、 作業 Branch の作業ツリーの写しへの写し（案を
+# Pull Request にする道）は通す（#594。 下の「効いているガードと設定・読み込み元の clone…」）。 読み込み元の clone の
+# 作業ツリーの中は、 Edit・Write も shell の命令も、 どのファイルでも止める（上の入力の読み方の @@RSFILE@@。 #594）。
 case "$CMD" in
+  "@@RSFILE@@"*)
+    deny "読み込み元の clone の作業ツリーのファイルの書き換え: ${CMD#@@RSFILE@@}" "$RS_HINT" ;;
   "@@DEVYAML@@"*)
     deny "案件のフォルダの versions.dev.yaml の書き込み: ${CMD#@@DEVYAML@@}" \
          "案件のフォルダには versions.dev.yaml を置きません（管理者も作業者も。 MirumeAI/development-docs#1209 の決定 4-a）。 Release していない Core を製品と試すのは、 プラットフォームのセッションが ~/.cache/mirumeai/try/ の下で行います。 マシンビジョンの実機 PC の組（同じ場所の versions.yaml が core_set: machine_vision）は通します。" ;;
@@ -1095,7 +1136,8 @@ if len(seen) > CD_MAX:
 #     （置換の中・包みの中・shell に渡す heredoc の中も）にあるか
 # 読めない形で書き込みがあれば、 下で場所を読み解かずに止める。 読める形（移動と `&&`・`;` の並び）だけは、
 # 移った先を実際の dir で追い、 git・gh ごとの場所を下に渡す
-GIT_WRITE = {'commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'push', 'update-ref'}
+GIT_WRITE = {'commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'push', 'update-ref', 'send-pack', 'http-push'}
+WRITE_OPS = {'>', '>>', '>|', '<>', '&>', '>&'}    # 書き先を取る向け先（`>&` は fd の数でない先のとき。 #594 の G-3）
 GIT_GLOBAL_ARG = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--attr-source',
                   '--config-env'}
 GIT_GLOBAL_NOARG = {'-p', '--paginate', '-P', '--no-pager', '--no-replace-objects', '--no-lazy-fetch',
@@ -1176,12 +1218,15 @@ class _Lex:
         self.words, self.subs, self.sep = [], [], ''
         self.cur, self.rd, self.started, self.skip_target = [], True, False, False
         self.pending = []
+        self.rop, self.wtargets = '', {}           # 今の向け先の印と、 命令の番号ごとの書き先の語（#594 の G-3）
         self.run()
 
     def end_word(self):
         if self.started:
             if self.skip_target:
                 self.skip_target = False
+                if self.rop in WRITE_OPS:
+                    self.wtargets.setdefault(len(self.cmds), []).append((''.join(self.cur), self.rd))
             else:
                 self.words.append((''.join(self.cur), self.rd))
         self.cur, self.rd, self.started = [], True, False
@@ -1338,7 +1383,7 @@ class _Lex:
                     self.end_cmd('&&'); i += 2; continue
                 if s.startswith('&>', i):
                     self.end_word(); i += 3 if s.startswith('&>>', i) else 2
-                    self.skip_target = True; continue
+                    self.skip_target, self.rop = True, '&>'; continue
                 self.flags.add('bg'); self.end_cmd('&'); i += 1; continue
             if c == '|':
                 if s.startswith('||', i):
@@ -1371,7 +1416,7 @@ class _Lex:
                     continue
                 if s.startswith('(', i):
                     self.flags.add('group')
-                self.skip_target = True
+                self.skip_target, self.rop = True, op
                 continue
             self.started = True
             if c == "'":
@@ -1591,16 +1636,57 @@ def _git_write(args):
     return False
 
 
+GH_BOOL = {'-h', '--help', '--version'}          # gh の値を取らない頭の旗（ほかの旗は、 cobra と同じく値を取ると見る）
+
+
+def _gh_cmds(vals):
+    """gh の後ろの語の並びから、 命令の語（と、 その位置）の並び。 cobra と同じく、 子命令の前と間の旗を値ごと
+    飛ばす（`=` の無い長い旗と 2 字の短い旗は、 GH_BOOL でなければ次の語を値と見る）。 `--` の後は命令の語でない
+    （#594 の G-1。 `gh -R o/r release create` は release の create）"""
+    out, i = [], 0
+    while i < len(vals):
+        v = vals[i]
+        if v == '--':
+            break
+        if v.startswith('-'):
+            if '=' not in v and v not in GH_BOOL and (v.startswith('--') or len(v) == 2):
+                i += 1
+        else:
+            out.append((v, i))
+        i += 1
+    return out
+
+
+def _gh_merge_unpinned(vals):
+    """gh pr merge の語（vals）が、 head を固定しない merge か（`--match-head-commit` の値が無い。 自動の merge を
+    外すだけの `--disable-auto` は merge しないので除く。 #594 の G-5）"""
+    if '--disable-auto' in vals:
+        return False
+    for k, v in enumerate(vals):
+        if v == '--match-head-commit' and k + 1 < len(vals) and vals[k + 1]:
+            return False
+        if v.startswith('--match-head-commit=') and len(v) > len('--match-head-commit='):
+            return False
+    return True
+
+
 def _gh_write(args):
     """gh の後ろの語の並びが、 下のガードが止める書き込みの類か（読めない引数は、 その類なら書き込みと見る）"""
     if not args:
         return False
-    sub, sr = args[0]
-    if not sr:
+    allv = [v for v, r in args]
+    cmds = _gh_cmds(allv)
+    if not cmds:
+        return any(not r for v, r in args)        # 旗だけ（読めない語があれば止める側）
+    sub, si = cmds[0]
+    if not args[si][1]:
         return True
-    rest = args[1:]
+    rest = args[si + 1:]
     vals = [v for v, r in rest]
-    unread = any(not r for v, r in rest)
+    unread = any(not r for v, r in args)
+    s2 = cmds[1][0] if len(cmds) > 1 else ''
+    if sub == 'alias':                            # 別名を作る（gh の命令の名前が指す物を替える。 #594）
+        return unread or s2 in ('set', 'import')
     if sub == 'api':
         if unread:
             return True
@@ -1613,17 +1699,18 @@ def _gh_write(args):
     if sub == 'repo':
         if unread:
             return True
-        r0 = vals[0] if vals else ''
-        if r0 in ('edit', 'delete', 'archive', 'rename', 'set-default', 'create', 'new', 'fork', 'unarchive'):
+        if s2 in ('edit', 'delete', 'archive', 'rename', 'set-default', 'create', 'new', 'fork', 'unarchive'):
             return True
-        if r0 in ('deploy-key', 'autolink'):
-            return (vals[1] if len(vals) > 1 else '') not in ('list', 'ls', 'view', '')
-        if r0 == 'sync':
+        if s2 in ('deploy-key', 'autolink'):
+            return (cmds[2][0] if len(cmds) > 2 else '') not in ('list', 'ls', 'view', '')
+        if s2 == 'sync':
             skip = False
-            for v in vals[1:]:
+            for v in allv[cmds[1][1] + 1:]:
                 if skip:
                     skip = False; continue
                 if v in ('-b', '--branch', '-s', '--source'):
+                    skip = True
+                elif v in ('-R', '--repo'):
                     skip = True
                 elif not v.startswith('-'):
                     return True
@@ -1631,22 +1718,17 @@ def _gh_write(args):
     if sub in ('secret', 'variable', 'ruleset'):
         return True
     if sub == 'release':
-        skip = False
-        for v, r in rest:
-            if not r:
-                return True
-            if skip:
-                skip = False; continue
-            if v in ('-R', '--repo'):
-                skip = True; continue
-            if v.startswith('-'):
-                continue
-            return v in ('create', 'new', 'delete', 'delete-asset', 'edit', 'upload')
-        return False
+        if len(cmds) > 1 and not args[cmds[1][1]][1]:
+            return True
+        if len(cmds) < 2 and unread:
+            return True
+        return s2 in ('create', 'new', 'delete', 'delete-asset', 'edit', 'upload')
     if sub == 'workflow':
-        return unread or (bool(vals) and vals[0] in ('run', 'enable', 'disable'))
+        return unread or s2 in ('run', 'enable', 'disable')
     if sub == 'pr':
-        return '--admin' in vals or (unread and 'merge' in vals)
+        if any(v == '--admin' or v.startswith('--admin=') for v in allv):
+            return True
+        return (unread and 'merge' in allv) or (s2 == 'merge' and _gh_merge_unpinned(allv))
     return False
 
 
@@ -1849,6 +1931,626 @@ def _place_lines(cmds):
     return out
 
 
+# ---- 効いているガードと設定・読み込み元の clone・外から渡す git の設定・門の印の行（#594） ----
+# 命令の文の全体（置換・包み・shell に渡す heredoc の中も）を読み、 次を止める理由を決める（下の bash が拒否する）:
+#   - G-3: 効いているガードと設定への shell の書き込み（向け先・tee・sed -i・cp・mv・ln・install・rsync・rm・chmod・
+#     dd・python などのコードの書き込み・読むだけの命令でない命令が指す道）。 「効いている」物は、 Claude Code が読むか、
+#     個人の設定のフックが流す物:
+#       - 家の .claude/（settings.json・settings.local.json・hooks/）
+#       - 読み込み元の clone（家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定のフックが指す
+#         ガードの clone）の .claude/settings.json・settings.local.json・hooks/（Branch によらない）
+#       - いまのセッションの project（CLAUDE_PROJECT_DIR）の同じ物
+#       - 作業 Branch（feature/・fix/・experiment/）でない checkout（main・枝の外など）と、 Git の外の dir の同じ物
+#         （そこで起動したセッションが読む）
+#     効いていない（Pull Request のために shell で直してよい）のは、 作業 Branch の checkout の中の写しで、 上の家・
+#     読み込み元の clone・いまのセッションの project でない物だけ。 Claude の Edit・Write は、 前と同じく、 どの
+#     .claude/hooks/・settings*.json も止める（上の「ファイル編集の保護」）
+#   - G-2 の一部: 読み込み元の clone の作業ツリーの中（.git も。 共通ルールの CLAUDE.md などの決まりの文書を含む）への
+#     shell の書き込み（2026-12-23 の利用者の選択 10-a。 Edit・Write は上の「ファイル編集の保護」で止める）。 中で何を
+#     書くか読めない道具とスクリプトの引数の道と、 道具が書く __pycache__ は見分けない
+#   - G-3 の一部: 個人の設定のフックを入れる・外す道具（install-user-hooks.py）を、 見るだけの形でなく流す
+#   - G-4: 外から渡す git の設定（GIT_CONFIG_*・HOME・XDG_CONFIG_HOME の代入と export、 -c include.*・includeIf.*・
+#     branch.<名前>.merge・remote・pushRemote・remote.pushDefault、 --config-env）があるときの git の書き込み
+#   - G-5: `Human Verification:`・`Human Adjudication:` で始まる行（頭の空白・引用の > ・箇条の印・太字の印は飛ばす）を、
+#     gh の pr・issue の comment・create・edit、 pr review・merge の本文と題と、 git commit の文に書く形（値・読める
+#     本文のファイル・同じ文の heredoc の本文）
+# 道が読めない（$ のある道・移った先を読めない後の相対の道）ときは、 当てない（誤って止めない側。 決まりの文に任せる）
+CPD = os.environ.get('CLAUDE_PROJECT_DIR', '')
+CFG_NAMES = re.compile(r'GIT_CONFIG(?:_COUNT|_KEY_\w*|_VALUE_\w*|_PARAMETERS|_GLOBAL|_SYSTEM)?|HOME|XDG_CONFIG_HOME')
+EXPORTS = {'export', 'declare', 'typeset', 'readonly', 'local'}
+HV = re.compile(r'^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+)?(?:\*\*|__)?human[ \t]+(?:verification|adjudication)[ \t]*'
+                r'(?:\*\*|__)?[ \t]*[:：]', re.I | re.M)
+HV_GH = {('pr', 'comment'), ('issue', 'comment'), ('pr', 'create'), ('pr', 'edit'), ('issue', 'create'),
+         ('issue', 'edit'), ('pr', 'review'), ('pr', 'merge')}
+# 道を読むだけの命令（指す道を書き換えない。 書き込みの旗がある sed・awk・sort・uniq・find などは下で別に見る）
+READ_HEADS = {'cat', 'bat', 'batcat', 'less', 'more', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack',
+              'wc', 'ls', 'tree', 'stat', 'file', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum',
+              'md5sum', 'b2sum', 'cksum', 'sum', 'shasum', 'cmp', 'diff', 'diff3', 'sdiff', 'colordiff', 'delta', 'od',
+              'xxd', 'hexdump', 'strings', 'jq', 'nl', 'tac', 'rev', 'cut', 'tr', 'column', 'paste', 'join', 'comm',
+              'realpath', 'readlink', 'basename', 'dirname', 'pwd', 'test', '[', '[[', 'echo', 'printf', 'true',
+              'false', ':', 'which', 'type', 'whereis', 'shellcheck', 'du', 'df', 'lsattr', 'getfacl', 'namei',
+              'sleep', 'date', 'printenv', 'id', 'whoami', 'unset', 'read', 'set', 'source', '.', 'mkdir', 'code',
+              'sed', 'awk', 'gawk', 'mawk', 'sort', 'uniq', 'find', 'tar', 'bsdtar', 'gtar', 'unzip', 'yq', 'curl',
+              'wget', 'dd', 'zip'} | EXPORTS
+CODE_WRITE = re.compile(r'''open\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*(?:mode\s*=\s*)?[rbtRBT]?['"][rbt]*[wax+]'''
+                      r'''|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]'''
+                      r'''|\bos\.(?:remove|unlink|rename|renames|replace|symlink|link|chmod|lchmod|truncate|rmdir|removedirs)\s*\('''
+                      r'''|\bshutil\.(?:copy\w*|move|rmtree|chown)\s*\('''
+                      r'''|\.(?:write_text|write_bytes|unlink|rename|symlink_to|hardlink_to|touch|chmod|rmdir)\s*\('''
+                      r'''|\bjson\.dump\s*\(''')
+OTHER_WRITE = re.compile(r'>|\b(?:write\w*|unlink\w*|rename\w*|symlink\w*|chmod\w*|copy\w*|move|rmtree|truncate|rm|rmSync|'
+                         r'appendFile\w*|FileUtils)\b')
+PATH_LIT = re.compile(r'(?:~|\$\{?HOME\}?)?[A-Za-z0-9_./~-]*\.(?:claude|git)(?![A-Za-z0-9_-])[A-Za-z0-9_./-]*')
+SCAN_MAX = 256                                     # 調べる書き先の数の上限（超えたら止める）
+_scan_n = [0]
+HV_SEEN, CFG_EXT = [False], ['']
+
+
+def _rp(p):
+    try:
+        return os.path.realpath(p)
+    except Exception:
+        return p
+
+
+def _is_work(b):
+    return bool(re.match(r'(?:feature|fix|experiment)/.', b or ''))
+
+
+def _rs_roots():
+    """読み込み元の clone の根（実の道）。 家の下の MirumeAI/development-docs・MirumeAI/.github と、 個人の設定の
+    フックが指すガードの clone（家の .claude/settings.json・settings.local.json の `<道>/.claude/hooks/`）"""
+    if not HOME:
+        return []
+    out = {_rp(os.path.join(HOME, 'MirumeAI', n)) for n in ('development-docs', '.github')}
+    for n in ('settings.json', 'settings.local.json'):
+        try:
+            with open(os.path.join(HOME, '.claude', n), encoding='utf-8', errors='replace') as f:
+                t = f.read(1 << 20)
+        except OSError:
+            continue
+        for m in re.finditer(r'''([^\s"'`;|&<>()=\\]+)/\.claude/hooks/''', t):
+            p = m.group(1)
+            for k in ('${HOME}', '$HOME', '~'):
+                if p == k or p.startswith(k + '/'):
+                    p = HOME + p[len(k):]
+                    break
+            if p.startswith('/'):
+                out.add(_rp(p))
+    return sorted(out)
+
+
+RS = _rs_roots()
+_GT = {}
+
+
+def _git_tb(d):
+    """d（ある dir）の Git の作業ツリーの根（実の道）と今の Branch（枝の外・読めなければ ''）。 Git の外は (None, '')"""
+    if d not in _GT:
+        r = (None, '')
+        try:
+            p = subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                               timeout=10)
+            if p.returncode == 0 and p.stdout.strip():
+                b = subprocess.run(['git', '-C', d, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+                                   capture_output=True, text=True, timeout=10)
+                r = (_rp(p.stdout.strip()), b.stdout.strip() if b.returncode == 0 else '')
+        except Exception:
+            pass
+        _GT[d] = r
+    return _GT[d]
+
+
+def _effective(D):
+    """D（.claude を持つ dir）の設定とフックが効いているか（上の「効いている」物）"""
+    r = _rp(D)
+    if (HOME and r == _rp(HOME)) or r in RS or (CPD and r == _rp(CPD)):
+        return True
+    e = r
+    while e != '/' and not os.path.isdir(e):
+        e = os.path.dirname(e)
+    top, br = _git_tb(e)
+    return top is None or not _is_work(br)
+
+
+def _prot(q):
+    """絶対の道 q が、 効いているガードと設定（.claude そのもの・settings.json・settings.local.json・hooks/ とその下）
+    か、 読み込み元の clone の作業ツリーの中（.git も。 #594 の利用者の選択 10-a）なら理由。 違えば None。 ガードと設定の
+    名前は Edit・Write の保護と同じく、 大文字と小文字と、 各部分の末尾の空白と点を見ない"""
+    comps = q.split('/')
+    for k in range(1, len(comps)):
+        c = comps[k].lower().rstrip(' .') or comps[k]
+        if c != '.claude':
+            continue
+        D = '/'.join(comps[:k]) or '/'
+        rest = [x.lower().rstrip(' .') or x for x in comps[k + 1:] if x]
+        if (not rest or rest[0] == 'hooks' or (len(rest) == 1 and rest[0] in ('settings.json', 'settings.local.json'))) \
+                and _effective(D):
+            return 'guard', '効いているガード・設定（' + q + '）'
+    if any(q == r or q.startswith(r.rstrip('/') + '/') for r in RS):
+        return 'rs', '読み込み元の clone の作業ツリー（' + q + '）'
+    return None
+
+
+def _absp(p, cwd):
+    """命令の語の道を絶対の道にする（頭の ~/ は家の道。 相対の道で、 移った先を読めないときは None）"""
+    if not p:
+        return None
+    if p == '~' or p.startswith('~/'):
+        if not HOME:
+            return None
+        p = HOME + p[1:]
+    if p.startswith('/'):
+        return os.path.normpath(p)
+    if cwd is None:
+        return None
+    return os.path.normpath(os.path.join(cwd, p))
+
+
+def _hit(p, cwd):
+    """書き先の語 p が当たる守り（_prot。 書いたままの道と、 リンクを辿った道で見る）"""
+    a = _absp(p, cwd)
+    if a is None:
+        return None
+    _scan_n[0] += 1
+    if _scan_n[0] > SCAN_MAX:
+        return 'guard', '調べる書き先が多すぎる（' + str(SCAN_MAX) + ' を超えた）'
+    for q in dict.fromkeys((a, _rp(a), os.path.join(_rp(os.path.dirname(a)), os.path.basename(a)))):
+        r = _prot(q)
+        if r:
+            return r
+    return None
+
+
+def _anc(p, cwd, deep=False):
+    """dir の語 p が、 効いている .claude（家・読み込み元の clone・いまのセッションの project の物。 deep なら p の
+    すぐ下の物も）を中に持つか、 p そのものが当たるか（まとめて写す・消す・広げる先と元）"""
+    a = _absp(p, cwd)
+    if a is None:
+        return None
+    r = _rp(a)
+    pre = '/' if r == '/' else r + '/'
+    for c in [HOME] + RS + [CPD]:
+        if c and (_rp(c).rstrip('/') + '/.claude/').startswith(pre):
+            return 'guard', '効いているガード・設定を中に持つ dir（' + a + '）'
+    if deep and os.path.isdir(os.path.join(r, '.claude')) and _effective(r):
+        return 'guard', '効いているガード・設定を中に持つ dir（' + a + '）'
+    return _hit(p, cwd)
+
+
+def _pos(args, valued=()):
+    """旗でない読めた語の並び（valued の旗の値は飛ばす。 `--` の後はすべて語）"""
+    out, i, dd = [], 0, False
+    while i < len(args):
+        v, r = args[i]
+        if not dd and r and v == '--':
+            dd = True
+        elif not dd and r and v.startswith('-') and v != '-':
+            if v in valued:
+                i += 1
+        elif r:
+            out.append(v)
+        i += 1
+    return out
+
+
+def _has(args, shorts='', longs=()):
+    """短い旗のまとまりに shorts の字があるか、 長い旗が longs のどれか（= の形も）か"""
+    for v, r in args:
+        if not r or v in ('-', '--') or not v.startswith('-'):
+            continue
+        if v.startswith('--'):
+            if v.split('=', 1)[0] in longs:
+                return True
+        elif any(ch in v[1:] for ch in shorts):
+            return True
+    return False
+
+
+def _opt_val(args, names):
+    """旗 names の値（`-t DIR`・`--target-directory=DIR`・`-tDIR`）の並び"""
+    out = []
+    for i, (v, r) in enumerate(args):
+        if not r:
+            continue
+        for n in names:
+            if v == n:
+                if i + 1 < len(args) and args[i + 1][1]:
+                    out.append(args[i + 1][0])
+            elif n.startswith('--') and v.startswith(n + '='):
+                out.append(v[len(n) + 1:])
+            elif not n.startswith('--') and len(n) == 2 and v.startswith(n) and len(v) > 2 and not v.startswith('--'):
+                out.append(v[2:])
+    return out
+
+
+def _first(rs):
+    return next((r for r in rs if r), None)
+
+
+def _inplace(h, args):
+    """sed・perl の、 ファイルをその場で書き換える旗（-i・-i.bak・--in-place。 値を取らない旗のまとまりの中の -i
+    〔sed -ni・perl -pi など〕も）があるか。 値を取る旗の値の中の i（perl -Mstrict など）は見ない"""
+    pre = r'-[nrEsuz]*i' if h == 'sed' else r'-[nplawsuUtTWX]*i'
+    return any(r and (v == '--in-place' or v.startswith('--in-place=') or re.match(pre, v)) for v, r in args)
+
+
+def _gen(words, cwd):
+    """読むだけの命令でない命令の語が指す道（--旗=道 の道も）。 .claude・.git を含む語だけを見る。 中で何を書くか読めない
+    命令（道具・スクリプト）の引数の道は、 読み込み元の clone の作業ツリーの中の物でも、 .claude・.git を含まなければ
+    当てない（その clone の中で道具を流すときの誤検知を増やさない。 #594）"""
+    out = []
+    for w in words:
+        for p in ([w, w.split('=', 1)[1]] if w.startswith('-') and '=' in w else [w]):
+            lw = p.lower()
+            if '.claude' in lw or '.git' in lw:
+                out.append(_hit(p, cwd))
+    return _first(out)
+
+
+def _lits(text):
+    """text の中の文字列の値のうち、 道に見える物（/ か . を含む。 開く形の 'w' や 'utf-8' などは除く）"""
+    out = []
+    for m in STRLIT.finditer(text):
+        s = m.group(2) if m.group(1) else m.group(4)
+        if s and ('/' in s or '.' in s) and not re.fullmatch(r'[rwxabtU+]{1,4}', s):
+            out.append(s)
+    return out
+
+
+def _write_lits(code, py):
+    """コードの中の、 書く呼び出しが書く先に見える文字列の値。 python では、 関数の形（open(…, 'w')・os.remove(…)・
+    shutil.copy(…) など）はその呼び出しの括弧の中、 メソッドの形（Path(…).write_text(…) など）は直前の 200 字の最後の
+    値。 python でないコード（perl・ruby・node・awk）は、 書き込みの形があればコードの中のすべての値"""
+    if not py:
+        return _lits(code)
+    out = []
+    for m in CODE_WRITE.finditer(code):
+        if m.group(0).startswith('.'):
+            before = _lits(code[max(0, m.start() - 200):m.start()])
+            out += before[-1:]
+            continue
+        i = code.find('(', m.start())
+        if i < 0:
+            continue
+        depth, j, cut = 0, i, []                  # cut: 括弧のすぐ中の , の位置（引数の区切り）
+        while j < len(code) and j - i < 4000:
+            if code[j] == '(':
+                depth += 1
+            elif code[j] == ')':
+                depth -= 1
+                if depth == 0:
+                    break
+            elif code[j] == ',' and depth == 1:
+                cut.append(j)
+            j += 1
+        # shutil.copy・copy2・copyfile・copytree は、 写す元を変えない（写す先の引数だけを見る）
+        start = cut[0] if m.group(0).startswith('shutil.copy') and cut else i
+        out += _lits(code[start:j + 1])
+    return out
+
+
+def _code_hit(code, cwd, py):
+    """python・perl・ruby・node・awk のコードが、 効いているガードと設定へ書くか（コードの中の道と書き込みの形で見る）"""
+    if not (CODE_WRITE if py else OTHER_WRITE).search(code):
+        return None
+    for m in PATH_LIT.finditer(code):
+        p = m.group(0)
+        for k in ('${HOME}', '$HOME'):
+            if p == k or p.startswith(k + '/'):
+                p = (HOME or k) + p[len(k):]
+                break
+        r = _hit(p, cwd)
+        if r:
+            return r
+    for p in (_write_lits(code, py) if RS else ()):  # 読み込み元の clone の作業ツリーの中へ書く呼び出しの道（#594）
+        r = _hit(p, cwd)
+        if r:
+            return r
+    if py and re.search(r'''['"]\.claude['"]''', code) and re.search(r'settings|hooks', code):
+        return 'guard', 'つないだ道の .claude の設定・フックへのコードの書き込み'
+    return None
+
+
+def _cp_like(h, args, cwd):
+    """cp・install・mv・ln・rsync・scp の書き先（と、 mv の動かす元）の当たり"""
+    valued = {'cp': ('-S', '--suffix', '-t', '--target-directory'),
+              'mv': ('-S', '--suffix', '-t', '--target-directory'),
+              'ln': ('-S', '--suffix', '-t', '--target-directory'),
+              'install': ('-m', '--mode', '-o', '--owner', '-g', '--group', '-S', '--suffix', '-t',
+                          '--target-directory'),
+              'rsync': ('-e', '--rsh', '--exclude', '--include', '-f', '--filter', '--exclude-from',
+                        '--include-from', '--files-from', '--rsync-path', '-T', '--temp-dir', '--log-file',
+                        '--partial-dir', '-B', '--block-size', '-M', '--remote-option', '--chown', '--chmod',
+                        '--backup-dir', '--compare-dest', '--copy-dest', '--link-dest'),
+              'scp': ('-P', '-i', '-o', '-F', '-c', '-l', '-S', '-J')}[h]
+    pos = _pos(args, valued)
+    if h == 'install' and _has(args, 'd', ('--directory',)):
+        return _first(_hit(p, cwd) for p in pos)
+    tdir = _opt_val(args, ('-t', '--target-directory')) if h in ('cp', 'mv', 'ln', 'install') else []
+    whole = h in ('cp', 'mv', 'ln', 'install') and _has(args, 'T', ('--no-target-directory',))
+    bulk = h == 'rsync' or (h in ('cp', 'mv') and _has(args, 'rRa', ('--recursive', '--archive'))) \
+        or (h == 'scp' and _has(args, 'r'))
+    if tdir:
+        dests, srcs = tdir, pos
+    elif h == 'ln' and len(pos) == 1:
+        dests, srcs = ['.'], pos
+    elif len(pos) >= 2:
+        dests, srcs = pos[-1:], pos[:-1]
+    else:
+        return None
+    if h == 'mv':                                   # 動かす元も変わる（消える）
+        r = _first(_anc(s, cwd) for s in srcs)
+        if r:
+            return r
+    for d in dests:
+        for s in srcs:
+            base = os.path.basename(s.rstrip('/')) or '.'
+            into = os.path.join(d, base)
+            if bulk:
+                a = _absp(d, cwd)
+                inside = not whole and not s.endswith(('/', '/.')) and a is not None and os.path.isdir(a)
+                r = _anc(into if inside else d, cwd, True)
+            else:
+                r = _hit(d, cwd) or (None if whole else _hit(into, cwd))
+            if r:
+                return r
+    return None
+
+
+def _g3_cmd(h, head, args, cwd):
+    """1 つの命令の書き込みが、 効いているガードと設定（と読み込み元の clone の .git）に当たるか"""
+    vals = [v for v, r in args]
+    # 個人の設定のフックを入れる・外す道具（見るだけの --dry-run・--help と、 効いていない --settings の先は通す）
+    for k, (v, r) in enumerate([(head, True)] + list(args)):
+        if r and v.rsplit('/', 1)[-1] == 'install-user-hooks.py':
+            if any(x in vals for x in ('--dry-run', '-h', '--help')):
+                return None
+            st = _opt_val(args, ('--settings',))
+            if st and not any(_hit(p, cwd) for p in st):
+                return None
+            return 'guard', '個人の設定のフックを入れる・外す道具（install-user-hooks.py）'
+    if h in ('git', 'gh') or h in MOVES:
+        return None
+    if h == 'tee':
+        return _first(_hit(p, cwd) for p in _pos(args, ('--output-error',)))
+    if h in ('cp', 'mv', 'ln', 'install', 'rsync', 'scp'):
+        return _cp_like(h, args, cwd)
+    if h in ('rm', 'unlink', 'shred', 'truncate', 'touch', 'chmod', 'chown', 'chgrp', 'chattr', 'setfacl', 'rmdir'):
+        valued = ('-s', '--size', '-r', '--reference', '-n', '--iterations', '--random-source') \
+            if h in ('truncate', 'shred') else ('-d', '--date', '-t', '-r', '--reference') if h == 'touch' \
+            else ('-m', '-M', '-x', '-X', '--modify', '--remove', '--set', '--set-file') if h == 'setfacl' \
+            else ('--reference', '--from')
+        rec = h not in ('truncate', 'shred', 'touch', 'unlink', 'rmdir') and _has(args, 'rR', ('--recursive',))
+        return _first((_anc(p, cwd) if rec else _hit(p, cwd)) for p in _pos(args, valued))
+    if h == 'dd':
+        return _first(_hit(v[3:], cwd) for v, r in args if r and v.startswith('of='))
+    if h in ('sed', 'perl') and _inplace(h, args):
+        return _first(_hit(p, cwd) for p in _pos(args, ('-e', '--expression', '-f', '--file', '-l', '--line-length',
+                                                         '-E', '-I', '-M', '-m')))
+    if h in ('awk', 'gawk', 'mawk'):
+        if 'inplace' in vals:
+            return _first(_hit(p, cwd) for p in _pos(args, ('-i', '-f', '-v', '-F')))
+        prog = _pos(args, ('-i', '-f', '-v', '-F'))[:1] if not _opt_val(args, ('-f',)) else []
+        return _first(_code_hit(p, cwd, False) for p in prog)
+    if h == 'sort':
+        return _first(_hit(p, cwd) for p in _opt_val(args, ('-o', '--output')))
+    if h == 'uniq':
+        return _first(_hit(p, cwd) for p in _pos(args, ('-f', '-s', '-w', '--skip-fields', '--skip-chars',
+                                                         '--check-chars'))[1:2])
+    if h == 'yq' and _has(args, 'i', ('--inplace',)):
+        return _first(_hit(p, cwd) for p in _pos(args))
+    if h in ('curl', 'wget'):
+        return _first(_hit(p, cwd) for p in _opt_val(args, ('-o', '--output') if h == 'curl'
+                                                        else ('-O', '--output-document', '-o', '--output-file')))
+    if h in ('tar', 'bsdtar', 'gtar'):
+        first = next((v for v, r in args if r), '')
+        if _has(args, 'x', ('--extract', '--get')) or (first and not first.startswith('-') and 'x' in first):
+            return _first(_anc(d, cwd, True) for d in _opt_val(args, ('-C', '--directory')))
+        return None
+    if h == 'unzip':
+        return _first(_anc(d, cwd, True) for d in _opt_val(args, ('-d',)))
+    if h == 'find':                              # 消す・書く旗か、 読むだけでない命令を -exec などで流すとき
+        bad = any(v in ('-delete', '-fprint', '-fprint0', '-fprintf', '-fls') for v in vals)
+        for k, v in enumerate(vals):
+            if v in ('-exec', '-execdir', '-ok', '-okdir') and k + 1 < len(vals):
+                x = vals[k + 1].rsplit('/', 1)[-1]
+                rest = args[k + 2:]
+                if x not in READ_HEADS or (x in ('sed', 'perl') and _inplace(x, rest)) \
+                        or (x in ('awk', 'gawk', 'mawk') and 'inplace' in vals):
+                    bad = True
+        if not bad:
+            return None
+        roots, k = [], 0                          # 探す根（頭の -H・-L・-P・-D・-O の旗の後、 式の前の語）
+        while k < len(args):
+            v, r = args[k]
+            if r and v in ('-H', '-L', '-P'):
+                k += 1; continue
+            if r and v == '-D':
+                k += 2; continue
+            if r and v.startswith('-O'):
+                k += 1; continue
+            if not r or v.startswith(('-', '(', '!', ')')):
+                break
+            roots.append(v); k += 1
+        return _first(_anc(p, cwd) for p in (roots or ['.']))
+    if h == 'zip':
+        return _first(_hit(p, cwd) for p in _pos(args, ('-b', '-n', '-t', '-tt', '-x', '-i'))[:1])
+    if HD_PYTHON.fullmatch(h):
+        code = _opt_val(args, ('-c',))
+        if code:
+            return _code_hit(code[0], cwd, True)
+        pos = _pos(args, ('-W', '-X', '-m', '--check-hash-based-pycs'))
+        mod = _opt_val(args, ('-m',))
+        if mod:
+            return _first(_hit(p, cwd) for p in pos[1:2]) if mod[0] == 'json.tool' else _gen(pos, cwd)
+        return _gen(pos[1:], cwd)                   # 流すスクリプトそのものは読むだけ
+    if h in ('perl', 'ruby', 'node', 'nodejs'):     # コードの旗（-e・-ne・-lane などのまとまりの終わりの e も）の後ろはコード
+        code = []
+        for k, (v, r) in enumerate(args):
+            if not r:
+                continue
+            if v in ('-e', '-E', '-p', '--eval', '--print') \
+                    or (v.startswith('-') and not v.startswith('--') and len(v) > 2 and v[-1] in 'eE'):
+                if k + 1 < len(args) and args[k + 1][1]:
+                    code.append(args[k + 1][0])
+            elif v.startswith(('--eval=', '--print=')):
+                code.append(v.split('=', 1)[1])
+        if code:
+            return _first(_code_hit(c, cwd, False) for c in code)   # 後ろのファイルは読むだけ（-i は上で見た）
+        return _gen(_pos(args, ('-I', '-M', '-m', '-r', '--require'))[1:], cwd)
+    if h in SHELLS:
+        return _gen(_pos(args, ('-o', '-O', '+o', '+O', '--rcfile', '--init-file'))[1:], cwd)
+    if h in READ_HEADS:
+        return None
+    return _gen([v for v, r in args if r], cwd)     # 読むだけの命令でない命令の引数の道（流す命令の名前そのものは見ない）
+
+
+def _hv_cmd(h, args, cwd):
+    """門の印の行（G-5）を、 gh の本文・題か git commit の文の値か、 読める本文のファイルに書く命令か"""
+    vals = [v for v, r in args]
+    base = cwd
+    if h == 'gh':
+        cmds = _gh_cmds(vals)
+        if tuple(c for c, _ in cmds[:2]) not in HV_GH:
+            return None
+        texts, files = ('-b', '--body', '-t', '--title', '--subject'), ('-F', '--body-file')
+    elif h == 'git':
+        if _git_split(vals)[0] != 'commit':
+            return None
+        for d in _opt_val(args[:next((k for k, (v, r) in enumerate(args) if v == 'commit'), 0)], ('-C',)):
+            base = _absp(d, base)
+        texts, files = ('-m', '--message'), ('-F', '--file')
+    else:
+        return None
+    HV_SEEN[0] = True
+    for t in _opt_val(args, texts):
+        if HV.search(t):
+            return 'hv', '門の印の行を書く ' + h + ' の文'
+    for f in _opt_val(args, files):
+        if f == '-':
+            continue                              # 標準入力の本文は、 同じ文の heredoc の本文として下で見る
+        for b in dict.fromkeys((base, cwd, os.getcwd())):
+            p = _absp(f, b)
+            if p and os.path.isfile(p):
+                try:
+                    with open(p, encoding='utf-8', errors='replace') as fh:
+                        if HV.search(fh.read(1 << 20)):
+                            return 'hv', '門の印の行を書く ' + h + ' の文（' + f + '）'
+                except OSError:
+                    pass
+                break
+    return None
+
+
+def _cfg_git(args):
+    """git の全体の旗の、 外から渡す設定（G-4）の名前。 無ければ ''"""
+    i = 0
+    while i < len(args):
+        v, r = args[i]
+        if not r:
+            return ''
+        if v == '-c' and i + 1 < len(args):
+            k = args[i + 1][0].split('=', 1)[0].lower()
+            if not args[i + 1][1] or k.startswith(('include.', 'includeif.')) or k == 'remote.pushdefault' \
+                    or (k.startswith('branch.') and k.endswith(('.merge', '.remote', '.pushremote'))):
+                return '-c ' + (k if args[i + 1][1] else '$…')
+            i += 2; continue
+        if v == '--config-env' or v.startswith('--config-env='):
+            return '--config-env'
+        if v in GIT_GLOBAL_ARG:
+            i += 2; continue
+        if v.startswith('-'):
+            i += 1; continue
+        break
+    return ''
+
+
+def _scan(text, cwd, depth=0):
+    """命令の文を読み、 上の G-3・G-2 の .git・G-5 の止める理由（(種類, 文)）を返す。 G-4 と G-5 の印は控える。
+    読めない文は、 _analyze が書き込みのある読めない形として止めるので、 ここでは見ない"""
+    if depth > 6:
+        return None
+    try:
+        lx = _Lex(text, top=(depth == 0))
+    except Unreadable:
+        return None
+    old, stack = None, []
+    for k, (sep, words, subs) in enumerate(lx.cmds):
+        for v, r in lx.wtargets.get(k, ()):
+            if r:
+                x = _hit(v, cwd)
+                if x:
+                    return x[0], x[1] + 'への向け先'
+        for st in subs:
+            x = _scan(st, cwd, depth + 1)
+            if x:
+                return x
+        ws, envs = _strip_head(words)
+        for e in envs:
+            if CFG_NAMES.fullmatch(e):
+                CFG_EXT[0] = CFG_EXT[0] or e
+        if not ws or not ws[0][1]:
+            continue
+        head = ws[0][0]
+        h = head.rsplit('/', 1)[-1]
+        args = ws[1:]
+        if h in MOVES:
+            new, ok = _move(h, args, cwd, old, stack)
+            if ok:
+                old, cwd = cwd, new
+            continue
+        if h in EXPORTS:
+            for v, r in args:
+                if r and CFG_NAMES.fullmatch(v.split('=', 1)[0]):
+                    CFG_EXT[0] = CFG_EXT[0] or v.split('=', 1)[0]
+        if h == 'git':
+            c = _cfg_git(args)
+            if c:
+                CFG_EXT[0] = CFG_EXT[0] or c
+        if h in SHELLS:                          # 包みの中身（-c の文。 -lc・-ec などのまとまりも。 _analyze と同じ読み方）
+            j = 0
+            while j < len(args) and args[j][1]:
+                v = args[j][0]
+                if v.startswith(('-', '+')) and not v.startswith('--'):
+                    if 'c' in v[1:]:
+                        if j + 1 < len(args) and args[j + 1][1]:
+                            x = _scan(args[j + 1][0], cwd, depth + 1)
+                            if x:
+                                return x
+                        break
+                    j += 2 if v[-1] in 'oO' else 1; continue
+                if v.startswith('--'):
+                    j += 2 if v in ('--rcfile', '--init-file') else 1; continue
+                break
+        if h == 'eval' and all(r for v, r in args):
+            x = _scan(' '.join(v for v, r in args), cwd, depth + 1)
+            if x:
+                return x
+        x = _g3_cmd(h, head, args, cwd) or _hv_cmd(h, args, cwd)
+        if x:
+            return x
+    for k, ts in lx.wtargets.items():              # 命令の語の無い向け先だけの文（`> 道`）
+        if k >= len(lx.cmds):
+            x = _first(_hit(v, cwd) for v, r in ts if r)
+            if x:
+                return x[0], x[1] + 'への向け先'
+    for idx, body, quoted in lx.heredocs:          # shell に渡す本文は命令の文として、 python などに渡す本文はコードとして
+        ws = _strip_head(lx.cmds[idx][1])[0] if idx < len(lx.cmds) else []
+        h = ws[0][0].rsplit('/', 1)[-1] if ws and ws[0][1] else ''
+        if h in SHELLS or h == 'eval' or not ws:
+            x = _scan(body, cwd, depth + 1)
+        elif HD_PYTHON.fullmatch(h):
+            x = _code_hit(body, cwd, True)
+        elif h in ('perl', 'ruby', 'node', 'nodejs'):
+            x = _code_hit(body, cwd, False)
+        else:
+            x = None
+        if x:
+            return x
+    return None
+
+
 LINES = ['\x1f'.join(toks) for toks in chunks + extra if toks]
 try:
     SEG_CX, SEG_WR, CMDS = _analyze(raw)
@@ -1856,7 +2558,16 @@ except Exception:                                 # 読み方が落ちたら、 
     SEG_CX, SEG_WR, CMDS = True, True, []
 PLACE = [] if SEG_CX else ['\x1f'.join(x.replace('\n', ' ').replace('\x1f', ' ') for x in toks)
                            for toks in _place_lines(CMDS)]
-print('@@SEG@@' + '\x1f'.join((str(int(SEG_CX)), str(int(SEG_WR)), str(len(LINES)))))
+try:
+    DENY_WHY = _scan(raw, os.getcwd()) or ('', '')
+    if not DENY_WHY[0] and HV_SEEN[0] and HV.search(raw):
+        DENY_WHY = ('hv', '門の印の行を書く gh・git の文（同じ文の本文）')
+    if not DENY_WHY[0] and CFG_EXT[0] and SEG_WR:
+        DENY_WHY = ('cfg', '外から渡す git の設定（' + CFG_EXT[0] + '）のある命令の文の書き込み')
+except Exception:                                 # 読み方が落ちたら止める（判断できないときは拒否する）
+    DENY_WHY = ('guard', '書き先を読めない（読み方の中の失敗）')
+print('@@SEG@@' + '\x1f'.join([str(int(SEG_CX)), str(int(SEG_WR)), str(len(LINES))]
+                              + [x.replace('\n', ' ').replace('\x1f', ' ') for x in DENY_WHY] + RS))
 for ln in LINES + PLACE:
     print(ln)
 PY
@@ -1866,12 +2577,119 @@ case "$SEGMENTS" in
   "@@SEG@@"*) ;;
   *) deny "python3 の出力を読めない（命令を分けられない）" "python3 -c 'print(1)' が動くかを確かめてください。" ;;
 esac
-# 頭の行: 読めない形か・書き込みがあるか・前と同じ読み方の行の数（#472）。 残りが行の並び
+# 頭の行: 読めない形か・書き込みがあるか・前と同じ読み方の行の数（#472）・止める理由の種類と文（#594。 無ければ空）・
+# 読み込み元の clone の根（実の道。 #594 の G-2）。 残りが行の並び
 SEG_HEAD="${SEGMENTS%%$'\n'*}"
 case "$SEGMENTS" in *$'\n'*) SEG_BODY="${SEGMENTS#*$'\n'}" ;; *) SEG_BODY="" ;; esac
-IFS=$'\x1f' read -r SEG_CX SEG_WR SEG_NRAW <<< "${SEG_HEAD#@@SEG@@}"
+IFS=$'\x1f' read -r -a SEG_F <<< "${SEG_HEAD#@@SEG@@}"
+SEG_CX="${SEG_F[0]:-}"; SEG_WR="${SEG_F[1]:-}"; SEG_NRAW="${SEG_F[2]:-}"
+SEG_DK="${SEG_F[3]:-}"; SEG_DT="${SEG_F[4]:-}"; RS_ROOTS=("${SEG_F[@]:5}")
 case "$SEG_CX$SEG_WR" in [01][01]) ;; *) deny "python3 の出力を読めない（頭の行）" "" ;; esac
 case "$SEG_NRAW" in ''|*[!0-9]*) deny "python3 の出力を読めない（頭の行）" "" ;; esac
+
+GUARD_HINT="効いているガードと設定（家の .claude/、 読み込み元の clone・いまのセッションの project・作業 Branch でない checkout の .claude/settings*.json と .claude/hooks/）は、 shell の命令でも書き換えません。 ガードの変更は MirumeAI/.github の Pull Request で案を出し（案は作業 Branch の作業ツリーの写しへ）、 人の承認と merge の後に正本から写して同期してください。"
+# 上の Python が決めた止める理由（#594。 G-3・G-2 の .git・G-4・G-5）
+case "$SEG_DK" in
+  "") ;;
+  guard) deny "shell の命令による書き換え: $SEG_DT" "$GUARD_HINT" ;;
+  rs) deny "shell の命令による書き換え: $SEG_DT" "$RS_HINT" ;;
+  cfg) deny "$SEG_DT" "git の設定を命令の外から渡さず（GIT_CONFIG_*・HOME・XDG_CONFIG_HOME・-c include.*・-c branch.<名前>.merge・--config-env など）、 書き込みは子命令と送り先を書き下して流してください。" ;;
+  hv) deny "$SEG_DT" "人の判断・人の確認の記録の行（Human Verification・Human Adjudication の印で始まる行）は、 人が自分で書きます。 Agent は GitHub のどこにも書きません（文案は人に直接渡す）。" ;;
+  *) deny "python3 の出力を読めない（頭の行の理由）" "" ;;
+esac
+
+# ---- 読み込み元の clone（#594 の G-2）----
+# 個人の設定のフックは、 読み込み元の clone（家の下の MirumeAI/development-docs・MirumeAI/.github と、 フックが指す
+# ガードの clone。 上の Python が実の道で渡す）のガードを流し、 共通ルールもそこから読む。 その作業ツリーと HEAD を
+# レビューを通っていない中身に替える git の命令を止める（作業ツリーの根が読み込み元の clone と同じ物だけ。 その
+# clone から作った作業ツリーは当たらない）。 通すのは、 fetch（今の Branch を書き換える -u を除く）・引数の無い
+# pull --ff-only・読むだけの命令・作業ツリーの追加と片付け（worktree）など
+# $1 の道の Repository の作業ツリーの根が、 読み込み元の clone か
+in_rs() {
+  local top x
+  [ "${#RS_ROOTS[@]}" -gt 0 ] && [ -d "$1" ] || return 1
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [ -n "$top" ] || return 1
+  for x in "${RS_ROOTS[@]}"; do
+    [ -n "$x" ] && [ "$top" = "$x" ] && return 0
+  done
+  return 1
+}
+# 子命令 $1（後ろは引数）が、 作業ツリー・HEAD・その元になる設定（upstream・remote）を変えうるか
+rs_change() {
+  local s="$1" a pos=0 rd=0 wr=0 skip=0 ok=0
+  shift
+  case "$s" in
+    checkout|switch) [ "$#" -gt 0 ] ;;
+    restore|reset|read-tree|checkout-index|update-index|mv|rm|add|stage|am|cherry-pick|revert|merge|rebase|commit\
+      |bisect|filter-branch|mergetool|send-pack|http-push) return 0 ;;
+    clean)
+      for a in "$@"; do case "$a" in --dry-run|-n) return 1 ;; --*) ;; -*n*) return 1 ;; esac; done
+      return 0 ;;
+    stash) case "${1:-}" in list|show) return 1 ;; esac; return 0 ;;
+    apply)
+      for a in "$@"; do
+        case "$a" in
+          --check|--stat|--numstat|--summary) ok=1 ;;
+          --apply|--index|--cached|-3|--3way|--intent-to-add|-N) return 0 ;;
+        esac
+      done
+      [ "$ok" = 0 ] ;;
+    sparse-checkout) [ "${1:-}" != "list" ] ;;
+    submodule) case "${1:-}" in ""|status|summary) return 1 ;; esac; return 0 ;;
+    replace) case "${1:-}" in ""|-l|--list|--format=*) return 1 ;; esac; return 0 ;;
+    symbolic-ref)
+      for a in "$@"; do case "$a" in -d|--delete) return 0 ;; -*) ;; *) pos=$((pos+1)) ;; esac; done
+      [ "$pos" -ge 2 ] ;;
+    pull)                                    # 引数の無い pull --ff-only（出力の旗だけを足せる）のほかは止める
+      for a in "$@"; do
+        case "$a" in
+          --ff-only) ok=1 ;;
+          -q|--quiet|-v|--verbose|--progress|--no-progress|--stat|--no-stat|-n|--no-rebase|--prune|-p|--no-tags\
+            |-4|-6|--ipv4|--ipv6|--no-recurse-submodules) ;;
+          *) return 0 ;;
+        esac
+      done
+      [ "$ok" = 0 ] ;;
+    fetch)                                   # 今の Branch を書き換えうる -u（--update-head-ok）だけを止める
+      for a in "$@"; do
+        case "$a" in --update-head-ok|--update-head-o*|--update-h*) return 0 ;; --*) ;; -*u*) return 0 ;; esac
+      done
+      return 1 ;;
+    config)                                  # 書き込みの形（読む形〔--get など・get・list・名前だけ〕のほか）
+      for a in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$a" in
+          --get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool|-l|--list) rd=1 ;;
+          --add|--replace-all|--unset|--unset-all|--rename-section|--remove-section|-e|--edit) wr=1 ;;
+          -f|--file|--blob|--type|--default|--comment|--value) skip=1 ;;
+          -*) ;;
+          *) pos=$((pos+1))
+             if [ "$pos" = 1 ]; then
+               case "$a" in get|list) rd=1 ;; set|unset|rename-section|remove-section|edit) wr=1 ;; esac
+             fi ;;
+        esac
+      done
+      [ "$wr" = 1 ] || { [ "$rd" = 0 ] && [ "$pos" -ge 2 ]; } ;;
+    remote)
+      for a in "$@"; do
+        case "$a" in
+          -*) ;;
+          add|rename|remove|rm|set-head|set-branches|set-url) return 0 ;;
+          *) return 1 ;;
+        esac
+      done
+      return 1 ;;
+    branch)
+      for a in "$@"; do
+        case "$a" in -u|--set-upstream-to|--set-upstream-to=*|--unset-upstream|--set-upstream) return 0 ;; esac
+      done
+      return 1 ;;
+    *)                                       # 組み込みでない子命令（git lfs pull など。 中身を読めない）
+      if git_builtins_known && ! is_git_builtin "$s"; then return 0; fi
+      return 1 ;;
+  esac
+}
 
 # 下の区切り（前のガードと同じ読み方）の git・gh を、 前のガードと同じ場所で調べる。 そのうえで、 読める形の
 # 命令の文では、 上の読み方（移った先を実際の dir で追った場所）でも調べる（どちらかで止まれば止める。 #472）
@@ -1995,6 +2813,28 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
             esac
           done ;;
       esac
+    fi
+  fi
+  # ---- 読み込み元の clone の作業ツリーと HEAD（#594 の G-2）----
+  # --git-dir・--work-tree・GIT_DIR などで別の Repository を指したときも、 対象を確かに読めないので、 同じ子命令を止める
+  RS_HERE=""
+  if [ "$TARGET" != "@@UNREADABLE@@" ] && in_rs "$(core_base "$TARGET")"; then RS_HERE=1; fi
+  if [ "$prog" = "git" ] && [ -n "$sub" ] && { [ -n "$RS_HERE" ] || [ -n "$OTHER_REPO" ]; } && rs_change "$sub" "${rest[@]}"; then
+    if [ -n "$RS_HERE" ]; then
+      deny "読み込み元の clone の作業ツリー・HEAD・設定を変える git $sub" "$RS_HINT"
+    fi
+    deny "git $OTHER_REPO を付けた $sub（対象の Repository を確かに読めない）" "-C <道> で Repository を指してください。"
+  fi
+  # ---- 送り先を読まずに送る push（#594）----
+  if [ "$prog" = "git" ]; then
+    case "$sub" in
+      send-pack|http-push) deny "送り先の Branch を読めない git $sub" "push は \`git push origin <作業 Branch>\` の形で流してください。" ;;
+    esac
+    # 組み込みでない子命令（git subtree など。 別名は上で解いた）の push
+    if [ -n "$sub" ] && ! is_git_builtin "$sub"; then
+      for a in "${rest[@]}"; do
+        [ "$a" = "push" ] && deny "組み込みでない子命令の push (git $sub push)" "push は \`git push origin <作業 Branch>\` の形で流してください。"
+      done
     fi
   fi
   joined=" ${rest[*]} "
@@ -2362,7 +3202,42 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
   fi
 
   if [ "$prog" = "gh" ]; then
+    # 命令の語（cobra と同じく、 子命令の前と間の旗を値ごと飛ばす。 `=` の無い長い旗と 2 字の短い旗は、 -h・--help・
+    # --version のほかは次の語を値と見る。 `--` の後は命令の語でない。 #594 の G-1）。 g1・g2・g3 が命令の語、
+    # GR1・GR2 がそれぞれ g1・g2 の後ろの引数
+    GHC=(); GHX=(); ghs=0; j=0
+    for a in "${ARGS[@]}"; do
+      j=$((j+1))
+      if [ "$ghs" = "1" ]; then ghs=0; continue; fi
+      case "$a" in
+        --) break ;;
+        -h|--help|--version|--*=*) ;;
+        --*|-?) ghs=1 ;;
+        -*) ;;
+        *) GHC+=("$a"); GHX+=("$j") ;;
+      esac
+    done
+    g1="${GHC[0]:-}"; g2="${GHC[1]:-}"; g3="${GHC[2]:-}"
+    GR1=("${ARGS[@]:${GHX[0]:-${#ARGS[@]}}}")
+    GR2=("${ARGS[@]:${GHX[1]:-${#ARGS[@]}}}")
+    sub="$g1"; rest=("${GR1[@]}"); joined=" ${ARGS[*]} "
+    # 保護の迂回（--admin。 `--admin=true` の形も）は、 命令の語によらず止める
+    for a in "${ARGS[@]}"; do
+      case "$a" in --admin|--admin=*) [ "$g1" != "pr" ] || deny "gh pr merge --admin による保護の迂回" "" ;; esac
+    done
+    # 読み込み元の clone の Branch を切り替える（#594 の G-2）
+    if [ -n "$RS_HERE" ]; then
+      case "$g1 $g2" in
+        "pr checkout"|"pr co"|"repo sync"|co\ *|"co")
+          deny "読み込み元の clone の作業ツリー・HEAD を変える gh $g1 $g2" "$RS_HINT" ;;
+        "issue develop")
+          for a in "${ARGS[@]}"; do case "$a" in -c|--checkout) deny "読み込み元の clone の作業ツリー・HEAD を変える gh issue develop $a" "$RS_HINT" ;; esac; done ;;
+      esac
+      case " $GH_TOP_LIST " in *" $g1 "*) ;; *) [ -z "$g1" ] || deny "読み込み元の clone での gh の別名・拡張 ($g1)" "$RS_HINT" ;; esac
+    fi
     case "$sub" in
+      alias)
+        case "$g2" in set|import) deny "gh alias $g2 による gh の命令の名前の書き換え" "gh の別名を作らず、 命令を書き下してください。" ;; esac ;;
       api)
         for a in "${rest[@]}"; do
           case "$a" in
@@ -2396,10 +3271,10 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
         esac ;;
       repo)
         # ---- Core の置き場（development-docs#1064）: gh repo clone <repo> [<作る先>] [-- <git の旗>] ----
-        if [ "${rest[0]:-}" = "clone" ]; then
+        if [ "$g2" = "clone" ]; then
           CT="$(core_base "$TARGET")"
           src=""; dst=""; skip=0
-          for a in "${rest[@]:1}"; do
+          for a in "${GR2[@]}"; do
             if [ "$skip" = "1" ]; then skip=0; continue; fi
             case "$a" in
               --) break ;;
@@ -2413,29 +3288,29 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
             core_dest_check "Core の clone を作る (gh repo clone)" "$(place_of "$dst" "$CT")"
           fi
         fi
-        case "${rest[0]:-}" in
+        case "$g2" in
           edit|delete|archive|rename|set-default|unarchive)
-            deny "gh repo ${rest[0]} による Repository 設定の変更" \
+            deny "gh repo $g2 による Repository 設定の変更" \
                  "Visibility やアーカイブの変更は人が行ってください。" ;;
           # Repository を作る・fork するのは人（#472。 Public の境と Organization の外への写しを変えうる）
           create|new|fork)
-            deny "gh repo ${rest[0]} による Repository の作成" \
+            deny "gh repo $g2 による Repository の作成" \
                  "Repository を作る・fork するのは人が行ってください。" ;;
           # Repository の鍵（deploy-key）と自動のリンク（autolink）の変更も、 設定の変更と同じく人が行う
           deploy-key|autolink)
-            case "${rest[1]:-}" in
+            case "$g3" in
               list|ls|view|"") ;;
-              *) deny "gh repo ${rest[0]} ${rest[1]:-} による Repository 設定の変更" \
+              *) deny "gh repo $g2 $g3 による Repository 設定の変更" \
                       "Repository の鍵と設定の変更は人が行ってください。" ;;
             esac ;;
           # 引数で名指しした Repository の同期は、 GitHub の上の Branch を書き換える。 手元の clone の同期
           # （引数の無い形）は git pull と同じなので通す
           sync)
             sskip=0
-            for a in "${rest[@]:1}"; do
+            for a in "${GR2[@]}"; do
               if [ "$sskip" = "1" ]; then sskip=0; continue; fi
               case "$a" in
-                -b|--branch|-s|--source) sskip=1 ;;
+                -b|--branch|-s|--source|-R|--repo) sskip=1 ;;
                 -*) ;;
                 *) deny "gh repo sync による GitHub の上の Repository の同期 ($a)" \
                         "GitHub の上の Branch は Pull Request で変えてください。" ;;
@@ -2445,31 +3320,32 @@ print("@@W@@" + "\x1f".join(w))' 2>/dev/null)" || deny "中身を読めない gi
       secret|variable|ruleset)
         deny "gh $sub による設定の変更" "" ;;
       release)
-        # 子命令の前に -R / --repo を置く形と、 作成の別名（new）も見る
-        rsub=""; rskip=0
-        for a in "${rest[@]}"; do
-          if [ "$rskip" = "1" ]; then rskip=0; continue; fi
-          case "$a" in
-            -R|--repo) rskip=1 ;;
-            -*) ;;
-            *) rsub="$a"; break ;;
-          esac
-        done
-        case "$rsub" in
-          create|new|delete|delete-asset|edit|upload) deny "gh release $rsub" "$RELEASE_HINT" ;;
+        # 子命令の前と間に -R / --repo を置く形（上の命令の語の読み方）と、 作成の別名（new）も見る
+        case "$g2" in
+          create|new|delete|delete-asset|edit|upload) deny "gh release $g2" "$RELEASE_HINT" ;;
         esac ;;
       workflow)
-        case "${rest[0]:-}" in
-          run|enable|disable) deny "gh workflow ${rest[0]}" "" ;;
+        case "$g2" in
+          run|enable|disable) deny "gh workflow $g2" "" ;;
         esac ;;
       pr)
-        case "$joined" in
-          *" --admin "*) deny "gh pr merge --admin による保護の迂回" "" ;;
-        esac
         # GitHub Actions の check の結果では merge を止めない（2026-10-19 の人の判断）。
         #   Actions は merge の前提ではない（動かないときもある）。 merge の条件
-        #   （exact head・Required Verification・Reviewer）は決まりで守り、
-        #   ここでは保護の迂回（--admin）だけを止める。
+        #   （exact head・Required Verification・Reviewer）は決まりで守る。 ここでは、 保護の迂回（--admin。 上）と、
+        #   head を固定しない merge（`--match-head-commit` が無い。 #594 の G-5）を止める
+        if [ "$g2" = "merge" ]; then
+          pinned=0; mprev=""
+          for a in "${ARGS[@]}"; do
+            case "$a" in
+              --disable-auto) pinned=1 ;;
+              --match-head-commit=?*) pinned=1 ;;
+            esac
+            if [ "$mprev" = "--match-head-commit" ] && [ -n "$a" ]; then pinned=1; fi
+            mprev="$a"
+          done
+          [ "$pinned" = "1" ] || deny "head を固定しない gh pr merge（--match-head-commit が無い）" \
+            "merge は、 Required Verification が PASS した head を \`--match-head-commit <40 桁の head>\` で固定して流してください（Merge の門）。"
+        fi
         ;;
     esac
   fi

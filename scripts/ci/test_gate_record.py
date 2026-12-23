@@ -2239,8 +2239,9 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertEqual(real.read_text(encoding="utf-8"), "前の中身\n")
 
 
-#: 写しの同期の照らしの試験で使う写しの道（どれも正本の `SHARED` にある。 `ABSENT` は試験の正本に置かない。 前は Issue Form
-#: の道具と開発の機体の venv の道具の道で、 #406 で照合の対象から外したので、 残る据え付けの道具の道にした）
+#: 写しの同期の照らしの試験で使う写しの道（`GUARD_TEST` のほかは正本の `SHARED` にある。 `GUARD_TEST` は、 やめた写し
+#: 〔`RETIRED`。 #604〕。 `ABSENT` は試験の正本に置かない。 前は Issue Form の道具と開発の機体の venv の道具の道で、 #406 で
+#: 照合の対象から外したので、 残る据え付けの道具の道にした）
 COPY = "deploy/bundle/install_venvs.py"
 GUARD = ".claude/hooks/guard-main.sh"
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
@@ -2556,7 +2557,10 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual({k: kinds.get(k) for k in G.GUARD_KINDS},
                          {"ガード": ".claude/hooks/", "ガードの回帰テスト": GUARD_TEST})
         self.assertEqual(S.GUARD_TEST, GUARD_TEST)
-        self.assertTrue({GUARD, GUARD_TEST, COPY, TOOL, ABSENT} <= set(S.SHARED))
+        self.assertTrue({GUARD, COPY, TOOL, ABSENT} <= set(S.SHARED))
+        # ガードの回帰テストは、 やめた写し（写しの同期で消す。 足す・消す差は照らしから外れる。 #604）
+        self.assertIn(GUARD_TEST, S.RETIRED)
+        self.assertNotIn(GUARD_TEST, S.SHARED)
 
     def test_a_copy_whose_origin_cannot_be_traced_falls_back(self) -> None:
         # 前の写しの中身が正本の main のその道の履歴に無い写し（手で直した写し・ほかの道の中身）を置き換えるのは、 正本の門で

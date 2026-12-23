@@ -97,8 +97,9 @@ TEMPLATE_ROOT = frozenset({
     "deployment", "dev", "docs", "evaluation", "experiments", "machines", "pyproject.toml", "recipes", "release",
     "requirements", "src", "tests", "validation", "versions.yaml"})
 #: 顧客案件の Repository を作る道具（`new_customer_repo.py`）が、 雛形のほかに正本から写し・作る物の根（ガードと
-#: その回帰テストと設定。 `FROM_CANONICAL`・`SETTINGS`。 試験が比べる）
-TOOL_ROOT = frozenset({".claude", "scripts"})
+#: 設定。 `FROM_CANONICAL`・`SETTINGS`。 試験が比べる。 前はガードの回帰テストの写しの `scripts` もあったが、 写しを
+#: やめた。 MirumeAI/.github#604）
+TOOL_ROOT = frozenset({".claude"})
 #: 雛形の根の `.gitignore` の型の行（注と空の行を除いた並び。 試験が雛形と比べる）
 TEMPLATE_IGNORE = (
     "/PDM/", "/Image-Acquisition-PDM/", "/GDM-inspection/", "/GDM-inspection-engine/",

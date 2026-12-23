@@ -69,11 +69,11 @@ class ItFindsDriftTest(unittest.TestCase):
             can, tgt = base / "can", base / "tgt"
             _canonical_tree(can)
             _canonical_tree(tgt)
-            f = tgt / "scripts/ci/test_guard_main.sh"
+            f = tgt / ".claude/hooks/guard_main.py"
             f.write_bytes(f.read_bytes() + b"\n# drift\n")
             code, out = self._run(tgt, can)
             self.assertEqual(code, 1, out[-400:])
-            self.assertIn("scripts/ci/test_guard_main.sh", out)
+            self.assertIn(".claude/hooks/guard_main.py", out)
             # **直し方を出すこと。** 止めるだけでは現場で直せない。
             self.assertIn("正本から取り直して", out)
 
@@ -140,21 +140,44 @@ class ItFindsDriftTest(unittest.TestCase):
                 self.assertNotIn(rel, C.SHARED)
 
     def test_the_compared_files_are_the_guard_the_install_tools_and_the_kept_files(self) -> None:
-        """**照合の対象は、 ガードとその回帰テスト・据え付けの道具とその試験・納品書類の作業場所と社内向けの技術仕様書の
+        """**照合の対象は、 ガード（入口と主の script）・据え付けの道具とその試験・納品書類の作業場所と社内向けの技術仕様書の
         置き場の `.gitignore` だけであること**（#406 の完了条件と、 2026-12-12 の利用者の決定。 技術仕様書の置き場は #436 の
-        2026-12-19 の利用者の決定 a）。
+        2026-12-19 の利用者の決定 a。 ガードの回帰テストは、 2026-12-23 の利用者の決定 25-a で、 やめた写しにした。 #604）。
 
         版の記録の検査は、 撮像側の Core の起動の土台が開発の版の読み方を自分で持つ直し（MirumeAI/GDM-inspection-engine#1028）
         が Product Release に入り、 案件が乗せ替えて写しを消した後に外した（#406 の利用者の決定 3）。 足す・外すときは、
         ここも直す。
         """
         self.assertEqual(set(C.SHARED), {
-            ".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py", "scripts/ci/test_guard_main.sh",
+            ".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py",
             "deploy/bundle/install_venvs.py", "deploy/bundle/make_product_bundle.py", "deploy/bundle/install_set.py",
             "deploy/bundle/test_install_venvs.py", "deploy/bundle/test_install_set.py",
             "docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore",
         })
         self.assertEqual(len(C.SHARED), len(set(C.SHARED)))
+        self.assertEqual(C.RETIRED, ("scripts/ci/test_guard_main.sh",))
+
+    def test_a_retired_copy_is_not_compared(self) -> None:
+        """**やめた写し（`RETIRED`）は、 持っていても、 ずれていても照合しないこと**（#604）。
+
+        ガードの回帰テストの全部の件は正本の Repository の検査が流し、 ほかの Repository の再利用 workflow の段は正本の
+        回帰テストを流す（#599）。 写しの同期の道具が各 Repository の写しを消すまで、 古い写しが残っても止めない。
+        """
+        for rel in C.RETIRED:
+            with self.subTest(rel=rel):
+                self.assertNotIn(rel, C.SHARED)
+                self.assertTrue((ROOT / rel).is_file(), f"{rel} の正本が無い")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            can, tgt = base / "can", base / "tgt"
+            _canonical_tree(can)
+            _canonical_tree(tgt)
+            for rel in C.RETIRED:
+                (tgt / rel).parent.mkdir(parents=True, exist_ok=True)
+                (tgt / rel).write_bytes(b"# old copy\n")
+            code, out = self._run(tgt, can)
+            self.assertEqual(code, 0, out[-400:])
+            self.assertIn(f"照合: {len(C.SHARED)} ファイル", out)
 
     def test_the_tools_run_from_the_canonical_are_not_compared(self) -> None:
         """**正本から流す道具は、 照合の対象でないこと**（#406）。

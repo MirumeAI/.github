@@ -112,7 +112,7 @@ DOCS_GITIGNORE = "docs/マニュアル_仕様書/.gitignore"
 FROM_CANONICAL = (
     ".claude/hooks/guard-main.sh",
     ".claude/hooks/guard_main.py",           # ガードの主の script（入口と組で写す。 #597）
-    "scripts/ci/test_guard_main.sh",
+    # ガードの回帰テストは写さない（やめた写し。 copy_sync_check.RETIRED。 #604）
     DOCS_GITIGNORE,
 )
 
@@ -689,7 +689,7 @@ def pr_body(plan: Plan) -> str:
 `MirumeAI/.github` の `{plan.commit[:12]}` から、`scripts/ci/new_customer_repo.py` で作った。
 
 - 雛形（`{TEMPLATE}/`）{plan.count("雛形")} ファイル。案件の題名は「{plan.title}」、案件の名前（開発の設定のファイルの名前・Core が案件を引く鍵）は `{plan.case}`、製品のパッケージの Python の名前は `{plan.package}`（`src/{plan.package}/`）
-- Claude Code のガードとその回帰テストと、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる。検査の道具は写さず、正本から流す。MirumeAI/.github#406）
+- Claude Code のガード（入口と主の script）と、納品書類の作業場所の `.gitignore` の {plan.count("正本")} ファイル。正本から写した（照合の対象なので、ずれると正本の検査が止まる。検査の道具は写さず、正本から流す。MirumeAI/.github#406）
 - `{SETTINGS}`。正本に `*.lic` の拒否を足し、写さない検査の道具を確認なしに流す許可の行を外して作った
 - `{IMPORTS_ALLOW}`。製品のパッケージの起動の命令と組み立て器が読み込む撮像側の Core の公開の面の名前（Core の名前は `pyproject.toml` に書かない決まりなので、依存の宣言漏れの検査の許しに書く）
 - `{PROFILE}`（顧客の間の混入の検査の宣言）は値の無い初期形で、状態は人の確認待ち。混入の照合はまだ動かない（`run-isolation-check: false`）。始め方は `README.md` の「顧客の間の混入の検査を始める」

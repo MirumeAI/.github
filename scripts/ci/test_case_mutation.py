@@ -166,7 +166,7 @@ class TableFormTest(_Case, unittest.TestCase):
     def test_the_canonical_copies_are_not_targets(self) -> None:
         for rel in (".claude/hooks/guard-main.sh", "scripts/ci/test_guard_main.sh", "deploy/bundle/install_venvs.py"):
             with self.subTest(rel=rel):
-                self.assertIn(rel, CM.copy_sync_check.SHARED)
+                self.assertIn(rel, CM.copy_sync_check.SHARED + CM.copy_sync_check.RETIRED)
                 self.assertIn("正本の写し", "\n".join(CM.row_problems([(ROW[0], rel, *ROW[2:])])))
 
     def test_checks_are_test_names_or_scripts(self) -> None:

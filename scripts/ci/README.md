@@ -2,7 +2,7 @@
 
 MirumeAI の Repository が共通に使う検査の道具と、その試験（`test_*.py`・`test_*.sh`）の正本です。各道具の引数と終了コードの細部は、道具の冒頭の説明と `--help` にあります。ここには、道具の一覧と、よく使う道具の流し方をまとめます。
 
-各 Repository へ写す物（ガードとその回帰テスト・顧客案件の据え付けの道具とその試験・顧客案件の納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore`〔技術仕様書の置き場の物は、技術仕様書を作る案件だけが置く。#436〕）の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。検査の道具・Issue Form の道具・開発の機体の venv の道具は写さず、正本から流します（各 Repository の写しは消しました。版の記録の検査 `release_record_check.py` の写しも、案件が起動の土台に乗せ替えた後に消し、照合の対象から外しました。#406）。写しの同期の道具（`sync_copies.py`）は、写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。
+各 Repository へ写す物（ガード〔入口 `guard-main.sh` と主の script `guard_main.py` の組〕・顧客案件の据え付けの道具とその試験・顧客案件の納品書類の作業場所と社内向けの技術仕様書の置き場の `.gitignore`〔技術仕様書の置き場の物は、技術仕様書を作る案件だけが置く。#436〕）の一覧は `copy_sync_check.py` の `SHARED` にあります（写しは各 Repository で直さない。[README](../../README.md) の「変えるとき」）。検査の道具・Issue Form の道具・開発の機体の venv の道具は写さず、正本から流します（各 Repository の写しは消しました。版の記録の検査 `release_record_check.py` の写しも、案件が起動の土台に乗せ替えた後に消し、照合の対象から外しました。#406）。写しの同期の道具（`sync_copies.py`）は、写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。ただし、組の写し（`copy_sync_check.py` の `PAIRS`。ガードの入口と主の script）は、前の物を持つ Repository に後ろの物が無ければ足します（入口は主が無いと全部の命令を拒否する。#604）。やめた写し（`RETIRED`。ガードの回帰テスト `test_guard_main.sh`。全部の件は正本の検査が流し、ほかの Repository の再利用 workflow の段は正本の回帰テストを流す。#599）は照合せず、同期の道具が、持つ Repository の同期の Pull Request で消し、それを確認なしに流す設定の許可の行も `.claude/settings.json` から外します（2026-12-23 の利用者の決定 25-a。MirumeAI/development-docs#1253。写しをやめた検査の道具と同じ扱い。#530。#604）。写しを足す・消す差は `gate --sync` の照らしに当たらないので、その同期の Pull Request は今の門で通します。
 
 ## 道具の一覧
 
@@ -18,7 +18,7 @@ MirumeAI の Repository が共通に使う検査の道具と、その試験（`t
 | `rv_slot.py` | 手元の試験を、 正本の検査（`run_required_verification.py`）と同じ枠を取って流す（枠が取れるまで待ってから命令を流し、 終わったら返す。#599）。 |
 | `guard_test_scope.py` | ガードの回帰テスト（`test_guard_main.sh`）を、 呼び手に合わせた広さで流す（再利用 workflow の段。呼び手のガードが正本とバイトまで同じなら呼び手の設定の件だけ。#599）。 |
 | `copy_sync_check.py` | 各 Repository に置く写しが、正本とずれていないことを確かめる（照合の対象は `SHARED`。#406 の移りの間に受けた前の正本の中身の写し〔`PREVIOUS`〕は、全部の Repository の段 2 の後に外した）。 |
-| `sync_copies.py` | 写しを持つ Repository へ、正本（この Repository）の共通のファイルを合わせる Pull Request を、まとめて作る。`cleanup` は、検査の作業の置き場を使う process が無いことを確かめてから消し、`apply` を Ctrl-C で止めたときは子の検査の道具の後始末を待つ（#432）。 |
+| `sync_copies.py` | 写しを持つ Repository へ、正本（この Repository）の共通のファイルを合わせる Pull Request を、まとめて作る（組の写しの後ろの物を足し、やめた写しを消す。#604）。`cleanup` は、検査の作業の置き場を使う process が無いことを確かめてから消し、`apply` を Ctrl-C で止めたときは子の検査の道具の後始末を待つ（#432）。 |
 | `case_cache.py` | 案件のフォルダの `.cache/` と、共通の道具の cache（利用者の cache の下の `mirumeai/`）の、使い終えた物を片付ける（既定は見るだけ。`--apply` で消す）。 |
 | `case_cleanup.py` | 案件のフォルダに残る作業の跡（作業ツリー・手元の Branch・GitHub の Branch・`.cache/` の物）を数えて一覧のファイルに書き、人が一覧から名指しした作業ツリーと手元の Branch だけを消す（既定は一覧だけ。`--remove <名前>` で消す。名前は一覧のファイルにだけ書き、標準出力には数だけを出す）。ガードや許可の判定で止まった消し方を、この道具で回さない（人に名指しで頼む。development-docs の開発の標準の 4 章）。名指しの承認で消す検査の作業の場所の残り（前の版の道具がシステムの一時の置き場に作った `mirume-rv-*` と、利用者の cache の `mirumeai/w/<数>` の止めた検査の残り）は、`--count-leftovers` で数えて控え（名前と同一性〔dev・inode・作られた時刻のナノ秒の値〕を案件のフォルダの `.cache/rv-leftovers.txt` に書き、標準出力には数・番号・数えた時刻と承認の文の形だけを出す）、案件の責任者が承認した後に `--remove-leftovers <数えた時刻> --tmp <数> --w <番号>` で、流れている検査（process と錠）が無いときに、控えと同一性の合う物だけを消す（控えは 1 回で使い切る。#432）。 |
 | `mutation_engine.py` | 変異の確かめの仕組み。テストが本当に検証しているかを、守りを壊して確かめる（仕組み自身を壊す行は `python scripts/ci/mutation_engine.py self` で、この Repository の CI が流す。#406。Core は写しを持たずに読める。下の「変異の確かめの仕組みを正本から読む」）。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流す（時間で止めた行だけなら終了コード 3。#475）。 |

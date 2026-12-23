@@ -27,8 +27,8 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
 `apply` が Repository ごとに行うこと（済んだものは飛ばす。 止まったら、 原因を
 直して同じ命令で続きから）:
 
-  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）を、 正本の main と
-     比べる。 差が無ければ何もしない（`CLAUDE.md` の回帰テストの件数の行は、 #406 で直さなくした。
+  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）を、 正本の main の固定の印の commit
+     （`scripts/ci/CANONICAL_PIN`。 ほかの Repository の正本の検査の写しの照合が比べる物。 #605）と比べる。 差が無ければ何もしない（`CLAUDE.md` の回帰テストの件数の行は、 #406 で直さなくした。
      ガードの回帰テストが文書の件数と照らさなくなり、 件数は文書に書かない）
   2. Feature の Issue を作る（本文は正本の Issue Form の道具で確かめる）
   3. 作業ツリーに `feature/<Issue 番号>-sync-copies` を作り、 写しを正本の中身に
@@ -274,7 +274,21 @@ class Runner:
 
 
 # ---------------------------------------------------------------- 正本
+def _canonical_pin_module():
+    """固定の印の部品（`canonical_pin.py`。 この道具と同じ置き場。 #605）。"""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import canonical_pin
+    return canonical_pin
+
+
 class Canonical:
+    """写しの正本。 `commit` は、 正本の main（`main`）の固定の印の commit（#605。 development-docs#1253 の決定 21-1-a）。
+    ほかの Repository の正本の検査は固定の印の commit の道具で流れ、 写しの照合もその commit の写しと比べるので、 写しを
+    その commit の中身に合わせる（正本の main の先の中身に合わせると、 写しの照合が落ちる）。 写しの中身を入れた正本の
+    Pull Request が固定に入るまでは、 印を上げてから同期する。"""
+
     def __init__(self, root: Path, run: Runner, remote_base: "str | None" = None) -> None:
         self.root, self.run = root, run
         if remote_base is not None:
@@ -286,7 +300,15 @@ class Canonical:
                     raise Fatal(f"正本の clone（{root}）の origin が {ORG}/{CANONICAL} ではありません")
         run(["git", "-C", root, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"],
             retries=3, what="正本の fetch")
-        self.commit = run(["git", "-C", root, "rev-parse", "origin/main"]).out.strip()
+        self.main = run(["git", "-C", root, "rev-parse", "origin/main"]).out.strip()
+        cp = _canonical_pin_module()
+        pin = run(["git", "-C", root, "cat-file", "blob", f"{self.main}:{cp.PIN_REL}"], check=False, binary=True)
+        try:
+            self.commit = cp.parse(pin.out if pin.rc == 0 else None)
+        except cp.PinError as e:
+            raise Fatal(f"正本の main の固定の印（{cp.PIN_REL}）を読めません（{e}）") from None
+        if run(["git", "-C", root, "merge-base", "--is-ancestor", self.commit, self.main], check=False).rc != 0:
+            raise Fatal(f"正本の固定の印の commit {self.commit[:12]} が、 正本の main の祖先ではありません")
 
     def blob(self, rel: str) -> "bytes | None":
         r = self.run(["git", "-C", self.root, "show", f"{self.commit}:{rel}"], check=False, binary=True)
@@ -335,7 +357,8 @@ def check_source(gh, canon: Canonical, source: int) -> None:
     info = json.loads(r.out or "{}")
     oid = (info.get("mergeCommit") or {}).get("oid", "")
     if info.get("state") != "MERGED" or not oid or not canon.contains(oid):
-        raise Fatal(f"{ORG}/{CANONICAL}#{source} が正本の main（{canon.commit[:12]}）に入っていません")
+        raise Fatal(f"{ORG}/{CANONICAL}#{source} が正本の main の固定の印の commit（{canon.commit[:12]}）に入っていません"
+                    "（入っていなければ、 固定の印を上げる Pull Request の merge の後に同期する。 #605）")
 
 
 # ---------------------------------------------------------------- 対象の Repository
@@ -522,7 +545,7 @@ def origin_bare_commits(a: Analysis) -> list:
 
 
 def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
-    ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
+    ref = f"`{ORG}/{CANONICAL}` の main の固定の印の commit {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
     change += origin_lines(a)
     return "\n".join([
@@ -554,7 +577,7 @@ def pr_title(subject: str, source: int) -> str:
 
 def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
             rv_line: str, overwritten: list, footer: str, first: str = "") -> str:
-    ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
+    ref = f"`{ORG}/{CANONICAL}` の main の固定の印の commit {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
     related = f"`{ORG}/{CANONICAL}#{source}`"
     # Reviewer には、 名指しした `--source` だけでなく、 中身を入れた正本の Pull Request をそれぞれ確かめてもらう
@@ -1003,6 +1026,9 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
     if "（正本と同じ）" not in line:
         raise Stop(f"Required Verification の道具が正本の main と違います（記録: {log}）。"
                    " 正本の clone を main にしてから流し直してください")
+    if f"・正本の道具 {ORG}/{CANONICAL} {_canonical_pin_module().PIN_WORD} " not in line:
+        raise Stop(f"Required Verification の記録が、 正本の固定の印の版の道具の物ではありません（記録: {log}。 #605）。"
+                   " 正本の clone を main にしてから、 --canonical-ref を渡さずに流し直してください")
     m = re.search(r"試験 ([0-9]+) 件・飛ばした試験 ([0-9]+) 件", line)
     summary = f"試験 {m.group(1)} 件・飛ばした {m.group(2)} 件" if m else "件数は記録の行に無い"
     # 門に渡せる記録（PASS・基準を含む・道具が正本と同じ）のときだけ、 伏せていない記録を残す（#383）
@@ -1143,7 +1169,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     if touched:
         msg = ctx.run_dir / "bodies" / f"{t.alias}-commit.txt"
         msg.write_text(f"{pr_title(ctx.subject, ctx.source)}\n\n"
-                       f"- 写しを正本（{ORG}/{CANONICAL} の main {ctx.canon.commit[:12]}）の中身にする\n"
+                       f"- 写しを正本（{ORG}/{CANONICAL} の main の固定の印の commit {ctx.canon.commit[:12]}）の中身にする\n"
                        + ("\n" + "\n".join(ctx.trailers) + "\n" if ctx.trailers else ""), encoding="utf-8")
         run(["git", "-C", wt, "add", "--", *touched])
         run(["git", "-C", wt, "commit", "-q", "-F", msg], what="commit")
@@ -1418,7 +1444,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         say(f"知らない別名: {', '.join(sorted(unknown_only))}", err=True)
         return 2
     targets = [t for t in targets if not only or t.alias in only]
-    say(f"正本: {ORG}/{CANONICAL} の main {canon.commit[:12]}")
+    say(f"正本: {ORG}/{CANONICAL} の main {canon.main[:12]} の固定の印の commit {canon.commit[:12]}（写しを合わせる中身。 #605）")
 
     if args.cmd == "apply":
         run_dir.mkdir(parents=True, exist_ok=True)

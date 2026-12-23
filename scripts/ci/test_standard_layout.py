@@ -157,7 +157,7 @@ class StoppedTest(Base):
         put(self.repo, {"src/x.py": "X = 2\n", "evaluation/2026-12-17_a.md": "# 記録\n"}, "外れを足さない")
         c = self.assert_pass(self.check())
         self.assertIn(f"基準からの差〔{self.base[:12]} から HEAD〕", self.check().stdout)
-        want_missing = len(set(TEMPLATE_ROOT_ON_DISK) | {".claude", "scripts"}) - 5
+        want_missing = len(set(TEMPLATE_ROOT_ON_DISK) | {".claude"}) - 5          # scripts は道具が作らない（#604）
         self.assertEqual(c, {"schema": 1, "customer": True, "template": True, "tracked": 9, "root_entries": 7,
                              "root_outside": 0, "root_transitional": 1, "root_allowed": 1, "root_missing": want_missing,
                              "docs_outside": 1, "generated": 1, "generated_documents": 1, "generated_archives": 0,
@@ -246,11 +246,12 @@ class StoppedTest(Base):
                         "plugins/b.py": "x", "deploy/README.md": "x", ".claude/settings.json": "{}",
                         "scripts/ci/test_guard_main.sh": "x", ".ci-imports-allow": "x", ".ci-copy-allow": "x"}, "根")
         r = self.check()
-        self.assert_fail(r, 0, 4)
-        for n in ("Docs", "LICENSE", "notes"):
+        self.assert_fail(r, 0, 5)
+        # scripts は、 前はガードの回帰テストの写しの置き場として通していた。 写しをやめたので、 ほかの外の置き場と同じ（#604）
+        for n in ("Docs", "LICENSE", "notes", "scripts"):
             self.assertIn(f"NG: {n}（根に足した、 雛形と決まりの外の置き場。 開発の標準の 1 章）", r.stdout)
         self.assertIn("NG: app（根に足した、 移る間の前の形の置き場（今ある物を移すまで残すだけで、 新しく足さない）", r.stdout)
-        for n in ("plugins", "deploy", ".claude", "scripts", ".ci-imports-allow", ".ci-copy-allow"):
+        for n in ("plugins", "deploy", ".claude", ".ci-imports-allow", ".ci-copy-allow"):
             self.assertNotIn(f"NG: {n}", r.stdout)
 
     def test_the_experiment_code_place(self) -> None:

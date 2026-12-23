@@ -21,8 +21,8 @@
     `.py` は python で流す）
   ・壊すファイルと `script:` の道は、 根からの道だけ（絶対の道・`..`・`.`・空の部分・`\\`・`.git/` の下は断る。 仕組みは
     写しの根に道を足して書くので、 外に出る道を通すと写しの外のファイルを書き換える）。 正本の写し
-    （`copy_sync_check.SHARED`。 ガード・据え付けの道具など）は壊す先にしない（写しの守りは正本の表で確かめ、 写しの
-    同期で中身が替わると案件の表の行が古びる）
+    （`copy_sync_check.SHARED`。 ガード・据え付けの道具など）と、 やめた写し（`copy_sync_check.RETIRED`。 写しの同期で
+    消す）は壊す先にしない（写しの守りは正本の表で確かめ、 写しの同期で中身が替わると案件の表の行が古びる）
   ・説明は 1 行で、 表の中で重ねない。 置換前は空にせず、 置換後と違える
 
 すること:
@@ -203,7 +203,7 @@ def row_problems(rows: list) -> "list[str]":
     """表の行の形の誤り（無ければ空）。 行の番号は 1 から。"""
     out: "list[str]" = []
     labels: "dict[str, int]" = {}
-    shared = set(copy_sync_check.SHARED)
+    shared = set(copy_sync_check.SHARED) | set(copy_sync_check.RETIRED)
     for n, row in enumerate(rows, 1):
         if not (isinstance(row, (tuple, list)) and len(row) == 5 and all(isinstance(x, str) for x in row)):
             out.append(f"{n} 行目: 行は (説明, 壊すファイル, 置換前, 置換後, 落ちるべき検査) の 5 つの字にします")

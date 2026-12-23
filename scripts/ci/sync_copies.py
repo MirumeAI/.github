@@ -149,9 +149,17 @@ ORG = "MirumeAI"
 CANONICAL = ".github"
 REMOTE_BASE = f"https://github.com/{ORG}"
 SHARED = copy_sync_check.SHARED
+#: 組の写し（前の物を持つ Repository に、 後ろの物が無ければ正本から足す。 #604）と、 やめた写し（持つ Repository で消す）
+PAIRS = copy_sync_check.PAIRS
+RETIRED = copy_sync_check.RETIRED
 ALLOW_FILE = copy_sync_check.ALLOW_FILE
 #: ガードの回帰テストの写し（写しの種類の「ガードの回帰テスト」。 前は件数の行を直すかを決めた。 #406 の後は試験が読む）
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
+#: やめた写しを確認なしに流す許可の行。 やめた写しを消す同期で、 `.claude/settings.json` の許可の一覧から外す（写さない道に
+#: 後から物を置くと、 何も照らさずに確認なしで流れる。 前に写しをやめた検査の道具も、 写しと許可の行を段 2 の Pull Request で
+#: 消した。 #530。 #604）。 写しを `.ci-copy-allow` に書いた Repository では外さない
+SETTINGS = ".claude/settings.json"
+RETIRED_RULES = {GUARD_TEST: ("Bash(bash scripts/ci/test_guard_main.sh:*)",)}
 DEFAULT_STATE = Path.home() / ".cache" / "mirumeai" / "sync-copies"
 #: 検査の作業の置き場の既定。 状態の置き場と別の、 短い道（その下で試験が作る Unix ソケットの道を短くする。 #226）
 DEFAULT_WORK = Path.home() / ".cache" / "mirumeai" / "sw"
@@ -185,6 +193,7 @@ WORK_BRANCH = re.compile(r"^feature/[0-9]+-[a-z0-9][a-z0-9-]*$")
 #: 写しも、 各案件で消した後に照合の対象から外した）は写しでない
 KINDS = (
     ("ガード", ".claude/hooks/"),
+    ("Claude Code の設定", SETTINGS),
     ("ガードの回帰テスト", "scripts/ci/test_guard_main.sh"),
     ("据え付けの道具", "deploy/bundle/"),
     ("納品書類の作業場所", "docs/マニュアル_仕様書/"),
@@ -448,23 +457,41 @@ def allowed(raw: "bytes | None") -> set:
 @dataclass
 class Analysis:
     main: str
-    files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow
+    files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow・add・remove
     origins: dict = field(default_factory=dict)     # 道 → 写しの中身を変えた正本の commit（Canonical.origins）
+    rules: list = field(default_factory=list)       # 設定から外す、 やめた写しを確認なしに流す許可の行（#604）
 
     def changes(self) -> list:
-        return [rel for rel, st in self.files if st in ("old", "unknown")]
+        """変える写し（設定の許可の行は含まない。 写しでないので、 正本の中身を書かない）。"""
+        return [rel for rel, st in self.files if st in ("old", "unknown", "add", "remove")]
+
+    def of(self, *states: str) -> list:
+        return [rel for rel, st in self.files if st in states]
+
+    def touched(self) -> list:
+        """変える道（写しと、 許可の行を外す設定）。"""
+        return self.changes() + ([SETTINGS] if self.rules else [])
 
     def needed(self) -> bool:
-        return bool(self.changes())
+        return bool(self.touched())
 
 
 def analyze(t: Target, canon: Canonical, run: Runner) -> Analysis:
     main = run(["git", "-C", t.clone, "rev-parse", "origin/main"]).out.strip()
     a = Analysis(main)
     allow = allowed(blob(run, t.clone, main, ALLOW_FILE))
+    for rel in RETIRED:                                    # やめた写し（持つ Repository で消す。 #604）
+        if blob(run, t.clone, main, rel) is not None:
+            a.files.append((rel, "allow" if rel in allow else "remove"))
     for rel in SHARED:
         cur = blob(run, t.clone, main, rel)
         if cur is None:
+            # 組の写しの後ろの物は、 前の物を持つ Repository に正本から足す（ガードの入口は主の script が無いと全部の命令を
+            # 拒否する。 #604）。 ほかの持っていない写しは足さない
+            if rel not in allow and any(rel == b and blob(run, t.clone, main, f) is not None for f, b in PAIRS):
+                if canon.blob(rel) is None:
+                    raise Stop(f"正本に無い組の写しがあります: {rel}")
+                a.files.append((rel, "add"))
             continue                                       # 持っていない写し
         if rel in allow:
             a.files.append((rel, "allow"))
@@ -483,16 +510,63 @@ def analyze(t: Target, canon: Canonical, run: Runner) -> Analysis:
         known = canon.known(oid)
         a.files.append((rel, "old" if known else "unknown"))
         a.origins[rel] = canon.origins(rel, oid) if known else None
+    # やめた写しを確認なしに流す許可の行（写しを手で消した後に残った行も外す。 写しを .ci-copy-allow に書いた物は残す）
+    rules = [r for rel in RETIRED if rel not in allow for r in RETIRED_RULES.get(rel, ())]
+    raw = blob(run, t.clone, main, SETTINGS) if rules else None
+    if raw is not None:
+        mode = run(["git", "-C", t.clone, "ls-tree", main, "--", SETTINGS]).out.split()[:1]
+        found = settings_rules(raw, rules)
+        if found and mode != ["100644"]:
+            raise Stop(f"設定が普通のファイルではありません（{SETTINGS}）")
+        a.rules = found
     return a
 
 
+def settings_rules(raw: bytes, rules) -> list:
+    """設定の許可の一覧にある行。"""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Stop(f"設定（{SETTINGS}）を JSON として読めません") from None
+    allow = d.get("permissions", {}).get("allow", []) if isinstance(d, dict) and isinstance(d.get("permissions"), dict) \
+        else []
+    return [r for r in rules if isinstance(allow, list) and r in allow]
+
+
+def drop_rules(raw: bytes, rules: list) -> bytes:
+    """設定から許可の行を 1 行ずつ外す（ほかの行と書き方は変えない）。 1 行の形（`"<行>",` だけの行が 1 つ）で外せないとき・
+    外した後が許可の一覧から行を除いただけの中身にならないときは止める（手で外す）。"""
+    text = raw.decode("utf-8")
+    before = json.loads(text)
+    for rule in rules:
+        line = re.compile(r"^[ \t]*" + re.escape(json.dumps(rule)) + r",[ \t]*\r?\n", re.M)
+        if len(line.findall(text)) != 1:
+            raise Stop(f"設定（{SETTINGS}）の許可の行（{rule}）を、 1 行の形で外せません。 この道具の外で、 手で外してください")
+        text = line.sub("", text, count=1)
+    try:
+        after = json.loads(text)
+    except ValueError:
+        after = None
+    want = json.loads(json.dumps(before))
+    want["permissions"]["allow"] = [r for r in want["permissions"]["allow"] if r not in rules]
+    if after != want:
+        raise Stop(f"設定（{SETTINGS}）の許可の行を外すと、 ほかの所も変わります。 この道具の外で、 手で外してください")
+    return text.encode("utf-8")
+
+
 def describe(a: Analysis) -> str:
-    n = {s: [r for r, st in a.files if st == s] for s in ("same", "old", "unknown", "allow")}
+    n = {s: [r for r, st in a.files if st == s] for s in ("same", "old", "unknown", "allow", "add", "remove")}
     parts = [f"同じ {len(n['same'])}"]
     if n["old"]:
         parts.append(f"前の正本 {len(n['old'])}（{'・'.join(n['old'])}）")
     if n["unknown"]:
         parts.append(f"正本の履歴に無い中身 {len(n['unknown'])}（{'・'.join(n['unknown'])}）")
+    if n["add"]:
+        parts.append(f"組で足す {len(n['add'])}（{'・'.join(n['add'])}）")
+    if n["remove"]:
+        parts.append(f"やめた写しを消す {len(n['remove'])}（{'・'.join(n['remove'])}）")
+    if a.rules:
+        parts.append(f"設定の許可の行を外す {len(a.rules)}")
     if n["allow"]:
         parts.append(f"対象外 {len(n['allow'])}")
     head = "同期が要る" if a.needed() else "同期は要らない"
@@ -518,7 +592,7 @@ def origin_lines(a: Analysis) -> list:
     そのファイルに触れていないときも、 Reviewer と門の記録が中身の出どころの門の記録をたどれるように。"""
     lines = []
     state = dict(a.files)
-    for rel in a.changes():
+    for rel in a.of("old", "unknown"):
         items = a.origins.get(rel)
         if items:
             lines.append(f"  - `{rel}`: {'・'.join(_origin(i) for i in items)}")
@@ -544,9 +618,27 @@ def origin_bare_commits(a: Analysis) -> list:
                               if not number))
 
 
+def change_lines(a: Analysis, done: bool) -> list:
+    """変えた写しの行（置き換える・組で足す・やめた写しを消す）。 done: 済んだ形の文（Pull Request の本文）"""
+    out = []
+    if a.of("old", "unknown"):
+        out.append(f"- 写し（{_list(a.of('old', 'unknown'))}）を正本の中身に置き換え{'た（バイトで同じ）' if done else 'る'}")
+    if a.of("add"):
+        out.append(f"- 組の写し（{_list(a.of('add'))}）を正本から足{'した' if done else 'す'}（ガードの入口と主の script の組。"
+                   f"`{ORG}/{CANONICAL}#604`）")
+    if a.of("remove"):
+        out.append(f"- やめた写し（{_list(a.of('remove'))}）を消{'した' if done else 'す'}（正本の検査だけが使う。"
+                   f"MirumeAI/development-docs#1253 の決定 25-a。`{ORG}/{CANONICAL}#604`）")
+    if a.rules:
+        out.append(f"- やめた写しを確認なしに流す許可の行（{_list(a.rules)}）を `{SETTINGS}` から外{'した' if done else 'す'}"
+                   f"（写さない道に後から物を置くと、確認なしに流れる。`{ORG}/{CANONICAL}#530` と同じ扱い。"
+                   f"`{ORG}/{CANONICAL}#604`）")
+    return out
+
+
 def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
     ref = f"`{ORG}/{CANONICAL}` の main の固定の印の commit {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
-    change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
+    change = change_lines(a, False)
     change += origin_lines(a)
     return "\n".join([
         "### 目的", "", f"共通のファイルの写しを、正本（{ref}）に合わせる。", "",
@@ -564,7 +656,7 @@ def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
 def scope(a: Analysis) -> str:
     """変えた写しの種類から、 影響範囲の文を作る。"""
     kinds = []
-    for rel in a.changes():
+    for rel in a.touched():
         kind = next((k for k, prefix in KINDS if rel.startswith(prefix)), "共通のファイル")
         if kind not in kinds:
             kinds.append(kind)
@@ -593,7 +685,13 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
                   f"（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）それぞれの門の記録がある")
     else:
         gates += "の門の記録がある"
-    lost = [rel for rel in a.changes() if not a.origins.get(rel)]
+    lost = [rel for rel in a.of("old", "unknown") if not a.origins.get(rel)]
+    moved = a.of("add", "remove") + ([SETTINGS] if a.rules else [])
+    if moved:
+        # 足す写し・消す写し・設定の許可の行は、 写しの中身の置き換えでない。 `gate --sync` は、 決まった 3 つの形だけを
+        # 照らして通す（2026-12-23 の利用者の決定 27-a。 #604・#611）
+        gates += (f"・写しの中身の置き換えでない差（{_list(moved)}）は、決まった 3 つの形（組の写しを足す・やめた写しを消す・"
+                  "その許可の行を設定から外す。2026-12-23 の利用者の決定 27-a）だけで、`gate --sync` がその形を照らす")
     if lost:
         # 前の写しの版が分からず、 写す中身を入れた正本の Pull Request を挙げられないので、 その門の記録をたどれない。
         # 差の説明で門の記録に代えず、 同期の扱いから外す（#354。 #353 の Reviewer B の MAJOR 1 と同じ考え）
@@ -616,8 +714,7 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
         purpose += (f"同期を始めた後に正本の main が進んだ（{first[:12]} → {canon.commit[:12]}）ので、"
                     "その間に main に入った正本の Pull Request の変更も含む。")
         related += f"と、正本の main の {first[:12]}..{canon.commit[:12]} の変更"
-    change = ([f"- この Repository が持つ写し（{_list(a.changes())}）を正本の中身に置き換えた（バイトで同じ）"]
-              if a.changes() else [])
+    change = change_lines(a, True)
     change += origin_lines(a)
     if overwritten:
         change.append(f"- **正本の履歴に無い中身を置き換えた**: {_list(overwritten)}（`--overwrite-unknown`）")
@@ -942,17 +1039,37 @@ def bring_main(run: Runner, wt: Path) -> None:
 
 
 def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
-    """写しを正本の中身にする。 変えた道を返す。"""
+    """写しを正本の中身にする（組の写しは足し、 やめた写しは消す。 #604）。 変えた道を返す。"""
     touched = []
+    remove = set(a.of("remove"))
     for rel in a.changes():
-        if (wt / rel).is_symlink():
+        if (wt / rel).is_symlink() and rel not in remove:
             raise Stop(f"写しのファイルが symlink です（{rel}）")
     for rel in a.changes():
-        want = ctx.canon.blob(rel)
         p = wt / rel
-        if p.read_bytes() != want:
+        if rel in remove:
+            if p.is_symlink() or p.exists():
+                p.unlink()
+                touched.append(rel)
+            continue
+        want = ctx.canon.blob(rel)
+        if not p.exists():
+            if not p.parent.is_dir() or p.parent.is_symlink():
+                raise Stop(f"組の写しを足す dir がありません（{rel}）")
             p.write_bytes(want)
             touched.append(rel)
+        elif p.read_bytes() != want:
+            p.write_bytes(want)
+            touched.append(rel)
+    if a.rules:
+        p = wt / SETTINGS
+        if p.is_symlink() or not p.is_file():
+            raise Stop(f"設定が普通のファイルではありません（{SETTINGS}）")
+        raw = p.read_bytes()
+        new = drop_rules(raw, settings_rules(raw, a.rules))
+        if new != raw:
+            p.write_bytes(new)
+            touched.append(SETTINGS)
     return touched
 
 
@@ -1180,7 +1297,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     diff = [f for f in run(["git", "-C", wt, "diff", "-z", "--name-only", "origin/main...HEAD"]).out.split("\0") if f]
     if not diff:
         return (f"差が無い（Issue #{st['issue']} と、 作っていれば Pull Request を、 確かめてから閉じてください）")
-    expected = set(SHARED)
+    expected = set(SHARED) | set(RETIRED) | ({SETTINGS} if a.rules else set())
     extra = sorted(set(diff) - expected)
     if extra:
         # 道に案件の言葉が入りうるので、 画面には数だけを出す

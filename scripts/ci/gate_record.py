@@ -244,7 +244,13 @@ development-docs#966 の利用者の決定 5。 照らしが通れば、 人の�
 
   (a) 差（基準の main から head）が、 写し（`copy_sync_check.SHARED`）の中身の置き換えだけ。 写しを足す・消す・
       mode や種類（symlink・submodule）を変える差も、 写しのほかの差も外れる（前に受けた回帰テストの件数の行は、
-      写しの同期の道具が直さなくなったので受けない。 #406）
+      写しの同期の道具が直さなくなったので受けない。 #406）。 ほかに受けるのは、 決まった 3 つの形だけ（2026-12-23 の
+      利用者の決定 27-a。 #611）: (1) 写しの組（`copy_sync_check.PAIRS`）の後ろの物を足す（前の物が head に普通の
+      ファイルである。 足した物も (b)〜(d) を照らし、 mode も正本の main と同じ。 出どころは正本の main のその道の履歴を
+      全部辿る）、 (2) やめた写し（`copy_sync_check.RETIRED`）の普通のファイルを消す（`.ci-copy-allow` にある物は外れる）、
+      (3) `.claude/settings.json` から、 やめた写し（`.ci-copy-allow` に無い物）を確認なしに流す決まった許可の行
+      （`sync_copies.RETIRED_RULES`）を、 `"<行>",` だけの行で外すだけ（ほかの行が 1 字でも違う・外した後が許可の一覧
+      から行を除いただけの中身でなければ外れる）
   (b) 変えた写しの head の中身が、 今の正本の main（gh で読んだ commit）の同じ道の中身とバイトまで同じ
   (c) 変えた写しの道が、 対象の `.ci-copy-allow` に無い
   (d) 中身が正本の main にあることは、 (b) で足りる（今の正本の main の commit の中身そのものと比べる）。 加えて、
@@ -1451,10 +1457,11 @@ def _diff_entries(wt: Path, base: str, head: str) -> list:
     return out
 
 
-def _origins(canon: str, rel: str, old: str, prefix) -> "list | None":
+def _origins(canon: str, rel: str, old: "str | None", prefix) -> "list | None":
     """写しの前の中身（blob の `old`）の版から正本の main までに、 正本の main でその道を変えた commit を古い順に並べる
     （`(題の Pull Request の番号か None, commit)`。 `sync_copies.Canonical.origins` と同じ辿り方）。 前の中身が正本の
-    main のその道の履歴に無い（手で直した写しなど）か、 履歴を読めなければ None。"""
+    main のその道の履歴に無い（手で直した写しなど）か、 履歴を読めなければ None。 `old` が None（組の写しを足す。 前の
+    中身が無い）なら、 その道を変えた正本の main の commit を全部並べる（1 つも無ければ None。 #611）。"""
     log = _git_out(CANONICAL_ROOT, "log", "--first-parent", "--format=%H%x00%s", canon, "--", rel)
     if log.returncode != 0:
         return None
@@ -1462,11 +1469,47 @@ def _origins(canon: str, rel: str, old: str, prefix) -> "list | None":
     for ln in log.stdout.decode("utf-8", "replace").splitlines():
         commit, _, subject = ln.partition("\0")
         cur = _git_out(CANONICAL_ROOT, "rev-parse", "--verify", "-q", f"{commit}:{rel}").stdout.decode().strip()
-        if cur == old:
+        if old is not None and cur == old:
             return list(reversed(found))
         m = prefix.search(subject)
         found.append((int(m[1]) if m else None, commit))
-    return None
+    return list(reversed(found)) if old is None and found else None
+
+
+def _dropped_rules(before: bytes, after: bytes, rules) -> list:
+    """設定（`.claude/settings.json`）の差が、 決まった許可の行（`rules`。 写しの同期の道具の `RETIRED_RULES`）を 1 行ずつ
+    外しただけか（#611。 決定 27-a の (3)）。 外した行を返す。 ほかの行は 1 字でも違えば、 外した行が `"<行>",` だけの行で
+    ない・決まった行でない・同じ行を 2 回外した・外した後の中身が許可の一覧から行を除いただけでなければ SyncMiss。"""
+    name = "`.claude/settings.json`"
+    try:
+        b_txt, a_txt = before.decode("utf-8"), after.decode("utf-8")
+        b_json, a_json = json.loads(b_txt), json.loads(a_txt)
+    except (UnicodeDecodeError, ValueError):
+        raise SyncMiss(f"(a) {name} を JSON として読めません") from None
+    bl, al = b_txt.splitlines(keepends=True), a_txt.splitlines(keepends=True)
+    dropped, j = [], 0
+    for line in bl:                                        # 後の行の並びが、 前の行の並びから行を外しただけか
+        if j < len(al) and al[j] == line:
+            j += 1
+        else:
+            dropped.append(line)
+    if j != len(al) or not dropped:
+        raise SyncMiss(f"(a) {name} の差が、決まった許可の行を外すだけではありません（ほかの行も変わる）")
+    out = []
+    for line in dropped:
+        rule = next((r for r in rules if re.fullmatch(r"[ \t]*" + re.escape(json.dumps(r)) + r",[ \t]*\r?\n", line)),
+                    None)
+        if rule is None or rule in out:
+            raise SyncMiss(f"(a) {name} から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません")
+        out.append(rule)
+    want = json.loads(json.dumps(b_json))
+    perms = want.get("permissions") if isinstance(want, dict) else None
+    if not isinstance(perms, dict) or not isinstance(perms.get("allow"), list):
+        raise SyncMiss(f"(a) {name} に許可の一覧がありません")
+    perms["allow"] = [r for r in perms["allow"] if r not in out]
+    if a_json != want:
+        raise SyncMiss(f"(a) {name} の差が、許可の一覧から決まった行を除いただけの中身ではありません")
+    return out
 
 
 def _pr_trace(ctx: Ctx, number: int, commit: str, cache: dict) -> str:
@@ -1520,24 +1563,54 @@ def check_sync(ctx: Ctx, main: str, st: dict) -> dict:
         raise SyncMiss("(a) head が基準の main を含みません（置き換えの ref を効かせずに読んだ履歴）")
 
     entries = _diff_entries(ctx.wt, main, ctx.head)
-    # (a) 差は、 写しの中身の置き換えだけ（前に受けた回帰テストの件数の行は受けない。 #406）
+    # (a) 差は、 写しの中身の置き換えだけ（前に受けた回帰テストの件数の行は受けない。 #406）。 ほかに受けるのは、 決まった
+    # 3 つの形だけ（2026-12-23 の利用者の決定 27-a。 #611）: 写しの組の後ろの物を足す（前の物が head にある）・やめた写しを
+    # 消す・設定から、 やめた写しを確認なしに流す決まった許可の行だけを外す
+    pairs = dict((back, front) for front, back in S.PAIRS)
+    retired, settings = set(S.RETIRED), S.SETTINGS
     if not entries:
         raise SyncMiss("(a) 基準の main との差がありません")
-    others = [e[0] for e in entries if e[0] not in S.SHARED]
+    others = [e[0] for e in entries if e[0] not in S.SHARED and e[0] not in retired and e[0] != settings]
     if others:
         # 顧客 Repository の道は、 名前を含みうるので数だけを出す
         shown = "" if ctx.masked else "（" + "・".join(f"`{p}`" for p in others) + "）"
         raise SyncMiss(f"(a) 写しのほかの差が {len(others)} 個あります{shown}")
     for path, src, dst, _, _, status in entries:
+        if path in pairs and status == "A":
+            if dst not in REGULAR:
+                raise SyncMiss(f"(a) 組の写し `{path}` を足す差が、普通のファイルを足す差ではありません")
+            front = _git_out(ctx.wt, "ls-tree", ctx.head, "--", pairs[path]).stdout.decode("utf-8", "replace").split()[:1]
+            if front != [] and front[0] in REGULAR:
+                continue
+            raise SyncMiss(f"(a) 組の写し `{path}` を足すのに、組の前の物 `{pairs[path]}` が head に普通のファイルでありません")
+        if path in retired:
+            if status != "D" or src not in REGULAR:
+                raise SyncMiss(f"(a) やめた写し `{path}` の差が、普通のファイルを消す差ではありません")
+            continue
         if status != "M" or src != dst or dst not in REGULAR:
             raise SyncMiss(f"(a) `{path}` の差が、普通のファイルの中身の置き換えではありません（足す・消す・種類や mode を変える）")
     allow = S.allowed(_blob(ctx.wt, f"{ctx.head}:{S.ALLOW_FILE}"))
-    copies, traces, cache = [], {}, {}
-    for path, _, _, old, new, _ in entries:
-        if path not in S.SHARED:
+    copies, traces, cache, added, removed, rules = [], {}, {}, [], [], []
+    for path, _, _, old, new, status in entries:
+        if path in retired:
+            # (2) やめた写しを消す（意図して残す写しは消さない）
+            if path in allow:
+                raise SyncMiss(f"(c) やめた写しの道 `{path}` が、この Repository の `{S.ALLOW_FILE}` にあります")
+            gone = _blob(ctx.wt, old)
+            if gone is None:
+                raise Fatal("git で差の中身を読めません")
+            removed.append((path, hashlib.sha256(gone).hexdigest()))
             continue
-        before, after = _blob(ctx.wt, old), _blob(ctx.wt, new)
-        if before is None or after is None:
+        if path == settings:
+            # (3) 設定から、 やめた写し（`.ci-copy-allow` に無い物）を確認なしに流す決まった許可の行だけを外す
+            before, after = _blob(ctx.wt, old), _blob(ctx.wt, new)
+            if before is None or after is None:
+                raise Fatal("git で差の中身を読めません")
+            known = [r for rel in S.RETIRED if rel not in allow for r in S.RETIRED_RULES.get(rel, ())]
+            rules += _dropped_rules(before, after, known)
+            continue
+        before, after = (None if status == "A" else _blob(ctx.wt, old)), _blob(ctx.wt, new)
+        if (before is None and status != "A") or after is None:
             raise Fatal("git で差の中身を読めません")
         # (b) 正本の今の main（ほかの Repository は今の固定の印の commit。 #605）とバイトまで同じ
         want = _blob(CANONICAL_ROOT, f"{canon}:{path}")
@@ -1545,13 +1618,21 @@ def check_sync(ctx: Ctx, main: str, st: dict) -> dict:
             raise SyncMiss(f"(b) 写し `{path}` が、{name}（`{canon[:12]}`）にありません")
         if after != want:
             raise SyncMiss(f"(b) 写し `{path}` の中身が、{name}（`{canon[:12]}`）とバイトまで同じではありません")
+        if status == "A":
+            # (1) 組の写しを足す: 道・mode も正本（の固定の印の commit）と同じ
+            mode = _git_out(CANONICAL_ROOT, "ls-tree", canon, "--", path).stdout.decode("utf-8", "replace").split()[:1]
+            dst = next(e[2] for e in entries if e[0] == path)
+            if mode != [dst]:
+                raise SyncMiss(f"(b) 足した組の写し `{path}` の mode が、{name}（`{canon[:12]}`）と同じではありません")
         # (c) 意図して違える写しではない
         if path in allow:
             raise SyncMiss(f"(c) 写しの道 `{path}` が、この Repository の `{S.ALLOW_FILE}` にあります"
                            "（意図して違える写しは、同期で変えない）")
         # (d) 出どころ: 前の写しの中身が正本の main のこの道の版で、 その後にこの道を変えた正本の commit が、 どれも
         # merge された正本の Pull Request の物（置き換えて捨てる中身と、 写す中身の門を辿れる）
-        found = _origins(canon, path, old, S.PR_SUFFIX)
+        found = _origins(canon, path, None if status == "A" else old, S.PR_SUFFIX)
+        if found is None and status == "A":
+            raise SyncMiss(f"(d) 足した組の写し `{path}` の出どころを、{name} までのこの道の履歴から辿れません")
         if found is None:
             raise SyncMiss(f"(d) 写し `{path}` の前の中身が、{name} までのこの道の履歴に無く、出どころを辿れません"
                            "（手で直した写しなど。置き換えて捨てる中身は、正本の門で判断されていない）")
@@ -1561,9 +1642,13 @@ def check_sync(ctx: Ctx, main: str, st: dict) -> dict:
                                "出どころを辿れません")
         traces[path] = [_pr_trace(ctx, number, commit, cache) for number, commit in found]
         kind = next((k for k, start in S.KINDS if path.startswith(start)), "共通のファイル")
-        copies.append((path, old, kind, hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()))
+        copies.append((path, old, kind, "" if before is None else hashlib.sha256(before).hexdigest(),
+                       hashlib.sha256(after).hexdigest()))
+        if status == "A":
+            added.append((path, pairs[path]))
     return {"copies": copies, "traces": traces,
-            "guards": [c for c in copies if c[2] in GUARD_KINDS]}
+            "guards": [c for c in copies if c[2] in GUARD_KINDS],
+            "added": added, "removed": removed, "rules": rules}
 
 
 def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st: dict, s: dict, mut: str) -> str:
@@ -1580,7 +1665,9 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st:
            f"- 正本: {where}（"
            + ("検査の記録の行の正本から進んだ。進みの照らしは上の行" if ctx.canon_adv else "検査の記録の行の正本と同じ")
            + "。merge の命令でも確かめ直す）",
-           f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し {held}",
+           (f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し {held}"
+            if not (s.get("added") or s.get("removed") or s.get("rules")) else
+            f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、下の決まった形だけ: 写し {held or 'なし'}"),
            f"- (b) 変えた写しの中身は、{name} とバイトまで同じ",
            "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い",
            f"- (d) 中身は{name} にある（(b) で、その commit の中身と同じことを確かめた）。前の写しの中身は"
@@ -1588,6 +1675,15 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st:
            f"- 写しの中身を変えた正本の Pull Request（前の写しの版から{name} まで。古い順。gh で読むだけで辿った。"
            "門の記録のコメントは辿った跡で、省く条件には入れない）:"]
     out += [f"  - `{path}`: {'・'.join(s['traces'][path]) or 'なし'}" for path, *_ in s["copies"]]
+    if s.get("added") or s.get("removed") or s.get("rules"):
+        out += ["- 写しの中身の置き換えでない、決まった形の差（2026-12-23 の利用者の決定 27-a。"
+                "`MirumeAI/.github#611` のコメント。どれも道具が照らした）:"]
+        out += [f"  - 組の写しを足す: `{path}`（組の前の物 `{front}` が head にある。道・mode・中身は{name} と"
+                "バイトまで同じ。出どころは上の並び）" for path, front in s.get("added", [])]
+        out += [f"  - やめた写し（`copy_sync_check.RETIRED`）を消す: `{path}`（消した中身の sha256 `{digest}`。"
+                "`.ci-copy-allow` に無い）" for path, digest in s.get("removed", [])]
+        out += [f"  - 設定（`.claude/settings.json`）から、やめた写しを確認なしに流す決まった許可の行だけを外す: `{rule}`"
+                "（ほかの行はバイトまで同じ）" for rule in s.get("rules", [])]
     out += ["", "### Reviewer と人の判断", "",
             f"{SYNC_SKIP}。development-docs#966 の利用者の決定 5 により、正本とバイトまで同じ写しは、正本の門で判断が"
             "済んだものとして扱う（development-docs#972）。"]
@@ -1595,7 +1691,8 @@ def sync_record(ctx: Ctx, m: "re.Match", skipped: int, reason: "str | None", st:
         out += ["", "### ガードの写し", "",
                 "**ガードの写しを含む。** 決定 5 により、ほかの写しと同じく Reviewer A・B と人の判断を省く。写した中身の hash"
                 f"（sha256。前の写し → {name} `{canon[:12]}` と同じ中身。記録と同期の後の確かめのため）:",
-                *(f"- `{path}`: `{before}` → `{after}`" for path, _, _, before, after in s["guards"]),
+                *(f"- `{path}`: {f'`{before}`' if before else '無い（組の写しを足す）'} → `{after}`"
+                  for path, _, _, before, after in s["guards"]),
                 "",
                 "merge の後にすること: clone を `git pull --ff-only` で新しくしてから、手元の（有効な）ガードの hash が正本と"
                 "同じことと回帰テストを確かめる（development-docs の `01_getting_started/claude_code_admin.md` の"

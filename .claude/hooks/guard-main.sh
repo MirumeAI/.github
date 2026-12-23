@@ -58,9 +58,10 @@ _main="$_here/guard_main.py"
   "ガードの入口と主の script（.claude/hooks/guard_main.py）は組で置きます。 正本（MirumeAI/.github）から写してください。"
 
 # python3 は -I で起動する（作業の場所の module と PYTHON* の環境変数を読まない。 主の script の dir も
-# module の道に入れない）。 入出力は -X utf8 で UTF-8 にそろえる（環境の文字コードが cp932 などでも同じ判定にする）。
-# 最後の引数の - は、 判定する入力を標準入力から読む印
-_out="$(python3 -I -X utf8 "$_main" - 2>/dev/null)"; _prc=$?
+# module の道に入れない）。 -S で site を読まない（site-packages の .pth の中の命令を流さない。 主の script は標準の
+# module だけで動く。 #603 の Reviewer B の MINOR-1）。 入出力は -X utf8 で UTF-8 にそろえる（環境の文字コードが cp932
+# などでも同じ判定にする）。 最後の引数の - は、 判定する入力を標準入力から読む印
+_out="$(python3 -I -S -X utf8 "$_main" - 2>/dev/null)"; _prc=$?
 
 # **python3 が在っても、 動いているとは限らない**（例: Windows の Store の代わりの python3 は何も出さずに終わる）。
 # 決まった印で始まる出力のときだけ、 その答えに従う。

@@ -1915,6 +1915,37 @@ _entry_only() {
 }
 tcheck "主の script（guard_main.py）の無い入口が、 ふつうの命令を拒否しない" _entry_only
 tcheck "入口の隣に主の script（guard_main.py）が無い" test -f "${HOOK%/*}/guard_main.py"
+# 主の script は標準の module だけで動く（入口は python3 を -I -S で流す。 site-packages の .pth を読まない。 #603 の
+# Reviewer B の MINOR-1）
+tcheck "入口が python3 を -I -S で流さない" grep -q 'python3 -I -S -X utf8 "\$_main" -' "$HOOK"
+_main_bare() {
+  ( cd "$WORK/on_feature" && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git status"}}' \
+      | python3 -I -S -X utf8 "${HOOK%/*}/guard_main.py" - 2>/dev/null | head -1 ) | grep -qx '@@GUARD@@ALLOW'
+}
+tcheck "主の script が、 site を読まない python3（-I -S）で判定を返さない" _main_bare
+# 知らない命令の引数の shell の名前と -c の文は、 包みとして中身を照らす（#603 の Reviewer B の MAJOR-1。 前は止めていた）
+t DENY  'busybox sh -c "git push origin main"'
+t DENY  'docker exec c sh -c "git push origin main"'
+t DENY  'strace -f bash -c "git push origin main"'
+t DENY  'gdb -batch -ex run --args sh -c "git push origin main"'
+t DENY  'uv run sh -c "git tag v9.9.9"'
+t DENY  'xvfb-run sh -c "git push origin v1.0.0"'
+t DENY  'conda run sh -c "gh pr merge 5 --squash"'
+t DENY  'poetry run sh -c "gh api repos/o/r/pulls/1/merge -X PUT"'
+t DENY  'uv run sh -c "$X"'                                             # 読めない文も包みと同じに止める
+tg DENY  'strace -f sh -c "git -C ~/MirumeAI/.github reset --hard"'    # 読み込み元の clone の reset
+tg DENY  'uv run sh -c "echo x > ~/.claude/settings.json"'             # 効いている設定への書き込み
+t ALLOW 'uv run sh -c "git status"'
+t ALLOW 'docker exec c sh -c "ls -la"'
+t ALLOW 'echo sh -c "git push origin main"'                            # data の命令は流さない
+# gh api の GraphQL の見分けは、 道の ? と # の後ろを落として、 道がちょうど graphql のときだけ。 GraphQL でも -X・--method
+# が POST・GET でなければ書き込み（#603 の Reviewer B の MAJOR-2。 前は止めていた）
+t DENY  "gh api repos/o/r/git/refs/heads/graphql -X DELETE"
+t DENY  "gh api 'repos/o/r/git/refs/heads/main#/graphql' -X PATCH -f sha=abc"
+t DENY  "gh api 'repos/o/r/pulls/1/merge?x=/graphql' -X PUT"
+t DENY  "gh api graphql -X DELETE -f query='query{x}'"
+t ALLOW "gh api https://api.github.com/graphql -f query='query{x}'"
+t ALLOW "gh api graphql -X GET -f query='query{x}'"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

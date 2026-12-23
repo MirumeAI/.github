@@ -938,17 +938,24 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("- やめた写し（", pr["body"])
 
     def test_the_rule_is_dropped_only_in_the_one_line_form(self) -> None:
-        """**許可の行は、 `"<行>",` だけの行が 1 つのときだけ外し、 ほかの形は手に回す**（#604）。 一覧の終わりの行（後ろに
-        `,` が無い）・同じ行が 2 つ・1 行に並べた一覧は外さない。 外した後は、 許可の一覧から行を除いただけの中身。"""
+        """**許可の行は、 `"<行>",` だけの行が 1 つのときと、 一覧の最後の要素の形（`"<行>"` だけの行が 1 つで、 すぐ前の行の
+        末尾が `,`。 その行を消し、 すぐ前の行の末尾の `,` だけを消す。 #617）のときだけ外し、 ほかの形は手に回す**（#604）。
+        要素が 1 つだけの一覧・同じ行が 2 つ・1 行に並べた一覧は外さない。 外した後は、 許可の一覧から行を除いただけの中身。"""
         rule = "Bash(bash scripts/ci/test_guard_main.sh:*)"
         line = f'      "{rule}",\n'
         self.assertEqual(S.drop_rules(SETTINGS_TEXT.encode(), [rule]).decode(), SETTINGS_TEXT.replace(line, ""))
         self.assertEqual(S.settings_rules(SETTINGS_TEXT.encode(), [rule, "Bash(x:*)"]), [rule])
         self.assertEqual(S.drop_rules(SETTINGS_TEXT.encode(), []), SETTINGS_TEXT.encode())
         last = SETTINGS_TEXT.replace(line, "").replace('"Bash(gh auth status)"\n', f'"Bash(gh auth status)",\n      "{rule}"\n')
+        # 一覧の最後の要素（各 Repository の設定の形。 #617）: その行と、 すぐ前の行の末尾の `,` だけを消す
+        self.assertEqual(S.drop_rules(last.encode(), [rule]).decode(), SETTINGS_TEXT.replace(line, ""))
+        self.assertEqual(S.drop_rules(last.replace("\n", "\r\n").encode(), [rule]).decode(),
+                         SETTINGS_TEXT.replace(line, "").replace("\n", "\r\n"))
         twice = SETTINGS_TEXT.replace(line, line + line)
         flat = '{"permissions": {"allow": ["Bash(git status:*)", "' + rule + '", "x"]}}\n'
-        for name, text in (("last", last), ("twice", twice), ("flat", flat)):
+        single = '{\n  "permissions": {\n    "allow": [\n      "' + rule + '"\n    ]\n  }\n}\n'
+        both = last.replace('      "Bash(git status:*)",\n', '      "Bash(git status:*)",\n' + line)
+        for name, text in (("twice", twice), ("flat", flat), ("single", single), ("both", both)):
             with self.subTest(name=name):
                 with self.assertRaises(S.Stop) as cm:
                     S.drop_rules(text.encode(), [rule])

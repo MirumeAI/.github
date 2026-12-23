@@ -82,8 +82,20 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     記録の行も `段ごとの記録:` の行も出ない。 SIGKILL などで強く止められたときは `job-*` も残る。 残った物の
     扱いは development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」（#429）
   ・再利用 workflow（`MirumeAI/.github/...@main`）と正本の道具は、 この道具を
-    置いた clone の `--canonical-ref`（既定 origin/main）から取る。
+    置いた clone（`--canonical`）の `--canonical-ref` から取る。
     `actions/checkout` は、 head か正本の新しい clone に置き換える
+  ・**ほかの Repository の検査は、 正本の固定の印の commit の道具で流す**（#605。 MirumeAI/development-docs#1253 の
+    2026-12-23 の利用者の決定 21-1-a〜21-4-a）。 `--canonical-ref` を渡さなければ、 正本の clone の `origin/main` の
+    印のファイル（`scripts/ci/CANONICAL_PIN`。 形と読み方は `canonical_pin.py`）に書いた commit を正本の ref にし、
+    その commit の `scripts/ci/` を利用者の cache の下の `mirumeai/rv-tools/<commit>/` に取り出して（本人だけの置き場。
+    ファイルと dir は読むだけの形）、 優先度を下げて道具用の venv で流し直した後に、 そこの道具で流し直す（流している道具そのものも固定の版。 記録の行の「正本と同じ」は、
+    固定の版と同じかの照らしになる）。 記録の行の正本の ref は「固定」（`正本の道具 MirumeAI/.github 固定 <commit>`）。
+    `.github` の main が印を変えずに進んでも、 記録は古くならない（門の記録の道具が印と照らす）。 印が無い・形が違う・
+    commit が clone に無い・`origin/main` の祖先でない・固定を知らない commit（最初の固定の前。 `canonical_pin.AWARE_REL`
+    が無い）・取り出した置き場の中身が印の commit と違うときは、 何も流さずに止める（終了コード 2）。 `--canonical-ref` を
+    渡したときは、 その ref で流し、 記録の行の ref を「固定の外:<ref>」にする（門に使わない。 21-4-a）。
+    `MirumeAI/.github` 自身の検査は、 今までどおり `origin/main`（か渡した ref）の道具で流す（固定は、 ほかの
+    Repository の検査の物）
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
     で流す。** 元の clone と HOME は変えない（pip と Playwright の cache だけ共有）。
     これらを置く作業の場所（`--work`）は、 本人だけが読める形にする（#231）: 無ければ
@@ -129,7 +141,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `job-mutation-rows/` に置き、 終わったら job の物と同じく消す
 
 結果は段ごとの終了コード・試験の件数・飛ばした試験の件数で、 PASS のときは
-PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
+PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref（固定の印の版なら「固定」。 #605）・
 流した道具の版（正本と同じか。 選び方の道具 `scoped_check.py` も正本と同じときだけ「正本と同じ」）・
 変異の確かめの形（全部か、 選んだ行の数）・job の umask も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
@@ -182,6 +194,12 @@ TOOL_REL = "scripts/ci/run_required_verification.py"
 #: 変異の行の選び方の道具（#514）。 検査の道具の版の照らし（記録の行の「正本と同じ」）にも入れる
 SCOPE_REL = "scripts/ci/scoped_check.py"
 CANONICAL_SLUG = "MirumeAI/.github"
+#: 固定の印を読む ref（正本の clone の。 #605）と、 印の commit の道具を取り出す置き場（利用者の cache の下の
+#: `mirumeai/<これ>/<commit>/`）。 流し直した道具には、 流し直す前に決めた印の commit を環境変数で渡し、 流し直した道具が
+#: 読み直した印と同じことを照らす（流す間に clone の `origin/main` が進んで印が変わったら止める。 流し直しを重ねない）
+PIN_MAIN = "origin/main"
+PIN_TOOLS = "rv-tools"
+PIN_EXEC_ENV = "MIRUME_RV_PIN"
 EVENT = "pull_request"
 RECORD_PASS = "GitHub Actions unavailable — canonical verification PASS"
 #: job を同時に流すときに絞る、 計算の部品のスレッドの数の環境変数（#149）
@@ -678,6 +696,202 @@ def _slug(repo: Path) -> tuple:
 
 def _blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# ------------------------------------------------------------------ 固定の印（#605）
+_PIN_MODULE = None
+
+
+def _pin_module():
+    """固定の印の部品（`canonical_pin.py`。 この道具と同じ置き場）。 道具を module として読み込む試験でも、 置き場を
+    `sys.path` に足さずに読む。"""
+    global _PIN_MODULE
+    if _PIN_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("canonical_pin", HERE / "canonical_pin.py")
+        if spec is None or spec.loader is None:
+            raise Unsupported("固定の印の部品（canonical_pin.py）を読めません")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PIN_MODULE = mod
+    return _PIN_MODULE
+
+
+def _pin_git(canon: Path, *args) -> subprocess.CompletedProcess:
+    """固定の印を読む git（置き換えの ref を効かせない。 出力は bytes）。"""
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(canon), *args], capture_output=True)
+
+
+def _pin_commit(canon: Path) -> str:
+    """正本の clone の `origin/main` の固定の印の commit（40 桁）。 使えなければ Unsupported（何も流さずに止める）。"""
+    cp = _pin_module()
+    redo = "（.github の clone を git pull --ff-only で最新にしてから流してください）"
+    r = _pin_git(canon, "cat-file", "blob", f"{PIN_MAIN}:{cp.PIN_REL}")
+    if r.returncode:
+        raise Unsupported(f"正本の clone の {PIN_MAIN} に固定の印（{cp.PIN_REL}）がありません{redo}")
+    try:
+        pin = cp.parse(r.stdout)
+    except cp.PinError as e:
+        raise Unsupported(f"{e}（{PIN_MAIN} の {cp.PIN_REL}）") from None
+    if _pin_git(canon, "cat-file", "-e", f"{pin}^{{commit}}").returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} が、 正本の clone にありません{redo}")
+    if _pin_git(canon, "merge-base", "--is-ancestor", pin, PIN_MAIN).returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} が、 正本の {PIN_MAIN} の祖先ではありません")
+    if _pin_git(canon, "cat-file", "-e", f"{pin}:{cp.AWARE_REL}").returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} の検査の道具は、 固定の形を知りません（最初の固定の前の commit）。"
+                          " 印を上げる Pull Request の merge を待ってから流してください")
+    return pin
+
+
+def _pin_listing(canon: Path, pin: str) -> dict:
+    """印の commit の `scripts/ci/` のふつうのファイル（道 → (mode, blob)）。 symlink と submodule は取り出さない。"""
+    r = _pin_git(canon, "ls-tree", "-r", "-z", "--full-tree", pin, "--", "scripts/ci/")
+    if r.returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} の道具の一覧を読めません")
+    out = {}
+    for ent in filter(None, r.stdout.split(b"\0")):
+        meta, _, rel = ent.partition(b"\t")
+        mode, kind, oid = meta.decode("ascii").split(" ")
+        if kind == "blob" and mode in ("100644", "100755"):
+            out[rel.decode("utf-8", "surrogateescape")] = (mode, oid)
+    if "scripts/ci/run_required_verification.py" not in out:
+        raise Unsupported(f"固定の印の commit {pin[:12]} に検査の道具がありません")
+    return out
+
+
+def _private_dir(path: Path) -> None:
+    """本人だけの dir を作るか、 既にあれば、 symlink でない本人の dir で、 グループと others が書けないことを照らす
+    （権限は変えない）。"""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise Unsupported(f"固定の版の道具の置き場（{_show(path)}）が、 本人の・リンクでない・グループと others が書けない dir"
+                          " ではありません（権限は変えません）")
+
+
+def _unlock_tree(path: Path) -> None:
+    """読むだけの形にした置き場を消せるようにして消す（取り合いで負けた一時の置き場だけ）。"""
+    for root, dirs, _files in os.walk(path):
+        os.chmod(root, 0o700)
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chmod(p, 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _pin_tree_problem(top: Path, want: dict) -> "str | None":
+    """取り出した置き場が、 印の commit の `scripts/ci/` のふつうのファイルとちょうど同じか（足りない・多い・中身が違う・
+    リンク・書ける物が無いか）。 同じなら None。"""
+    try:
+        st = os.lstat(top)
+    except OSError:
+        return "置き場がありません"
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o222:
+        return "置き場が、 本人の・リンクでない・読むだけの dir ではありません"
+    seen = set()
+    for root, dirs, files in os.walk(top):
+        for name in dirs + files:
+            p = os.path.join(root, name)
+            ls = os.lstat(p)
+            rel = os.path.relpath(p, top)
+            if stat.S_ISLNK(ls.st_mode) or ls.st_uid != os.getuid() or ls.st_mode & 0o222:
+                return f"{_show(rel)} がリンクか、 本人の読むだけの物ではありません"
+            if stat.S_ISREG(ls.st_mode):
+                seen.add(rel)
+                if rel not in want:
+                    return f"{_show(rel)} は印の commit にありません"
+                with open(p, "rb") as f:
+                    if _blob_sha(f.read()) != want[rel][1]:
+                        return f"{_show(rel)} の中身が印の commit と違います"
+            elif not stat.S_ISDIR(ls.st_mode):
+                return f"{_show(rel)} はふつうのファイルでも dir でもありません"
+    missing = sorted(set(want) - seen)
+    if missing:
+        return f"{_show(missing[0])} など {len(missing)} 個が足りません"
+    return None
+
+
+def _pin_tools(canon: Path, pin: str) -> Path:
+    """印の commit の `scripts/ci/` を、 利用者の cache の下の `mirumeai/rv-tools/<commit>/` に取り出し（あれば照らして使う）、
+    そこの `scripts/ci/` の道を返す。 取り出すときは同じ置き場の一時の dir に書いてから名前を替える（同時に流した検査と
+    取り合っても、 半端な置き場を使わない）。 ファイルは 444（実行できる物は 555）、 dir は 555。"""
+    want = _pin_listing(canon, pin)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai" / PIN_TOOLS
+    _private_dir(base)
+    final = base / pin
+    if not os.path.lexists(final):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp(prefix=f".tmp-{pin[:12]}-", dir=base))
+        try:
+            for rel, (mode, oid) in sorted(want.items()):
+                r = _pin_git(canon, "cat-file", "blob", oid)
+                if r.returncode:
+                    raise Unsupported(f"固定の印の commit {pin[:12]} の {_show(rel)} を読めません")
+                dest = tmp / rel
+                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dest.write_bytes(r.stdout)
+                os.chmod(dest, 0o555 if mode == "100755" else 0o444)
+            for root, dirs, _files in os.walk(tmp, topdown=False):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o555)
+            os.chmod(tmp, 0o555)
+            try:
+                os.rename(tmp, final)
+            except OSError:
+                if not os.path.lexists(final):
+                    raise
+                _unlock_tree(tmp)         # 同時に流した検査が先に置いた（下で同じく照らす）
+        except BaseException:
+            if tmp.exists():
+                _unlock_tree(tmp)
+            raise
+    problem = _pin_tree_problem(final, want)
+    if problem:
+        raise Unsupported(f"固定の版の道具の置き場（{_show(final)}）が、 印の commit {pin[:12]} と違います（{problem}）。"
+                          " 中身を確かめてから置き場を消し、 流し直してください（道具は消しません）")
+    return final / "scripts" / "ci"
+
+
+def _resolve_canonical(a, argv: list) -> None:
+    """正本の ref と記録の行の ref の欄（`a.canonical_label`）を決める（#605）。 ほかの Repository の検査で
+    `--canonical-ref` を渡していなければ、 固定の印の commit にし、 動いている道具が印の commit の取り出した置き場の物で
+    なければ、 そこの道具で流し直す（戻らない）。 使えないときは Unsupported。"""
+    cp = _pin_module()
+    target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
+    canon = Path(_git(Path(a.canonical), "rev-parse", "--show-toplevel"))
+    slug, _url = _slug(target)
+    passed = os.environ.pop(PIN_EXEC_ENV, None)    # 段の process には渡さない（決めた名前の環境変数しか渡らないが、 読んだら消す）
+    if slug == CANONICAL_SLUG or a.canonical_ref is not None:
+        if passed is not None:
+            raise Unsupported("固定の版の道具として流し直したのに、 正本の ref を固定にしない形です（流し直しの引数が違う）")
+        if a.canonical_ref is None:
+            a.canonical_ref = PIN_MAIN            # .github 自身の検査は今までどおり（固定は、 ほかの Repository の物）
+            a.canonical_label = PIN_MAIN
+        elif slug == CANONICAL_SLUG:
+            a.canonical_label = a.canonical_ref
+        else:
+            a.canonical_label = f"{cp.OUTSIDE_WORD}{a.canonical_ref}"
+            print(f"注意: --canonical-ref を渡したので、 固定の印の外の道具で流します（記録の行の正本の ref は"
+                  f"「{_show(a.canonical_label)}」。 門の記録には使えません。 #605）", flush=True)
+        return
+    pin = _pin_commit(canon)
+    if passed is not None and passed != pin:
+        raise Unsupported(f"固定の印が流す間に変わりました（{passed[:12]} → {pin[:12]}）。 流し直してください")
+    tools = _pin_tools(canon, pin)
+    if HERE != tools.resolve():
+        if passed is not None:
+            raise Unsupported("固定の版の道具として流し直したのに、 道具が固定の版の置き場にありません")
+        print(f"固定の印の commit {pin[:12]} の道具で流し直します（{_show(tools)}）", flush=True)
+        args = list(sys.argv[1:] if argv is None else argv)
+        # 流し直す前に下げる前の nice の値を渡す（流し直した道具が、 下げた値を出すため。 同じ Python で PyYAML は読める）
+        env = dict(os.environ, **{PIN_EXEC_ENV: pin, BOOTSTRAP_ENV: "1", NICE_BEFORE_ENV: str(a.nice_before)})
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, [sys.executable, "-B", str(tools / Path(TOOL_REL).name), *args,
+                                   "--canonical", str(canon)], env)
+    a.canonical_ref = pin
+    a.canonical_label = cp.PIN_WORD
 
 
 def _clone(src: Path, sha: str, dest: Path, origin_url: str | None) -> None:
@@ -2307,7 +2521,9 @@ def _main(argv: list | None, state: dict) -> int:
     ap.add_argument("--head", default="HEAD", help="検査する commit（既定 HEAD。 merge する PR の head）")
     ap.add_argument("--base", default="origin/main", help="比べる基準（paths の判定と BASE_SHA。 既定 origin/main）")
     ap.add_argument("--canonical", default=str(HERE.parents[1]), help="正本（MirumeAI/.github）の clone")
-    ap.add_argument("--canonical-ref", default="origin/main", help="正本の道具と再利用 workflow を取る ref")
+    ap.add_argument("--canonical-ref", default=None,
+                    help="正本の道具と再利用 workflow を取る ref（既定は、 ほかの Repository の検査では正本の clone の origin/main の"
+                         " 固定の印の commit、 MirumeAI/.github 自身の検査では origin/main。 渡すと固定の外で、 記録は門に使えない。 #605）")
     ap.add_argument("--python", action="append", default=[], metavar="版=道",
                     help="workflow の Python の版の interpreter（既定は PATH の python<版>）")
     ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は利用者の cache の下の mirumeai/w/<番号>。"
@@ -2364,6 +2580,13 @@ def _main(argv: list | None, state: dict) -> int:
     if inherited is not None:
         a.nice_before = inherited
     _bootstrap_yaml(a.nice_before)
+    # 正本の ref を決める。 固定の印の commit の道具で流すときは、 ここでその道具で流し直す（優先度を下げ、 道具用の venv で
+    # 流し直した後。 流し直した道具は、 同じ Python で、 下げる前の nice の値を受け取って出す。 #605）
+    try:
+        _resolve_canonical(a, argv)
+    except Unsupported as e:
+        print(f"流せません: {_show(e)}", file=sys.stderr)
+        return 2
     try:
         a.target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
         a.head_sha = _git(a.target, "rev-parse", "--verify", f"{a.head}^{{commit}}")
@@ -2391,7 +2614,7 @@ def _main(argv: list | None, state: dict) -> int:
     tool_same = tool_blob == canon_blob and scope_same
     tool_note = f"道具 {tool_blob[:12]}（{'正本と同じ' if tool_same else '正本と違う'}）"
     base_note = f"基準 {a.base} {base_sha[:12]} を含む: {'はい' if has_base else 'いいえ'}"
-    canon_note = f"正本の道具 {CANONICAL_SLUG} {a.canonical_ref} {a.canonical_sha[:12]}"
+    canon_note = f"正本の道具 {CANONICAL_SLUG} {a.canonical_label} {a.canonical_sha[:12]}"     # 固定なら「固定」（#605）
     # github.head_ref は入れない（手元では分からない値を、 違う値で評価しない）
     probe = {"github": {"workspace": "", "event_name": EVENT, "sha": a.head_sha, "base_ref": base_branch,
                         "repository": a.target_slug, "repository_owner": a.target_slug.split("/")[0],
@@ -2449,7 +2672,7 @@ def _main(argv: list | None, state: dict) -> int:
     for wf, why in plan.skipped:
         print(f"対象外: {_show(wf)}（{_show(why)}）")
     if not scope_same:
-        print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {a.canonical_ref} と違います（記録の行は「正本と違う」）")
+        print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {_show(a.canonical_label)} と違います（記録の行は「正本と違う」）")
     if a.list:
         decide_jobs()                   # 今の機械で決めた数を出す（流すときは、 ロックを取った後に決め直す）
         decide_threads()
@@ -2704,7 +2927,7 @@ def _main(argv: list | None, state: dict) -> int:
     passed = all(v in ("success", "skipped") for v in outcome.values()) and bool(results)
     summary = {"repository": a.target_slug, "head": a.head_sha, "head_ref": a.head_ref,
                "base": base_sha, "merge_base": merge_base, "head_has_base": has_base,
-               "canonical_ref": a.canonical_ref, "canonical": a.canonical_sha,
+               "canonical_ref": a.canonical_label, "canonical": a.canonical_sha,
                "tool_blob": tool_blob, "tool_same_as_canonical": tool_same, "mutations": scope.summary(),
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
                "skipped_workflows": plan.skipped,

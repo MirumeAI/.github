@@ -4152,5 +4152,186 @@ class JobUmaskTest(E2E):
                 self.assertEqual(stat.S_IMODE(os.lstat(d).st_mode), 0o755, oct(os.lstat(d).st_mode))
 
 
+class CanonicalPinTest(E2E):
+    """ほかの Repository の検査は、 正本の clone の origin/main の固定の印の commit の道具で流す（#605。 development-docs#1253 の
+    決定 21-1-a・21-4-a）。 印の commit の `scripts/ci/` を利用者の cache の下に読むだけの形で取り出し、 そこの道具で流し直し、
+    記録の行の正本の ref を「固定」にする。 `--canonical-ref` を渡したら固定の外（「固定の外:<ref>」）、 `MirumeAI/.github` 自身の
+    検査は今までどおり origin/main。 印が無い・形が違う・祖先でない・固定を知らない commit・取り出した置き場の中身が違うときは、
+    何も流さずに止まる。"""
+
+    WF = """\
+        on: pull_request
+        jobs:
+          j:
+            runs-on: ubuntu-latest
+            steps:
+              - run: echo ok
+        """
+
+    def setUp(self):
+        super().setUp()
+        self.cache = self.root / "cache"
+        self.target = _repo(self.root, self.wf(self.WF), {"a.txt": "1\n"})
+        _git(self.target, "remote", "add", "origin", "https://github.com/MirumeAI/example.git")
+        # 正本: 印の commit（p1。 検査の道具は手元の道具に 1 行足した物。 流し直したことを道具の版で見分ける）と、
+        # 印を置いた commit（main）。 clone の origin/main が main
+        src = self.root / "canon-src"
+        src.mkdir()
+        _git(src, "init", "-q", "-b", "main")
+        for f in HERE.iterdir():
+            if f.is_file() and f.name != "CANONICAL_PIN":
+                dest = src / "scripts" / "ci" / f.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(f.read_bytes())
+        tool = src / "scripts" / "ci" / "run_required_verification.py"
+        tool.write_bytes(tool.read_bytes() + b"# pinned copy\n")
+        self.pinned_blob = R._blob_sha(tool.read_bytes())
+        _git(src, "add", "-A")
+        _git(src, "commit", "-q", "-m", "道具")
+        self.p1 = _git(src, "rev-parse", "HEAD")
+        self.src = src
+        self.set_pin(f"{self.p1}\n")
+
+    def set_pin(self, text, at: str = "main") -> None:
+        _git(self.src, "switch", "-q", at)
+        (self.src / "scripts" / "ci" / "CANONICAL_PIN").write_text(text, encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "印")
+        canon = self.root / "canon"
+        if canon.exists():
+            shutil.rmtree(canon)
+        _git(self.root, "clone", "-q", str(self.src), str(canon))
+        self.canon = canon
+
+    def run_pinned(self, *extra, env: dict | None = None):
+        self.runs += 1
+        self.work = self.root / f"work-{self.runs}"
+        cmd = [sys.executable, "-B", str(RUNNER), str(self.target), "--head", "pr", "--base", "main",
+               "--canonical", str(self.canon), "--python", f"{PYVER}={sys.executable}", "--work", str(self.work), *extra]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=600,
+                              env=dict(os.environ, XDG_CACHE_HOME=str(self.cache), **(env or {})))
+
+    def tools(self) -> Path:
+        return self.cache / "mirumeai" / R.PIN_TOOLS / self.p1
+
+    def test_another_repository_runs_the_tools_of_the_pin(self):
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f"固定の印の commit {self.p1[:12]} の道具で流し直します", p.stdout)
+        want = f"・正本の道具 MirumeAI/.github 固定 {self.p1[:12]}・道具 {self.pinned_blob[:12]}（正本と同じ）・"
+        record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, p.stdout)
+        self.assertIn(want, record[0], "流したのは印の commit の道具（手元の道具ではない）")
+        logs = Path(p.stdout.strip().splitlines()[-1].split("段ごとの記録: ", 1)[1])
+        summary = json.loads((logs / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual((summary["canonical_ref"], summary["canonical"]), ("固定", self.p1))
+        # 取り出した置き場は本人だけ・読むだけ
+        top = self.tools()
+        self.assertEqual(stat.S_IMODE(os.lstat(top.parent).st_mode) & 0o077, 0)
+        self.assertEqual(stat.S_IMODE(os.lstat(top).st_mode), 0o555)
+        tool = top / "scripts" / "ci" / "run_required_verification.py"
+        self.assertEqual(stat.S_IMODE(os.lstat(tool).st_mode), 0o444)
+        self.assertEqual(R._blob_sha(tool.read_bytes()), self.pinned_blob)
+        self.assertFalse(list(top.parent.glob(".tmp-*")), "一時の置き場を残さない")
+        # 2 回目は、 取り出した置き場を照らして使う（取り出し直さない）
+        before = os.lstat(tool).st_mtime_ns
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(os.lstat(tool).st_mtime_ns, before)
+        # 正本の main が印を変えずに進んでも、 同じ固定の道具で流れる
+        _git(self.src, "switch", "-q", "main")
+        (self.src / "README.md").write_text("x\n", encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "進む")
+        _git(self.canon, "fetch", "-q", "origin")
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(want, p.stdout)
+
+    def test_a_passed_ref_is_outside_the_pin(self):
+        p = self.run_pinned("--canonical-ref", "origin/main")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・正本の道具 MirumeAI/.github 固定の外:origin/main ", p.stdout)
+        self.assertIn("門の記録には使えません", p.stdout)
+        self.assertNotIn("の道具で流し直します", p.stdout)
+        self.assertFalse(self.tools().exists(), "固定の外では取り出さない")
+
+    def test_the_canonical_repository_itself_is_not_pinned(self):
+        _git(self.target, "remote", "set-url", "origin", "https://github.com/MirumeAI/.github.git")
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・正本の道具 MirumeAI/.github origin/main ", p.stdout)
+        self.assertFalse(self.tools().exists())
+
+    def test_a_pin_that_cannot_be_used_stops_before_anything_runs(self):
+        cases = [("形", "A" * 40 + "\n", "固定の印の形が違います"),
+                 ("改行なし", self.p1, "固定の印の形が違います"),
+                 ("2 行", f"{self.p1}\n\n", "固定の印の形が違います"),
+                 ("無い commit", "0" * 40 + "\n", "正本の clone にありません")]
+        for name, text, word in cases:
+            with self.subTest(name):
+                self.set_pin(text)
+                self.assertRefused(self.run_pinned(), word)
+        # main の祖先でない（別の枝の commit）
+        _git(self.src, "switch", "-q", "-c", "side", self.p1)
+        (self.src / "x.txt").write_text("x\n", encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "枝")
+        side = _git(self.src, "rev-parse", "HEAD")
+        self.set_pin(f"{side}\n")
+        _git(self.canon, "fetch", "-q", "origin", "side")
+        self.assertRefused(self.run_pinned(), "祖先ではありません")
+        # 固定を知らない commit（最初の固定の前）
+        _git(self.src, "switch", "-q", "main")
+        _git(self.src, "rm", "-q", "scripts/ci/canonical_pin.py")
+        _git(self.src, "commit", "-q", "-m", "知らない")
+        unaware = _git(self.src, "rev-parse", "HEAD")
+        self.set_pin(f"{unaware}\n")
+        self.assertRefused(self.run_pinned(), "固定の形を知りません")
+        # 印が無い
+        _git(self.src, "rm", "-q", "scripts/ci/CANONICAL_PIN")
+        _git(self.src, "commit", "-q", "-m", "印を消す")
+        _git(self.canon, "fetch", "-q", "origin")
+        self.assertRefused(self.run_pinned(), "固定の印（scripts/ci/CANONICAL_PIN）がありません")
+
+    def test_a_changed_tool_place_stops(self):
+        self.assertEqual(self.run_pinned("--list").returncode, 0)
+        tool = self.tools() / "scripts" / "ci" / "run_required_verification.py"
+        tool.chmod(0o644)
+        tool.write_bytes(tool.read_bytes() + b"# x\n")
+        tool.chmod(0o444)
+        self.assertRefused(self.run_pinned(), "印の commit")
+        self.assertIn("の中身が印の commit と違います", self.run_pinned().stderr)
+        tool.chmod(0o644)
+        tool.write_bytes(tool.read_bytes()[: -len(b"# x\n")])
+        self.assertIn("本人の読むだけの物ではありません", self.run_pinned().stderr, "書ける物は使わない")
+        tool.chmod(0o444)
+        self.assertEqual(self.run_pinned("--list").returncode, 0, "元に戻せば使う")
+        extra = self.tools() / "scripts" / "ci" / "extra.py"
+        os.chmod(extra.parent, 0o755)
+        extra.write_text("x\n", encoding="utf-8")
+        extra.chmod(0o444)
+        os.chmod(extra.parent, 0o555)
+        self.assertIn("は印の commit にありません", self.run_pinned().stderr)
+        os.chmod(extra.parent, 0o755)
+        extra.unlink()
+        os.chmod(extra.parent, 0o555)
+        tool.chmod(0o666)
+        self.assertIn("本人の読むだけの物ではありません", self.run_pinned().stderr)
+        tool.chmod(0o444)
+        self.addCleanup(lambda: R._unlock_tree(self.tools().parent))
+
+    def test_a_pin_changed_while_running_again_stops(self):
+        p = self.run_pinned(env={R.PIN_EXEC_ENV: "f" * 40})
+        self.assertRefused(p, "固定の印が流す間に変わりました")
+        p = self.run_pinned(env={R.PIN_EXEC_ENV: self.p1})
+        self.assertRefused(p, "道具が固定の版の置き場にありません")
+
+    def tearDown(self):
+        base = self.cache / "mirumeai" / R.PIN_TOOLS
+        if base.exists():
+            R._unlock_tree(base)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,9 @@
   ・正本の検査の道具（`run_required_verification.py`）が、 job と段の時間の上限を機械の混み具合で延ばす直し（#598）の守りを
     壊す行: 延ばす倍の計算（測りの平均・探りの遅れ・上限を数え始めた後の測りだけ）・3 倍の頭打ち・混んでいないときの 1 倍・
     延ばした上限で止めること・枠と needs を待った時間を数えないこと・段の上限も延ばすこと・延ばした倍と根拠を出すこと
+  ・段の中の上限を同じ倍で延ばす直し（#607）の、 正本の検査の道具の側の守りを壊す行: 測りを段の中の子が読むファイルに
+    書くこと・回ごとの倍を書くこと・段の process にファイルの道を渡すこと（変異の確かめの仕組みの側の行は、 仕組みの
+    `ENGINE_MUTATIONS`）
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -888,8 +891,8 @@ MUTATIONS = [
      "scripts.ci.test_run_required_verification.LoadMeterTest.test_only_samples_after_the_start_count"),
     ("時間の上限: 探りの遅れを使わない（nice 0 の処理に押された nice 10 の段の遅れを拾わない）",
      "scripts/ci/run_required_verification.py",
-     "        each = [max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)\n",
-     "        each = [max(1.0, 1.0 if load is None else load / self.cpus)\n",
+     "        return max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)\n",
+     "        return max(1.0, 1.0 if load is None else load / self.cpus)\n",
      "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_probe_alone_stretches"),
     ("時間の上限: 探りが、 走れる状態で CPU を待った時間を数えない",
      "scripts/ci/run_required_verification.py",
@@ -911,6 +914,27 @@ MUTATIONS = [
      '            limits.append(_Limit(a.meter, float(step["timeout-minutes"]) * 60, "段"))\n',
      '            limits.append(_Limit(LoadMeter(a.meter.cpus), float(step["timeout-minutes"]) * 60, "段"))\n',
      "scripts.ci.test_run_required_verification.LoadStretchTest.test_a_step_limit_is_stretched_too"),
+    # 段の中の上限（変異の確かめの仕組みの行ごとの上限・試験の中の上限）も同じ倍で延ばすよう、 測りを段に渡す（#607）
+    ("時間の上限（#607）: 測りを、 段の中の子が読むファイルに書かない（段の中の上限が延びない）",
+     "scripts/ci/run_required_verification.py",
+     "            self._publish()\n",
+     "            pass\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_samples_are_published_for_the_steps"),
+    ("時間の上限（#607）: ファイルに書く回ごとの倍を、 混み具合によらず 1 にする",
+     "scripts/ci/run_required_verification.py",
+     "            rows = [[t, self._each(load, probe), load, probe] for t, load, probe in self._samples]\n",
+     "            rows = [[t, 1.0, load, probe] for t, load, probe in self._samples]\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_samples_are_published_for_the_steps"),
+    ("時間の上限（#607）: 段の process に、 測りのファイルの道を渡さない",
+     "scripts/ci/run_required_verification.py",
+     "        env[LOAD_ENV] = str(a.meter.path)\n",
+     "        pass\n",
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_the_steps_get_the_samples"),
+    ("時間の上限（#607）: 測りのファイルを置かない（段の中の上限が延びない）",
+     "scripts/ci/run_required_verification.py",
+     "        a.meter = LoadMeter(_cpus(), path=logs / LOAD_FILE)\n",
+     "        a.meter = LoadMeter(_cpus())\n",
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_the_steps_get_the_samples"),
     ("時間の上限: 延ばした倍と根拠を job の行に出さない",
      "scripts/ci/run_required_verification.py",
      '                        lines = [f"\\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒{_limit_note(res)}）"]\n',

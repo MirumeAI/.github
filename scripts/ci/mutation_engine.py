@@ -42,6 +42,12 @@ Core の表に足さず、 この Repository の CI が `python scripts/ci/mutat
     （子の子も）を止めて「時間で止めた」と名指しし、 写しを作り直して残りの行を流す。 時間で止めた行は、 落ちた
     （捉えた）とも通ってしまった（捉えなかった）とも数えず、 守りを確かめていないので合格にしない。 壊す前の
     確かめも同じ。 終了コードは、 守りの不合格があれば 1、 時間で止めた行か検査だけなら 3（`STOPPED_EXIT`。 #475）
+  ・正本の検査の道具（`run_required_verification.py`）の段の中で流すときは、 機械が混んでいる間、 行の上限（壊す前の
+    確かめの上限も）を、 道具が job と段の上限を延ばすのと同じ倍で延ばす（#607。 道具が環境変数 `LOAD_ENV` で渡す
+    測りのファイルを読み、 行を始めてから後の測りの倍の平均で、 `STRETCH_MAX` 倍まで。 `time_stretch`）。 延ばした
+    倍と根拠は、 止めた行と、 延ばす前の上限を超えて流した行に出す。 合否は変えない（守りの不合格は不合格のまま、
+    延ばした上限で止めた行は時間で止めた行）。 環境変数が無い（GitHub の CI・手元で直に流す）ときは延ばさない。
+    試験の中の上限も、 同じ環境変数を受け継ぐので、 `time_stretch` で延ばせる
   ・壊す前の確かめで、 まとめて流すと落ちて 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前（#388）に加えて、
     まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（traceback のファイル・行・関数と例外の名前）を出す（#625）。
     試験の中の値と文（例外の文・assert の文・ソースの行・subTest の値）は出さず、 手元の道は記号にする（`failure_places`）
@@ -89,6 +95,15 @@ ENGINE_TESTS = "scripts.ci.test_mutation_engine"
 #: 手元の機械で、 部分を並べて流したとき）、 秒の表の検査ごとの平均は長くて 20 秒ほど。 その 6 倍ほどにして、
 #: 変異の job の上限（15 分）の中に、 止めた行のほかの行を流す時間を残す。 Core は `Table.row_timeout` で変える
 ROW_TIMEOUT = 180.0
+
+#: 正本の検査の道具（`run_required_verification.py`）が、 段の process に、 流している間の機械の混み具合の測りを書いた
+#: ファイルの道を渡す環境変数（#607）。 段の中の子（変異の仕組みと、 その検査・試験）も受け継ぐ。 無いとき（GitHub の
+#: CI・手元で直に流す）は延ばさない
+LOAD_ENV = "MIRUME_RV_LOAD"
+#: 行の上限を延ばす倍の上限（正本の検査の道具の `STRETCH_MAX` と同じ。 ファイルの値がこれより大きくても、 ここで
+#: 頭打ちにする）と、 待つ間に上限を数え直す間隔（秒。 道具が測る間隔と同じ）。 #607
+STRETCH_MAX = 3.0
+STRETCH_EVERY = 5.0
 
 #: 時間で止めた行（か、 壊す前の確かめで時間で止めた検査）があり、 守りの不合格が無いときの終了コード（#475）。
 #: 守りの不合格（通ってしまった・読み込めずに落ちた・壊す対象が無い・壊す前から落ちる・当てると読めない）は 1 で、
@@ -139,7 +154,7 @@ def git_free_env() -> "dict[str, str]":
 
 
 def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | None" = None,
-        detail: "dict | None" = None) -> "tuple[bool, str]":
+        spent: "list[dict] | None" = None, detail: "dict | None" = None) -> "tuple[bool, str]":
     """`(その検査が通ったか, 出力の末尾)`。 tmp（写し）を作業の場所にして流す。
 
     **通ってしまったときに何が起きたのかを出す**ため、 出力の末尾を返す（手元で再現しない環境
@@ -151,6 +166,9 @@ def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | N
     付ける**（#475。 止めた検査は、 守りを確かめていない）。 検査は自分の session（処理の組）で流し、 時間で止めたとき
     だけでなく、 終わった後に後ろで動く子が残ったときも、 組ごと止める（次の行の検査に混ざらないように）。 setsid
     などで自分の組から抜けた子は止められない。
+
+    **limit は、 機械が混んでいる間は延ばす**（#607。 正本の検査の道具が段に渡す測りで、 道具が job と段の上限を延ばすのと
+    同じ倍。 `wait_stretched`）。 spent（list）を渡すと、 上限の記録（`limit_record` の形）を足す。
     """
     # 検査ごとの一時のフォルダ。 流し手の結果のファイルと、 検査に渡す作業ルート（下の env）を置き、 終わったら消す
     scratch = Path(tempfile.mkdtemp(prefix="mirume_mut_run_"))
@@ -184,9 +202,10 @@ def run(tmp: Path, check: str, limit: float = ROW_TIMEOUT, names: "list[str] | N
             try:
                 proc = subprocess.Popen(cmd, cwd=str(tmp), stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env,
                                         start_new_session=True)
-                proc.wait(timeout=limit)
-            except subprocess.TimeoutExpired:
-                stopped = True
+                # 機械が混んでいる間は、 正本の検査の道具の測りで limit を延ばして待つ（#607）
+                stopped, used = wait_stretched(proc, limit)
+                if spent is not None:
+                    spent.append(used)
             finally:
                 if proc is not None:
                     _stop_group(proc)
@@ -291,6 +310,76 @@ def _local_path(path: str, copy: Path) -> str:
 
 #: 検査の処理の組を止めるとき、 SIGTERM の後に SIGKILL を送るまで待つ秒と、 SIGKILL の後に組が消えるのを待つ秒
 STOP_GRACE = 2.0
+
+
+# ---------------------------------------------------------------- 機械が混んでいる間は上限を延ばす（#607）
+def time_stretch(since: float) -> "dict":
+    """since（`time.monotonic()` の時刻）から後の、 機械の混み具合で上限を延ばす倍（factor）と根拠（#607）。
+
+    正本の検査の道具は、 段を流している間、 5 秒ごとに機械の混み具合を測り、 1 回ごとの倍（max(1, 1 分の load average ÷
+    使える CPU の数, 段と同じ nice の値で測る CPU の待ちの遅れ)）を、 環境変数 `LOAD_ENV` が名指しするファイルに書く
+    （道具が job と段の上限を延ばすのに使う測りそのもの。 #598）。 ここでは、 since から後の回の倍を平均して
+    `STRETCH_MAX` で頭打ちにする（道具が job と段の上限を延ばすのと同じ決め方）。 Linux の `time.monotonic()` は
+    機械の全部の process で同じ時計なので、 道具の測りの時刻と比べられる。 環境変数が無い・ファイルを読めない・
+    since から後の測りが無いときは 1（延ばさない）。 試験の中の上限も、 これで延ばせる（`base * time_stretch(t0)["factor"]`）。
+    """
+    rec: dict = {"factor": 1.0, "samples": 0, "cpus": None, "load": None, "probe": None}
+    path = os.environ.get(LOAD_ENV)
+    if not path:
+        return rec
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        cap = min(STRETCH_MAX, float(doc.get("cap", STRETCH_MAX)))
+        rows = [r for r in doc["samples"] if float(r[0]) >= since]
+        each = [max(1.0, float(r[1])) for r in rows]
+        loads = [float(r[2]) for r in rows if r[2] is not None]
+        probes = [float(r[3]) for r in rows if r[3] is not None]
+        cpus = doc.get("cpus")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return rec
+    if not each:
+        return rec
+    rec.update(factor=max(1.0, min(cap, sum(each) / len(each))), samples=len(each), cpus=cpus,
+               load=sum(loads) / len(loads) if loads else None, probe=sum(probes) / len(probes) if probes else None)
+    return rec
+
+
+def wait_stretched(proc: "subprocess.Popen", base: float, every: float = STRETCH_EVERY) -> "tuple[bool, dict]":
+    """proc の終わりを待つ（#607）。 `(上限を過ぎたので待つのをやめたか, 上限の記録)`。 上限は base 秒を、 待ち始めて
+    から後の機械の混み具合の倍（`time_stretch`）で延ばした秒で、 every 秒ごとに数え直す。 混んでいないときは base 秒の
+    まま。 止めるのは呼ぶ側。 記録は `limit_record` の形。"""
+    t0 = time.monotonic()
+    while True:
+        st = time_stretch(t0)
+        left = t0 + base * st["factor"] - time.monotonic()
+        if left <= 0:
+            return True, limit_record(base, st, time.monotonic() - t0)
+        try:
+            proc.wait(timeout=min(left, every))
+        except subprocess.TimeoutExpired:
+            continue
+        return False, limit_record(base, time_stretch(t0), time.monotonic() - t0)
+
+
+def limit_record(base: float, st: dict, secs: float) -> dict:
+    """上限の記録: 書いた上限（base）・延ばした倍（factor）・延ばした上限（allowed）・かかった秒・延ばす前の上限を
+    超えたか（over_base）と、 倍の根拠（測りの回の数・CPU の数・load average と探りの遅れの平均）。"""
+    return {"base": base, "factor": st["factor"], "allowed": base * st["factor"], "secs": secs,
+            "over_base": secs > base, "samples": st["samples"], "cpus": st["cpus"], "load": st["load"],
+            "probe": st["probe"]}
+
+
+def stretch_words(rec: dict) -> str:
+    """延ばした倍と根拠の文（#607）。 延ばしていない（倍が 1）ときは空。 正本の検査の道具は記録の「時間の上限」を
+    job の時間切れと読むので、 その言葉を使わない。"""
+    if rec["factor"] <= 1:
+        return ""
+    basis = (f"流している間の {rec['samples']} 回の測りの平均: load average "
+             + ("読めない" if rec["load"] is None else f"{rec['load']:.1f}") + f"・CPU {rec['cpus']}・探りの遅れ "
+             + ("測れない" if rec["probe"] is None else f"{rec['probe']:.2f} 倍"))
+    cap = f"。 {STRETCH_MAX:g} 倍で頭打ち" if rec["factor"] >= STRETCH_MAX else ""
+    return (f"（上限 {rec['base']:g} 秒を、 機械の混み具合で {rec['factor']:.2f} 倍の {rec['allowed']:.0f} 秒に"
+            f"延ばした。 {basis}{cap}）")
 
 
 def _stop_group(proc: "subprocess.Popen") -> None:
@@ -743,28 +832,42 @@ def baseline(src: Path, rows, limit: float = ROW_TIMEOUT) -> "tuple[list[str], l
     stopped: "list[str]" = []
 
     def one(c: str) -> None:
-        ok, tail = run(src, c, limit)
+        spent: "list[dict]" = []
+        ok, tail = run(src, c, limit, spent=spent)
+        # 機械が混んでいる間に延ばした上限で止めたときは、 延ばした倍と根拠も出す（#607）
         if tail.startswith(STOPPED):
-            stopped.append(f"{c}: 壊す前の確かめで {limit:g} 秒を過ぎたので止めた\n" + "\n".join(tail.splitlines()[1:]))
+            stopped.append(f"{c}: 壊す前の確かめで {_allowed(limit, spent):g} 秒を過ぎたので止めた{_words(spent)}\n"
+                           + "\n".join(tail.splitlines()[1:]))
         elif not ok:
             bad.append(f"{c}: 壊す前から落ちる\n" + tail)
 
     if units:
         together: "list[str]" = []
+        spent_together: "list[dict]" = []
         detail: dict = {}
-        ok, tail = run(src, " ".join(units), limit * len(units), together, detail)
+        ok, tail = run(src, " ".join(units), limit * len(units), together, spent_together, detail)
         if not ok:
             for c in units:
                 one(c)
             if not bad and not stopped and tail.startswith(STOPPED):
-                stopped.append(f"まとめて回すと {limit * len(units):g} 秒を過ぎて止まった（1 つずつなら通る。 "
-                               "テスト同士の混ざり方を見てください）")
+                stopped.append(f"まとめて回すと {_allowed(limit * len(units), spent_together):g} 秒を過ぎて止まった"
+                               f"{_words(spent_together)}（1 つずつなら通る。 テスト同士の混ざり方を見てください）")
             elif not bad and not stopped:
                 bad.append("まとめて回すと落ちる（1 つずつなら通る。 テスト同士の混ざり方を見てください）"
                            + _failed_together(together) + _together_detail(detail))
     for c in scripts:
         one(c)
     return bad, stopped
+
+
+def _allowed(limit: float, spent: "list[dict]") -> float:
+    """run が待った上限（機械が混んでいる間は延ばした秒。 #607）。 記録が無ければ limit。"""
+    return round(spent[-1]["allowed"], 1) if spent else limit
+
+
+def _words(spent: "list[dict]") -> str:
+    """run が上限を延ばしたときの、 倍と根拠の文（`stretch_words`）。 延ばしていなければ空。"""
+    return stretch_words(spent[-1]) if spent else ""
 
 
 def _failed_together(names: "list[str]") -> str:
@@ -852,7 +955,10 @@ def _main(argv: "list[str] | None", table: Table) -> int:
     failures: "list[str]" = []
     stopped: "list[str]" = []
     timed: "list[tuple[float, str, str]]" = []
+    stretched: "list[str]" = []
     base_secs = 0.0
+    if os.environ.get(LOAD_ENV):
+        _say(f"行 1 つの上限: {limit:g} 秒（機械が混んでいる間は、 正本の検査の道具の測りで {STRETCH_MAX:g} 倍まで延ばす。 #607）")
     with tempfile.TemporaryDirectory(prefix="mirume_mut_") as td:
         src = Path(td) / "repo"
         t0 = time.monotonic()
@@ -912,17 +1018,24 @@ def _main(argv: "list[str] | None", table: Table) -> int:
                 continue
             target.write_text(original.replace(before, after, 1), encoding="utf-8")
             t0 = time.monotonic()
+            spent: "list[dict]" = []
             try:
-                passed, tail = run(src, check, limit)
+                passed, tail = run(src, check, limit, spent=spent)
             finally:
                 target.write_text(original, encoding="utf-8")
             secs = time.monotonic() - t0
             timed.append((secs, label, check))
+            # 機械が混んでいる間は、 行の上限を延ばして待った（#607）。 延ばした倍と根拠を、 止めた行と、 延ばす前の
+            # 上限を超えて流した行に出す（合否は変えない）
+            words = _words(spent)
             if tail.startswith(STOPPED):
                 # **時間で止めた行は、 守りを確かめていない。** 落ちた（捉えた）とも通ってしまった（捉えなかった）とも
                 # 数えず、 分けて数えて、 合格にしない。 残りの行は流す
-                stopped.append(f"{label}: {check} は {limit:g} 秒を過ぎたので止めた（守りを確かめていない）")
+                stopped.append(f"{label}: {check} は {_allowed(limit, spent):g} 秒を過ぎたので止めた{words}"
+                               "（守りを確かめていない）")
                 _say(f"  TO  {label} → {check} は**時間で止めた**（{secs:.1f} 秒。 行 1 つの上限 {limit:g} 秒）")
+                if words:
+                    _say(f"        {words}")
                 for ln in tail.splitlines()[1:]:
                     _say(f"        | {ln}")
                 # 止めた検査が後片付けをせずに残した物で、 次の行の検査が落ちて「捉えた」と数えないよう、 写しを作り直す
@@ -936,6 +1049,9 @@ def _main(argv: "list[str] | None", table: Table) -> int:
             mark = "OK " if (not passed and loaded) else "NG "
             said = "**通ってしまった**" if passed else "落ちた" if loaded else "**試験を読み込めずに落ちた**"
             _say(f"  {mark} {label} → {check} は{said}（{secs:.1f} 秒）")
+            if words and spent[-1]["over_base"]:
+                stretched.append(label)
+                _say(f"        行 1 つの上限 {limit:g} 秒を超えて流した{words}")
             if not passed and not loaded:
                 failures.append(f"{label}: {check} は試験を読み込めずに落ちた（試験が始まる前か、 流し手が結果を"
                                 "書けずに止まったので、 この守りを検証していない。 置き換える先を、 読み込める形に"
@@ -949,6 +1065,9 @@ def _main(argv: "list[str] | None", table: Table) -> int:
                     _say(f"        | {ln}")
 
     report_seconds(timed, base_secs)
+    if stretched:
+        print(f"\n機械の混み具合で行の上限を延ばして流した行: {len(stretched)} 件（延ばす前の上限 {limit:g} 秒を超えた。"
+              " 合否は変えない。 #607）")
     if stopped:
         print(f"\n時間で止めた: {len(stopped)} 件（行 1 つの上限 {limit:g} 秒。 守りを確かめていない。 守りの不合格とは"
               "別に数える）")
@@ -1184,8 +1303,39 @@ ENGINE_MUTATIONS = (
      f"{_T}.BaselineTest.test_a_shell_script_check_runs_with_bash"),
     # ---- 行ごとの時間の上限（#475）
     ("変異の仕組み（#475）: 行の上限を過ぎても、 検査の処理を待ち続ける（止まった行で job が上限まで止まる）",
-     ENGINE_FILE, "                proc.wait(timeout=limit)\n", "                proc.wait()\n",
+     ENGINE_FILE, "            proc.wait(timeout=min(left, every))\n", "            proc.wait()\n",
      f"{_T}.StopTest.test_a_row_that_hangs_is_stopped_named_and_the_rest_run"),
+    # ---- 機械が混んでいる間は行の上限を延ばす（#607）
+    ("変異の仕組み（#607）: 機械が混んでいても行の上限を延ばさない（倍をいつも 1 にする）",
+     ENGINE_FILE, "    rec.update(factor=max(1.0, min(cap, sum(each) / len(each))), samples=len(each), cpus=cpus,\n",
+     "    rec.update(factor=1.0, samples=len(each), cpus=cpus,\n",
+     f"{_T}.StretchTest.test_the_factor_is_the_mean_of_the_samples_after_the_start"),
+    ("変異の仕組み（#607）: 延ばす倍を頭打ちにしない（止まった行が混んでいる間いつまでも止まらない）",
+     ENGINE_FILE, "    rec.update(factor=max(1.0, min(cap, sum(each) / len(each))), samples=len(each), cpus=cpus,\n",
+     "    rec.update(factor=max(1.0, sum(each) / len(each)), samples=len(each), cpus=cpus,\n",
+     f"{_T}.StretchTest.test_the_factor_is_capped"),
+    ("変異の仕組み（#607）: 混んでいないときも延ばす（いつも頭打ちの倍）",
+     ENGINE_FILE, "    rec.update(factor=max(1.0, min(cap, sum(each) / len(each))), samples=len(each), cpus=cpus,\n",
+     "    rec.update(factor=cap, samples=len(each), cpus=cpus,\n",
+     f"{_T}.StretchTest.test_without_the_samples_nothing_is_stretched"),
+    ("変異の仕組み（#607）: 行を始める前の測りも使う（前の混み具合で後の行の上限を延ばす）",
+     ENGINE_FILE, '        rows = [r for r in doc["samples"] if float(r[0]) >= since]\n',
+     '        rows = list(doc["samples"])\n',
+     f"{_T}.StretchTest.test_the_factor_is_the_mean_of_the_samples_after_the_start"),
+    ("変異の仕組み（#607）: 延ばした上限でなく、 書いた上限で止める",
+     ENGINE_FILE, '        left = t0 + base * st["factor"] - time.monotonic()\n',
+     '        left = t0 + base - time.monotonic()\n',
+     f"{_T}.StretchTest.test_a_stuck_check_stops_at_the_stretched_limit"),
+    ("変異の仕組み（#607）: 行の上限の記録を返さない（延ばしたことを出さない）",
+     ENGINE_FILE, "                if spent is not None:\n                    spent.append(used)\n",
+     "                if False:\n                    spent.append(used)\n",
+     f"{_T}.StretchTest.test_a_slow_row_on_a_busy_machine_runs_on_and_is_reported"),
+    ("変異の仕組み（#607）: 延ばした倍と根拠の文を出さない",
+     ENGINE_FILE, '    if rec["factor"] <= 1:\n        return ""\n', '    if True:\n        return ""\n',
+     f"{_T}.StretchTest.test_a_stopped_row_on_a_busy_machine_names_the_stretched_limit"),
+    ("変異の仕組み（#607）: 延ばして流した行の数を、 終わりに出さない",
+     ENGINE_FILE, "    if stretched:\n", "    if False:\n",
+     f"{_T}.StretchTest.test_a_slow_row_on_a_busy_machine_runs_on_and_is_reported"),
     ("変異の仕組み（#475）: 時間で止めたことを印さない（流し手が結果を書けずに止まったと数える）",
      ENGINE_FILE, '    if stopped:\n        return False, "\\n".join([STOPPED] + tail)\n',
      '    if False:\n        return False, "\\n".join([STOPPED] + tail)\n',
@@ -1226,14 +1376,14 @@ ENGINE_MUTATIONS = (
      '        if False:\n            stopped.append(f"{c}: 壊す前の確かめで',
      f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
     ("変異の仕組み（#475）: 壊す前の確かめで 1 つずつ流す検査に、 上限を渡さない",
-     ENGINE_FILE, "        ok, tail = run(src, c, limit)\n", "        ok, tail = run(src, c)\n",
+     ENGINE_FILE, "        ok, tail = run(src, c, limit, spent=spent)\n", "        ok, tail = run(src, c, spent=spent)\n",
      f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
     ("変異の仕組み（#475）: 壊す前の確かめで時間で止めた検査があっても、 壊して流す",
      ENGINE_FILE, '        if halted:\n            _say("\\n合格にしません: ', '        if False:\n            _say("\\n合格にしません: ',
      f"{_T}.StopTest.test_a_check_that_hangs_before_breaking_is_stopped_and_named"),
     ("変異の仕組み（#475）: まとめて流す壊す前の確かめに、 上限を渡さない",
-     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units), together, detail)\n',
-     '        ok, tail = run(src, " ".join(units), names=together, detail=detail)\n',
+     ENGINE_FILE, '        ok, tail = run(src, " ".join(units), limit * len(units), together, spent_together, detail)\n',
+     '        ok, tail = run(src, " ".join(units), names=together, spent=spent_together, detail=detail)\n',
      f"{_T}.StopTest.test_checks_that_hang_only_together_are_stopped"),
     # ---- まとめて流すと落ちて 1 つずつなら通るときの、 落ちた試験の名前（#388）
     ("変異の仕組み（#388）: まとめて流すと落ちて 1 つずつなら通るときに、 まとめた実行で落ちた試験の名前を出さない",

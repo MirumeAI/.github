@@ -91,7 +91,13 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     試験の不合格は、 今までどおり FAIL（延ばすのは時間の上限だけ）。 延ばす前の上限を超えて流した・時間の上限で止まった
     job と段は、 job の行に上限・延ばした倍・根拠（測った回の数と、 load average・CPU の数・探りの遅れの平均）を足し、
     段ごとの記録の `summary.json` の job と段に `time_limit`（同じ物）を、 job に `waited`（job を始めるまで待った秒）を
-    出す。 記録の行（PR に書く行）の形は変えない（門の記録の道具が読む行は同じ）。 延ばす理由は上の優先度の項
+    出す。 記録の行（PR に書く行）の形は変えない（門の記録の道具が読む行は同じ）。 延ばす理由は上の優先度の項。
+    **段の中の上限も同じ倍で延ばす**（#607）: 道具は、 測るたびに回ごとの倍（max(1, load average ÷ CPU, 探りの遅れ)）を
+    段ごとの記録の置き場の `load.json`（`LOAD_FILE`）に書き、 段の process に環境変数 `MIRUME_RV_LOAD`（`LOAD_ENV`）で
+    その道を渡す（外から受け継いだ値は通さない）。 段の中の子も受け継ぐ。 変異の確かめの仕組み（`mutation_engine.py`）は、
+    行ごとの上限（と壊す前の確かめの上限）を、 行を始めてから後の回の倍の平均で 3 倍まで延ばし（`time_stretch`）、 延ばした
+    倍と根拠を、 止めた行と延ばす前の上限を超えて流した行に出す。 試験の中の上限も、 同じ測りで延ばせる。 不合格は
+    今までどおり不合格（延ばすのは時間の上限だけ）
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
     job の clone・venv・仮の HOME（`job-*`）を消して止まる（`--keep` なら残す。 段は別の session で動くので、
     道具だけが止まると残っていた。 #149）。 作業の場所と段ごとの記録（`logs/`。 `summary.json` は無い）は残り、
@@ -273,6 +279,11 @@ NICE_MAX = 19
 METER_EVERY = 5.0
 PROBE_CPU = 0.05
 STRETCH_MAX = 3.0
+#: 段の process に、 流している間の機械の混み具合の測りを書いたファイルの道を渡す環境変数と、 そのファイルの名前（段ごとの
+#: 記録の置き場 `logs/` に置く）。 段の中の子（変異の確かめの仕組みの行ごとの上限・試験の中の上限）が、 job と段の上限と
+#: 同じ倍で延ばすのに読む（#607。 読み方は `mutation_engine.time_stretch`。 名前は `mutation_engine.LOAD_ENV` と同じ）
+LOAD_ENV = "MIRUME_RV_LOAD"
+LOAD_FILE = "load.json"
 #: 道具用の venv で流し直したことの印（`_bootstrap_yaml`）と、 流し直す前の process が下げる前の nice の値を、 流し
 #: 直した process に渡す環境変数（#415 の Reviewer A の MINOR 1）。 流し直した process は、 もう下がった後なので、
 #: 自分の値だけでは「変えません」と出してしまう。 値は表示だけに使い（下げる処理は「この値にする」形なので二重に
@@ -2133,9 +2144,10 @@ class LoadMeter:
     1）。 混んでいないとき（load average が CPU の数以下で、 探りが待たない）は 1 で、 今までの上限のまま。
     """
 
-    def __init__(self, cpus: int, every: float | None = None):
+    def __init__(self, cpus: int, every: float | None = None, path: Path | None = None):
         self.cpus = max(1, cpus)
         self.every = METER_EVERY if every is None else every
+        self.path = path                    # 測りを書き、 段の process に LOAD_ENV で渡すファイル（#607。 None なら書かない）
         self.started = time.monotonic()     # job を流し始めた時刻（job が始めるまで待った秒を記録に出す）
         self._probing = threading.Lock()    # 測るのは 1 つのスレッドだけ（ほかのスレッドは待たずに戻る）
         self._data = threading.Lock()
@@ -2153,8 +2165,32 @@ class LoadMeter:
             load, probe = _load_average(), _probe_slowdown()
             with self._data:
                 self._samples.append((time.monotonic(), load, probe))
+            self._publish()
         finally:
             self._probing.release()
+
+    def _each(self, load: float | None, probe: float | None) -> float:
+        """1 回の測りの倍: max(1, load average ÷ CPU の数, 探りの遅れ)。 読めない値は 1 と見る。"""
+        return max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)
+
+    def _publish(self) -> None:
+        """測りを、 段の process と、 その子（変異の確かめの仕組み・試験）が読むファイル（path。 段には LOAD_ENV で道を
+        渡す）に書く（#607）。 回ごとに [測った時刻（単調な時計。 Linux では機械の全部の process で同じ）, その回の倍
+        （`_each`）, load average, 探りの遅れ] を並べ、 延ばす倍の上限（cap）と CPU の数を添える。 子は、 上限を数え
+        始めてから後の回の倍を平均して cap で頭打ちにする（job と段の上限と同じ決め方）。 途中の形を読ませないよう、
+        別の名前に書いてから置き換える。 書けなければ飛ばす（子は測りが無いとして延ばさない）。 測るのは 1 つの
+        スレッドだけ（poll の錠の中）なので、 書くのも 1 つずつ。"""
+        if self.path is None:
+            return
+        with self._data:
+            rows = [[t, self._each(load, probe), load, probe] for t, load, probe in self._samples]
+        doc = {"cap": STRETCH_MAX, "cpus": self.cpus, "every": self.every, "samples": rows}
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(doc), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
 
     def stretch(self, since: float) -> dict:
         """since（単調な時計）から後に測った回で決める、 上限を延ばす倍（factor）と根拠。"""
@@ -2162,8 +2198,7 @@ class LoadMeter:
             xs = [s for s in self._samples if s[0] >= since]
         loads = [load for _, load, _ in xs if load is not None]
         probes = [probe for _, _, probe in xs if probe is not None]
-        each = [max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)
-                for _, load, probe in xs]
+        each = [self._each(load, probe) for _, load, probe in xs]
         factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0
         return {"factor": factor, "samples": len(xs), "cpus": self.cpus,
                 "load": sum(loads) / len(loads) if loads else None,
@@ -2278,6 +2313,10 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
                 "GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": ctx_base["github"]["repository"],
                 "GITHUB_SHA": a.head_sha, "GITHUB_BASE_REF": ctx_base["github"]["base_ref"],
                 "GITHUB_HEAD_REF": a.head_ref, **{k: str(v) for k, v in files.items()}})
+    # 機械の混み具合の測りのファイル。 段の中の子（変異の確かめの仕組みの行ごとの上限・試験の中の上限）が、 job と段の
+    # 上限と同じ倍で延ばすのに読む（#607）。 外から受け継いだ値は通さない（_base_env）
+    if getattr(a.meter, "path", None) is not None:
+        env[LOAD_ENV] = str(a.meter.path)
     ctx = json.loads(json.dumps(ctx_base))
     ctx["github"]["workspace"] = str(ws)
     ctx["runner"]["temp"] = str(temp)
@@ -2875,7 +2914,8 @@ def _main(argv: list | None, state: dict) -> int:
     else:
         print(f"優先度: nice {a.nice_now}（変えません。 --nice {a.nice}）")
     print(f"時間の上限: 機械が混んでいる間は、 job と段の上限（timeout-minutes）を延ばして数えます（{STRETCH_MAX:g} 倍まで。"
-          f" 流している間の load average ÷ CPU の数と、 段と同じ nice の値で測る CPU の待ちの大きい方。 #598）")
+          f" 流している間の load average ÷ CPU の数と、 段と同じ nice の値で測る CPU の待ちの大きい方。 #598）。"
+          f" 段の中の変異の確かめの行ごとの上限も同じ倍で延ばします（測りを段に {LOAD_ENV} で渡す。 #607）")
     # 既にある作業の場所は、 ロックを待つ前に照らして早く止める（ロックの後でも、 作るときに照らし直す。 _claim_work）
     if a.work and os.path.lexists(a.work):
         problem = _work_problem(Path(a.work))
@@ -2996,7 +3036,8 @@ def _main(argv: list | None, state: dict) -> int:
         if not a.keep and (work / MUTATION_SELECT_DIR).exists():
             _rmtree(work / MUTATION_SELECT_DIR)
         # 機械の混み具合を測り、 job と段の時間の上限を延ばす倍を決める（#598）。 job を流し始める時に作る
-        a.meter = LoadMeter(_cpus())
+        # 測りは段ごとの記録の置き場に書き、 段の process に LOAD_ENV で道を渡す（段の中の上限も同じ倍で延ばす。 #607）
+        a.meter = LoadMeter(_cpus(), path=logs / LOAD_FILE)
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             try:
                 pending = dict(enumerate(jobs, 1))

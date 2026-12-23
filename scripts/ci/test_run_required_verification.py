@@ -557,6 +557,217 @@ class FailureIsNeverPassTest(E2E):
             time.sleep(0.1)
         self.assertFalse(_alive(pid), "段が終わったら、 後ろで動く子も止める")
 
+class LoadMeterTest(unittest.TestCase):
+    """時間の上限を延ばす倍は、 流している間の測りで決め、 混んでいなければ 1、 3 倍まで（#598）。 PyYAML は要らない。"""
+
+    def meter(self, samples: list, cpus: int = 16, since: float = 0.0) -> dict:
+        """(load average, 探りの遅れ) を順に測った meter の、 since から後の倍と根拠。"""
+        from unittest import mock
+        m = R.LoadMeter(cpus, every=0)
+        for load, probe in samples:
+            with mock.patch.object(R, "_load_average", return_value=load), \
+                    mock.patch.object(R, "_probe_slowdown", return_value=probe):
+                m.poll()
+        self.assertEqual(len(m._samples), len(samples))
+        return m.stretch(since)
+
+    def test_the_factor_is_the_mean_over_the_samples(self):
+        """回ごとの max(1, load average ÷ CPU, 探りの遅れ) の平均。 読めない値は 1 と見る。"""
+        st = self.meter([(32.0, 1.0), (8.0, 2.5), (4.0, None), (None, 1.0)])
+        self.assertAlmostEqual(st["factor"], (2.0 + 2.5 + 1.0 + 1.0) / 4)
+        self.assertEqual(st["samples"], 4)
+        self.assertEqual(st["cpus"], 16)
+        self.assertAlmostEqual(st["load"], (32.0 + 8.0 + 4.0) / 3)
+        self.assertAlmostEqual(st["probe"], (1.0 + 2.5 + 1.0) / 3)
+
+    def test_a_quiet_machine_is_not_stretched(self):
+        """load average が CPU の数以下で探りが待たなければ 1（今までの上限のまま）。 測りが無くても 1。"""
+        self.assertEqual(self.meter([(4.0, 1.0), (16.0, 1.0), (0.5, None)])["factor"], 1.0)
+        self.assertEqual(self.meter([])["factor"], 1.0)
+        self.assertEqual(self.meter([(None, None)])["factor"], 1.0)
+
+    def test_the_probe_alone_stretches(self):
+        """nice 0 の処理に押された遅れは load average に出ないので、 探りの遅れだけでも延ばす。"""
+        self.assertAlmostEqual(self.meter([(8.0, 2.0), (8.0, 2.0)])["factor"], 2.0)
+
+    def test_the_factor_is_capped(self):
+        """どれほど混んでいても STRETCH_MAX 倍まで（本当に止まった段も止まる）。"""
+        self.assertEqual(R.STRETCH_MAX, 3.0)
+        self.assertEqual(self.meter([(1600.0, 40.0), (160.0, None)])["factor"], R.STRETCH_MAX)
+
+    def test_only_samples_after_the_start_count(self):
+        """上限を数え始める前の測りは使わない（前の混み具合で後の段の上限を延ばさない）。"""
+        m = R.LoadMeter(16, every=0)
+        m._samples = [(100.0, 48.0, None), (200.0, 16.0, None)]
+        self.assertEqual(m.stretch(150.0)["factor"], 1.0)
+        self.assertEqual(m.stretch(150.0)["samples"], 1)
+        self.assertAlmostEqual(m.stretch(50.0)["factor"], 2.0)
+
+    def test_it_measures_once_per_interval(self):
+        from unittest import mock
+        m = R.LoadMeter(16, every=3600)
+        with mock.patch.object(R, "_load_average", return_value=1.0) as load, \
+                mock.patch.object(R, "_probe_slowdown", return_value=1.0):
+            m.poll()
+            m.poll()
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(len(m._samples), 1)
+
+    def test_the_probe_counts_the_wait_for_the_cpu(self):
+        """探りは (使った CPU の時間 + 走れる状態で CPU を待った時間) ÷ 使った CPU の時間。"""
+        from unittest import mock
+        with mock.patch.object(R, "_run_delay", side_effect=[0, int(2 * R.PROBE_CPU * 1e9)]):
+            got = R._probe_slowdown()
+        self.assertAlmostEqual(got, 3.0, delta=0.2)
+        with mock.patch.object(R, "_run_delay", return_value=None):
+            self.assertIsNone(R._probe_slowdown())
+        real = R._probe_slowdown()          # 本物（Linux の schedstat が読めなければ None）
+        if real is not None:
+            self.assertGreaterEqual(real, 1.0)
+
+    def test_a_limit_is_stretched_and_recorded(self):
+        m = R.LoadMeter(16, every=0)
+        now = time.monotonic()
+        m._samples = [(now - 5, 40.0, 1.2), (now - 1, 40.0, 1.2)]
+        lim = R._Limit(m, 10.0, "job", t0=now - 12)
+        allowed, st = lim.allowed()
+        self.assertAlmostEqual(allowed, 25.0)
+        self.assertAlmostEqual(lim.left(), 13.0, delta=1.0)
+        rec = lim.record(12.0)
+        self.assertEqual((rec["base"], rec["allowed"], rec["factor"], rec["over_base"], rec["samples"], rec["cpus"],
+                          rec["load"], rec["probe"]), (10.0, 25.0, 2.5, True, 2, 16, 40.0, 1.2))
+        self.assertEqual(R._limit_words("job の上限", rec),
+                         "job の上限 10 秒 × 2.50 倍 = 25 秒（機械の混み具合で延ばした。 流している間の 2 回の測りの平均:"
+                         " load average 40.0・CPU 16・探りの遅れ 1.20 倍）")
+        self.assertIn("3 倍で頭打ち", R._limit_words("job の上限", {**rec, "factor": 3.0, "allowed": 30.0}))
+        self.assertIn("（延ばさない。 流している間の 2 回の測りの平均", R._limit_words("段", {**rec, "factor": 1.0}))
+        self.assertIn("まだ測っていない", R._limit_words("段", {**rec, "samples": 0}))
+
+
+class LoadStretchTest(E2E):
+    """**機械が混んでいる間は、 job と段の時間の上限を延ばして数える**（#598）。 試験の不合格は今までどおり FAIL で、
+    本当に止まった段は延ばした上限（3 倍まで）で止まり、 枠を待った時間は数えない。 混み具合は決めて流す（同じ process）。"""
+
+    def in_process(self, target: Path, load: float | None, probe: float | None, *extra) -> tuple:
+        import contextlib
+        import io
+        from unittest import mock
+        self.runs += 1
+        self.work = self.root / f"work-{self.runs}"
+        out = io.StringIO()
+        t0 = time.monotonic()
+        with mock.patch.object(R, "_cpus", return_value=16), \
+                mock.patch.object(R, "_load_average", return_value=load), \
+                mock.patch.object(R, "_probe_slowdown", return_value=probe), \
+                mock.patch.object(R, "METER_EVERY", 0.2), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = R.main([str(target), "--head", "pr", "--base", "main", "--canonical", str(target),
+                         "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}",
+                         "--work", str(self.work), *extra])
+        return rc, out.getvalue(), time.monotonic() - t0
+
+    def summary(self) -> dict:
+        return json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
+
+    def one(self, run: str, job_minutes: float | None = None, step_minutes: float | None = None) -> Path:
+        job = f"    timeout-minutes: {job_minutes}\n" if job_minutes else ""
+        step = f"        timeout-minutes: {step_minutes}\n" if step_minutes else ""
+        body = "".join(f"          {ln}\n" for ln in run.splitlines())
+        return _repo(self.root, {".github/workflows/w.yml": (
+            "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n" + job
+            + f"    steps:\n      - run: |\n{body}" + step)}, {})
+
+    def stopped_after(self, seconds: int) -> str:
+        """seconds 秒眠る段。 止められたら、 始めてから止められるまでの秒を印に書く（止めた後に process の組の終わりを
+        待つ時間を含めずに、 上限で止めた時を測る）。"""
+        return (f'date +%s.%N > "{self.root}/start"\n'
+                f'trap \'date +%s.%N > "{self.root}/stop"; exit 143\' TERM\n'
+                f"sleep {seconds} &\nwait")
+
+    def stopped_secs(self) -> float:
+        return float((self.root / "stop").read_text()) - float((self.root / "start").read_text())
+
+    def test_a_step_past_its_limit_on_a_busy_machine_passes(self):
+        """load average 40（CPU 16）なら 2.5 倍。 上限 2.4 秒の job の 4 秒の段が通り、 延ばした倍と根拠を job の行と
+        summary.json に出す。 記録の行（PR に書く行）の形は変えない。"""
+        rc, out, _ = self.in_process(self.one("sleep 4", job_minutes=0.04), 40.0, 1.0)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"w\.yml の job j: PASS（\d+ 秒。 job の上限 2 秒 × 2\.50 倍 = 6 秒（機械の混み具合で延ばした。"
+                              r" 流している間の \d+ 回の測りの平均: load average 40\.0・CPU 16・探りの遅れ 1\.00 倍））")
+        record = [ln for ln in out.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, out)
+        self.assertNotIn("倍", record[0])
+        self.assertNotIn("load average", record[0])
+        tl = self.summary()["jobs"][0]["time_limit"]
+        self.assertEqual((tl["base"], tl["factor"], tl["allowed"], tl["over_base"], tl["cpus"], tl["load"]),
+                         (2.4, 2.5, 6.0, True, 16, 40.0))
+        self.assertGreater(tl["samples"], 0)
+
+    def test_a_step_limit_is_stretched_too(self):
+        rc, out, _ = self.in_process(self.one("sleep 4", step_minutes=0.04), 40.0, None)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("段 01 の上限 2 秒 × 2.50 倍 = 6 秒（機械の混み具合で延ばした。", out)
+        self.assertIn("探りの遅れ 測れない", out)
+        tl = self.summary()["jobs"][0]["steps"][0]["time_limit"]
+        self.assertEqual((tl["base"], tl["factor"], tl["over_base"]), (2.4, 2.5, True))
+
+    def test_a_stuck_step_stops_at_the_capped_limit(self):
+        """どれほど混んでいても、 止まった段は書いた上限の 3 倍で止まる（1.2 秒 × 3 = 3.6 秒）。"""
+        rc, out, _ = self.in_process(self.one(self.stopped_after(15), job_minutes=0.02), 1600.0, 40.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 timeout")
+        self.assertIn("job の上限 1 秒 × 3.00 倍 = 4 秒（機械の混み具合で延ばした。", out)
+        self.assertIn("3 倍で頭打ち", out)
+        self.assertGreaterEqual(self.stopped_secs(), 3.3, out)
+        self.assertLess(self.stopped_secs(), 8, out)
+        log = next((self.work / "logs").glob("*/01.log")).read_text(encoding="utf-8")
+        self.assertIn("時間の上限（job 1 秒 × 3.00 倍 = 4 秒（機械の混み具合で延ばした。", log)
+
+    def test_a_quiet_machine_keeps_the_limit(self):
+        """混んでいなければ延ばさない（2.4 秒で止まる）。 止めたときは、 延ばさなかったことと根拠を出す。"""
+        rc, out, _ = self.in_process(self.one(self.stopped_after(15), job_minutes=0.04), 4.0, 1.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 timeout")
+        self.assertIn("job の上限 2 秒（延ばさない。 流している間の", out)
+        self.assertLess(self.stopped_secs(), 4.0, out)
+        self.assertEqual(self.summary()["jobs"][0]["time_limit"]["factor"], 1.0)
+
+    def test_a_failing_test_is_still_a_failure_on_a_busy_machine(self):
+        rc, out, took = self.in_process(self.one("exit 1", job_minutes=0.02), 1600.0, 40.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 failed")
+        self.assertNotRegex(out, r"\d\d timeout")
+        self.assertNotIn(R.RECORD_PASS, out)
+        self.assertLess(took, 30, out)
+
+    def test_the_wait_for_a_slot_is_not_counted(self):
+        """枠が 1 つなら 2 つの job を順に流す。 後の job は前の job の 2.5 秒を枠で待つが、 上限（4.2 秒）に数えない
+        （数えると 5 秒を超えて止まる）。 待った秒は summary.json の waited に出す。"""
+        from unittest import mock
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                timeout-minutes: 0.07
+                steps:
+                  - run: sleep 2.5
+              b:
+                runs-on: ubuntu-latest
+                timeout-minutes: 0.07
+                steps:
+                  - run: sleep 2.5
+            """), {})
+        with mock.patch.dict(os.environ, {R.SLOTS_ENV: "1"}):
+            rc, out, took = self.in_process(t, 4.0, 1.0, "--jobs", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("w.yml の job a: PASS", out)
+        self.assertIn("w.yml の job b: PASS", out)
+        self.assertGreaterEqual(took, 5.0, "枠が 1 つなので順に流す")
+        waited = sorted(j["waited"] for j in self.summary()["jobs"])
+        self.assertLess(waited[0], 1.5)
+        self.assertGreaterEqual(waited[1], 2.4)
+
 
 class RefusesWhatItCannotRunTest(E2E):
     """**知らない書き方は、 何も流す前に止める**（終了コード 2）。"""

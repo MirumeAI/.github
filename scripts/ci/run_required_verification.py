@@ -66,7 +66,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     venv で流し直したときも、 流し直す前に下げた値を出す）。 人の指示で、 同じ機械の実装の処理を先に回すため。
     ほかの処理が多いときは検査の時間が延び、 時間の上限のある段が止まりやすくなるおそれがある。 2026-12-11 に、
     ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、 変異の確かめの 12 片が 204〜291 秒で、 上限
-    900 秒の約 1/3 だった。 CPU を使い切るほど混んだときは測っていない（MirumeAI/GDM-inspection-engine#1011 で追う）
+    900 秒の約 1/3 だった。 2026-12-23 に、 load average が 25〜32（CPU 16）まで混んだときは、 段が負荷の低いときの
+    2〜5 倍の時間かかり、 job の上限で止まった（#598。 MirumeAI/GDM-inspection-engine#1011）。 そのため、 機械が混んで
+    いる間は時間の上限を延ばして数える（下の「job と段の時間の上限」の項）
   ・**job の umask は 022 に決める**（#527。 MirumeAI/development-docs#1050 の 2026-12-17 の利用者の決定の 1 つ目）。
     流した人の shell の umask（077・002 など）を受け継がない。 道具は、 作業の場所を取った後、 job を流す前（変異の行を
     選ぶ前）に自分の process の umask を 022 にし、 job のスレッドと段の process（clone・venv・試験）はそれを受け継ぐ
@@ -76,6 +78,20 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     行（「umask 022」）と段ごとの記録の `summary.json`（`umask` と、 流した人の umask の `caller_umask`）にも出す。
     道具が終わるときに元の umask に戻す。 流した人の umask を受け継ぐと、 作る物の権限を照らす試験とその変異の確かめの
     答えが、 流す人で変わった（MirumeAI/GDM-inspection-engine#1029 で、 umask 077 で流した変異の確かめが FAIL）
+  ・**job と段の時間の上限（`timeout-minutes`）は、 機械が混んでいる間は延ばして数える**（#598）。 job の上限は job の
+    スレッドが流し始めた時から（同じ利用者のほかの検査の枠・自分の持つ枠の空き・needs を待った時間は数えない）、 段の
+    上限はその段を始めた時から、 壁の時計で数える。 段の終わりを待つ間に、 5 秒（`METER_EVERY`）ごとに機械の混み具合を
+    測る（同時に流す job のどれか 1 つが測る）。 1 回の測りは、 1 分の load average ÷ 使える CPU の数 と、 探りの遅れ
+    （道具のスレッドで CPU を 0.05 秒使い、 その間に走れる状態のまま CPU の空きを待った時間を Linux の schedstat で測って、
+    (使った時間 + 待った時間) ÷ 使った時間 にした値。 スレッドの nice の値は段の process と同じなので、 nice 0 のほかの
+    処理に押されて nice 10 の段が受ける遅れも拾う。 load average は nice の値によらず process の数を数えるので、 その遅れ
+    より小さく出る）。 上限 = 書いた上限 × 倍。 倍は、 その上限を数え始めてから測った回ごとの max(1, load average ÷ CPU,
+    探りの遅れ) の平均で、 3 倍（`STRETCH_MAX`）まで。 測りが無い・混んでいない（load average が CPU の数以下で、 探りが
+    待たない）ときは 1 で、 今までの上限のまま。 本当に止まった（いつまでも待つ）段も、 書いた上限の 3 倍で止まる。
+    試験の不合格は、 今までどおり FAIL（延ばすのは時間の上限だけ）。 延ばす前の上限を超えて流した・時間の上限で止まった
+    job と段は、 job の行に上限・延ばした倍・根拠（測った回の数と、 load average・CPU の数・探りの遅れの平均）を足し、
+    段ごとの記録の `summary.json` の job と段に `time_limit`（同じ物）を、 job に `waited`（job を始めるまで待った秒）を
+    出す。 記録の行（PR に書く行）の形は変えない（門の記録の道具が読む行は同じ）。 延ばす理由は上の優先度の項
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
     job の clone・venv・仮の HOME（`job-*`）を消して止まる（`--keep` なら残す。 段は別の session で動くので、
     道具だけが止まると残っていた。 #149）。 作業の場所と段ごとの記録（`logs/`。 `summary.json` は無い）は残り、
@@ -244,11 +260,19 @@ WAIT_REPORT_ENV = "MIRUME_RV_WAIT_REPORT"
 #: する」の形で、 足し算ではない（`nice -n 10` の包みから流しても、 道具が道具を流す試験の中でも 10 のまま）。
 #: 下げると、 同じ機械のほかの処理が多いときに検査の時間が延び、 時間の上限のある段（変異の確かめなど）が時間で
 #: 止まりやすくなるおそれがある。 2026-12-11 に、 ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、
-#: 変異の確かめの 12 片が 204〜291 秒で、 上限 900 秒の約 1/3 だった。 **CPU を使い切るほど混んだときは測っていない**
-#: （MirumeAI/GDM-inspection-engine#1011 で追う。 測ったら直す）。 `--nice` で変える（0 なら下げない）
+#: 変異の確かめの 12 片が 204〜291 秒で、 上限 900 秒の約 1/3 だった。 2026-12-23 に load average が 25〜32（CPU 16）まで
+#: 混んだときは、 段が 2〜5 倍の時間かかって job の上限で止まったので、 混んでいる間は時間の上限を延ばす（#598。 下の
+#: STRETCH_MAX。 MirumeAI/GDM-inspection-engine#1011）。 `--nice` で変える（0 なら下げない）
 DEFAULT_NICE = 10
 #: `--nice` に渡せる最大（Linux の nice の値の上限）
 NICE_MAX = 19
+#: job と段の時間の上限を、 流している間の機械の混み具合で延ばす（#598）。 混み具合を測る間隔（秒）・1 回の探りで使う
+#: CPU の時間（秒）・延ばす倍の上限。 2026-12-23 に、 load average が 25〜32（CPU 16）の中で、 nice 10 の段が負荷の低い
+#: ときの 2〜5 倍の時間かかり、 試験の不合格 0 のまま job の上限（10・15 分）で止まった（4 回）。 延ばすのは
+#: STRETCH_MAX 倍までで、 本当に止まった（いつまでも待つ）段も、 上限 × この倍で止まる。 混んでいないときは延ばさない
+METER_EVERY = 5.0
+PROBE_CPU = 0.05
+STRETCH_MAX = 3.0
 #: 道具用の venv で流し直したことの印（`_bootstrap_yaml`）と、 流し直す前の process が下げる前の nice の値を、 流し
 #: 直した process に渡す環境変数（#415 の Reviewer A の MINOR 1）。 流し直した process は、 もう下がった後なので、
 #: 自分の値だけでは「変えません」と出してしまう。 値は表示だけに使い（下げる処理は「この値にする」形なので二重に
@@ -2061,6 +2085,162 @@ def _release_lock(state: dict) -> None:
         os.close(dfd)
 
 
+# ------------------------------------------------------------------ 時間の上限を機械の混み具合で延ばす（#598）
+def _load_average() -> float | None:
+    """1 分の load average（走れる process と、 I/O などで眠れない process の数の平均）。 読めなければ None。"""
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return None
+
+
+def _run_delay() -> int | None:
+    """このスレッドが、 走れる状態のまま CPU の空きを待った時間の合計（ナノ秒。 Linux の
+    `/proc/self/task/<スレッドの番号>/schedstat` の 2 つ目の値）。 読めなければ None。 眠って待つ時間（I/O・錠・GIL）は
+    入らない。"""
+    try:
+        with open(f"/proc/self/task/{threading.get_native_id()}/schedstat", encoding="ascii") as f:
+            return int(f.read().split()[1])
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def _probe_slowdown() -> float | None:
+    """探り: このスレッドで CPU を PROBE_CPU 秒だけ使い、 (使った CPU の時間 + その間に CPU の空きを待った時間) ÷ 使った
+    CPU の時間 を返す（1 なら待たずに走れた。 3 なら、 CPU を使う段は 3 倍の時間がかかる）。 測れなければ None。
+
+    スレッドの nice の値は道具の値（段の process と同じ。 #415）なので、 nice 0 のほかの処理が CPU を使い切って nice 10 の
+    段が押される遅れも拾う（load average は nice の値によらず process の数を数えるので、 その遅れより小さく出る）。"""
+    before = _run_delay()
+    if before is None:
+        return None
+    start = time.thread_time()
+    while time.thread_time() - start < PROBE_CPU:
+        pass
+    used = time.thread_time() - start
+    after = _run_delay()
+    if after is None or used <= 0:
+        return None
+    return (used + max(0, after - before) / 1e9) / used
+
+
+class LoadMeter:
+    """流している間の機械の混み具合を測り、 job と段の時間の上限を延ばす倍を決める（#598）。
+
+    段の終わりを待つ job のスレッドが、 every 秒（既定 METER_EVERY）ごとに 1 回（同時に流す job のどれか 1 つが）測る。
+    1 回の測りは、 1 分の load average ÷ 使える CPU の数 と、 探りの遅れ（`_probe_slowdown`）。 上限を延ばす倍は、 その
+    上限を数え始めてから測った回ごとの max(1, load average ÷ CPU, 探りの遅れ) の平均で、 STRETCH_MAX まで（測りが無ければ
+    1）。 混んでいないとき（load average が CPU の数以下で、 探りが待たない）は 1 で、 今までの上限のまま。
+    """
+
+    def __init__(self, cpus: int, every: float | None = None):
+        self.cpus = max(1, cpus)
+        self.every = METER_EVERY if every is None else every
+        self.started = time.monotonic()     # job を流し始めた時刻（job が始めるまで待った秒を記録に出す）
+        self._probing = threading.Lock()    # 測るのは 1 つのスレッドだけ（ほかのスレッドは待たずに戻る）
+        self._data = threading.Lock()
+        self._samples: list = []            # (測った時刻, load average か None, 探りの遅れか None)
+
+    def poll(self) -> None:
+        """前に測ってから every 秒たっていれば、 1 回測る（ほかのスレッドが測っている間は、 待たずに戻る）。"""
+        if not self._probing.acquire(blocking=False):
+            return
+        try:
+            with self._data:
+                last = self._samples[-1][0] if self._samples else None
+            if last is not None and time.monotonic() - last < self.every:
+                return
+            load, probe = _load_average(), _probe_slowdown()
+            with self._data:
+                self._samples.append((time.monotonic(), load, probe))
+        finally:
+            self._probing.release()
+
+    def stretch(self, since: float) -> dict:
+        """since（単調な時計）から後に測った回で決める、 上限を延ばす倍（factor）と根拠。"""
+        with self._data:
+            xs = [s for s in self._samples if s[0] >= since]
+        loads = [load for _, load, _ in xs if load is not None]
+        probes = [probe for _, _, probe in xs if probe is not None]
+        each = [max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)
+                for _, load, probe in xs]
+        factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0
+        return {"factor": factor, "samples": len(xs), "cpus": self.cpus,
+                "load": sum(loads) / len(loads) if loads else None,
+                "probe": sum(probes) / len(probes) if probes else None}
+
+
+class _Limit:
+    """job か段の 1 つの時間の上限（#598）。 数え始めた時刻 t0 からの壁の時計で数え、 上限の秒（base）を、 t0 から後の
+    機械の混み具合の倍（`LoadMeter.stretch`）で延ばす。 t0 は、 job なら job のスレッドが流し始めた時（枠と needs を待った
+    時間は数えない）、 段ならその段を始める時。"""
+
+    def __init__(self, meter: LoadMeter, base: float, what: str, t0: float | None = None):
+        self.meter, self.base, self.what = meter, base, what
+        self.t0 = time.monotonic() if t0 is None else t0
+
+    def allowed(self) -> tuple:
+        st = self.meter.stretch(self.t0)
+        return self.base * st["factor"], st
+
+    def left(self) -> float:
+        return self.t0 + self.allowed()[0] - time.monotonic()
+
+    def record(self, secs: float) -> dict:
+        """段ごとの記録（summary.json）に書く形。 over_base は、 延ばす前の上限を超えて流したか。"""
+        allowed, st = self.allowed()
+        return {"base": round(self.base, 1), "allowed": round(allowed, 1), "factor": round(st["factor"], 2),
+                "over_base": secs > self.base, "samples": st["samples"], "cpus": st["cpus"],
+                "load": None if st["load"] is None else round(st["load"], 2),
+                "probe": None if st["probe"] is None else round(st["probe"], 2)}
+
+    def describe(self) -> str:
+        """上限の数え方の文（止めたときに段の記録に書く）。"""
+        return _limit_words(self.what, self.record(0.0))
+
+
+def _limit_words(what: str, rec: dict) -> str:
+    """時間の上限と、 延ばした倍と根拠の文（`_Limit.record` の形から作る）。"""
+    if not rec["samples"]:
+        return f"{what} {rec['base']:.0f} 秒（延ばさない。 機械の混み具合をまだ測っていない）"
+    basis = (f"流している間の {rec['samples']} 回の測りの平均: load average "
+             + ("読めない" if rec["load"] is None else f"{rec['load']:.1f}") + f"・CPU {rec['cpus']}・探りの遅れ "
+             + ("測れない" if rec["probe"] is None else f"{rec['probe']:.2f} 倍"))
+    if rec["factor"] <= 1:
+        return f"{what} {rec['base']:.0f} 秒（延ばさない。 {basis}）"
+    cap = f"。 {STRETCH_MAX:g} 倍で頭打ち" if rec["factor"] >= STRETCH_MAX else ""
+    return (f"{what} {rec['base']:.0f} 秒 × {rec['factor']:.2f} 倍 = {rec['allowed']:.0f} 秒"
+            f"（機械の混み具合で延ばした。 {basis}{cap}）")
+
+
+def _limit_note(res: dict) -> str:
+    """job の行に足す、 時間の上限の文（#598）。 延ばす前の上限を超えて流した・時間の上限で止まった job と段だけ。"""
+    notes = []
+    timed_out = any(s["result"] == "timeout" for s in res["steps"])
+    for s in res["steps"]:
+        rec = s.get("time_limit")
+        if rec and (s["result"] == "timeout" or rec["over_base"]):
+            notes.append(_limit_words(f"段 {s['n']:02d} の上限", rec))
+    rec = res.get("time_limit")
+    if rec and (timed_out or rec["over_base"]):
+        notes.append(_limit_words("job の上限", rec))
+    return "".join(f"。 {n}" for n in notes)
+
+
+def _wait_step(proc, meter: LoadMeter, limits: list) -> tuple:
+    """段の process の終わりを待つ。 (終了コード, None) か、 時間の上限を過ぎたら (None, 過ぎた上限)。 待つ間は、
+    meter.every 秒ごとに機械の混み具合を測り、 上限を延ばした長さで数え直す（#598）。"""
+    while True:
+        meter.poll()
+        left, limit = min(((lim.left(), lim) for lim in limits), key=lambda x: x[0])
+        if left <= 0:
+            return None, limit
+        try:
+            return proc.wait(timeout=min(left, meter.every)), None
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _kill_group(pgid: int) -> None:
     """段の process の組を止める。 **段が終わった後も、 後ろで動く子を残さない**
     （GitHub の runner も job の終わりに止める）。 setsid で抜けたものは止められない。"""
@@ -2107,7 +2287,9 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
         for k, v in src.items():
             defined[k] = _subst(str(v), Expr({**ctx, "env": defined}))
     env.update(defined)
-    deadline = time.monotonic() + float(spec.get("timeout-minutes") or 360) * 60
+    # job の時間の上限は、 job のスレッドが流し始めた時から数える（枠と needs を待った時間は数えない）。 機械が混んで
+    # いる間は延ばす（#598）
+    job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job")
     status, results = "success", []
     for i, step in enumerate(spec["steps"], 1):
         name = step.get("name") or step.get("uses") or str(step.get("run", "")).strip().splitlines()[0][:60]
@@ -2120,13 +2302,17 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
             continue
         t0 = time.monotonic()
         log = logdir / f"{i:02d}.log"
+        limits = [job_limit]
+        if step.get("timeout-minutes") and not step.get("uses"):
+            limits.append(_Limit(a.meter, float(step["timeout-minutes"]) * 60, "段"))
         try:
-            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, deadline,
-                           float(step["timeout-minutes"]) * 60 if step.get("timeout-minutes") else None)
+            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, limits)
         except RuntimeError as e:
             log.write_text(f"{e}\n", encoding="utf-8")
             ok = False
         r["secs"] = round(time.monotonic() - t0, 1)
+        if len(limits) > 1:
+            r["time_limit"] = limits[1].record(r["secs"])    # 段の上限と、 延ばした倍と根拠（#598）
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         r["ran"], r["skipped_tests"] = _counts(text)
         if ok:
@@ -2135,12 +2321,15 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
         elif step.get("continue-on-error") is True:
             r["result"] = "failed（続けた）"
         else:
-            r["result"] = "timeout" if time.monotonic() >= deadline or "時間の上限" in text else "failed"
+            r["result"] = "timeout" if job_limit.left() <= 0 or "時間の上限" in text else "failed"
             status = "failure"
-    return {"status": status, "steps": results}
+    # job の上限と、 延ばした倍と根拠。 job を始めるまで待った秒（needs と枠。 上限に数えない）も残す（#598）
+    return {"status": status, "steps": results, "time_limit": job_limit.record(time.monotonic() - job_limit.t0),
+            "waited": round(max(0.0, job_limit.t0 - a.meter.started), 1)}
 
 
-def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, step_timeout) -> bool:
+def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits) -> bool:
+    """段を 1 つ流す。 limits は job の上限と、 段に書いてあれば段の上限（`_Limit`。 機械が混んでいる間は延ばす。 #598）。"""
     uses = step.get("uses")
     with_ = {k: _subst(str(v), ex) for k, v in (step.get("with") or {}).items()}
     if uses:
@@ -2172,10 +2361,8 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, 
            else ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)] if shell == "bash"
            else ["bash", "-e", str(script)])
     cwd = _inside(ws, _subst(step["working-directory"], ex)) if step.get("working-directory") else ws
-    remaining = deadline - time.monotonic()
-    limit = min(remaining, step_timeout) if step_timeout else remaining
-    if limit <= 0:
-        log.write_text("job の時間の上限を過ぎました\n", encoding="utf-8")
+    if limits[0].left() <= 0:
+        log.write_text(f"job の時間の上限（{limits[0].describe()}）を過ぎました\n", encoding="utf-8")
         return False
     with open(log, "wb") as fh:
         proc = _start(cmd, cwd=str(cwd), env=senv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -2183,12 +2370,12 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, 
             fh.write("止めたので流しません\n".encode())
             return False
         try:
-            rc = proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            _kill_group(proc.pid)
-            proc.wait()
-            fh.write(f"\n時間の上限（{limit:.0f} 秒）を過ぎたので止めました\n".encode())
-            return False
+            rc, over = _wait_step(proc, a.meter, limits)
+            if over is not None:
+                _kill_group(proc.pid)
+                proc.wait()
+                fh.write(f"\n時間の上限（{over.describe()}）を過ぎたので止めました\n".encode())
+                return False
         finally:
             _kill_group(proc.pid)
             with _LOCK:
@@ -2687,6 +2874,8 @@ def _main(argv: list | None, state: dict) -> int:
               " 下げないときは --nice 0）")
     else:
         print(f"優先度: nice {a.nice_now}（変えません。 --nice {a.nice}）")
+    print(f"時間の上限: 機械が混んでいる間は、 job と段の上限（timeout-minutes）を延ばして数えます（{STRETCH_MAX:g} 倍まで。"
+          f" 流している間の load average ÷ CPU の数と、 段と同じ nice の値で測る CPU の待ちの大きい方。 #598）")
     # 既にある作業の場所は、 ロックを待つ前に照らして早く止める（ロックの後でも、 作るときに照らし直す。 _claim_work）
     if a.work and os.path.lexists(a.work):
         problem = _work_problem(Path(a.work))
@@ -2806,6 +2995,8 @@ def _main(argv: list | None, state: dict) -> int:
         _show_scope(scope)
         if not a.keep and (work / MUTATION_SELECT_DIR).exists():
             _rmtree(work / MUTATION_SELECT_DIR)
+        # 機械の混み具合を測り、 job と段の時間の上限を延ばす倍を決める（#598）。 job を流し始める時に作る
+        a.meter = LoadMeter(_cpus())
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             try:
                 pending = dict(enumerate(jobs, 1))
@@ -2894,7 +3085,8 @@ def _main(argv: list | None, state: dict) -> int:
                         outcome[key] = res["status"]
                         done_jobs[idx] = (key, label, res)  # 鍵は元の名前（表示の見出しは escape して重なりうる）
                         verdict = "PASS" if res["status"] == "success" else "FAIL"
-                        lines = [f"\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒）"]
+                        # 延ばす前の上限を超えて流した・時間の上限で止まった job と段は、 上限・延ばした倍・根拠を足す（#598）
+                        lines = [f"\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒{_limit_note(res)}）"]
                         for r in res["steps"]:
                             tests = (f"・試験 {r['ran']}" + (f"（飛ばした {r['skipped_tests']}）"
                                                             if r["skipped_tests"] else "")

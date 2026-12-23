@@ -29,6 +29,9 @@
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
   ・正本の検査の道具の版の固定（#605）の守りを壊す行: 検査の道具の印の読み方と印の commit の道具での流し直し・門の記録の
     道具の記録の照らしと merge の命令と写しの同期の比べ先と印を上げる Pull Request の照らし・写しの同期の道具の比べ先
+  ・正本の検査の道具（`run_required_verification.py`）が、 job と段の時間の上限を機械の混み具合で延ばす直し（#598）の守りを
+    壊す行: 延ばす倍の計算（測りの平均・探りの遅れ・上限を数え始めた後の測りだけ）・3 倍の頭打ち・混んでいないときの 1 倍・
+    延ばした上限で止めること・枠と needs を待った時間を数えないこと・段の上限も延ばすこと・延ばした倍と根拠を出すこと
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -720,6 +723,61 @@ MUTATIONS = [
      "    if f\"・正本の道具 {ORG}/{CANONICAL} {_canonical_pin_module().PIN_WORD} \" not in line:\n",
      "    if False:\n",
      "scripts.ci.test_sync_copies.SyncTest.test_record_must_come_from_the_tools_of_the_pin"),
+
+    # ---- 時間の上限を機械の混み具合で延ばす直し（#598）の守り ----
+    # 壊すのは「混んでいる間は延ばす」「延ばすのは 3 倍まで（止まった段は止める）」「混んでいないときは延ばさない」
+    # 「上限を数え始めた後の測りだけを使う」「探りで nice の遅れも拾う」「枠と needs を待った時間を数えない」
+    # 「段の上限も延ばす」「延ばした倍と根拠を出す」の守り
+    ("時間の上限: 機械が混んでいても延ばさない（倍をいつも 1 にする）",
+     "scripts/ci/run_required_verification.py",
+     "        factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0\n",
+     "        factor = 1.0\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_factor_is_the_mean_over_the_samples"),
+    ("時間の上限: 延ばす倍に上限を置かない（止まった段が混んでいる間いつまでも止まらない）",
+     "scripts/ci/run_required_verification.py",
+     "        factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0\n",
+     "        factor = sum(each) / len(each) if each else 1.0\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_factor_is_capped"),
+    ("時間の上限: 混んでいないときも延ばす（いつも 3 倍）",
+     "scripts/ci/run_required_verification.py",
+     "        factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0\n",
+     "        factor = STRETCH_MAX\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_a_quiet_machine_is_not_stretched"),
+    ("時間の上限: 上限を数え始める前の測りも使う（前の混み具合で後の上限を延ばす）",
+     "scripts/ci/run_required_verification.py",
+     "            xs = [s for s in self._samples if s[0] >= since]\n",
+     "            xs = list(self._samples)\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_only_samples_after_the_start_count"),
+    ("時間の上限: 探りの遅れを使わない（nice 0 の処理に押された nice 10 の段の遅れを拾わない）",
+     "scripts/ci/run_required_verification.py",
+     "        each = [max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)\n",
+     "        each = [max(1.0, 1.0 if load is None else load / self.cpus)\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_probe_alone_stretches"),
+    ("時間の上限: 探りが、 走れる状態で CPU を待った時間を数えない",
+     "scripts/ci/run_required_verification.py",
+     "    return (used + max(0, after - before) / 1e9) / used\n",
+     "    return 1.0\n",
+     "scripts.ci.test_run_required_verification.LoadMeterTest.test_the_probe_counts_the_wait_for_the_cpu"),
+    ("時間の上限: job の上限を、 job を流し始める前（needs と枠を待つ前）から数える",
+     "scripts/ci/run_required_verification.py",
+     '    job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job")\n',
+     '    job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job", a.meter.started)\n',
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_the_wait_for_a_slot_is_not_counted"),
+    ("時間の上限: 延ばした上限を過ぎても段を止めない",
+     "scripts/ci/run_required_verification.py",
+     "        if left <= 0:\n            return None, limit\n",
+     "        if False:\n            return None, limit\n",
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_a_stuck_step_stops_at_the_capped_limit"),
+    ("時間の上限: 段に書いた上限は延ばさない（job の上限だけ延ばす）",
+     "scripts/ci/run_required_verification.py",
+     '            limits.append(_Limit(a.meter, float(step["timeout-minutes"]) * 60, "段"))\n',
+     '            limits.append(_Limit(LoadMeter(a.meter.cpus), float(step["timeout-minutes"]) * 60, "段"))\n',
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_a_step_limit_is_stretched_too"),
+    ("時間の上限: 延ばした倍と根拠を job の行に出さない",
+     "scripts/ci/run_required_verification.py",
+     '                        lines = [f"\\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒{_limit_note(res)}）"]\n',
+     '                        lines = [f"\\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒）"]\n',
+     "scripts.ci.test_run_required_verification.LoadStretchTest.test_a_step_past_its_limit_on_a_busy_machine_passes"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

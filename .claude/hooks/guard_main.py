@@ -1377,7 +1377,36 @@ def var_changed(lx, name, keep=None):
             if w is keep:
                 continue
             v = w.value if w.rd else w.raw
-            if form.fullmatch(v) or dflt.search(w.raw) or (h in VAR_HEADS and ident.search(v)):
+            if form.fullmatch(v) or dflt.search(w.raw) or (h in VAR_HEADS and not v.startswith('-') and ident.search(v)):
+                return True                    # 旗の語（`read -r l` の -r）は名前と見ない（`printf -vr` は form が見る）
+    return False
+
+
+def var_indirect(lx):
+    """文に、 変数を名前を介して読む・替える語（`${!x}`・`printf -v $n`・`read $n`・`declare -n`・`export $n` など、 変数の
+    名前を取る命令の読めない語）・IFS を替える命令・source・`.`・eval があるか（for の変数の値を、 その名前を書かずに読む・
+    替える・語の割り方を替える。 #635 の Reviewer B の MINOR-4）"""
+    ifs = re.compile(r'(?<![A-Za-z0-9_${])IFS(?![A-Za-z0-9_])')
+    for c in lx.cmds:
+        ws, envs, ctl = strip_head(c.words)
+        if (not ws and 'IFS' in envs) or (head_of(ws) in VAR_HEADS and any(ifs.search(w.raw) for w in ws[1:])) \
+                or any(re.search(r'\$\{IFS:?=', w.raw) for w in c.words):
+            return True                            # IFS を替える（`IFS= read …` のような命令だけの代入は、 その命令だけに効く）
+    for c in lx.cmds:
+        if any('${!' in w.raw for w in list(c.words) + [w for op, w in c.wt] + list(c.hs)):
+            return True
+        ws = strip_head(c.words)[0]
+        h = head_of(ws)
+        if h in ('source', '.', 'eval'):
+            return True
+        if h in VAR_HEADS and h not in ('for', 'select'):
+            args = ws[1:]
+            if h == 'printf':
+                vs = [k for k, w in enumerate(args) if w.rd and w.value.startswith('-v')]
+                if any(not (args[k].value != '-v' or (k + 1 < len(args) and args[k + 1].rd)) for k in vs) \
+                        or any(not w.rd and w.raw.startswith('-v') for w in args):
+                    return True
+            elif any(not w.rd for w in args) or any(w.rd and re.fullmatch(r'-[A-Za-z]*n[A-Za-z]*', w.value) for w in args):
                 return True
     return False
 
@@ -1398,7 +1427,7 @@ def safe_loop_vars(lx):
     同じ名前の for が 2 つ・文のどこかで替える変数（var_changed）・別名や関数を作る文（renamed）・eval のある文は外さない
     （12-a のまま止める）。 -C の値の基の場所を読めない・-C を重ねた形は、 場所を読む所（check_bash）で引用しない語に戻す
     （#635 の Reviewer B の MAJOR-3）。 引用した語（`"$r"`）も alts を持つ（-C の値を値ごとに読む）"""
-    if 'renamed' in lx.flags:
+    if 'renamed' in lx.flags or var_indirect(lx):
         return
     loops = {}
     for k, c in enumerate(lx.cmds):
@@ -1415,6 +1444,8 @@ def safe_loop_vars(lx):
             continue
         for j in loop_body(lx, k):
             ws = lx.cmds[j].words
+            if not _plain_head(strip_head(ws)[0]):
+                continue                           # 道の付いた・引用した命令の名前（`~/x/git`）の語は外さない（MINOR-2）
             for i, w in enumerate(ws):
                 if w.rd or w.raw.startswith('-') or (w.bare and glob_word(w)):
                     continue
@@ -3238,12 +3269,13 @@ def _py_lit(n, depth=0):
 def _py_writes(code):
     """python のコードの書く呼び出し（open の類の書く mode・os・shutil の書く関数・Path の書くメソッド・1 つの引数の
     `.replace(…)`）の書く先の並び（_py_lit で読めた字か、 読めなければ None）。 コードを python として読めなければ None を
-    返す（#635 の Reviewer B の MAJOR-2）"""
+    返す（#635 の Reviewer B の MAJOR-2）。 コードが場所を変える（chdir・fchdir）ときは、 相対の書く先を読めない物（None）とし、
+    移る先が字の値なら、 その道で広げた書く先も足す（MAJOR-5）"""
     try:
         tree = ast.parse(code)
     except Exception:
         return None
-    out = []
+    out, bases = [], []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -3258,6 +3290,9 @@ def _py_writes(code):
             continue
         mod = _py_name(recv) if recv is not None else ''
         tg = None
+        if name in ('chdir', 'fchdir'):           # os.chdir・os.fchdir・contextlib.chdir（場所を変える。 #635 の MAJOR-5）
+            bases.append(None if star or name == 'fchdir' or not a else _py_lit(a[0]))
+            continue
         if name.endswith('open') and (recv is None or mod in PY_OPEN_MODS or name != 'open'):
             m = a[1] if len(a) > 1 else kw.get('mode', kw.get('flags'))
             if (m is None and not star) and not (mod == 'os' and name == 'open'):
@@ -3292,6 +3327,10 @@ def _py_writes(code):
         else:
             continue
         out += [None if (star or t is None) else _py_lit(t) for t in tg]
+    if bases:                                      # 場所を変えるコードの相対の書く先は、 shell の場所では読めない
+        rel = [t for t in out if t is not None and not t.startswith(('/', '~'))]
+        out = [t for t in out if t not in rel] + [None] * bool(rel) \
+            + [os.path.join(b, t) for b in bases if b is not None for t in rel]
     return out
 
 
@@ -3675,7 +3714,7 @@ RO_USE = {'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'ls', 'st
           'tac', 'rev', 'cut', 'tr', 'column', 'comm', 'realpath', 'readlink', 'basename', 'dirname', 'test', '[', '[[',
           'echo', 'printf', 'true', 'false', ':', 'du', 'jq', 'namei', 'lsattr', 'getfacl'}
 #: その変数を使う文の管の後ろに置いてよい命令（受けた物を道や命令として使わない。 sed・awk は _sed_safe・_awk_safe）
-PIPE_RO = RO_USE | {'sort', 'uniq', 'tee', 'less', 'more', 'paste', 'xxd', 'fold', 'base64'}
+PIPE_RO = RO_USE | {'sort', 'uniq', 'less', 'more', 'paste', 'xxd', 'fold', 'base64'}   # tee は受けた物をファイルに残す
 #: 読むだけの git の子命令（引数の道へ書かない。 書く旗〔--output・-o・-O〕は別に見る）
 GIT_RO = {'status', 'show', 'log', 'diff', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'rev-list',
           'merge-base', 'show-ref', 'for-each-ref', 'blame', 'shortlog', 'grep', 'whatchanged', 'name-rev', 'diff-tree',
@@ -3830,8 +3869,16 @@ def _awk_safe(args):
     return True
 
 
+def _plain_head(ws):
+    """命令の名前の語が、 道の付かない・引用しない・逃がしの無い名前か（`~/scratch/cat`・`./cat`・`\\cat`・`"cat"` は、 読むだけの
+    表で引かない。 #635 の Reviewer B の MINOR-2）"""
+    return bool(ws) and ws[0].rd and not ws[0].quoted and ws[0].raw == ws[0].value and '/' not in ws[0].value
+
+
 def _use_ok(h, ws, ref, heads):
     """命令（頭 h・語 ws）が、 変数（ref）を読むだけに使う形か"""
+    if not _plain_head(ws):
+        return False
     if h in RO_USE:
         return not (h == 'printf' and any(w.rd and w.value.startswith('-v') for w in ws[1:]))
     if h == 'find':
@@ -3867,7 +3914,7 @@ def _reads_only(lx, ref, heads, depth=0):
         if ws and any(ref.search(w.raw) for w in pre):
             return False
         h = head_of(ws)
-        if c.sep in ('|', '|&') and (any(w.rd and base(w.value) in PREFIXES for w in pre) or not (
+        if c.sep in ('|', '|&') and (any(w.rd and base(w.value) in PREFIXES for w in pre) or not _plain_head(ws) or not (
                 h in PIPE_RO or (h == 'sed' and _sed_safe(ws[1:])) or (h in ('awk', 'gawk', 'mawk') and _awk_safe(ws[1:])))):
             return False
         if h == 'set' and any(w.rd and (w.value == 'allexport' or re.fullmatch(r'-[A-Za-z]*a[A-Za-z]*', w.value))
@@ -3881,6 +3928,8 @@ def _reads_only(lx, ref, heads, depth=0):
                 except Unreadable:
                     return False
         uses = [w for w in ws if ref.search(w.raw)]
+        if any(w.value != '/dev/null' for op, w in c.wt) and (uses or not ws or h in ('done', 'fi', 'esac')):
+            return False                           # 変数の値を含みうる出力をファイルに残す（後で道として渡しうる）
         if not uses or (h == 'set' and ws[1:2] and ws[1].rd and ws[1].value == '--'):
             continue                               # 代入だけの命令・`set -- $r`（_for_reads_only が追う）
         if any(w.raw.startswith('-') for w in uses) or not _use_ok(h, ws, ref, heads):
@@ -3904,7 +3953,7 @@ def _for_reads_only(lx, ws):
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
         return False
     heads = [w.value for w in ws[3:] if w.rd]
-    if any(h.startswith('-') for h in heads) or var_changed(lx, name, ws[1]):
+    if any(h.startswith('-') for h in heads) or var_changed(lx, name, ws[1]) or var_indirect(lx):
         return False
     names, pos = {name}, False
     while True:
@@ -4014,8 +4063,10 @@ def scan(text, cwd, depth=0, top=False):
             if x:
                 return x
         if h in ('for', 'select'):               # for の頭の語は、 文がその変数を読むだけに使うと言い切れれば書き先と
-            # 見ない（#631）。 言い切れなければ、 前のとおり .claude・.git の字の語を書き先と見る（#635 の Reviewer B の MAJOR-1）
-            x = None if _for_reads_only(lx, ws) else _g3_cmd(h, head, args, cwd, loose=True)
+            # 見ない（#631）。 言い切れなければ、 前のとおり .claude・.git の字の語を書き先と見る（#635 の Reviewer B の MAJOR-1）。
+            # 置換（`$( )`・逆引用符・`<( )`）・包み・eval・shell に渡す本文の中の for（depth が 1 から）は、 出力が書く命令の
+            # 引数・向け先・代入・標準入力になりうるので、 いつも前のとおり照らす（#614 の find と同じ考え。 MAJOR-4）
+            x = None if depth == 0 and _for_reads_only(lx, ws) else _g3_cmd(h, head, args, cwd, loose=True)
         elif h in CONTROL:                       # ほかの制御の語の頭（case・[[ など）は、 書く命令でない
             x = None
         else:

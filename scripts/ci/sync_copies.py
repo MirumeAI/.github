@@ -534,15 +534,25 @@ def settings_rules(raw: bytes, rules) -> list:
 
 
 def drop_rules(raw: bytes, rules: list) -> bytes:
-    """設定から許可の行を 1 行ずつ外す（ほかの行と書き方は変えない）。 1 行の形（`"<行>",` だけの行が 1 つ）で外せないとき・
-    外した後が許可の一覧から行を除いただけの中身にならないときは止める（手で外す）。"""
+    """設定から許可の行を 1 行ずつ外す（ほかの行と書き方は変えない）。 1 行の形（`"<行>",` だけの行が 1 つ）か、 一覧の
+    最後の要素の形（`"<行>"` だけの行が 1 つで、 すぐ前の行の末尾が `,`。 その行を消し、 すぐ前の行の末尾の `,` だけを
+    消す。 #617）で外せないとき・外した後が許可の一覧から行を除いただけの中身にならないときは止める（手で外す）。"""
     text = raw.decode("utf-8")
     before = json.loads(text)
     for rule in rules:
-        line = re.compile(r"^[ \t]*" + re.escape(json.dumps(rule)) + r",[ \t]*\r?\n", re.M)
-        if len(line.findall(text)) != 1:
+        lines = text.splitlines(keepends=True)
+        word = r"[ \t]*" + re.escape(json.dumps(rule))
+        one = [k for k, ln in enumerate(lines) if re.fullmatch(word + r",[ \t]*\r?\n", ln)]
+        last = [k for k, ln in enumerate(lines) if re.fullmatch(word + r"[ \t]*\r?\n", ln)]
+        if len(one) == 1 and not last:
+            del lines[one[0]]
+        elif len(last) == 1 and not one and last[0] > 0 and re.search(r",[ \t]*\r?\n\Z", lines[last[0] - 1]):
+            k = last[0]
+            lines[k - 1] = re.sub(r",([ \t]*\r?\n)\Z", r"\1", lines[k - 1])
+            del lines[k]
+        else:
             raise Stop(f"設定（{SETTINGS}）の許可の行（{rule}）を、 1 行の形で外せません。 この道具の外で、 手で外してください")
-        text = line.sub("", text, count=1)
+        text = "".join(lines)
     try:
         after = json.loads(text)
     except ValueError:

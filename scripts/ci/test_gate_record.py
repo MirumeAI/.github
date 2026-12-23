@@ -85,6 +85,27 @@ if a == ["api", "repos/MirumeAI/.github/commits/main", "--jq", ".sha"]:
         sys.stderr.write("HTTP 502\n")
         sys.exit(1)
     print(db["canonical"])
+elif a and a[0] == "api" and len(a) >= 2 and a[1].split("?")[0] == "repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN":
+    # 正本の main の固定の印（#605）。 既定は正本の main と同じ commit を指す印（試験は db["pin"] で別の印、
+    # db["pin_raw"] で形の違う中身を渡す）。 `?ref=` は門の道具が読んだ正本の main と同じでなければ断る
+    import base64, hashlib
+    if db.get("canonical") is None or db.get("pin_missing"):
+        sys.stderr.write("HTTP 404\n")
+        sys.exit(1)
+    ref = a[1].partition("?ref=")[2]
+    if "?" in a[1] and ref != db["canonical"]:
+        sys.stderr.write("HTTP 404\n")
+        sys.exit(1)
+    data = db["pin_raw"].encode() if db.get("pin_raw") is not None else (db.get("pin") or db["canonical"]).encode() + b"\n"
+    sha = db.get("pin_sha") or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    if a[2:] == ["--jq", ".sha"]:
+        print(sha)
+    elif len(a) == 2 and "?" in a[1]:
+        print(json.dumps({"type": "file", "encoding": "base64", "sha": sha,
+                          "content": base64.encodebytes(data).decode()}))
+    else:
+        sys.stderr.write("fake gh: unknown\n")
+        sys.exit(2)
 elif len(a) == 4 and a[0] == "api" and a[1].startswith("repos/") and a[1].endswith("/commits/main") and a[2:] == ["--jq", ".sha"]:
     # Pull Request の Repository の GitHub の main（merge の命令が、 作業ツリーに依らずに照らす。 #515）。 origin の
     # bare repository の main を読む
@@ -206,12 +227,14 @@ class World:
         return git("rev-parse", "HEAD", cwd=self.wt)
 
     def line(self, head: str, base: "str | None" = None, has: str = "はい", same: str = "正本と同じ",
-             slug: "str | None" = None, skipped: int = 0, mutations: "str | None" = None) -> str:
+             slug: "str | None" = None, skipped: int = 0, mutations: "str | None" = None, ref: "str | None" = None) -> str:
         """検査の記録の行。 mutations は変異の確かめの項（`変異 全部`・`変異 選んだ N 行／全 M 行`。 #514）。 渡さなければ、
-        その項の無い前の版の道具の形。"""
+        その項の無い前の版の道具の形。 正本の ref は、 `MirumeAI/.github` 自身の検査なら origin/main、 ほかは固定の印の版の
+        「固定」（#605）。"""
         mut = f"・{mutations}" if mutations else ""
+        ref = ref or ("origin/main" if self.slug == G.CANONICAL else G.CP.PIN_WORD)
         return (f"{G.RECORD_PASS}（{slug or self.slug} head {head[:12]}・基準 origin/main {(base or self.base_sha)[:12]}"
-                f" を含む: {has}・正本の道具 MirumeAI/.github origin/main {self.canon[:12]}・道具 {'b' * 12}（{same}）{mut}"
+                f" を含む: {has}・正本の道具 MirumeAI/.github {ref} {self.canon[:12]}・道具 {'b' * 12}（{same}）{mut}"
                 f"・workflow 1・job 2・段 13・試験 320 件・飛ばした試験 {skipped} 件・19 秒）")
 
     def file(self, text: str, suffix: str = ".txt") -> Path:
@@ -227,6 +250,7 @@ class World:
         step_line = kw.pop("step_line", None)
         head = kw.pop("head", self.head)
         line = self.line(head, **kw)
+        kw.pop("ref", None)
         self.n += 1
         logs = self.logs = self.base / (dirname or f"rv-{self.n}") / "logs"
         if steps is not None:
@@ -240,7 +264,7 @@ class World:
         """検査の道具が段ごとの記録の場所に書く `summary.json`（同じ鍵と、 同じ書き方）。 既定は、 この Pull Request の
         Repository と今の head・PASS・記録の行と同じ基準と正本の commit（over で None を渡した鍵も既定）。"""
         data = {"repository": self.slug, "head": self.head, "head_ref": "feature/7-x", "base": self.base_sha,
-                "merge_base": self.base_sha, "head_has_base": True, "canonical_ref": "origin/main",
+                "merge_base": self.base_sha, "head_has_base": True, "canonical_ref": G.CP.PIN_WORD,
                 "canonical": self.canon, "tool_blob": "b" * 40, "tool_same_as_canonical": True, "passed": True,
                 "jobs": [], "skipped_workflows": []}
         data.update({k: v for k, v in over.items() if v is not None})
@@ -309,6 +333,17 @@ class World:
     def writes(self) -> list:
         """前の `run_merge` で命令が呼んだ gh の書き込み（`pr ready`・`pr merge`）。"""
         return [c for c in self.merge_calls if c[:2] in (["pr", "ready"], ["pr", "merge"])]
+
+
+def pin_read(call: list) -> bool:
+    """門の道具が正本の main の固定の印を読む gh（読むだけ。 `?ref=` に正本の main の 40 桁。 #605）。"""
+    return (len(call) == 2 and call[0] == "api"
+            and re.fullmatch(re.escape(G.PIN_CONTENTS) + r"\?ref=[0-9a-f]{40}", call[1]) is not None)
+
+
+def pin_blob(commit: str) -> str:
+    """固定の印のファイル（commit と改行）の blob の名前（merge の命令が照らす。 #605）。"""
+    return G.CP.blob_sha(G.CP.render(commit))
 
 
 #: 混入の知らせ（検査の段ごとの記録に出る形）
@@ -390,7 +425,7 @@ class Base(unittest.TestCase):
     def tearDown(self) -> None:
         # gh は読むだけ（pr view と、 正本の main を読む決まった api のほかを呼ばない。 #311）
         for call in self.w.db["calls"]:
-            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
+            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN) or pin_read(call), call)
 
 
 class ReviewTest(Base):
@@ -663,7 +698,8 @@ class GateTest(Base):
         # 作業ツリーに cd せず、 git を流さない。 main と正本の main は gh で読み、 -R で Pull Request の Repository を
         # 名指しする（#515）
         self.assertEqual(cmd, f"[ \"$(gh api repos/MirumeAI/development-docs/commits/main --jq .sha)\" = \"{self.w.base_sha}\" ]"
-                              f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{'a' * 40}\" ]"
+                              " && [ \"$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)\""
+                              f" = \"{pin_blob('a' * 40)}\" ]"
                               " && gh pr ready 7 -R MirumeAI/development-docs"
                               f" && gh pr merge 7 -R MirumeAI/development-docs --squash --match-head-commit {h}")
         self.assertNotIn(str(self.w.wt), cmd)
@@ -714,7 +750,7 @@ class GateTest(Base):
     def test_canonical_moved_after_verification(self) -> None:
         # 記録の行の正本は a…a。 検査の後に正本の main が進んだ（development-docs#762 の 2-a。 #311）
         self.w.db["canonical"] = "c" * 40
-        self.assertStops(self.w.gate(), "正本（MirumeAI/.github の main）が検査の後に進みました")
+        self.assertStops(self.w.gate(), "正本の固定の印（MirumeAI/.github の main の `scripts/ci/CANONICAL_PIN`）が検査の後に上がりました")
         # 頼むのは同じ head での流し直しだけ（Reviewer の確かめ直しは頼まない。 #325）
         self.assertStops(self.w.gate(), "同じ head で検査を流し直してください")
         self.assertStops(self.w.gate(), "Reviewer の確かめ直しは要りません")
@@ -732,12 +768,18 @@ class GateTest(Base):
 
     def test_merge_command_stops_when_canonical_moves_later(self) -> None:
         cmd = self.w.gate()[2].strip().splitlines()[-1]
-        self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{"a" * 40}" ]', cmd)
+        self.assertIn('[ "$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)"'
+                      f' = "{pin_blob("a" * 40)}" ]', cmd)
+        self.assertNotIn("commits/main --jq .sha)\" = \"" + "a" * 40, cmd, "正本の main の先頭は照らさない（#605）")
         self.assertEqual(self.w.run_merge(cmd), 0)
         self.assertEqual(self.w.writes()[-1][:2], ["pr", "merge"])
-        self.w.db["canonical"] = "c" * 40
+        # 正本の main が印を変えずに進んでも、 merge できる（#605）
+        self.w.db["canonical"], self.w.db["pin"] = "c" * 40, "a" * 40
+        self.assertEqual(self.w.run_merge(cmd), 0)
+        self.assertEqual(self.w.writes()[-1][:2], ["pr", "merge"])
+        del self.w.db["pin"]
         self.assertNotEqual(self.w.run_merge(cmd), 0)
-        self.assertEqual(self.w.writes(), [], "正本の main が進んだら merge まで進まない")
+        self.assertEqual(self.w.writes(), [], "正本の固定の印が上がったら merge まで進まない")
         # 正本の main を読めなくても進まない
         self.w.db["canonical"] = None
         self.assertNotEqual(self.w.run_merge(cmd), 0)
@@ -1684,7 +1726,7 @@ class NoReviewTest(Base):
         self.assertStops(self.gate(), "Pull Request が開いていません")
         w.pr()["state"] = "OPEN"
         w.db["canonical"] = "c" * 40
-        self.assertStops(self.gate(), "正本（MirumeAI/.github の main）が検査の後に進みました")
+        self.assertStops(self.gate(), "正本の固定の印（MirumeAI/.github の main の `scripts/ci/CANONICAL_PIN`）が検査の後に上がりました")
         w.db["canonical"] = w.canon
         # main が進んだら、 取り込みと流し直しを頼む（立てていない Reviewer の確かめ直しは頼まない）
         w.move_main()
@@ -2226,7 +2268,7 @@ class CustomerRepositoryTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         for call in self.w.db["calls"]:
-            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
+            self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN) or pin_read(call), call)
 
     def test_out_does_not_follow_a_link(self) -> None:
         real = self.w.base / "real.md"
@@ -2239,8 +2281,9 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertEqual(real.read_text(encoding="utf-8"), "前の中身\n")
 
 
-#: 写しの同期の照らしの試験で使う写しの道（どれも正本の `SHARED` にある。 `ABSENT` は試験の正本に置かない。 前は Issue Form
-#: の道具と開発の機体の venv の道具の道で、 #406 で照合の対象から外したので、 残る据え付けの道具の道にした）
+#: 写しの同期の照らしの試験で使う写しの道（`GUARD_TEST` のほかは正本の `SHARED` にある。 `GUARD_TEST` は、 やめた写し
+#: 〔`RETIRED`。 #604〕。 `ABSENT` は試験の正本に置かない。 前は Issue Form の道具と開発の機体の venv の道具の道で、 #406 で
+#: 照合の対象から外したので、 残る据え付けの道具の道にした）
 COPY = "deploy/bundle/install_venvs.py"
 GUARD = ".claude/hooks/guard-main.sh"
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
@@ -2250,6 +2293,15 @@ ABSENT = "deploy/bundle/test_install_venvs.py"
 OPERATION = "00_management/current_github_operation.md"
 #: 試験の正本のガードの回帰テスト（件数だけを出す。 正本の main の件数は 41）
 FAKE_GUARD_TEST = "#!/bin/bash\necho '合格 41 / 不合格 0'\n"
+#: 写しの組の後ろの物（ガードの主の script）と、 やめた写しを確認なしに流す許可の行と、 それを持つ設定（#611）
+MAIN_PY = ".claude/hooks/guard_main.py"
+SETTINGS = ".claude/settings.json"
+RULE = "Bash(bash scripts/ci/test_guard_main.sh:*)"
+SETTINGS_TEXT = ('{\n  "permissions": {\n    "allow": [\n      "Bash(git status:*)",\n      "' + RULE + '",\n'
+                 '      "Bash(gh auth status)"\n    ],\n    "deny": []\n  }\n}\n')
+RULE_LINE = '      "' + RULE + '",\n'
+#: 許可の行が一覧の最後の要素の設定（各 Repository の設定の形。 #617）
+LAST_TEXT = SETTINGS_TEXT.replace(RULE_LINE, "").replace('"Bash(gh auth status)"\n', '"Bash(gh auth status)",\n      "' + RULE + '"\n')
 
 
 class Link(str):
@@ -2370,7 +2422,7 @@ class SyncGateTest(unittest.TestCase):
         # gh は読むだけ（pr view〔正本の Pull Request も〕と、 正本の main を読む決まった api のほかを呼ばない）
         for w in self.worlds:
             for call in w.db["calls"]:
-                self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
+                self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN) or pin_read(call), call)
 
     def assertMiss(self, got, word: str) -> None:
         """照らしが外れたら、 文を作らずに止まり、 省かずに今の門へ戻すと出す。"""
@@ -2385,6 +2437,24 @@ class SyncGateTest(unittest.TestCase):
         self.assertNotIn("Reviewer A・B と人の判断を省かず", err)
         self.assertNotIn("gh pr merge", err)
 
+    def test_copies_are_compared_with_the_pin_not_the_tip_of_main(self) -> None:
+        """写しは、 正本の main の先頭でなく、 その固定の印の commit の中身と比べる（ほかの Repository の写しの照合がその
+        commit と比べる。 #605）。 印を変えずに main だけが写しの正本を進めても、 印の commit と同じ写しは通る。"""
+        w = self.w
+        pin = w.canon
+        w.db["pin"] = pin
+        rv = w.rv()                           # 記録の行の正本は印の commit
+        main = w.advance_canon({COPY: "v3\n"}, "写しの正本をまた直す (#14)")
+        rc, out, err = w.sync(rv=rv)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"- 正本: `MirumeAI/.github` の固定の印の commit `{pin}`（今の main `{main[:12]}` の "
+                      "`scripts/ci/CANONICAL_PIN`。#605）", out)
+        self.assertNotIn("#14", out, "印の後の正本の Pull Request は辿らない")
+        # main の先の中身に合わせた写しは、 印の commit と違うので外れる
+        w.change({COPY: "v3\n"})
+        w.canon = pin
+        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の固定の印の commit（`{pin[:12]}`）とバイトまで同じではありません")
+
     def test_a_sync_pull_request_skips_the_reviewers_and_pins_the_merge(self) -> None:
         w = self.w
         rc, out, err = w.sync()
@@ -2394,13 +2464,14 @@ class SyncGateTest(unittest.TestCase):
                                        f"- merge する head: `{h}`（基準 origin/main `{w.base_sha[:12]}` を含む）\n"
                                        f"- Required Verification: {w.line(h)}\n{ALL_MUTATIONS}\n\n"
                                        "### 写しの同期の照らし（道具が確かめた）\n\n"), out)
-        for line in (f"- 正本: `MirumeAI/.github` の main `{w.canon}`（",
+        for line in (f"- 正本: `MirumeAI/.github` の固定の印の commit `{w.canon}`（今の main `{w.canon[:12]}` の "
+                     "`scripts/ci/CANONICAL_PIN`。#605）（",
                      f"- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えだけ: 写し `{COPY}`\n",
-                     "- (b) 変えた写しの中身は、正本の main とバイトまで同じ\n",
+                     "- (b) 変えた写しの中身は、正本の固定の印の commit とバイトまで同じ\n",
                      "- (c) 変えた写しの道は、この Repository の `.ci-copy-allow` に無い\n",
-                     "- (d) 中身は正本の main にある（(b) で、今の正本の main の commit の中身と同じことを確かめた）。前の写しの"
-                     "中身は正本の main のこの道の版で、その後にこの道を変えた正本の commit は、どれも merge された正本の "
-                     "Pull Request の物\n",
+                     "- (d) 中身は正本の固定の印の commit にある（(b) で、その commit の中身と同じことを確かめた）。前の写しの"
+                     "中身は正本の固定の印の commit までのこの道の版で、その後にこの道を変えた正本の commit は、どれも merge"
+                     " された正本の Pull Request の物\n",
                      f"  - `{COPY}`: `MirumeAI/.github#12`（merge 済み。門の記録あり）\n",
                      "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。development-docs#966 の利用者の決定 5 により、"
                      "正本とバイトまで同じ写しは、正本の門で判断が済んだものとして扱う（development-docs#972）。\n",
@@ -2422,7 +2493,8 @@ class SyncGateTest(unittest.TestCase):
         cmd = err.strip().splitlines()[-1]
         # Core の写しの同期の Pull Request も、 作業ツリー（状態の置き場の下。 共通ルールの clone の隣の外）に cd しない（#515）
         self.assertEqual(cmd, f"[ \"$(gh api repos/MirumeAI/GDM-inspection/commits/main --jq .sha)\" = \"{w.base_sha}\" ]"
-                              f" && [ \"$(gh api repos/MirumeAI/.github/commits/main --jq .sha)\" = \"{w.canon}\" ]"
+                              " && [ \"$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)\""
+                              f" = \"{pin_blob(w.canon)}\" ]"
                               " && gh pr ready 7 -R MirumeAI/GDM-inspection"
                               f" && gh pr merge 7 -R MirumeAI/GDM-inspection --squash --match-head-commit {h}")
         self.assertEqual(w.run_merge(cmd), 0)
@@ -2437,7 +2509,7 @@ class SyncGateTest(unittest.TestCase):
         w.db["canonical"] = "c" * 40
         rc, out, err = w.sync()
         self.assertEqual((rc, out), (1, ""), err)
-        self.assertIn("正本（MirumeAI/.github の main）が検査の後に進みました", err)
+        self.assertIn("正本の固定の印（MirumeAI/.github の main の `scripts/ci/CANONICAL_PIN`）が検査の後に上がりました", err)
         w.db["canonical"] = w.canon
         w.move_main()
         rc, out, err = w.sync()
@@ -2513,13 +2585,13 @@ class SyncGateTest(unittest.TestCase):
             with self.subTest(text=text):
                 w = self.world(f"b-{i}")
                 w.change({COPY: text})
-                self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
+                self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の固定の印の commit（`{w.canon[:12]}`）とバイトまで同じではありません")
         w = self.world("b-missing")
         w.change({ABSENT: "d2\n"})
-        self.assertMiss(w.sync(), f"(b) 写し `{ABSENT}` が、正本の main（`{w.canon[:12]}`）にありません")
+        self.assertMiss(w.sync(), f"(b) 写し `{ABSENT}` が、正本の固定の印の commit（`{w.canon[:12]}`）にありません")
         w = self.world("b-moved")
         w.advance_canon({COPY: "v3\n"}, "写しの正本をまた直す (#14)")
-        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main（`{w.canon[:12]}`）とバイトまで同じではありません")
+        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の固定の印の commit（`{w.canon[:12]}`）とバイトまで同じではありません")
 
     def test_a_copy_listed_in_ci_copy_allow_is_not_synced_this_way(self) -> None:
         # (c) 意図して違える写し（`.ci-copy-allow`。 `#` 以降は理由）
@@ -2536,7 +2608,7 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。", out)
         self.assertIn("\n### ガードの写し\n\n**ガードの写しを含む。** 決定 5 により、ほかの写しと同じく Reviewer A・B と人の判断を"
-                      f"省く。写した中身の hash（sha256。前の写し → 正本の main `{w.canon[:12]}` と同じ中身。記録と同期の後の"
+                      f"省く。写した中身の hash（sha256。前の写し → 正本の固定の印の commit `{w.canon[:12]}` と同じ中身。記録と同期の後の"
                       "確かめのため）:\n", out)
         self.assertIn(f"- `{GUARD}`: `{sha256('g1' + chr(10))}` → `{sha256('g2' + chr(10))}`\n", out)
         self.assertIn("\nmerge の後にすること: clone を `git pull --ff-only` で新しくしてから、手元の（有効な）ガードの hash が正本と"
@@ -2549,6 +2621,110 @@ class SyncGateTest(unittest.TestCase):
                       "見つからない）\n", out)
         self.assertIn("知らせ: ガードの写しを含みます。merge の後に、手元のガードの hash が正本と同じことと回帰テストを", err)
 
+    def test_the_three_fixed_forms_pass(self) -> None:
+        # 写しの中身の置き換えのほかに、 決まった 3 つの形だけを通す（2026-12-23 の利用者の決定 27-a。 #611）: 写しの組の
+        # 後ろの物を足す・やめた写しを消す・設定から決まった許可の行だけを外す
+        self.assertEqual(G._sync_tools().PAIRS, ((GUARD, MAIN_PY),))
+        self.assertEqual(G._sync_tools().RETIRED_RULES, {GUARD_TEST: (RULE,)})
+        w = self.world("forms", main_files={SETTINGS: SETTINGS_TEXT})
+        w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+        w.change({MAIN_PY: "m1\n", GUARD_TEST: None, SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        for line in ("- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、下の決まった形だけ: 写し "
+                     f"`{MAIN_PY}`・`{COPY}`\n",
+                     f"  - `{MAIN_PY}`: `MirumeAI/.github#30`（merge 済み。",
+                     "- 写しの中身の置き換えでない、決まった形の差（2026-12-23 の利用者の決定 27-a。`MirumeAI/.github#611` の"
+                     "コメント。どれも道具が照らした）:\n",
+                     f"  - 組の写しを足す: `{MAIN_PY}`（組の前の物 `{GUARD}` が head にある。道・mode・中身は正本の固定の印の commit と"
+                     "バイトまで同じ。出どころは上の並び）\n",
+                     f"  - やめた写し（`copy_sync_check.RETIRED`）を消す: `{GUARD_TEST}`（消した中身の sha256 "
+                     f"`{sha256(FAKE_GUARD_TEST)}`。`.ci-copy-allow` に無い）\n",
+                     "  - 設定（`.claude/settings.json`）から、やめた写しを確認なしに流す決まった許可の行だけを外す: "
+                     f"`{RULE}`（ほかの行はバイトまで同じ）\n",
+                     "### Reviewer と人の判断\n\n省く（写しの同期・道具の照らし）。",
+                     f"- `{MAIN_PY}`: 無い（組の写しを足す） → `{sha256('m1' + chr(10))}`\n"):
+            self.assertIn(line, out)
+        self.assertIn("知らせ: ガードの写しを含みます。", err)
+        # 許可の行が一覧の最後の要素の形（各 Repository の設定の形）でも、 その行と、 すぐ前の行の末尾の `,` だけを外せば
+        # 通る（#617）
+        w = self.world("last", main_files={SETTINGS: LAST_TEXT})
+        w.change({GUARD_TEST: None, SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("  - 設定（`.claude/settings.json`）から、やめた写しを確認なしに流す決まった許可の行だけを外す: "
+                      f"`{RULE}`（ほかの行はバイトまで同じ）\n", out)
+        # 決まった形が 1 つだけでも通る（写しを手で消した後に残った許可の行だけを外す）
+        w = self.world("rule-only", main_files={SETTINGS: SETTINGS_TEXT, GUARD_TEST: None})
+        w.change({COPY: "v1\n", SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- (a) 差は、写し（`copy_sync_check.SHARED`）の中身の置き換えと、下の決まった形だけ: 写し なし\n", out)
+        # 決まった形が無ければ、 記録は前の形のまま
+        rc, out, err = self.w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("決まった形", out)
+
+    def test_other_forms_still_fall_back(self) -> None:
+        # 決まった 3 つの形から 1 字でも外れたら、 今までどおり今の門へ戻す（#611）
+        drop = SETTINGS_TEXT.replace(RULE_LINE, "")
+        other = '      "Bash(git status:*)",\n'
+        cases = (
+            # (1) 組の前の物が head に無い・中身が正本と違う・正本の main に無い・組の後ろでない写しを足す
+            ("no-front", {GUARD: None}, True, {MAIN_PY: "m1\n"},
+             f"(a) 組の写し `{MAIN_PY}` を足すのに、組の前の物 `{GUARD}` が head に普通のファイルでありません"),
+            ("other-bytes", {}, True, {MAIN_PY: "m2\n"}, f"(b) 写し `{MAIN_PY}` の中身が、正本の固定の印の commit"),
+            ("not-in-canon", {}, False, {MAIN_PY: "m1\n"}, f"(b) 写し `{MAIN_PY}` が、正本の固定の印の commit"),
+            ("link", {}, True, {MAIN_PY: Link("m1")}, f"(a) 組の写し `{MAIN_PY}` を足す差が、普通のファイルを足す差では"),
+            # (2) やめた写しを消さずに変える・.ci-copy-allow にあるやめた写しを消す・やめた写しでない写しを消す
+            ("retired-edit", {}, False, {GUARD_TEST: "x\n"}, f"(a) やめた写し `{GUARD_TEST}` の差が、普通のファイルを消す差では"),
+            ("retired-allowed", {".ci-copy-allow": f"{GUARD_TEST}  # 理由\n"}, False, {GUARD_TEST: None},
+             f"(c) やめた写しの道 `{GUARD_TEST}` が、この Repository の `.ci-copy-allow` にあります"),
+            ("shared-delete", {}, False, {TOOL: None}, f"(a) `{TOOL}` の差が、普通のファイルの中身の置き換えでは"),
+            # (3) ほかの行も変える・ほかの許可の行を外す・行を足す・決まった行を一覧の終わりの形（`,` 無し）で外す・
+            # 拒否の一覧から外す・やめた写しを .ci-copy-allow に書いたのに外す・設定を足す・読めない JSON
+            ("rule-and-more", {SETTINGS: SETTINGS_TEXT}, False,
+             {SETTINGS: drop.replace('"deny": []', '"deny": ["x"]')}, "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("other-rule", {SETTINGS: SETTINGS_TEXT}, False, {SETTINGS: SETTINGS_TEXT.replace(other, "")},
+             "(a) `.claude/settings.json` から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません"),
+            ("add-line", {SETTINGS: drop}, False, {SETTINGS: SETTINGS_TEXT},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            # 一覧の最後の要素の形（#617）でも、 ほかの行が変わる・前の行の `,` を残す・ほかの行を外すと外れる
+            ("last-and-more", {SETTINGS: LAST_TEXT}, False, {SETTINGS: drop.replace('"deny": []', '"deny":  []')},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("last-keeps-comma", {SETTINGS: LAST_TEXT}, False,
+             {SETTINGS: drop.replace('"Bash(gh auth status)"\n', '"Bash(gh auth status)",\n')},
+             "(a) `.claude/settings.json` を JSON として読めません"),
+            ("last-other", {SETTINGS: LAST_TEXT.replace(f'"{RULE}"\n', '"Bash(x:*)"\n')}, False, {SETTINGS: drop},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("deny", {SETTINGS: drop.replace('"deny": []', f'"deny": [\n{RULE_LINE}      "y"\n    ]')}, False,
+             {SETTINGS: drop.replace('"deny": []', '"deny": [\n      "y"\n    ]')},
+             "(a) `.claude/settings.json` の差が、許可の一覧から決まった行を除いただけの中身ではありません"),
+            ("rule-allowed", {SETTINGS: SETTINGS_TEXT, ".ci-copy-allow": f"{GUARD_TEST}  # 理由\n"}, False,
+             {SETTINGS: drop}, "(a) `.claude/settings.json` から外した行が、やめた写しを確認なしに流す決まった許可の行では"),
+            ("settings-new", {}, False, {SETTINGS: SETTINGS_TEXT}, "(a) `.claude/settings.json` の差が、普通のファイルの中身の置き換えでは"),
+            ("settings-bad", {SETTINGS: SETTINGS_TEXT}, False, {SETTINGS: "{\n"}, "(a) `.claude/settings.json` を JSON として読めません"),
+        )
+        for name, main_files, canon_has, files, word in cases:
+            with self.subTest(name=name):
+                w = self.world(f"f-{name}", main_files=main_files)
+                if canon_has:
+                    w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+                w.change(files)
+                self.assertMiss(w.sync(), word)
+        # 足した組の写しの mode が正本と違う
+        w = self.world("f-mode")
+        w.advance_canon({MAIN_PY: "m1\n"}, "ガードの主の script を足す (#30)")
+        w.change({MAIN_PY: "m1\n"})
+        (w.wt / MAIN_PY).chmod(0o755)
+        w.change({})
+        self.assertMiss(w.sync(), f"(b) 足した組の写し `{MAIN_PY}` の mode が、正本の固定の印の commit")
+        # 足した組の写しの出どころの正本の commit に、 Pull Request の番号が無い
+        w = self.world("f-bare")
+        w.advance_canon({MAIN_PY: "m1\n"}, "番号の無い commit")
+        w.change({MAIN_PY: "m1\n"})
+        self.assertMiss(w.sync(), f"(d) 写し `{MAIN_PY}` の中身を変えた正本の commit")
+
     def test_the_guard_kinds_are_the_kinds_of_the_sync_tool(self) -> None:
         # ガードの写しの種類は、 写しの同期の道具の種類の名前と道の先頭で決める（名前がずれると、 ガードの写しを見落とす）
         S = G._sync_tools()
@@ -2556,7 +2732,10 @@ class SyncGateTest(unittest.TestCase):
         self.assertEqual({k: kinds.get(k) for k in G.GUARD_KINDS},
                          {"ガード": ".claude/hooks/", "ガードの回帰テスト": GUARD_TEST})
         self.assertEqual(S.GUARD_TEST, GUARD_TEST)
-        self.assertTrue({GUARD, GUARD_TEST, COPY, TOOL, ABSENT} <= set(S.SHARED))
+        self.assertTrue({GUARD, COPY, TOOL, ABSENT} <= set(S.SHARED))
+        # ガードの回帰テストは、 やめた写し（写しの同期で消す。 足す・消す差は照らしから外れる。 #604）
+        self.assertIn(GUARD_TEST, S.RETIRED)
+        self.assertNotIn(GUARD_TEST, S.SHARED)
 
     def test_a_copy_whose_origin_cannot_be_traced_falls_back(self) -> None:
         # 前の写しの中身が正本の main のその道の履歴に無い写し（手で直した写し・ほかの道の中身）を置き換えるのは、 正本の門で
@@ -2567,7 +2746,7 @@ class SyncGateTest(unittest.TestCase):
             with self.subTest(name=name):
                 w = self.world(f"d-{name}", main_files=files)
                 w.change(change)
-                self.assertMiss(w.sync(), f"(d) 写し `{rel}` の前の中身が、正本の main のこの道の履歴に無く、出どころを辿れません")
+                self.assertMiss(w.sync(), f"(d) 写し `{rel}` の前の中身が、正本の固定の印の commit までのこの道の履歴に無く、出どころを辿れません")
         # 題に番号の無い正本の commit を挟む
         w = self.world("d-bare")
         bare = w.advance_canon({TOOL: "t2\n"}, "番号の無い直し")
@@ -2619,7 +2798,7 @@ class SyncGateTest(unittest.TestCase):
         good = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"v2\n", cwd=w.wt, capture_output=True,
                               check=True, env=dict(os.environ, **GIT_ENV)).stdout.decode().strip()
         git("replace", bad, good, cwd=w.wt)
-        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の main")
+        self.assertMiss(w.sync(), f"(b) 写し `{COPY}` の中身が、正本の固定の印の commit")
         w = self.world("replace-commit")
         clean = w.head
         h = w.change({"src/app.py": "x = 666\n"})
@@ -3227,7 +3406,7 @@ class GuardImportTest(Base):
         # gh は読むだけ（pr view と、 正本の main を読む決まった api のほかを呼ばない）。 subTest の World も見る
         for w in self.worlds:
             for call in w.db["calls"]:
-                self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN), call)
+                self.assertTrue(call[:2] == ["pr", "view"] or call == list(G.CANONICAL_MAIN) or pin_read(call), call)
 
     def fresh(self, name: str, **kw) -> World:
         w = World(self.w.base / f"w-{name}", **kw)
@@ -3522,7 +3701,7 @@ class CanonicalAdvanceTest(unittest.TestCase):
     def assertRedo(self, got, word: str) -> None:
         rc, out, err = got
         self.assertEqual((rc, out), (1, ""), err)
-        for w in ("正本（MirumeAI/.github の main）が検査の後に進みました", "同じ head で検査を流し直してください",
+        for w in ("正本の固定の印（MirumeAI/.github の main の `scripts/ci/CANONICAL_PIN`）が検査の後に上がりました", "同じ head で検査を流し直してください",
                   "Reviewer の確かめ直しは要りません", "正本の進みの照らし（#455）: ", word):
             self.assertIn(w, err)
 
@@ -3534,15 +3713,16 @@ class CanonicalAdvanceTest(unittest.TestCase):
                             "scripts/screen_walk/screen_walk.py": "s2\n"})
         rc, out, err = w.gate(rv=rv)
         self.assertEqual(rc, 0, err)
-        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本（`MirumeAI/.github` の main）が `{old[:12]}` から `{canon[:12]}` へ"
-                      "進んだ。進みで変わったファイル 3 個（`README.md`・`scripts/ci/case_cache.py`・"
+        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本の固定の印（`MirumeAI/.github` の main の "
+                      f"`scripts/ci/CANONICAL_PIN`。#605）が `{old[:12]}` から `{canon[:12]}` へ上がった。前と今の固定の差で"
+                      "変わったファイル 3 個（`README.md`・`scripts/ci/case_cache.py`・"
                       "`scripts/screen_walk/screen_walk.py`）は、どれも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、"
                       f"検査の道具（`{G.RV_TOOL}`）と正本の検査のファイルの中身は記録した時と同じ（道具が照らした。門の記録の道具"
                       "〔`scripts/ci/gate_record.py`〕も今の正本の main の物と同じ）。検査は流し直さない。"
-                      "merge の命令は、今の正本の main を確かめ直す\n", out)
-        # merge の命令は、 今の正本の main を固定する
-        self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{canon}" ]',
-                      err.strip().splitlines()[-1])
+                      "merge の命令は、今の正本の main の固定の印を確かめ直す\n", out)
+        # merge の命令は、 今の正本の main の固定の印を照らす
+        self.assertIn('[ "$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)"'
+                      f' = "{pin_blob(canon)}" ]', err.strip().splitlines()[-1])
 
     def test_an_advance_of_the_gate_tool(self) -> None:
         # 門の記録の道具が進んだ。 動いている道具が進んだ後の正本と同じ（clone を最新にした）なら通る
@@ -3551,7 +3731,7 @@ class CanonicalAdvanceTest(unittest.TestCase):
         advance(w, {G.GATE_TOOL: GATE_BYTES})
         rc, out, err = w.gate(rv=rv)
         self.assertEqual(rc, 0, err)
-        self.assertIn("進みで変わったファイル 1 個（`scripts/ci/gate_record.py`）は", out)
+        self.assertIn("前と今の固定の差で変わったファイル 1 個（`scripts/ci/gate_record.py`）は", out)
         # 動いている道具が古い（進んだ後の正本と違う）なら、 検査は流し直さずに、 clone を最新にして門の道具を流し直す
         w = canon_world(self)
         rv = w.rv()
@@ -3617,12 +3797,12 @@ class CanonicalAdvanceTest(unittest.TestCase):
         rv = w.rv()
         git("switch", "-q", "-", cwd=w.canon_root)
         advance(w, {"README.md": "r2\n"})
-        self.assertRedo(w.gate(rv=rv), "今の正本の main の祖先ではありません")
+        self.assertRedo(w.gate(rv=rv), "今の固定の印の commit の祖先ではありません")
         # 今の正本の main の commit が clone に無い（origin も無いので fetch で取れない）
         w = canon_world(self)
         rv = w.rv()
         w.db["canonical"] = "c" * 40
-        self.assertRedo(w.gate(rv=rv), "今の正本の main の commit が、この道具の置き場の clone にありません")
+        self.assertRedo(w.gate(rv=rv), "今の固定の印の commit が、この道具の置き場の clone にありません")
         # 記録の行の正本の commit が clone に無い
         w = canon_world(self)
         w.canon = "d" * 40
@@ -3706,9 +3886,11 @@ class CanonicalAdvanceTest(unittest.TestCase):
         canon = w.advance_canon({"README.md": "r\n"}, "文書を直す (#20)")
         rc, out, err = w.sync(rv=rv)
         self.assertEqual(rc, 0, err)
-        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本（`MirumeAI/.github` の main）が `{old[:12]}` から "
-                      f"`{canon[:12]}` へ進んだ。進みで変わったファイル 1 個（`README.md`）は", out)
-        self.assertIn(f"- 正本: `MirumeAI/.github` の main `{canon}`（検査の記録の行の正本から進んだ。進みの照らしは上の行。"
+        self.assertIn(f"- 正本の進み（#455）: 検査の後に正本の固定の印（`MirumeAI/.github` の main の `scripts/ci/CANONICAL_PIN`。"
+                      f"#605）が `{old[:12]}` から `{canon[:12]}` へ上がった。前と今の固定の差で変わったファイル 1 個"
+                      "（`README.md`）は", out)
+        self.assertIn(f"- 正本: `MirumeAI/.github` の固定の印の commit `{canon}`（今の main `{canon[:12]}` の "
+                      "`scripts/ci/CANONICAL_PIN`。#605）（検査の記録の行の正本から進んだ。進みの照らしは上の行。"
                       "merge の命令でも確かめ直す）", out)
         # 写しの正本が変わる進みは、 流し直す
         w.advance_canon({COPY: "v3\n"}, "写しの正本を直す (#21)")
@@ -4065,7 +4247,7 @@ class GuardCopyTest(unittest.TestCase):
                 self.assertEqual(rc, 0, err)
                 shown = "・".join(f"`{p}`" for p in sorted(paths))
                 self.assertIn(f"守りの境のファイルの写し（道具の照らし。#593）: {len(paths)} 個（{shown}）は、正本の写し"
-                              f"（`copy_sync_check.SHARED`）で、今の正本の main `{w.canon[:12]}` の同じ道と mode・中身まで同じで、"
+                              f"（`copy_sync_check.SHARED`）で、今の正本の固定の印の commit `{w.canon[:12]}` の同じ道と mode・中身まで同じで、"
                               "この Repository の `.ci-copy-allow` に無く、Reviewer を立てたので、写しの部分として"
                               "「人の判断が要る変更」の表から外した", out)
                 self.assertIn("当たらない（作成者・A・B の読みが同じ）。", out)
@@ -4250,6 +4432,195 @@ class ReviewerReportTest(Base):
                       "Pull Request は、この形に当たらず、`--record` で立てた Reviewer の結果を照らします", err)
         w.pr()["comments"] = []
         self.assertEqual(w.sync()[0], 0)
+
+
+class PinGateTest(Base):
+    """ほかの Repository の門は、 記録の正本の commit を今の正本の main の固定の印と比べ、 merge の命令は印のファイルを照らす。
+    固定の外の記録と、 前の版の道具の記録（ref が origin/main）は門に使わない（#605。 development-docs#1253 の決定 21-1-a・
+    21-4-a）。 `MirumeAI/.github` 自身の Pull Request は今までどおり正本の main と照らす。"""
+
+    def test_a_record_outside_the_pin_is_not_used(self) -> None:
+        for ref in ("origin/main", "固定の外:origin/main", "固定の外:main", "main"):
+            with self.subTest(ref=ref):
+                self.assertStops(self.w.gate(rv=self.w.rv(ref=ref)), "固定の印の版（「固定」）ではありません")
+        self.assertEqual(self.w.gate()[0], 0)
+
+    def test_main_moving_without_the_pin_does_not_ask_for_a_new_check(self) -> None:
+        self.w.db["canonical"], self.w.db["pin"] = "c" * 40, "a" * 40
+        rc, out, err = self.w.gate()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("- 正本の進み（#455）", out)
+        cmd = err.strip().splitlines()[-1]
+        self.assertIn('[ "$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)"'
+                      f' = "{pin_blob("a" * 40)}" ]', cmd)
+        self.assertNotIn("repos/MirumeAI/.github/commits/main", cmd)
+        # 印は、 門の道具が読んだ今の正本の main の commit で読む（2 つの読みの間に main が動いても食い違わない）
+        self.assertIn(["api", f"{G.PIN_CONTENTS}?ref={'c' * 40}"], self.w.db["calls"])
+
+    def test_the_pin_must_be_readable_and_well_formed(self) -> None:
+        self.w.db["pin_missing"] = True
+        self.assertStops(self.w.gate(), "固定の印（`scripts/ci/CANONICAL_PIN`）を gh で読めません", code=2)
+        del self.w.db["pin_missing"]
+        for raw in ("A" * 40 + "\n", "a" * 40, "a" * 40 + "\n\n", "a" * 39 + "\n", " " + "a" * 40 + "\n"):
+            with self.subTest(raw=raw):
+                self.w.db["pin_raw"] = raw
+                self.assertStops(self.w.gate(), "固定の印（`scripts/ci/CANONICAL_PIN`）の形が違います")
+        del self.w.db["pin_raw"]
+        self.w.db["pin_sha"] = "0" * 40
+        self.assertStops(self.w.gate(), "中身と blob の名前が合いません", code=2)
+
+    def test_the_record_and_the_summary_keep_their_shape(self) -> None:
+        """記録の行の形は変えない（正本の ref の欄に「固定」が入るだけ。 #605）。 前の版の道具の記録の行も、 形としては読める。"""
+        line = self.w.line(self.w.head)
+        m = G.RECORD.match(line)
+        self.assertIsNotNone(m)
+        self.assertEqual((m["canon_slug"], m["canon_ref"], m["canon"], m["same"]),
+                         ("MirumeAI/.github", "固定", "a" * 12, "正本と同じ"))
+        old = G.RECORD.match(self.w.line(self.w.head, ref="origin/main"))
+        self.assertEqual(old["canon_ref"], "origin/main")
+
+    def test_the_canonical_repository_still_follows_main(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(Path(td.name), repo=".github")
+        w.db["pin"] = "f" * 40                  # .github 自身の Pull Request は印を読まない
+        rc, out, err = w.gate()
+        self.assertEqual(rc, 0, err)
+        cmd = err.strip().splitlines()[-1]
+        self.assertIn(f'[ "$(gh api repos/MirumeAI/.github/commits/main --jq .sha)" = "{w.canon}" ]', cmd)
+        self.assertNotIn("CANONICAL_PIN", cmd)
+        self.assertFalse([c for c in w.db["calls"] if pin_read(c)])
+        w.db["canonical"] = "c" * 40
+        rc, out, err = w.gate()
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("正本（MirumeAI/.github の main）が検査の後に進みました", err)
+
+
+class PinBumpTest(unittest.TestCase):
+    """固定の印を上げる Pull Request（#605。 development-docs#1253 の決定 21-2-a）。 `gate` は、 印のファイルだけの差を、 上げる
+    範囲の守りの境のファイルで照らし、 `pin-bump` は印のファイルと本文の節を作る（git と GitHub へは書き込まない）。"""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = self.w = World(Path(td.name), repo=".github")
+        git("switch", "-q", "main", cwd=w.wt)
+        self.p0 = put(w.wt, {G.CP.AWARE_REL: "aware\n"}, "固定を知る (#1)")
+        self.p1 = put(w.wt, {"README.md": "r\n"}, "文書を直す (#2)")
+        self.p2 = put(w.wt, {"scripts/ci/basic_checks.py": "b\n"}, "検査を直す (#3)")
+        self.m = put(w.wt, {G.CP.PIN_REL: f"{self.p0}\n"}, "印を置く (#4)")
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+        git("fetch", "-q", "origin", cwd=w.wt)
+        w.base_sha = self.m
+        git("switch", "-q", "-C", "feature/7-x", "origin/main", cwd=w.wt)
+
+    def bump(self, to: str) -> None:
+        w = self.w
+        w.head = put(w.wt, {G.CP.PIN_REL: f"{to}\n"}, f"印を上げる {to[:7]}")
+        w.first = w.head
+        git("push", "-q", "-f", "origin", "HEAD:refs/heads/feature/7-x", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+
+    def gate(self, applies: bool = False, words: "str | None" = None):
+        w = self.w
+        hr = author_only(applies, applies, words)
+        return w.gate(**NOT_ASKED, human_required=hr)
+
+    def test_a_bump_without_guard_files_in_the_range_needs_no_judgment(self) -> None:
+        self.bump(self.p1)
+        rc, out, err = self.gate()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"- 固定の印を上げる Pull Request（#605。development-docs#1253 の決定 21-2-a。道具が照らした）: "
+                      f"`scripts/ci/CANONICAL_PIN` を `{self.p0[:12]}` から `{self.p1[:12]}` へ", out)
+        self.assertIn("守りの境のファイル 0 個。", out)
+        self.assertNotIn("守りの境のファイル（道具の照らし。#593）", out)
+
+    def test_a_bump_with_guard_files_in_the_range_needs_a_judgment(self) -> None:
+        self.bump(self.p2)
+        self.assertStops(self.gate(), "守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）が 1 個あります")
+        rc, out, err = self.gate(True, f"PR #7（head {self.w.head[:12]}）の merge を承認します")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("守りの境のファイル 1 個（`scripts/ci/basic_checks.py`）", out)
+
+    def test_an_earlier_bump_in_the_range_is_not_a_guard_file(self) -> None:
+        w = self.w
+        git("switch", "-q", "main", cwd=w.wt)
+        p3 = put(w.wt, {"SUPPORT.md": "s\n"}, "案内を直す (#5)")
+        w.base_sha = put(w.wt, {G.CP.PIN_REL: f"{self.p2}\n"}, "印を上げる (#6)")
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+        git("fetch", "-q", "origin", cwd=w.wt)
+        git("switch", "-q", "-C", "feature/7-x", "origin/main", cwd=w.wt)
+        self.bump(p3)              # 範囲は p2..p3（前に印を上げた commit の印のファイルの変化を含む）
+        rc, out, err = self.gate()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("守りの境のファイル 0 個。", out)
+
+    def test_a_bump_backwards_or_off_main_stops(self) -> None:
+        w = self.w
+        git("switch", "-q", "-C", "side", self.p0, cwd=w.wt)
+        side = put(w.wt, {"x.txt": "x\n"}, "main でない")
+        git("switch", "-q", "feature/7-x", cwd=w.wt)
+        self.bump(side)
+        self.assertStops(self.gate(True, "x"), "基準の main の祖先ではありません")
+        git("switch", "-q", "-C", "feature/7-x", "origin/main", cwd=w.wt)
+        old = put(w.wt, {G.CP.PIN_REL: f"{self.p1}\n"}, "印を上げる")
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+        git("fetch", "-q", "origin", cwd=w.wt)
+        w.base_sha = old
+        self.bump(self.p0)
+        self.assertStops(self.gate(True, "x"), f"前の固定 `{self.p1[:12]}` の子孫ではありません")
+
+    def test_a_pull_request_with_more_than_the_pin_is_not_a_bump(self) -> None:
+        w = self.w
+        put(w.wt, {G.CP.PIN_REL: f"{self.p1}\n"}, "印")
+        w.head = put(w.wt, {"README.md": "x\n"}, "ほか")
+        git("push", "-q", "-f", "origin", "HEAD:refs/heads/feature/7-x", cwd=w.wt)
+        w.pr()["headRefOid"] = w.head
+        # 印のファイルは守りの境（scripts/ci/）なので、 ほかの差と一緒なら今までどおり人の判断に回す
+        self.assertStops(self.gate(), "守りの境のファイル")
+
+    def run_bump(self, *argv):
+        with mock.patch.object(G, "CANON_REPO", re.compile(".")):
+            return self.w.run("pin-bump", self.w.wt, *argv)
+
+    def test_the_bump_command_writes_the_pin_and_the_body(self) -> None:
+        out_file = self.w.base / "bump.md"
+        rc, out, err = self.run_bump("--to", self.p2, "--out", out_file)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.w.wt / G.CP.PIN_REL).read_text(), f"{self.p2}\n")
+        body = out_file.read_text(encoding="utf-8")
+        self.assertIn(f"- 前の固定: `{self.p0}` → 新しい固定: `{self.p2}`", body)
+        self.assertIn("  - #2 文書を直す\n  - #3 検査を直す\n", body)
+        self.assertIn("正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）: 1 個（`scripts/ci/basic_checks.py`）", body)
+        self.assertIn("**人の判断が要る変更に当たる**", body)
+        # git に書き込まない（commit しない）・GitHub に書き込まない
+        self.assertEqual(git("status", "--porcelain", cwd=self.w.wt), f"M {G.CP.PIN_REL}")
+        self.assertEqual(self.w.db["calls"], [])
+
+    def test_the_bump_command_refuses_what_it_should_not_write(self) -> None:
+        self.assertEqual(self.run_bump("--to", self.p0)[0], 1)
+        git("switch", "-q", "main", cwd=self.w.wt)
+        rc, _, err = self.run_bump()
+        self.assertEqual(rc, 2, err)
+        self.assertIn("main か Branch の無い作業ツリーでは書きません", err)
+        git("switch", "-q", "feature/7-x", cwd=self.w.wt)
+        rc, _, err = self.w.run("pin-bump", self.w.wt)        # origin が MirumeAI/.github でない
+        self.assertEqual(rc, 2, err)
+        self.assertEqual((self.w.wt / G.CP.PIN_REL).read_text(), f"{self.p0}\n", "止めたときは書かない")
+
+    def test_the_default_bump_is_to_origin_main(self) -> None:
+        rc, out, err = self.run_bump()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.w.wt / G.CP.PIN_REL).read_text(), f"{self.m}\n")
+        self.assertIn("  - #4 印を置く\n", out)
+        # 範囲の印のファイルの変化（前の印を置いた commit）は守りの境に数えない
+        self.assertIn("守りの境のファイル（`gate_record.GUARD_DIRS`・`GUARD_NAMES`）: 1 個（`scripts/ci/basic_checks.py`）", out)
+
+    def assertStops(self, got, word: str, code: int = 1) -> None:
+        rc, out, err = got
+        self.assertEqual(rc, code, err)
+        self.assertEqual(out, "")
+        self.assertIn(word, err)
 
 
 if __name__ == "__main__":

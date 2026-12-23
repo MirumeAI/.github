@@ -151,6 +151,12 @@ def v(rel: str, ver: int) -> bytes:
     base = (ROOT / rel).read_bytes() if rel in REAL else b""
     return base + f"# {rel} の第 {ver} 版\n".encode()
 
+#: 写しを持つ Repository の `.claude/settings.json` の見本（やめた写しを確認なしに流す許可の行を、 一覧の中ほどに持つ）
+SETTINGS_TEXT = ('{\n  "permissions": {\n    "allow": [\n      "Bash(git status:*)",\n'
+                 '      "Bash(bash scripts/ci/test_guard_main.sh:*)",\n      "Bash(gh auth status)"\n    ],\n'
+                 '    "deny": []\n  },\n  "hooks": {}\n}\n')
+
+
 #: 止められると後始末に時間のかかる検査の道具の代わり（#432）
 FAKE_SLOW_RV = r'''
 import os, signal, sys, time
@@ -207,6 +213,7 @@ class World:
         self.rv_fail_rc_only: set = set()       # 記録の行らしい文は出たが、 終了コードが失敗
         self.form_ng_expected = False           # Issue Form の確かめで止まるのを試す（記録を出さない）
         self.rv_line: dict = {}                 # 名前 → 記録の行の差し替え（基準を含まない・道具が正本と違う）
+        self.rv_ref: dict = {}                  # 名前 → 記録の行の正本の ref の差し替え（既定は「固定」。 #605）
         self.rv_calls: list = []
         self.rv_works: list = []                # 検査の道具に渡した作業の場所
         self.on_rv = None                       # 検査の間に起きること（push 先が変わるなど）
@@ -227,21 +234,36 @@ class World:
             (work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, work / rel)
         for ver in (1, 2):
-            for rel in (*S.SHARED, *(r for r in REAL if r not in S.SHARED)):
+            # やめた写し（ガードの回帰テスト）も、 正本には置いたまま（正本の検査が流す。 #604）
+            for rel in (*S.SHARED, *S.RETIRED, *(r for r in REAL if r not in S.SHARED)):
                 (work / rel).parent.mkdir(parents=True, exist_ok=True)
                 (work / rel).write_bytes(v(rel, ver))
             git("-C", work, "add", "-A")
             git("-C", work, "commit", "-q", "-m", f"第 {ver} 版")
+        self._pin(work)
         bare = self.remotes / ".github.git"
         git("clone", "-q", "--bare", work, bare)
         self.canon = self.base / "canon"
         git("clone", "-q", bare, self.canon)
-        self.canon_head = git("-C", self.canon, "rev-parse", "HEAD")
+        self.canon_head = git("-C", self.canon, "rev-parse", "HEAD~1")         # 固定の印の commit（#605）
 
-    def canon_commit(self, rel: str, data: bytes, msg: str = "正本を変える") -> None:
+    @staticmethod
+    def _pin(repo: Path) -> None:
+        """正本の main の固定の印を、 今の HEAD に上げる commit を足す（#605。 写しは印の commit の中身に合わせる）。"""
+        head = git("-C", repo, "rev-parse", "HEAD")
+        pin = repo / "scripts" / "ci" / "CANONICAL_PIN"
+        pin.parent.mkdir(parents=True, exist_ok=True)
+        pin.write_text(f"{head}\n", encoding="utf-8")
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "commit", "-q", "-m", "固定の印を上げる")
+
+    def canon_commit(self, rel: str, data: bytes, msg: str = "正本を変える", pin: bool = True) -> None:
+        """正本の main に commit し、 既定ではすぐに固定の印をその commit に上げる（pin=False なら印を上げない）。"""
         (self.canon / rel).write_bytes(data)
         git("-C", self.canon, "add", "-A")
         git("-C", self.canon, "commit", "-q", "-m", msg)
+        if pin:
+            self._pin(self.canon)
         git("-C", self.canon, "push", "-q", "origin", "HEAD:main")
 
     # ---- 写しを持つ Repository
@@ -272,6 +294,11 @@ class World:
         r = subprocess.run(["git", "--git-dir", str(self.remotes / f"{name}.git"), "show", f"{ref}:{rel}"],
                            capture_output=True)
         return r.stdout if r.returncode == 0 else b""
+
+    def remote_has(self, name: str, ref: str, rel: str) -> bool:
+        r = subprocess.run(["git", "--git-dir", str(self.remotes / f"{name}.git"), "cat-file", "-e", f"{ref}:{rel}"],
+                           capture_output=True)
+        return r.returncode == 0
 
     def remote_changed(self, name: str, br: str) -> set:
         """main から作業 Branch までに変わった道。 -z で読む（日本語の道を引用の形にしない。 #393）。"""
@@ -328,9 +355,10 @@ class World:
         if name in self.rv_fail:
             return 1, f"結果: FAIL（{S.ORG}/{name} head {head[:12]}）\n"
         contains, tools = self.rv_line.get(name, ("はい", "正本と同じ"))
+        ref = self.rv_ref.get(name, "固定")
         text = ("結果: PASS\n記録の行（PR に書く）:\n"
                 f"{S.RECORD}（{S.ORG}/{name} head {head[:12]}・基準 origin/main 0123456789ab を含む: {contains}・"
-                f"正本の道具 MirumeAI/.github origin/main 0123456789ab・道具 0123456789ab（{tools}）・"
+                f"正本の道具 MirumeAI/.github {ref} 0123456789ab・道具 0123456789ab（{tools}）・"
                 "試験 10 件・飛ばした試験 0 件・1 秒）\n")
         return (1 if name in self.rv_fail_rc_only else 0), text
 
@@ -392,14 +420,15 @@ class SyncTest(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.w = World(Path(td.name))
-        old = {rel: v(rel, 1) for rel in S.SHARED}
+        # 前の写しには、 やめた写し（ガードの回帰テスト）もある（#604）
+        old = {rel: v(rel, 1) for rel in (*S.SHARED, *S.RETIRED)}
         new = {rel: v(rel, 2) for rel in S.SHARED}
         # development-docs: 前の正本の写しと、 前に直していた件数の行が 2 か所（運用の現状は BOM つき。 #406 で直さない）
         self.w.add_repo("development-docs", {
             **old, "CLAUDE.md": claude_md(178), "README.md": b"docs\n",
             "00_management/current_github_operation.md": b"\xef\xbb\xbf# \xe9\x81\x8b\xe7\x94\xa8\n\n"
             + OPS_ROW.format(178).encode()})
-        # GDM-inspection: 写しの一部だけを持つ
+        # GDM-inspection: 写しの一部だけを持つ（ガードの入口と回帰テストだけ。 主の script はまだ無い。 #604）
         self.w.add_repo("GDM-inspection", {S.GUARD_TEST: v(S.GUARD_TEST, 1), ".claude/hooks/guard-main.sh":
                                 v(".claude/hooks/guard-main.sh", 1), "CLAUDE.md": claude_md(178)})
         # 顧客 Repository 1: もう正本と同じ（差が無い）
@@ -522,11 +551,27 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.w.remote_show(dd, br, "CLAUDE.md"), claude_md(178))
         ops = self.w.remote_show(dd, br, "00_management/current_github_operation.md")
         self.assertIn(OPS_ROW.format(178).encode(), ops)
-        self.assertEqual(self.w.remote_changed(dd, br), set(S.SHARED))
-        # GDM-inspection は持っている写しだけ
+        self.assertEqual(self.w.remote_changed(dd, br), set(S.SHARED) | set(S.RETIRED))
+        # やめた写し（ガードの回帰テスト）は消す（2026-12-23 の利用者の決定 25-a。 #604）
+        for rel in S.RETIRED:
+            self.assertFalse(self.w.remote_has(dd, br, rel), rel)
+            self.assertTrue(self.w.remote_has(dd, "main", rel), rel)
+        # GDM-inspection は持っている写しと、 入口の組の主の script（まだ持っていなくても足す。 #604）
         br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
-        self.assertEqual(self.w.remote_changed("GDM-inspection", br),
-                         {S.GUARD_TEST, ".claude/hooks/guard-main.sh"})
+        hook, main_py = S.PAIRS[0]
+        self.assertEqual(self.w.remote_changed("GDM-inspection", br), {S.GUARD_TEST, hook, main_py})
+        self.assertEqual(self.w.remote_show("GDM-inspection", br, main_py), v(main_py, 2))
+        self.assertFalse(self.w.remote_has("GDM-inspection", br, S.GUARD_TEST))
+        # 持っていない写しは、 組の後ろの物のほかは足さない
+        self.assertFalse(self.w.remote_has("GDM-inspection", br, "deploy/bundle/install_venvs.py"))
+        body = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["body"]
+        self.assertIn(f"- 組の写し（`{main_py}`）を正本から足した", body)
+        self.assertIn(f"- やめた写し（`{S.GUARD_TEST}`）を消した", body)
+        # 足す・消す差は同期の門の照らし（中身の置き換えだけ）に当たらないので、 今の門で確かめると書く
+        self.assertIn(f"・写しの中身の置き換えでない差（`{S.GUARD_TEST}`, `{main_py}`）は、決まった 3 つの形（組の写しを足す・"
+                      "やめた写しを消す・その許可の行を設定から外す。2026-12-23 の利用者の決定 27-a）だけで、`gate --sync` が"
+                      "その形を照らす", body.split("## Reviewerに確認してほしい点")[1])
+        self.assertNotIn(S.SETTINGS, self.w.remote_changed("GDM-inspection", br))      # 設定を持たない
         # 意図して違えた写しは触らない
         repo2 = SECRET[1]
         br = self.w.db["prs"][f"{S.ORG}/{repo2}"][0]["head"]
@@ -626,10 +671,11 @@ class SyncTest(unittest.TestCase):
     def test_bodies_name_the_canonical_prs_that_changed_each_copy(self) -> None:
         # 写しの中身を変えた正本の Pull Request を、 ファイルごとに古い順に並べる。 `--source` の Pull Request が
         # そのファイルに触れていなくても、 触れた Pull Request が並ぶ（#315）
-        second = git("-C", self.w.canon, "rev-parse", "HEAD")[:12]        # 第 2 版（題に番号が無い）
-        hook = ".claude/hooks/guard-main.sh"
+        second = git("-C", self.w.canon, "rev-parse", "HEAD~1")[:12]      # 第 2 版（題に番号が無い。 HEAD は印を上げた commit）
+        hook, main_py = S.PAIRS[0]
+        self.w.push_main("GDM-inspection", main_py, v(main_py, 1))        # 主の script の前の版を持つ
         self.w.canon_commit(hook, v(hook, 3), "ガードを変える (#98)")
-        self.w.canon_commit(S.GUARD_TEST, v(S.GUARD_TEST, 3), "ガードの試験を変える (#100)")
+        self.w.canon_commit(main_py, v(main_py, 3), "ガードの主の script を変える (#100)")
         self.w.canon_commit(hook, v(hook, 4), "ガードをまた変える (#99)")
         code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
         self.assertEqual(code, 0, out)
@@ -638,7 +684,7 @@ class SyncTest(unittest.TestCase):
         (issue, _), = self.w.db["issues"][repo]
         lines = ["- 写しの中身を変えた正本の Pull Request（前の写しの版から正本の main まで。古い順）:",
                  f"  - `{hook}`: 正本の commit `{second}`・`MirumeAI/.github#98`・`MirumeAI/.github#99`",
-                 f"  - `{S.GUARD_TEST}`: 正本の commit `{second}`・`MirumeAI/.github#100`"]
+                 f"  - `{main_py}`: 正本の commit `{second}`・`MirumeAI/.github#100`"]
         for text in (pr["body"], self.w.db["issue_bodies"][f"{repo}#{issue}"]):
             for line in lines:
                 self.assertIn(line, text)
@@ -772,7 +818,7 @@ class SyncTest(unittest.TestCase):
     def test_template_drift_stops_before_anything(self) -> None:
         rel = ".github/PULL_REQUEST_TEMPLATE.md"
         self.w.canon_commit(rel, (self.w.canon / rel).read_bytes() + "\n## 新しい見出し\n".encode())
-        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD")
+        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD~1")
         code, out = self.w.main("apply", "--source", "97")
         self.assertEqual(code, 2)
         self.assertIn("雛形", out)
@@ -837,6 +883,91 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.w.remote_show("customer-delta-part", pr4["head"], tech), v(tech, 2))
         self.assertIn("この Repository の写し（社内向けの技術仕様書の置き場）。", pr4["body"])
 
+    def test_the_guard_main_script_is_added_as_a_pair_and_the_retired_copy_is_removed(self) -> None:
+        """**ガードの入口を持つ Repository には、 主の script を組で足し（入口が正本と同じでも）、 やめた写し（ガードの回帰
+        テスト）を消す**（#604。 2026-12-23 の利用者の決定 25-a・26-a。 MirumeAI/development-docs#1253）。 入口は主が無いと
+        全部の命令を拒否するので、 入口だけを同期すると波が止まる。 入口の無い Repository には主を足さない。
+        `.ci-copy-allow` に書いた道は、 足さず、 消さない。"""
+        hook, main_py = S.PAIRS[0]
+        (retired,) = S.RETIRED
+        tool = "deploy/bundle/install_venvs.py"
+        # 入口は正本と同じで、 主の script が無く、 回帰テストの古い写しと、 それを確認なしに流す許可の行を持つ
+        self.w.add_repo("customer-gamma-part", {hook: v(hook, 2), retired: v(retired, 1), "README.md": b"x\n",
+                                                S.SETTINGS: SETTINGS_TEXT.encode()})
+        # 入口が無い（据え付けの道具だけ。 正本と同じ）
+        self.w.add_repo("customer-delta-part", {tool: v(tool, 2), "README.md": b"x\n"})
+        # 入口は正本と同じ。 主の script と回帰テストを .ci-copy-allow に書いている
+        self.w.add_repo("customer-epsilon-part", {hook: v(hook, 2), retired: b"# kept\n",
+                                                  S.ALLOW_FILE: f"{main_py}  # 理由\n{retired}  # 理由\n".encode(),
+                                                  S.SETTINGS: SETTINGS_TEXT.encode()})
+        # 写しは手で消したが、 許可の行が残る（入口・主は正本と同じ）
+        self.w.add_repo("customer-zeta-part", {hook: v(hook, 2), main_py: v(main_py, 2),
+                                               S.SETTINGS: SETTINGS_TEXT.encode()})
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"組で足す 1（{main_py}）・やめた写しを消す 1（{retired}）・設定の許可の行を外す 1", out)
+        self.assertNotIn("customer-", out)
+        code, out = self.w.main("apply", "--source", "97", "--only", "c3,c4,c5,c6")
+        self.assertEqual(code, 0, out)
+        name = "customer-gamma-part"
+        repo = f"{S.ORG}/{name}"
+        (pr,) = self.w.db["prs"][repo]
+        self.assertEqual(self.w.remote_changed(name, pr["head"]), {main_py, retired, S.SETTINGS})
+        self.assertEqual(self.w.remote_show(name, pr["head"], main_py), v(main_py, 2))
+        self.assertFalse(self.w.remote_has(name, pr["head"], retired))
+        # 設定は許可の行の 1 行だけを外す（ほかの行と書き方は変えない）
+        self.assertEqual(self.w.remote_show(name, pr["head"], S.SETTINGS).decode(),
+                         SETTINGS_TEXT.replace('      "Bash(bash scripts/ci/test_guard_main.sh:*)",\n', ""))
+        self.assertIn(f"- やめた写しを確認なしに流す許可の行（`Bash(bash scripts/ci/test_guard_main.sh:*)`）を `{S.SETTINGS}`"
+                      " から外した", pr["body"])
+        self.assertIn("この Repository の写し（ガードの回帰テスト・ガード・Claude Code の設定）。", pr["body"])
+        self.assertIn(f"- 組の写し（`{main_py}`）を正本から足した", pr["body"])
+        self.assertIn(f"- やめた写し（`{retired}`）を消した", pr["body"])
+        self.assertNotIn("を正本の中身に置き換えた", pr["body"])
+        (issue, _), = self.w.db["issues"][repo]
+        ibody = self.w.db["issue_bodies"][f"{repo}#{issue}"]
+        self.assertIn(f"- 組の写し（`{main_py}`）を正本から足す", ibody)
+        self.assertIn(f"- やめた写し（`{retired}`）を消す", ibody)
+        # 入口の無い Repository・.ci-copy-allow に書いた Repository は、 同期が要らない
+        for other in ("customer-delta-part", "customer-epsilon-part"):
+            self.assertNotIn(f"{S.ORG}/{other}", self.w.db["prs"])
+            self.assertNotIn(f"{S.ORG}/{other}", self.w.db["issues"])
+        # 写しを手で消した後に残った許可の行も外す
+        (pr,) = self.w.db["prs"][f"{S.ORG}/customer-zeta-part"]
+        self.assertEqual(self.w.remote_changed("customer-zeta-part", pr["head"]), {S.SETTINGS})
+        self.assertNotIn("- やめた写し（", pr["body"])
+
+    def test_the_rule_is_dropped_only_in_the_one_line_form(self) -> None:
+        """**許可の行は、 `"<行>",` だけの行が 1 つのときと、 一覧の最後の要素の形（`"<行>"` だけの行が 1 つで、 すぐ前の行の
+        末尾が `,`。 その行を消し、 すぐ前の行の末尾の `,` だけを消す。 #617）のときだけ外し、 ほかの形は手に回す**（#604）。
+        要素が 1 つだけの一覧・同じ行が 2 つ・1 行に並べた一覧は外さない。 外した後は、 許可の一覧から行を除いただけの中身。"""
+        rule = "Bash(bash scripts/ci/test_guard_main.sh:*)"
+        line = f'      "{rule}",\n'
+        self.assertEqual(S.drop_rules(SETTINGS_TEXT.encode(), [rule]).decode(), SETTINGS_TEXT.replace(line, ""))
+        self.assertEqual(S.settings_rules(SETTINGS_TEXT.encode(), [rule, "Bash(x:*)"]), [rule])
+        self.assertEqual(S.drop_rules(SETTINGS_TEXT.encode(), []), SETTINGS_TEXT.encode())
+        last = SETTINGS_TEXT.replace(line, "").replace('"Bash(gh auth status)"\n', f'"Bash(gh auth status)",\n      "{rule}"\n')
+        # 一覧の最後の要素（各 Repository の設定の形。 #617）: その行と、 すぐ前の行の末尾の `,` だけを消す
+        self.assertEqual(S.drop_rules(last.encode(), [rule]).decode(), SETTINGS_TEXT.replace(line, ""))
+        self.assertEqual(S.drop_rules(last.replace("\n", "\r\n").encode(), [rule]).decode(),
+                         SETTINGS_TEXT.replace(line, "").replace("\n", "\r\n"))
+        twice = SETTINGS_TEXT.replace(line, line + line)
+        flat = '{"permissions": {"allow": ["Bash(git status:*)", "' + rule + '", "x"]}}\n'
+        single = '{\n  "permissions": {\n    "allow": [\n      "' + rule + '"\n    ]\n  }\n}\n'
+        both = last.replace('      "Bash(git status:*)",\n', '      "Bash(git status:*)",\n' + line)
+        for name, text in (("twice", twice), ("flat", flat), ("single", single), ("both", both)):
+            with self.subTest(name=name):
+                with self.assertRaises(S.Stop) as cm:
+                    S.drop_rules(text.encode(), [rule])
+                self.assertIn("1 行の形で外せません", str(cm.exception))      # 外した後の中身の照らしより前に止める
+                self.assertIn("手で外してください", str(cm.exception))
+        # 許可の一覧の外（拒否の一覧）にある同じ字は、 外した後の中身が変わるので止める
+        deny = SETTINGS_TEXT.replace('"deny": []', f'"deny": [\n        "{rule}",\n      "y"\n    ]')
+        with self.assertRaises(S.Stop):
+            S.drop_rules(deny.encode(), [rule])
+        with self.assertRaises(S.Stop):
+            S.settings_rules(b"\xef\xbb\xbf{}", [rule])
+
     def test_remote_branch_with_unknown_commit_stops(self) -> None:
         self.assertEqual(self.w.main("apply", "--source", "97", "--only", "pdm")[0], 0)
         br = self.w.db["prs"][f"{S.ORG}/GDM-inspection"][0]["head"]
@@ -859,6 +990,41 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(code, 1, variant)
             self.assertIn(msg, out)
             self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
+
+    def test_record_must_come_from_the_tools_of_the_pin(self) -> None:
+        """記録の行の正本の ref が「固定」でない記録（固定の外・前の版の道具）は、 門に渡せないので Pull Request を作らない
+        （#605。 development-docs#1253 の決定 21-4-a）。"""
+        for ref in ("origin/main", "固定の外:origin/main"):
+            self.w.rv_ref = {"GDM-inspection": ref}
+            code, out = self.w.main("apply", "--source", "97", "--only", "pdm")
+            self.assertEqual(code, 1, ref)
+            self.assertIn("正本の固定の印の版の道具の物ではありません", out)
+            self.assertNotIn(f"{S.ORG}/GDM-inspection", self.w.db["prs"])
+
+    def test_copies_follow_the_pin_not_the_tip_of_main(self) -> None:
+        """写しは正本の main の固定の印の commit の中身に合わせる（ほかの Repository の写しの照合がその commit と比べる。
+        #605）。 印を上げずに main だけが進んでも、 写しの中身は印の commit の物のまま。 `--source` が印に入っていなければ止まる。"""
+        rel = "deploy/bundle/install_venvs.py"
+        self.w.canon_commit(rel, v(rel, 3), "据え付けの道具を直す (#98)", pin=False)
+        code, out = self.w.main("plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"の固定の印の commit {self.w.canon_head[:12]}", out)
+        c1 = next(ln for ln in out.splitlines() if ln.startswith("c1 "))
+        self.assertIn("同期は要らない", c1, "写しが印の commit の中身と同じ Repository は、main の先の中身に合わせない")
+        self.w.db["source_pr"]["97"]["mergeCommit"]["oid"] = git("-C", self.w.canon, "rev-parse", "HEAD")
+        code, out = self.w.main("apply", "--source", "97")
+        self.assertEqual(code, 2)
+        self.assertIn("正本の main の固定の印の commit", out)
+        self.assertIn("固定の印を上げる Pull Request の merge の後に同期する", out)
+        # 印が無い・形が違う正本は止まる
+        pin = self.w.canon / "scripts" / "ci" / "CANONICAL_PIN"
+        for text in ("", "x\n"):
+            pin.write_text(text, encoding="utf-8")
+            git("-C", self.w.canon, "commit", "-q", "-am", "印を壊す")
+            git("-C", self.w.canon, "push", "-q", "origin", "HEAD:main")
+            code, out = self.w.main("plan")
+            self.assertEqual(code, 2, out)
+            self.assertIn("固定の印（scripts/ci/CANONICAL_PIN）を読めません", out)
 
     def test_clone_origin_must_match(self) -> None:
         self.assertEqual(self.w.main("plan")[0], 0)

@@ -66,7 +66,9 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     venv で流し直したときも、 流し直す前に下げた値を出す）。 人の指示で、 同じ機械の実装の処理を先に回すため。
     ほかの処理が多いときは検査の時間が延び、 時間の上限のある段が止まりやすくなるおそれがある。 2026-12-11 に、
     ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、 変異の確かめの 12 片が 204〜291 秒で、 上限
-    900 秒の約 1/3 だった。 CPU を使い切るほど混んだときは測っていない（MirumeAI/GDM-inspection-engine#1011 で追う）
+    900 秒の約 1/3 だった。 2026-12-23 に、 load average が 25〜32（CPU 16）まで混んだときは、 段が負荷の低いときの
+    2〜5 倍の時間かかり、 job の上限で止まった（#598。 MirumeAI/GDM-inspection-engine#1011）。 そのため、 機械が混んで
+    いる間は時間の上限を延ばして数える（下の「job と段の時間の上限」の項）
   ・**job の umask は 022 に決める**（#527。 MirumeAI/development-docs#1050 の 2026-12-17 の利用者の決定の 1 つ目）。
     流した人の shell の umask（077・002 など）を受け継がない。 道具は、 作業の場所を取った後、 job を流す前（変異の行を
     選ぶ前）に自分の process の umask を 022 にし、 job のスレッドと段の process（clone・venv・試験）はそれを受け継ぐ
@@ -76,14 +78,46 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     行（「umask 022」）と段ごとの記録の `summary.json`（`umask` と、 流した人の umask の `caller_umask`）にも出す。
     道具が終わるときに元の umask に戻す。 流した人の umask を受け継ぐと、 作る物の権限を照らす試験とその変異の確かめの
     答えが、 流す人で変わった（MirumeAI/GDM-inspection-engine#1029 で、 umask 077 で流した変異の確かめが FAIL）
+  ・**job と段の時間の上限（`timeout-minutes`）は、 機械が混んでいる間は延ばして数える**（#598）。 job の上限は job の
+    スレッドが流し始めた時から（同じ利用者のほかの検査の枠・自分の持つ枠の空き・needs を待った時間は数えない）、 段の
+    上限はその段を始めた時から、 壁の時計で数える。 段の終わりを待つ間に、 5 秒（`METER_EVERY`）ごとに機械の混み具合を
+    測る（同時に流す job のどれか 1 つが測る）。 1 回の測りは、 1 分の load average ÷ 使える CPU の数 と、 探りの遅れ
+    （道具のスレッドで CPU を 0.05 秒使い、 その間に走れる状態のまま CPU の空きを待った時間を Linux の schedstat で測って、
+    (使った時間 + 待った時間) ÷ 使った時間 にした値。 スレッドの nice の値は段の process と同じなので、 nice 0 のほかの
+    処理に押されて nice 10 の段が受ける遅れも拾う。 load average は nice の値によらず process の数を数えるので、 その遅れ
+    より小さく出る）。 上限 = 書いた上限 × 倍。 倍は、 その上限を数え始めてから測った回ごとの max(1, load average ÷ CPU,
+    探りの遅れ) の平均で、 3 倍（`STRETCH_MAX`）まで。 測りが無い・混んでいない（load average が CPU の数以下で、 探りが
+    待たない）ときは 1 で、 今までの上限のまま。 本当に止まった（いつまでも待つ）段も、 書いた上限の 3 倍で止まる。
+    試験の不合格は、 今までどおり FAIL（延ばすのは時間の上限だけ）。 延ばす前の上限を超えて流した・時間の上限で止まった
+    job と段は、 job の行に上限・延ばした倍・根拠（測った回の数と、 load average・CPU の数・探りの遅れの平均）を足し、
+    段ごとの記録の `summary.json` の job と段に `time_limit`（同じ物）を、 job に `waited`（job を始めるまで待った秒）を
+    出す。 記録の行（PR に書く行）の形は変えない（門の記録の道具が読む行は同じ）。 延ばす理由は上の優先度の項。
+    **段の中の上限も同じ倍で延ばす**（#607）: 道具は、 測るたびに回ごとの倍（max(1, load average ÷ CPU, 探りの遅れ)）を
+    段ごとの記録の置き場の `load.json`（`LOAD_FILE`）に書き、 段の process に環境変数 `MIRUME_RV_LOAD`（`LOAD_ENV`）で
+    その道を渡す（外から受け継いだ値は通さない）。 段の中の子も受け継ぐ。 変異の確かめの仕組み（`mutation_engine.py`）は、
+    行ごとの上限（と壊す前の確かめの上限）を、 行を始めてから後の回の倍の平均で 3 倍まで延ばし（`time_stretch`）、 延ばした
+    倍と根拠を、 止めた行と延ばす前の上限を超えて流した行に出す。 試験の中の上限も、 同じ測りで延ばせる。 不合格は
+    今までどおり不合格（延ばすのは時間の上限だけ）
   ・止められたとき（Ctrl-C・SIGTERM）は、 流している段の process の組を止め、 次の段を始めず、
     job の clone・venv・仮の HOME（`job-*`）を消して止まる（`--keep` なら残す。 段は別の session で動くので、
     道具だけが止まると残っていた。 #149）。 作業の場所と段ごとの記録（`logs/`。 `summary.json` は無い）は残り、
     記録の行も `段ごとの記録:` の行も出ない。 SIGKILL などで強く止められたときは `job-*` も残る。 残った物の
     扱いは development-docs の `02_github_workflow/pull_request_review.md` の「検査と Merge」（#429）
   ・再利用 workflow（`MirumeAI/.github/...@main`）と正本の道具は、 この道具を
-    置いた clone の `--canonical-ref`（既定 origin/main）から取る。
+    置いた clone（`--canonical`）の `--canonical-ref` から取る。
     `actions/checkout` は、 head か正本の新しい clone に置き換える
+  ・**ほかの Repository の検査は、 正本の固定の印の commit の道具で流す**（#605。 MirumeAI/development-docs#1253 の
+    2026-12-23 の利用者の決定 21-1-a〜21-4-a）。 `--canonical-ref` を渡さなければ、 正本の clone の `origin/main` の
+    印のファイル（`scripts/ci/CANONICAL_PIN`。 形と読み方は `canonical_pin.py`）に書いた commit を正本の ref にし、
+    その commit の `scripts/ci/` を利用者の cache の下の `mirumeai/rv-tools/<commit>/` に取り出して（本人だけの置き場。
+    ファイルと dir は読むだけの形）、 優先度を下げて道具用の venv で流し直した後に、 そこの道具で流し直す（流している道具そのものも固定の版。 記録の行の「正本と同じ」は、
+    固定の版と同じかの照らしになる）。 記録の行の正本の ref は「固定」（`正本の道具 MirumeAI/.github 固定 <commit>`）。
+    `.github` の main が印を変えずに進んでも、 記録は古くならない（門の記録の道具が印と照らす）。 印が無い・形が違う・
+    commit が clone に無い・`origin/main` の祖先でない・固定を知らない commit（最初の固定の前。 `canonical_pin.AWARE_REL`
+    が無い）・取り出した置き場の中身が印の commit と違うときは、 何も流さずに止める（終了コード 2）。 `--canonical-ref` を
+    渡したときは、 その ref で流し、 記録の行の ref を「固定の外:<ref>」にする（門に使わない。 21-4-a）。
+    `MirumeAI/.github` 自身の検査は、 今までどおり `origin/main`（か渡した ref）の道具で流す（固定は、 ほかの
+    Repository の検査の物）
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
     で流す。** 元の clone と HOME は変えない（pip と Playwright の cache と、 下の venv の cache だけ共有）。
   ・**venv は、 入れる物の hash を鍵にした cache から写して使う**（#600。 MirumeAI/development-docs#1253 の 2026-12-23 の
@@ -105,9 +139,10 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
       ・作った時から 24 時間（`VENV_CACHE_TTL`）を過ぎた物は使わずに作り直す（版を書かない依存の古びを 1 日までにする）。
         作った後に、 24 時間を過ぎた物と、 使った時の新しい順に 16（`VENV_CACHE_KEEP`）を超えた物を消す（錠を取れない、
         使っている物は消さない）
-      ・同じ鍵は、 錠（flock）で 1 つの job だけが作り、 ほかの job は作り終えるのを待って写す（待つ時間も段の時間の上限の
-        中）。 作れない・写せないときは、 job の venv を setup-python の後の形に戻し、 今までどおり段の中で入れる。 どう
-        使ったかは、 段の記録と終わりの 1 行に出す（記録の行と `summary.json` は変えない）
+      ・同じ鍵は、 錠（flock）で 1 つの job だけが作り、 ほかの job は作り終えるのを待って写す（写す・作る・待つ時間も、
+        段と job の時間の上限の中。 上限は段と同じく、 機械が混んでいる間は延ばして数える。 #598）。 作れない・写せない
+        ときは、 job の venv を setup-python の後の形に戻し、 今までどおり段の中で入れる。 どう使ったかは、 段の記録と
+        終わりの 1 行に出す（記録の行と `summary.json` は変えない）
     これらを置く作業の場所（`--work`）は、 本人だけが読める形にする（#231）: 無ければ
     700 で作る（足りない上のフォルダも 700 で作る。 #264）。 既にある場所は、 この利用者の空の dir で、
     グループと others の権限が無いときだけ使い、 そうでなければ権限を変えずに止める（終了コード 2。 読めずに
@@ -151,7 +186,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `job-mutation-rows/` に置き、 終わったら job の物と同じく消す
 
 結果は段ごとの終了コード・試験の件数・飛ばした試験の件数で、 PASS のときは
-PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref・
+PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref（固定の印の版なら「固定」。 #605）・
 流した道具の版（正本と同じか。 選び方の道具 `scoped_check.py` も正本と同じときだけ「正本と同じ」）・
 変異の確かめの形（全部か、 選んだ行の数）・job の umask も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
@@ -205,6 +240,12 @@ TOOL_REL = "scripts/ci/run_required_verification.py"
 #: 変異の行の選び方の道具（#514）。 検査の道具の版の照らし（記録の行の「正本と同じ」）にも入れる
 SCOPE_REL = "scripts/ci/scoped_check.py"
 CANONICAL_SLUG = "MirumeAI/.github"
+#: 固定の印を読む ref（正本の clone の。 #605）と、 印の commit の道具を取り出す置き場（利用者の cache の下の
+#: `mirumeai/<これ>/<commit>/`）。 流し直した道具には、 流し直す前に決めた印の commit を環境変数で渡し、 流し直した道具が
+#: 読み直した印と同じことを照らす（流す間に clone の `origin/main` が進んで印が変わったら止める。 流し直しを重ねない）
+PIN_MAIN = "origin/main"
+PIN_TOOLS = "rv-tools"
+PIN_EXEC_ENV = "MIRUME_RV_PIN"
 EVENT = "pull_request"
 RECORD_PASS = "GitHub Actions unavailable — canonical verification PASS"
 #: job を同時に流すときに絞る、 計算の部品のスレッドの数の環境変数（#149）
@@ -249,11 +290,24 @@ WAIT_REPORT_ENV = "MIRUME_RV_WAIT_REPORT"
 #: する」の形で、 足し算ではない（`nice -n 10` の包みから流しても、 道具が道具を流す試験の中でも 10 のまま）。
 #: 下げると、 同じ機械のほかの処理が多いときに検査の時間が延び、 時間の上限のある段（変異の確かめなど）が時間で
 #: 止まりやすくなるおそれがある。 2026-12-11 に、 ほかの検査が nice 0 で 3 本流れる中で撮像側の検査を流したときは、
-#: 変異の確かめの 12 片が 204〜291 秒で、 上限 900 秒の約 1/3 だった。 **CPU を使い切るほど混んだときは測っていない**
-#: （MirumeAI/GDM-inspection-engine#1011 で追う。 測ったら直す）。 `--nice` で変える（0 なら下げない）
+#: 変異の確かめの 12 片が 204〜291 秒で、 上限 900 秒の約 1/3 だった。 2026-12-23 に load average が 25〜32（CPU 16）まで
+#: 混んだときは、 段が 2〜5 倍の時間かかって job の上限で止まったので、 混んでいる間は時間の上限を延ばす（#598。 下の
+#: STRETCH_MAX。 MirumeAI/GDM-inspection-engine#1011）。 `--nice` で変える（0 なら下げない）
 DEFAULT_NICE = 10
 #: `--nice` に渡せる最大（Linux の nice の値の上限）
 NICE_MAX = 19
+#: job と段の時間の上限を、 流している間の機械の混み具合で延ばす（#598）。 混み具合を測る間隔（秒）・1 回の探りで使う
+#: CPU の時間（秒）・延ばす倍の上限。 2026-12-23 に、 load average が 25〜32（CPU 16）の中で、 nice 10 の段が負荷の低い
+#: ときの 2〜5 倍の時間かかり、 試験の不合格 0 のまま job の上限（10・15 分）で止まった（4 回）。 延ばすのは
+#: STRETCH_MAX 倍までで、 本当に止まった（いつまでも待つ）段も、 上限 × この倍で止まる。 混んでいないときは延ばさない
+METER_EVERY = 5.0
+PROBE_CPU = 0.05
+STRETCH_MAX = 3.0
+#: 段の process に、 流している間の機械の混み具合の測りを書いたファイルの道を渡す環境変数と、 そのファイルの名前（段ごとの
+#: 記録の置き場 `logs/` に置く）。 段の中の子（変異の確かめの仕組みの行ごとの上限・試験の中の上限）が、 job と段の上限と
+#: 同じ倍で延ばすのに読む（#607。 読み方は `mutation_engine.time_stretch`。 名前は `mutation_engine.LOAD_ENV` と同じ）
+LOAD_ENV = "MIRUME_RV_LOAD"
+LOAD_FILE = "load.json"
 #: 道具用の venv で流し直したことの印（`_bootstrap_yaml`）と、 流し直す前の process が下げる前の nice の値を、 流し
 #: 直した process に渡す環境変数（#415 の Reviewer A の MINOR 1）。 流し直した process は、 もう下がった後なので、
 #: 自分の値だけでは「変えません」と出してしまう。 値は表示だけに使い（下げる処理は「この値にする」形なので二重に
@@ -701,6 +755,202 @@ def _slug(repo: Path) -> tuple:
 
 def _blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# ------------------------------------------------------------------ 固定の印（#605）
+_PIN_MODULE = None
+
+
+def _pin_module():
+    """固定の印の部品（`canonical_pin.py`。 この道具と同じ置き場）。 道具を module として読み込む試験でも、 置き場を
+    `sys.path` に足さずに読む。"""
+    global _PIN_MODULE
+    if _PIN_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("canonical_pin", HERE / "canonical_pin.py")
+        if spec is None or spec.loader is None:
+            raise Unsupported("固定の印の部品（canonical_pin.py）を読めません")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PIN_MODULE = mod
+    return _PIN_MODULE
+
+
+def _pin_git(canon: Path, *args) -> subprocess.CompletedProcess:
+    """固定の印を読む git（置き換えの ref を効かせない。 出力は bytes）。"""
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(canon), *args], capture_output=True)
+
+
+def _pin_commit(canon: Path) -> str:
+    """正本の clone の `origin/main` の固定の印の commit（40 桁）。 使えなければ Unsupported（何も流さずに止める）。"""
+    cp = _pin_module()
+    redo = "（.github の clone を git pull --ff-only で最新にしてから流してください）"
+    r = _pin_git(canon, "cat-file", "blob", f"{PIN_MAIN}:{cp.PIN_REL}")
+    if r.returncode:
+        raise Unsupported(f"正本の clone の {PIN_MAIN} に固定の印（{cp.PIN_REL}）がありません{redo}")
+    try:
+        pin = cp.parse(r.stdout)
+    except cp.PinError as e:
+        raise Unsupported(f"{e}（{PIN_MAIN} の {cp.PIN_REL}）") from None
+    if _pin_git(canon, "cat-file", "-e", f"{pin}^{{commit}}").returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} が、 正本の clone にありません{redo}")
+    if _pin_git(canon, "merge-base", "--is-ancestor", pin, PIN_MAIN).returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} が、 正本の {PIN_MAIN} の祖先ではありません")
+    if _pin_git(canon, "cat-file", "-e", f"{pin}:{cp.AWARE_REL}").returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} の検査の道具は、 固定の形を知りません（最初の固定の前の commit）。"
+                          " 印を上げる Pull Request の merge を待ってから流してください")
+    return pin
+
+
+def _pin_listing(canon: Path, pin: str) -> dict:
+    """印の commit の `scripts/ci/` のふつうのファイル（道 → (mode, blob)）。 symlink と submodule は取り出さない。"""
+    r = _pin_git(canon, "ls-tree", "-r", "-z", "--full-tree", pin, "--", "scripts/ci/")
+    if r.returncode:
+        raise Unsupported(f"固定の印の commit {pin[:12]} の道具の一覧を読めません")
+    out = {}
+    for ent in filter(None, r.stdout.split(b"\0")):
+        meta, _, rel = ent.partition(b"\t")
+        mode, kind, oid = meta.decode("ascii").split(" ")
+        if kind == "blob" and mode in ("100644", "100755"):
+            out[rel.decode("utf-8", "surrogateescape")] = (mode, oid)
+    if "scripts/ci/run_required_verification.py" not in out:
+        raise Unsupported(f"固定の印の commit {pin[:12]} に検査の道具がありません")
+    return out
+
+
+def _private_dir(path: Path) -> None:
+    """本人だけの dir を作るか、 既にあれば、 symlink でない本人の dir で、 グループと others が書けないことを照らす
+    （権限は変えない）。"""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise Unsupported(f"固定の版の道具の置き場（{_show(path)}）が、 本人の・リンクでない・グループと others が書けない dir"
+                          " ではありません（権限は変えません）")
+
+
+def _unlock_tree(path: Path) -> None:
+    """読むだけの形にした置き場を消せるようにして消す（取り合いで負けた一時の置き場だけ）。"""
+    for root, dirs, _files in os.walk(path):
+        os.chmod(root, 0o700)
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chmod(p, 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _pin_tree_problem(top: Path, want: dict) -> "str | None":
+    """取り出した置き場が、 印の commit の `scripts/ci/` のふつうのファイルとちょうど同じか（足りない・多い・中身が違う・
+    リンク・書ける物が無いか）。 同じなら None。"""
+    try:
+        st = os.lstat(top)
+    except OSError:
+        return "置き場がありません"
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o222:
+        return "置き場が、 本人の・リンクでない・読むだけの dir ではありません"
+    seen = set()
+    for root, dirs, files in os.walk(top):
+        for name in dirs + files:
+            p = os.path.join(root, name)
+            ls = os.lstat(p)
+            rel = os.path.relpath(p, top)
+            if stat.S_ISLNK(ls.st_mode) or ls.st_uid != os.getuid() or ls.st_mode & 0o222:
+                return f"{_show(rel)} がリンクか、 本人の読むだけの物ではありません"
+            if stat.S_ISREG(ls.st_mode):
+                seen.add(rel)
+                if rel not in want:
+                    return f"{_show(rel)} は印の commit にありません"
+                with open(p, "rb") as f:
+                    if _blob_sha(f.read()) != want[rel][1]:
+                        return f"{_show(rel)} の中身が印の commit と違います"
+            elif not stat.S_ISDIR(ls.st_mode):
+                return f"{_show(rel)} はふつうのファイルでも dir でもありません"
+    missing = sorted(set(want) - seen)
+    if missing:
+        return f"{_show(missing[0])} など {len(missing)} 個が足りません"
+    return None
+
+
+def _pin_tools(canon: Path, pin: str) -> Path:
+    """印の commit の `scripts/ci/` を、 利用者の cache の下の `mirumeai/rv-tools/<commit>/` に取り出し（あれば照らして使う）、
+    そこの `scripts/ci/` の道を返す。 取り出すときは同じ置き場の一時の dir に書いてから名前を替える（同時に流した検査と
+    取り合っても、 半端な置き場を使わない）。 ファイルは 444（実行できる物は 555）、 dir は 555。"""
+    want = _pin_listing(canon, pin)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai" / PIN_TOOLS
+    _private_dir(base)
+    final = base / pin
+    if not os.path.lexists(final):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp(prefix=f".tmp-{pin[:12]}-", dir=base))
+        try:
+            for rel, (mode, oid) in sorted(want.items()):
+                r = _pin_git(canon, "cat-file", "blob", oid)
+                if r.returncode:
+                    raise Unsupported(f"固定の印の commit {pin[:12]} の {_show(rel)} を読めません")
+                dest = tmp / rel
+                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dest.write_bytes(r.stdout)
+                os.chmod(dest, 0o555 if mode == "100755" else 0o444)
+            for root, dirs, _files in os.walk(tmp, topdown=False):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o555)
+            os.chmod(tmp, 0o555)
+            try:
+                os.rename(tmp, final)
+            except OSError:
+                if not os.path.lexists(final):
+                    raise
+                _unlock_tree(tmp)         # 同時に流した検査が先に置いた（下で同じく照らす）
+        except BaseException:
+            if tmp.exists():
+                _unlock_tree(tmp)
+            raise
+    problem = _pin_tree_problem(final, want)
+    if problem:
+        raise Unsupported(f"固定の版の道具の置き場（{_show(final)}）が、 印の commit {pin[:12]} と違います（{problem}）。"
+                          " 中身を確かめてから置き場を消し、 流し直してください（道具は消しません）")
+    return final / "scripts" / "ci"
+
+
+def _resolve_canonical(a, argv: list) -> None:
+    """正本の ref と記録の行の ref の欄（`a.canonical_label`）を決める（#605）。 ほかの Repository の検査で
+    `--canonical-ref` を渡していなければ、 固定の印の commit にし、 動いている道具が印の commit の取り出した置き場の物で
+    なければ、 そこの道具で流し直す（戻らない）。 使えないときは Unsupported。"""
+    cp = _pin_module()
+    target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
+    canon = Path(_git(Path(a.canonical), "rev-parse", "--show-toplevel"))
+    slug, _url = _slug(target)
+    passed = os.environ.pop(PIN_EXEC_ENV, None)    # 段の process には渡さない（決めた名前の環境変数しか渡らないが、 読んだら消す）
+    if slug == CANONICAL_SLUG or a.canonical_ref is not None:
+        if passed is not None:
+            raise Unsupported("固定の版の道具として流し直したのに、 正本の ref を固定にしない形です（流し直しの引数が違う）")
+        if a.canonical_ref is None:
+            a.canonical_ref = PIN_MAIN            # .github 自身の検査は今までどおり（固定は、 ほかの Repository の物）
+            a.canonical_label = PIN_MAIN
+        elif slug == CANONICAL_SLUG:
+            a.canonical_label = a.canonical_ref
+        else:
+            a.canonical_label = f"{cp.OUTSIDE_WORD}{a.canonical_ref}"
+            print(f"注意: --canonical-ref を渡したので、 固定の印の外の道具で流します（記録の行の正本の ref は"
+                  f"「{_show(a.canonical_label)}」。 門の記録には使えません。 #605）", flush=True)
+        return
+    pin = _pin_commit(canon)
+    if passed is not None and passed != pin:
+        raise Unsupported(f"固定の印が流す間に変わりました（{passed[:12]} → {pin[:12]}）。 流し直してください")
+    tools = _pin_tools(canon, pin)
+    if HERE != tools.resolve():
+        if passed is not None:
+            raise Unsupported("固定の版の道具として流し直したのに、 道具が固定の版の置き場にありません")
+        print(f"固定の印の commit {pin[:12]} の道具で流し直します（{_show(tools)}）", flush=True)
+        args = list(sys.argv[1:] if argv is None else argv)
+        # 流し直す前に下げる前の nice の値を渡す（流し直した道具が、 下げた値を出すため。 同じ Python で PyYAML は読める）
+        env = dict(os.environ, **{PIN_EXEC_ENV: pin, BOOTSTRAP_ENV: "1", NICE_BEFORE_ENV: str(a.nice_before)})
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, [sys.executable, "-B", str(tools / Path(TOOL_REL).name), *args,
+                                   "--canonical", str(canon)], env)
+    a.canonical_ref = pin
+    a.canonical_label = cp.PIN_WORD
 
 
 def _clone(src: Path, sha: str, dest: Path, origin_url: str | None) -> None:
@@ -1870,6 +2120,186 @@ def _release_lock(state: dict) -> None:
         os.close(dfd)
 
 
+# ------------------------------------------------------------------ 時間の上限を機械の混み具合で延ばす（#598）
+def _load_average() -> float | None:
+    """1 分の load average（走れる process と、 I/O などで眠れない process の数の平均）。 読めなければ None。"""
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return None
+
+
+def _run_delay() -> int | None:
+    """このスレッドが、 走れる状態のまま CPU の空きを待った時間の合計（ナノ秒。 Linux の
+    `/proc/self/task/<スレッドの番号>/schedstat` の 2 つ目の値）。 読めなければ None。 眠って待つ時間（I/O・錠・GIL）は
+    入らない。"""
+    try:
+        with open(f"/proc/self/task/{threading.get_native_id()}/schedstat", encoding="ascii") as f:
+            return int(f.read().split()[1])
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def _probe_slowdown() -> float | None:
+    """探り: このスレッドで CPU を PROBE_CPU 秒だけ使い、 (使った CPU の時間 + その間に CPU の空きを待った時間) ÷ 使った
+    CPU の時間 を返す（1 なら待たずに走れた。 3 なら、 CPU を使う段は 3 倍の時間がかかる）。 測れなければ None。
+
+    スレッドの nice の値は道具の値（段の process と同じ。 #415）なので、 nice 0 のほかの処理が CPU を使い切って nice 10 の
+    段が押される遅れも拾う（load average は nice の値によらず process の数を数えるので、 その遅れより小さく出る）。"""
+    before = _run_delay()
+    if before is None:
+        return None
+    start = time.thread_time()
+    while time.thread_time() - start < PROBE_CPU:
+        pass
+    used = time.thread_time() - start
+    after = _run_delay()
+    if after is None or used <= 0:
+        return None
+    return (used + max(0, after - before) / 1e9) / used
+
+
+class LoadMeter:
+    """流している間の機械の混み具合を測り、 job と段の時間の上限を延ばす倍を決める（#598）。
+
+    段の終わりを待つ job のスレッドが、 every 秒（既定 METER_EVERY）ごとに 1 回（同時に流す job のどれか 1 つが）測る。
+    1 回の測りは、 1 分の load average ÷ 使える CPU の数 と、 探りの遅れ（`_probe_slowdown`）。 上限を延ばす倍は、 その
+    上限を数え始めてから測った回ごとの max(1, load average ÷ CPU, 探りの遅れ) の平均で、 STRETCH_MAX まで（測りが無ければ
+    1）。 混んでいないとき（load average が CPU の数以下で、 探りが待たない）は 1 で、 今までの上限のまま。
+    """
+
+    def __init__(self, cpus: int, every: float | None = None, path: Path | None = None):
+        self.cpus = max(1, cpus)
+        self.every = METER_EVERY if every is None else every
+        self.path = path                    # 測りを書き、 段の process に LOAD_ENV で渡すファイル（#607。 None なら書かない）
+        self.started = time.monotonic()     # job を流し始めた時刻（job が始めるまで待った秒を記録に出す）
+        self._probing = threading.Lock()    # 測るのは 1 つのスレッドだけ（ほかのスレッドは待たずに戻る）
+        self._data = threading.Lock()
+        self._samples: list = []            # (測った時刻, load average か None, 探りの遅れか None)
+
+    def poll(self) -> None:
+        """前に測ってから every 秒たっていれば、 1 回測る（ほかのスレッドが測っている間は、 待たずに戻る）。"""
+        if not self._probing.acquire(blocking=False):
+            return
+        try:
+            with self._data:
+                last = self._samples[-1][0] if self._samples else None
+            if last is not None and time.monotonic() - last < self.every:
+                return
+            load, probe = _load_average(), _probe_slowdown()
+            with self._data:
+                self._samples.append((time.monotonic(), load, probe))
+            self._publish()
+        finally:
+            self._probing.release()
+
+    def _each(self, load: float | None, probe: float | None) -> float:
+        """1 回の測りの倍: max(1, load average ÷ CPU の数, 探りの遅れ)。 読めない値は 1 と見る。"""
+        return max(1.0, 1.0 if load is None else load / self.cpus, 1.0 if probe is None else probe)
+
+    def _publish(self) -> None:
+        """測りを、 段の process と、 その子（変異の確かめの仕組み・試験）が読むファイル（path。 段には LOAD_ENV で道を
+        渡す）に書く（#607）。 回ごとに [測った時刻（単調な時計。 Linux では機械の全部の process で同じ）, その回の倍
+        （`_each`）, load average, 探りの遅れ] を並べ、 延ばす倍の上限（cap）と CPU の数を添える。 子は、 上限を数え
+        始めてから後の回の倍を平均して cap で頭打ちにする（job と段の上限と同じ決め方）。 途中の形を読ませないよう、
+        別の名前に書いてから置き換える。 書けなければ飛ばす（子は測りが無いとして延ばさない）。 測るのは 1 つの
+        スレッドだけ（poll の錠の中）なので、 書くのも 1 つずつ。"""
+        if self.path is None:
+            return
+        with self._data:
+            rows = [[t, self._each(load, probe), load, probe] for t, load, probe in self._samples]
+        doc = {"cap": STRETCH_MAX, "cpus": self.cpus, "every": self.every, "samples": rows}
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(doc), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def stretch(self, since: float) -> dict:
+        """since（単調な時計）から後に測った回で決める、 上限を延ばす倍（factor）と根拠。"""
+        with self._data:
+            xs = [s for s in self._samples if s[0] >= since]
+        loads = [load for _, load, _ in xs if load is not None]
+        probes = [probe for _, _, probe in xs if probe is not None]
+        each = [self._each(load, probe) for _, load, probe in xs]
+        factor = min(STRETCH_MAX, sum(each) / len(each)) if each else 1.0
+        return {"factor": factor, "samples": len(xs), "cpus": self.cpus,
+                "load": sum(loads) / len(loads) if loads else None,
+                "probe": sum(probes) / len(probes) if probes else None}
+
+
+class _Limit:
+    """job か段の 1 つの時間の上限（#598）。 数え始めた時刻 t0 からの壁の時計で数え、 上限の秒（base）を、 t0 から後の
+    機械の混み具合の倍（`LoadMeter.stretch`）で延ばす。 t0 は、 job なら job のスレッドが流し始めた時（枠と needs を待った
+    時間は数えない）、 段ならその段を始める時。"""
+
+    def __init__(self, meter: LoadMeter, base: float, what: str, t0: float | None = None):
+        self.meter, self.base, self.what = meter, base, what
+        self.t0 = time.monotonic() if t0 is None else t0
+
+    def allowed(self) -> tuple:
+        st = self.meter.stretch(self.t0)
+        return self.base * st["factor"], st
+
+    def left(self) -> float:
+        return self.t0 + self.allowed()[0] - time.monotonic()
+
+    def record(self, secs: float) -> dict:
+        """段ごとの記録（summary.json）に書く形。 over_base は、 延ばす前の上限を超えて流したか。"""
+        allowed, st = self.allowed()
+        return {"base": round(self.base, 1), "allowed": round(allowed, 1), "factor": round(st["factor"], 2),
+                "over_base": secs > self.base, "samples": st["samples"], "cpus": st["cpus"],
+                "load": None if st["load"] is None else round(st["load"], 2),
+                "probe": None if st["probe"] is None else round(st["probe"], 2)}
+
+    def describe(self) -> str:
+        """上限の数え方の文（止めたときに段の記録に書く）。"""
+        return _limit_words(self.what, self.record(0.0))
+
+
+def _limit_words(what: str, rec: dict) -> str:
+    """時間の上限と、 延ばした倍と根拠の文（`_Limit.record` の形から作る）。"""
+    if not rec["samples"]:
+        return f"{what} {rec['base']:.0f} 秒（延ばさない。 機械の混み具合をまだ測っていない）"
+    basis = (f"流している間の {rec['samples']} 回の測りの平均: load average "
+             + ("読めない" if rec["load"] is None else f"{rec['load']:.1f}") + f"・CPU {rec['cpus']}・探りの遅れ "
+             + ("測れない" if rec["probe"] is None else f"{rec['probe']:.2f} 倍"))
+    if rec["factor"] <= 1:
+        return f"{what} {rec['base']:.0f} 秒（延ばさない。 {basis}）"
+    cap = f"。 {STRETCH_MAX:g} 倍で頭打ち" if rec["factor"] >= STRETCH_MAX else ""
+    return (f"{what} {rec['base']:.0f} 秒 × {rec['factor']:.2f} 倍 = {rec['allowed']:.0f} 秒"
+            f"（機械の混み具合で延ばした。 {basis}{cap}）")
+
+
+def _limit_note(res: dict) -> str:
+    """job の行に足す、 時間の上限の文（#598）。 延ばす前の上限を超えて流した・時間の上限で止まった job と段だけ。"""
+    notes = []
+    timed_out = any(s["result"] == "timeout" for s in res["steps"])
+    for s in res["steps"]:
+        rec = s.get("time_limit")
+        if rec and (s["result"] == "timeout" or rec["over_base"]):
+            notes.append(_limit_words(f"段 {s['n']:02d} の上限", rec))
+    rec = res.get("time_limit")
+    if rec and (timed_out or rec["over_base"]):
+        notes.append(_limit_words("job の上限", rec))
+    return "".join(f"。 {n}" for n in notes)
+
+
+def _wait_step(proc, meter: LoadMeter, limits: list) -> tuple:
+    """段の process の終わりを待つ。 (終了コード, None) か、 時間の上限を過ぎたら (None, 過ぎた上限)。 待つ間は、
+    meter.every 秒ごとに機械の混み具合を測り、 上限を延ばした長さで数え直す（#598）。"""
+    while True:
+        meter.poll()
+        left, limit = min(((lim.left(), lim) for lim in limits), key=lambda x: x[0])
+        if left <= 0:
+            return None, limit
+        try:
+            return proc.wait(timeout=min(left, meter.every)), None
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _kill_group(pgid: int) -> None:
     """段の process の組を止める。 **段が終わった後も、 後ろで動く子を残さない**
     （GitHub の runner も job の終わりに止める）。 setsid で抜けたものは止められない。"""
@@ -2272,11 +2702,17 @@ def _vc_lock(root: Path, key: str) -> int:
     return fd
 
 
-def _vc_run(cmd: list, fh, env: "dict | None", cwd: "Path | None", until: float) -> bool:
-    """cache の venv を作る処理を 1 つ流す（段と同じく処理の組で流し、 止めたとき・時間の上限で組ごと止める）。"""
-    left = until - time.monotonic()
-    if left <= 0:
-        fh.write("venv の cache: 段の時間の上限を過ぎたので作りません\n".encode())
+def _vc_left(limits: list) -> float:
+    """段の上限の並び（`_Limit`。 job の上限と、 段に書いてあれば段の上限）の、 一番早く来る物までの残りの秒（機械が
+    混んでいる間は延ばした長さで数える。 #598）。"""
+    return min(lim.left() for lim in limits)
+
+
+def _vc_run(cmd: list, fh, env: "dict | None", cwd: "Path | None", limits: list) -> bool:
+    """cache の venv を作る処理を 1 つ流す（段と同じく処理の組で流し、 止めたとき・時間の上限で組ごと止める。 上限は段と
+    同じく `_wait_step` で、 機械が混んでいる間は延ばして数える。 #598）。"""
+    if _vc_left(limits) <= 0:
+        fh.write("venv の cache: 時間の上限を過ぎたので作りません\n".encode())
         return False
     fh.flush()
     proc = _start(cmd, cwd=str(cwd) if cwd else None, env=env, stdout=fh, stderr=subprocess.STDOUT,
@@ -2284,10 +2720,11 @@ def _vc_run(cmd: list, fh, env: "dict | None", cwd: "Path | None", until: float)
     if proc is None:
         return False
     try:
-        return proc.wait(timeout=left) == 0
-    except subprocess.TimeoutExpired:
-        fh.write("venv の cache: 段の時間の上限を過ぎたので止めました\n".encode())
-        return False
+        rc, over = _wait_step(proc, limits[0].meter, limits)
+        if over is not None:
+            fh.write(f"venv の cache: 時間の上限（{over.describe()}）を過ぎたので止めました\n".encode())
+            return False
+        return rc == 0
     finally:
         _kill_group(proc.pid)
         proc.wait()
@@ -2326,11 +2763,11 @@ def _vc_remove_dir(root: Path, name: str) -> None:
     _rmtree(gone)
 
 
-def _vc_obtain(vc: dict, key: str, make, dst: Path, fh, until: float, extra: dict) -> str:
+def _vc_obtain(vc: dict, key: str, make, dst: Path, fh, limits: list, extra: dict) -> str:
     """鍵の cache の venv を dst（無い道）へ写す。 無い・古い・壊れていれば、 排他の錠を取って make で作ってから写す。
-    ほかの job が作っている間は、 作り終えるのを待つ（待った相手が作れなかったときは、 自分では作らずに使わない）。 様子
-    （"hit"・"built"・"rebuilt"・"fallback"）を返し、 何をしたかを fh（段の記録）に書く。 dst が無いまま "fallback" を
-    返したときは、 呼ぶ側が今までどおり作る。"""
+    ほかの job が作っている間は、 作り終えるのを待つ（待った相手が作れなかったときは、 自分では作らずに使わない）。 待つ
+    のは段の上限の並び（limits。 `_vc_left`）まで。 様子（"hit"・"built"・"rebuilt"・"fallback"）を返し、 何をしたかを
+    fh（段の記録）に書く。 dst が無いまま "fallback" を返したときは、 呼ぶ側が今までどおり作る。"""
     root = vc["root"]
 
     def say(text: str) -> None:
@@ -2347,8 +2784,10 @@ def _vc_obtain(vc: dict, key: str, make, dst: Path, fh, until: float, extra: dic
         while True:
             if _STOP.is_set():
                 return "fallback"
-            if time.monotonic() > until:
-                say("ほかの job が作り終えるのを段の時間の上限まで待ちましたが、 終わらないので使いません")
+            if waited:      # 待つ間も機械の混み具合を測る（作っているのがほかの検査の job でも、 上限を延ばして数える。 #598）
+                limits[0].meter.poll()
+            if _vc_left(limits) <= 0:
+                say("ほかの job が作り終えるのを時間の上限まで待ちましたが、 終わらないので使いません")
                 return "fallback"
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -2469,12 +2908,12 @@ def _vc_try_remove(root: Path, name: str, lock_too: bool = False) -> None:
 
 def _vc_make_venv(interp: str):
     """作る途中の置き場に、 job と同じ形（`<interp> -m venv`）で venv を作る関数。"""
-    def make(venv: Path, fh, until: float) -> bool:
-        return _vc_run([interp, "-m", "venv", str(venv)], fh, None, None, until)
+    def make(venv: Path, fh, limits: list) -> bool:
+        return _vc_run([interp, "-m", "venv", str(venv)], fh, None, None, limits)
     return make
 
 
-def _vc_base(vc: dict, interp: str, dst: Path, fh, until: float, count: bool = True) -> bool:
+def _vc_base(vc: dict, interp: str, dst: Path, fh, limits: list, count: bool = True) -> bool:
     """setup-python の段の venv を、 cache の元の venv（Python ごと）から写す。 写せたら真（偽なら呼ぶ側が今までどおり作る）。"""
     ident = _vc_ident(interp)
     if ident is None:
@@ -2483,7 +2922,7 @@ def _vc_base(vc: dict, interp: str, dst: Path, fh, until: float, count: bool = T
             _vc_count("base_unused")
         return False
     make = _vc_make_venv(interp)
-    got = _vc_obtain(vc, _vc_key("base", ident), lambda venv: make(venv, fh, until), dst, fh, until,
+    got = _vc_obtain(vc, _vc_key("base", ident), lambda venv: make(venv, fh, limits), dst, fh, limits,
                      {"kind": "base", "python": ident["info"][0]})
     if count:
         _vc_count(f"base_{got}")
@@ -2491,7 +2930,7 @@ def _vc_base(vc: dict, interp: str, dst: Path, fh, until: float, count: bool = T
 
 
 def _vc_seed(vc: dict, vstate: dict, text: str, senv: dict, cwd: Path, ws: Path, jobdir: Path, fh,
-             until: float) -> None:
+             limits: list) -> None:
     """setup-python の後の最初の run の段の、 先頭の決まった形の `pip install` の行を入れた venv を、 cache から job の
     venv へ写す（無ければ作る）。 段の命令はそのまま流す（入っている物は pip が確かめる）。 使えないときは、 job の
     venv を元の形（setup-python の後のまま）にして、 今までどおり段の中で入れる。"""
@@ -2527,22 +2966,22 @@ def _vc_seed(vc: dict, vstate: dict, text: str, senv: dict, cwd: Path, ws: Path,
     bin_now = str(venv / "bin")
 
     def make(stage: Path) -> bool:
-        if not make_venv(stage, fh, until):
+        if not make_venv(stage, fh, limits):
             return False
         path = senv.get("PATH", "")
         path = str(stage / "bin") + (path[len(bin_now):] if path.startswith(bin_now) else os.pathsep + path)
         benv = dict(senv, PATH=path, VIRTUAL_ENV=str(stage), pythonLocation=str(stage))
         for words in lines:
-            if not _vc_run([str(stage / "bin" / words[0]), *words[1:]], fh, benv, cwd, until):
+            if not _vc_run([str(stage / "bin" / words[0]), *words[1:]], fh, benv, cwd, limits):
                 return False
         return True
 
     _rmtree(venv)
-    got = _vc_obtain(vc, key, make, venv, fh, until, {"kind": "deps", "python": ident["info"][0], "lines": lines,
-                                                       "files": files, "cwd": Path(cwd_rel).as_posix()})
+    got = _vc_obtain(vc, key, make, venv, fh, limits, {"kind": "deps", "python": ident["info"][0], "lines": lines,
+                                                        "files": files, "cwd": Path(cwd_rel).as_posix()})
     _vc_count(f"deps_{got}")
     if not venv.is_dir() and not _STOP.is_set():    # 写せなかった。 setup-python の後の形に戻す（今までどおり段の中で入れる）
-        if not _vc_base(vc, interp, venv, fh, until, count=False):
+        if not _vc_base(vc, interp, venv, fh, limits, count=False):
             p = subprocess.run([interp, "-m", "venv", str(venv)], capture_output=True, text=True)
             fh.write(f"venv の cache: setup-python の後の形に作り直しました（{interp} -m venv）\n{p.stdout}{p.stderr}"
                      .encode("utf-8", "backslashreplace"))
@@ -2581,6 +3020,10 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
                 "GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": ctx_base["github"]["repository"],
                 "GITHUB_SHA": a.head_sha, "GITHUB_BASE_REF": ctx_base["github"]["base_ref"],
                 "GITHUB_HEAD_REF": a.head_ref, **{k: str(v) for k, v in files.items()}})
+    # 機械の混み具合の測りのファイル。 段の中の子（変異の確かめの仕組みの行ごとの上限・試験の中の上限）が、 job と段の
+    # 上限と同じ倍で延ばすのに読む（#607）。 外から受け継いだ値は通さない（_base_env）
+    if getattr(a.meter, "path", None) is not None:
+        env[LOAD_ENV] = str(a.meter.path)
     ctx = json.loads(json.dumps(ctx_base))
     ctx["github"]["workspace"] = str(ws)
     ctx["runner"]["temp"] = str(temp)
@@ -2590,7 +3033,9 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
         for k, v in src.items():
             defined[k] = _subst(str(v), Expr({**ctx, "env": defined}))
     env.update(defined)
-    deadline = time.monotonic() + float(spec.get("timeout-minutes") or 360) * 60
+    # job の時間の上限は、 job のスレッドが流し始めた時から数える（枠と needs を待った時間は数えない）。 機械が混んで
+    # いる間は延ばす（#598）
+    job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job")
     status, results = "success", []
     vstate: dict = {}               # job の venv の様子（venv の cache。 setup-python の後に run の段がまだ流れていないか。 #600）
     for i, step in enumerate(spec["steps"], 1):
@@ -2604,13 +3049,17 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
             continue
         t0 = time.monotonic()
         log = logdir / f"{i:02d}.log"
+        limits = [job_limit]
+        if step.get("timeout-minutes") and not step.get("uses"):
+            limits.append(_Limit(a.meter, float(step["timeout-minutes"]) * 60, "段"))
         try:
-            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, deadline,
-                           float(step["timeout-minutes"]) * 60 if step.get("timeout-minutes") else None, vstate)
+            ok = _run_step(step, ex, {**env, **senv_def}, ws, temp, log, a, pythons, jobdir, env, limits, vstate)
         except RuntimeError as e:
             log.write_text(f"{e}\n", encoding="utf-8")
             ok = False
         r["secs"] = round(time.monotonic() - t0, 1)
+        if len(limits) > 1:
+            r["time_limit"] = limits[1].record(r["secs"])    # 段の上限と、 延ばした倍と根拠（#598）
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         r["ran"], r["skipped_tests"] = _counts(text)
         if ok:
@@ -2619,13 +3068,16 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
         elif step.get("continue-on-error") is True:
             r["result"] = "failed（続けた）"
         else:
-            r["result"] = "timeout" if time.monotonic() >= deadline or "時間の上限" in text else "failed"
+            r["result"] = "timeout" if job_limit.left() <= 0 or "時間の上限" in text else "failed"
             status = "failure"
-    return {"status": status, "steps": results}
+    # job の上限と、 延ばした倍と根拠。 job を始めるまで待った秒（needs と枠。 上限に数えない）も残す（#598）
+    return {"status": status, "steps": results, "time_limit": job_limit.record(time.monotonic() - job_limit.t0),
+            "waited": round(max(0.0, job_limit.t0 - a.meter.started), 1)}
 
 
-def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, step_timeout,
-              vstate: "dict | None" = None) -> bool:
+def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits, vstate: "dict | None" = None) -> bool:
+    """段を 1 つ流す。 limits は job の上限と、 段に書いてあれば段の上限（`_Limit`。 機械が混んでいる間は延ばす。 #598）。
+    vstate は job の venv の様子（venv の cache。 #600）。 cache の venv を写す・作る時間も、 同じ limits で数える。"""
     uses = step.get("uses")
     vc = getattr(a, "venv_cache", None)     # venv の cache（#600。 None なら今までどおり作る）
     if vstate is None:
@@ -2649,7 +3101,7 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, 
         if vc is not None:
             with open(log, "wb") as fh:
                 fh.write(f"setup-python {ver}: {pythons[ver]} → {venv}\n".encode("utf-8", "backslashreplace"))
-                copied = _vc_base(vc, pythons[ver], venv, fh, deadline)
+                copied = _vc_base(vc, pythons[ver], venv, fh, limits)
         if not copied:
             p = subprocess.run([pythons[ver], "-m", "venv", str(venv)], capture_output=True, text=True)
             head = log.read_text(encoding="utf-8", errors="replace") if vc is not None else ""
@@ -2673,33 +3125,31 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, deadline, 
            else ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)] if shell == "bash"
            else ["bash", "-e", str(script)])
     cwd = _inside(ws, _subst(step["working-directory"], ex)) if step.get("working-directory") else ws
-    remaining = deadline - time.monotonic()
-    limit = min(remaining, step_timeout) if step_timeout else remaining
-    if limit <= 0:
-        log.write_text("job の時間の上限を過ぎました\n", encoding="utf-8")
+    if limits[0].left() <= 0:
+        log.write_text(f"job の時間の上限（{limits[0].describe()}）を過ぎました\n", encoding="utf-8")
         return False
     with open(log, "wb") as fh:
         if vstate.pop("pristine", False) and vc is not None:
             # setup-python の後の最初の run の段: 先頭の決まった形の install の行を入れた venv を cache から写す（#600）。
-            # 写す時間も段の時間に数える（今までどおり、 段の中で入れる時間と同じ上限の中）
-            until = time.monotonic() + limit
-            _vc_seed(vc, vstate, text, senv, cwd, ws, jobdir, fh, until)
+            # 写す時間も段の時間に数える（今までどおり、 段の中で入れる時間と同じ上限の中。 上限は段と同じく、 機械が
+            # 混んでいる間は延ばして数える。 #598）
+            _vc_seed(vc, vstate, text, senv, cwd, ws, jobdir, fh, limits)
             fh.flush()
-            limit = until - time.monotonic()
-            if limit <= 0:
-                fh.write("段の時間の上限を過ぎました\n".encode())
+            over = min(limits, key=lambda lim: lim.left())
+            if over.left() <= 0:
+                fh.write(f"時間の上限（{over.describe()}）を過ぎました\n".encode())
                 return False
         proc = _start(cmd, cwd=str(cwd), env=senv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if proc is None:
             fh.write("止めたので流しません\n".encode())
             return False
         try:
-            rc = proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            _kill_group(proc.pid)
-            proc.wait()
-            fh.write(f"\n時間の上限（{limit:.0f} 秒）を過ぎたので止めました\n".encode())
-            return False
+            rc, over = _wait_step(proc, a.meter, limits)
+            if over is not None:
+                _kill_group(proc.pid)
+                proc.wait()
+                fh.write(f"\n時間の上限（{over.describe()}）を過ぎたので止めました\n".encode())
+                return False
         finally:
             _kill_group(proc.pid)
             with _LOCK:
@@ -3032,7 +3482,9 @@ def _main(argv: list | None, state: dict) -> int:
     ap.add_argument("--head", default="HEAD", help="検査する commit（既定 HEAD。 merge する PR の head）")
     ap.add_argument("--base", default="origin/main", help="比べる基準（paths の判定と BASE_SHA。 既定 origin/main）")
     ap.add_argument("--canonical", default=str(HERE.parents[1]), help="正本（MirumeAI/.github）の clone")
-    ap.add_argument("--canonical-ref", default="origin/main", help="正本の道具と再利用 workflow を取る ref")
+    ap.add_argument("--canonical-ref", default=None,
+                    help="正本の道具と再利用 workflow を取る ref（既定は、 ほかの Repository の検査では正本の clone の origin/main の"
+                         " 固定の印の commit、 MirumeAI/.github 自身の検査では origin/main。 渡すと固定の外で、 記録は門に使えない。 #605）")
     ap.add_argument("--python", action="append", default=[], metavar="版=道",
                     help="workflow の Python の版の interpreter（既定は PATH の python<版>）")
     ap.add_argument("--work", help="clone・venv・仮の HOME を置く空の場所（既定は利用者の cache の下の mirumeai/w/<番号>。"
@@ -3094,6 +3546,13 @@ def _main(argv: list | None, state: dict) -> int:
     if inherited is not None:
         a.nice_before = inherited
     _bootstrap_yaml(a.nice_before)
+    # 正本の ref を決める。 固定の印の commit の道具で流すときは、 ここでその道具で流し直す（優先度を下げ、 道具用の venv で
+    # 流し直した後。 流し直した道具は、 同じ Python で、 下げる前の nice の値を受け取って出す。 #605）
+    try:
+        _resolve_canonical(a, argv)
+    except Unsupported as e:
+        print(f"流せません: {_show(e)}", file=sys.stderr)
+        return 2
     try:
         a.target = Path(_git(Path(a.repo), "rev-parse", "--show-toplevel"))
         a.head_sha = _git(a.target, "rev-parse", "--verify", f"{a.head}^{{commit}}")
@@ -3121,7 +3580,7 @@ def _main(argv: list | None, state: dict) -> int:
     tool_same = tool_blob == canon_blob and scope_same
     tool_note = f"道具 {tool_blob[:12]}（{'正本と同じ' if tool_same else '正本と違う'}）"
     base_note = f"基準 {a.base} {base_sha[:12]} を含む: {'はい' if has_base else 'いいえ'}"
-    canon_note = f"正本の道具 {CANONICAL_SLUG} {a.canonical_ref} {a.canonical_sha[:12]}"
+    canon_note = f"正本の道具 {CANONICAL_SLUG} {a.canonical_label} {a.canonical_sha[:12]}"     # 固定なら「固定」（#605）
     # github.head_ref は入れない（手元では分からない値を、 違う値で評価しない）
     probe = {"github": {"workspace": "", "event_name": EVENT, "sha": a.head_sha, "base_ref": base_branch,
                         "repository": a.target_slug, "repository_owner": a.target_slug.split("/")[0],
@@ -3179,7 +3638,7 @@ def _main(argv: list | None, state: dict) -> int:
     for wf, why in plan.skipped:
         print(f"対象外: {_show(wf)}（{_show(why)}）")
     if not scope_same:
-        print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {a.canonical_ref} と違います（記録の行は「正本と違う」）")
+        print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {_show(a.canonical_label)} と違います（記録の行は「正本と違う」）")
     if a.list:
         decide_jobs()                   # 今の機械で決めた数を出す（流すときは、 ロックを取った後に決め直す）
         decide_threads()
@@ -3194,6 +3653,9 @@ def _main(argv: list | None, state: dict) -> int:
               " 下げないときは --nice 0）")
     else:
         print(f"優先度: nice {a.nice_now}（変えません。 --nice {a.nice}）")
+    print(f"時間の上限: 機械が混んでいる間は、 job と段の上限（timeout-minutes）を延ばして数えます（{STRETCH_MAX:g} 倍まで。"
+          f" 流している間の load average ÷ CPU の数と、 段と同じ nice の値で測る CPU の待ちの大きい方。 #598）。"
+          f" 段の中の変異の確かめの行ごとの上限も同じ倍で延ばします（測りを段に {LOAD_ENV} で渡す。 #607）")
     # 既にある作業の場所は、 ロックを待つ前に照らして早く止める（ロックの後でも、 作るときに照らし直す。 _claim_work）
     if a.work and os.path.lexists(a.work):
         problem = _work_problem(Path(a.work))
@@ -3319,6 +3781,9 @@ def _main(argv: list | None, state: dict) -> int:
         _show_scope(scope)
         if not a.keep and (work / MUTATION_SELECT_DIR).exists():
             _rmtree(work / MUTATION_SELECT_DIR)
+        # 機械の混み具合を測り、 job と段の時間の上限を延ばす倍を決める（#598）。 job を流し始める時に作る
+        # 測りは段ごとの記録の置き場に書き、 段の process に LOAD_ENV で道を渡す（段の中の上限も同じ倍で延ばす。 #607）
+        a.meter = LoadMeter(_cpus(), path=logs / LOAD_FILE)
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             try:
                 pending = dict(enumerate(jobs, 1))
@@ -3407,7 +3872,8 @@ def _main(argv: list | None, state: dict) -> int:
                         outcome[key] = res["status"]
                         done_jobs[idx] = (key, label, res)  # 鍵は元の名前（表示の見出しは escape して重なりうる）
                         verdict = "PASS" if res["status"] == "success" else "FAIL"
-                        lines = [f"\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒）"]
+                        # 延ばす前の上限を超えて流した・時間の上限で止まった job と段は、 上限・延ばした倍・根拠を足す（#598）
+                        lines = [f"\n{label}: {verdict}（{time.monotonic() - t0:.0f} 秒{_limit_note(res)}）"]
                         for r in res["steps"]:
                             tests = (f"・試験 {r['ran']}" + (f"（飛ばした {r['skipped_tests']}）"
                                                             if r["skipped_tests"] else "")
@@ -3440,7 +3906,7 @@ def _main(argv: list | None, state: dict) -> int:
     passed = all(v in ("success", "skipped") for v in outcome.values()) and bool(results)
     summary = {"repository": a.target_slug, "head": a.head_sha, "head_ref": a.head_ref,
                "base": base_sha, "merge_base": merge_base, "head_has_base": has_base,
-               "canonical_ref": a.canonical_ref, "canonical": a.canonical_sha,
+               "canonical_ref": a.canonical_label, "canonical": a.canonical_sha,
                "tool_blob": tool_blob, "tool_same_as_canonical": tool_same, "mutations": scope.summary(),
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
                "skipped_workflows": plan.skipped,

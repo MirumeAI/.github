@@ -58,6 +58,14 @@ jobs:
       - name: guard-main.sh の回帰テスト
         run: bash scripts/ci/test_guard_main.sh
 
+      # ガードの主の script（.claude/hooks/ の python）は各 Repository へ写すので、 写した先の検査の ruff（pyflakes の F
+      # だけ。 両 Core・dev-portal と同じ選び方）で落ちないことを、 ここでも照らす（#617。 dev-portal の同期の
+      # Pull Request が、 使っていない変数〔F841〕で落ちた）
+      - name: ガードの主の script の ruff（pyflakes の F だけ）
+        run: |
+          python -m pip install --quiet ruff
+          python -m ruff check --no-cache --select F --target-version py310 .claude/hooks/
+
       # **回帰テストを組に分けて流しても、 1 件ずつ順に流したときと同じ件が同じ入力で 1 度ずつ流れ、 出す行と
       # 終了コードが同じこと**（#486）。 どれかの組が落ちる・終わりまで流れない・件の外で数えると全体が落ちること、
       # 一部だけ流す形（ほかの試験の中で呼び手の配線を確かめる）が全部の件数として数えられないことも照らす
@@ -431,6 +439,13 @@ jobs:
       # **手元の試験を正本の検査と同じ枠を取って流す道具**（#599）。 錠は試験ごとの一時の置き場で取る
       - name: 手元の試験の枠の道具
         run: python scripts/ci/test_rv_slot.py
+
+      # **merge の列の道具**（#606。 MirumeAI/development-docs#1253 の決定 22-1-a〜22-4-a）。 列の順・列に入れない理由・
+      # main の取り込みを確かめた head に 1 回だけ・衝突と検査の FAIL で止まりその Pull Request だけ外して続ける・投稿と
+      # merge をしない（gh は pr view だけ）・顧客 Repository の列は知らせの引数を待ち名前を出さない・錠を、 一時の dir の
+      # git の Repository と差し替えた gh で照らす（守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表）
+      - name: merge の列の道具
+        run: python scripts/ci/test_merge_queue.py
 
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の

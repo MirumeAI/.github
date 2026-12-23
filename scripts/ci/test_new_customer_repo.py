@@ -479,25 +479,27 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertNotIn(".claude/scripts/issue-form.sh", C.SHARED)
         self.assertEqual([rel for rel in PLAN.tree if rel.startswith((".claude/commands/", ".claude/scripts/"))], [])
         self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
-                         [".claude/hooks/guard-main.sh", N.SETTINGS])
+                         [".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py", N.SETTINGS])   # ガードは入口と主の組（#597）
 
     def test_tools_that_are_not_copied_are_not_run_without_asking(self) -> None:
         """**写さない検査の道具を、 確認なしに流す許可を持ち込まない**（#406）。 写さない道に後から物を置くと、 照合の対象から
-        外した後は、 何も照らさずに確認なしで流れる。 ガードの回帰テスト（写す）の許可は残る。 照合の対象から外した道
-        （機械チェック・Issue Form の道具・開発の機体の venv の道具など）も、 写す物のほかなので持ち込まない。"""
+        外した後は、 何も照らさずに確認なしで流れる。 照合の対象から外した道（機械チェック・Issue Form の道具・開発の
+        機体の venv の道具など）も、 写す物のほかなので持ち込まない。 ガードの回帰テストも、 やめた写し（写さない。 #604）
+        なので、 許可を持ち込まない。"""
         allow = json.loads(PLAN.tree[N.SETTINGS][1])["permissions"]["allow"]
         canon = json.loads((ROOT / N.SETTINGS).read_text(encoding="utf-8"))["permissions"]["allow"]
         dropped = [r for r in canon if r not in allow]
         self.assertEqual(sorted(dropped), sorted(r for r in canon if N.unwritten_tool_rule(r)))
         self.assertIn("Bash(python3 scripts/ci/basic_checks.py:*)", dropped)
         self.assertIn("Bash(bash .claude/scripts/issue-form.sh:*)", dropped)
-        self.assertIn("Bash(bash scripts/ci/test_guard_main.sh:*)", allow)
+        self.assertIn("Bash(bash scripts/ci/test_guard_main.sh:*)", dropped)
+        self.assertNotIn("scripts/ci/test_guard_main.sh", PLAN.tree)
         for rule in allow:
             m = N._RUN_RULE.fullmatch(rule)
             if m and m.group(1).startswith((".claude/", "scripts/", "dev/", "deploy/")):
                 with self.subTest(rule=rule):
                     self.assertIn(m.group(1), PLAN.tree, "確認なしに流す道具は、 作った中身にある物だけ")
-        self.assertFalse(N.unwritten_tool_rule("Bash(bash scripts/ci/test_guard_main.sh:*)"))
+        self.assertTrue(N.unwritten_tool_rule("Bash(bash scripts/ci/test_guard_main.sh:*)"))
         self.assertTrue(N.unwritten_tool_rule("Bash(python3 dev/make_venvs.py:*)"))
         self.assertTrue(N.unwritten_tool_rule("Bash(bash .claude/scripts/issue-form.sh:*)"))
         self.assertTrue(N.unwritten_tool_rule("Bash(python3 scripts/ci/release_record_check.py:*)"))
@@ -647,7 +649,8 @@ class TheFirstContentTest(unittest.TestCase):
                          + ["Read(**/*.lic)", "Edit(**/*.lic)"])
         made["permissions"]["deny"] = canon["permissions"]["deny"]
         unwritten = ("Bash(bash scripts/ci/basic_checks.py:*)", "Bash(python3 scripts/ci/basic_checks.py:*)",
-                     "Bash(python3 scripts/ci/import_check.py:*)", "Bash(bash .claude/scripts/issue-form.sh:*)")
+                     "Bash(python3 scripts/ci/import_check.py:*)", "Bash(bash .claude/scripts/issue-form.sh:*)",
+                     "Bash(bash scripts/ci/test_guard_main.sh:*)")       # ガードの回帰テストも写さない（#604）
         self.assertEqual(made["permissions"]["allow"],
                          [r for r in canon["permissions"]["allow"] if r not in unwritten])
         made["permissions"]["allow"] = canon["permissions"]["allow"]
@@ -998,6 +1001,11 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
     #: 使わないので、 既定の並びに入れない（開発の機体だけの物〔`install_set.DEV_ONLY`〕に入れて install-set-extra でも
     #: 断るかは、 据え付けの道具の Pull Request で決める）
     CASE_DECIDES = {"docs", N.IMPORTS_ALLOW, "experiments"}
+    #: 前の雛形から作った案件の根にあり、 今の最初の中身に無いが、 既定の並びに残す物。 `scripts` は、 ガードの回帰テストの
+    #: 写しの置き場だった（MirumeAI/.github#604 で写さなくなり、 今ある案件の写しも写しの同期で消す）。 既定の並びは木に
+    #: 無い物を入れないので、 残しても一式は変わらない。 案件が `scripts/` にほかの物を置いて機体へ運んでいるかもしれず、
+    #: 外すと機体に置く物が変わるので、 外すかは据え付けの道具の Pull Request で決める
+    FORMER = {"scripts"}
 
     def test_the_default_list_is_the_root_of_the_first_content(self) -> None:
         """既定の並びは、 雛形から作った最初の中身の根の物から、 開発の機体だけの物と、 案件が決める物を除いた物。
@@ -1005,7 +1013,8 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
         IS = _load_install_tool("install_set")
         roots = {rel.split("/", 1)[0] for rel in PLAN.tree}
         self.assertLessEqual(self.DEV_ONLY | self.CASE_DECIDES, roots)
-        self.assertEqual(sorted(IS.TREE_TOP), sorted(roots - self.DEV_ONLY - self.CASE_DECIDES))
+        self.assertFalse(self.FORMER & roots)
+        self.assertEqual(sorted(IS.TREE_TOP), sorted((roots | self.FORMER) - self.DEV_ONLY - self.CASE_DECIDES))
         self.assertEqual(set(IS.DEV_ONLY), self.DEV_ONLY)
         for name in sorted(self.CASE_DECIDES):
             with self.subTest(name=name):

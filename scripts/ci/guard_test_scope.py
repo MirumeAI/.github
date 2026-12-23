@@ -15,8 +15,9 @@ development-docs の 561 秒のうち 478 秒・撮像側の Core で 100 秒）
 受け継がずに決め直す）:
 
   ・**全部の件を流す**: 呼び手が MirumeAI/.github（`CALLER_REPOSITORY`。 大文字と小文字は区別しない）・呼び手の根が正本の根と
-    同じ・呼び手のガードが正本のガードとバイトまで同じでない（無い・symlink・普通のファイルでない・中身が違う。 写しの照合を
-    `.ci-copy-allow` で外した物も）・正本のガードを読めない
+    同じ・呼び手のガードが正本のガードとバイトまで同じでない（入口 `guard-main.sh` と主の script `guard_main.py` の組の
+    どちらかが、 無い・symlink・普通のファイルでない・中身が違う。 写しの照合を `.ci-copy-allow` で外した物も。 #597）・正本の
+    ガードを読めない
   ・**呼び手の設定の件だけを流す**（それ以外）: 呼び手の `.claude/settings.json` のガードのフックを、 書かれた命令のまま流して、
     ふつうの命令を通し・main への push とガードの書き換えを拒否し・ガードのファイルが無いときも拒否すること、 フックが Bash と
     Edit に 1 つずつあること（回帰テストの always_begin から always_end までの件）。 設定は Repository ごとに違うので写しの照合の
@@ -37,8 +38,9 @@ from pathlib import Path
 
 #: 正本の Repository（ここが呼び手なら、 全部の件を流す）
 CANONICAL_SLUG = "MirumeAI/.github"
-#: ガードの道（呼び手と正本の根から）
+#: ガードの道（呼び手と正本の根から）。 入口と主の script の組で比べる（#597）
 HOOK = ".claude/hooks/guard-main.sh"
+MAIN = ".claude/hooks/guard_main.py"
 #: 呼び手の設定の件だけを流す形（回帰テストの `GUARD_TEST_PART=<番>/<数>`。 上限の 9999/9999）。 件の通し番号を数で割った
 #: 余りが番−1 の件を選ぶので、 件の数（今は 1,000 件台）より大きい数の最後の番は、 件の組から何も選ばない
 CALLER_PART = "9999/9999"
@@ -57,14 +59,16 @@ def scope(target: Path, canonical: Path, caller: str) -> tuple:
         return "all", f"呼び手が {CANONICAL_SLUG}"
     if target.resolve() == canonical.resolve():
         return "all", "呼び手の根が正本の根と同じ"
-    t, c = target / HOOK, canonical / HOOK
-    if not _plain(c):
-        return "all", "正本のガードを読めない"
-    if not _plain(t):
-        return "all", "呼び手のガードが無いか、 symlink か普通のファイルでない"
-    if t.read_bytes() != c.read_bytes():
-        return "all", "呼び手のガードが正本のガードと違う"
-    return "caller", "呼び手のガードが正本のガードとバイトまで同じ"
+    # ガードは入口と主の script の組（#597）。 どちらかが正本と違えば、 全部の件を流す
+    for rel, name in ((HOOK, "ガード"), (MAIN, "ガードの主の script")):
+        t, c = target / rel, canonical / rel
+        if not _plain(c):
+            return "all", f"正本の{name}を読めない"
+        if not _plain(t):
+            return "all", f"呼び手の{name}が無いか、 symlink か普通のファイルでない"
+        if t.read_bytes() != c.read_bytes():
+            return "all", f"呼び手の{name}が正本の{name}と違う"
+    return "caller", "呼び手のガードが正本のガードとバイトまで同じ（入口と主の script の組）"
 
 
 def test_env(kind: str, base: "dict | None" = None) -> dict:

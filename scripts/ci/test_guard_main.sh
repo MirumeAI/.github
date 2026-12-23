@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # guard-main.sh の回帰テスト。
 #
+# ガードは、 入口（.claude/hooks/guard-main.sh）と主の script（.claude/hooks/guard_main.py）の組（#597）。 試験は黒箱で、
+# 入口に JSON を渡して終了コード 2 を DENY と見る。 段 4 の作り直しで判定が変わった件は、 件の後ろの注釈に
+# 「段 4 の作り直し（#597）で ALLOW」と、 変わった理由（誤検知の 4 種の ①〜④・決めること 12-a・13-a）を書く。
+#
 # **主張ではなく実行で確かめる。** 以前は「N ケース確認した」と PR 本文に
 # 書くだけで、 次に直したとき同じ確認ができなかった。
 #
@@ -12,9 +16,11 @@
 # Repository の検査と、 ほかの試験の中で流し直す回が延びた）。 出す行（落ちた件の行・最後の合格と不合格の数）は、
 # 1 件ずつ順に流したときと同じ（件の順に並べ直して出す）。
 #   GUARD_TEST_JOBS=<数>        組の数（1〜64）。 無ければ CPU の数（8 を上限）。 1 なら 1 件ずつ順に流す
-#   GUARD_TEST_PART=<番>/<数>   一部だけ流す（ほかの試験の中で、 呼び手の Repository の配線だけを確かめるとき。 下の
-#                               「件の数え方」）。 最後の行の形が変わり、 全部の件数として数えられない（全部の件は、
-#                               正本の検査と再利用 workflow の段が、 これを渡さずに流す）
+#   GUARD_TEST_PART=<番>/<数>   一部だけ流す（ほかの試験の中と、 ガードが正本とバイトまで同じ呼び手の再利用 workflow の段で、
+#                               呼び手の Repository の配線〔設定のフック〕だけを確かめるとき。 下の「件の数え方」）。 最後の行の
+#                               形が変わり、 全部の件数として数えられない（全部の件は、 この Repository の正本の検査と、 ガードが
+#                               正本と違う呼び手の再利用 workflow の段が、 これを渡さずに流す。 広さは guard_test_scope.py が
+#                               決める。 #599）
 # 件を足すときは、 今までどおり t・te・tt・ts の行を足す（どの組で流れても、 1 件ずつ順に流したときと同じ準備の後に、
 # 同じ入力で流れる）。 判定を自分で書く件は tcheck で書き、 前の件の結果を見る件は grp_begin と grp_end で囲む。
 set -uo pipefail
@@ -232,8 +238,9 @@ import json,sys
 t,c=sys.argv[1],sys.argv[2]
 key={"NotebookEdit":"notebook_path"}.get(t, "file_path" if t in ("Edit","Write","MultiEdit") else "command")
 print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
-  # GUARD_HOME があれば、 家の道をそれにして流す（Core の置き場の試験。 ほかの試験は家の道を変えない）
-  ( cd "$cwd" && printf '%s' "$payload" | HOME="${GUARD_HOME:-$HOME}" bash "$HOOK" >/dev/null 2>&1 )
+  # GUARD_HOME があれば、 家の道をそれにして流す（Core の置き場の試験。 ほかの試験は家の道を変えない）。 いまのセッションの
+  # project（CLAUDE_PROJECT_DIR）は、 GUARD_CPD があればそれ、 無ければ空にする（流す人の環境で判定が変わらないように。 #594）
+  ( cd "$cwd" && printf '%s' "$payload" | HOME="${GUARD_HOME:-$HOME}" CLAUDE_PROJECT_DIR="${GUARD_CPD:-}" bash "$HOOK" >/dev/null 2>&1 )
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 
@@ -309,9 +316,9 @@ t DENY  "gh pr merge 1 --admin"
 
 echo "== gh pr merge は GitHub Actions の結果で止めない =="
 # Actions は merge の前提ではない（2026-10-19 の人の判断）。 check の結果を
-# 問い合わせず、 保護の迂回（--admin。上の場面）だけを止める。
-t ALLOW "gh pr merge 99999 --squash"
-t ALLOW "gh pr merge --squash"
+# 問い合わせず、 保護の迂回（--admin。上の場面）と、 head を固定しない merge（#594。 下の「守りの穴を塞ぐ」）を止める。
+t ALLOW "gh pr merge 99999 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh pr merge --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
 
 echo "== ガード自身の書き換え =="
 t DENY  ".claude/hooks/guard-main.sh"   "$WORK/on_feature" Edit
@@ -551,9 +558,9 @@ t DENY  "gh api -X POST repos/o/r/issues 2>&1"
 t DENY  "git push origin main>log"
 t DENY  "git push origin 2024&>/dev/null"
 t DENY  "git push origin '>legacy' 2>&1"
-# 先が引用・逃がし・記号を含む向け先は外さない（前と同じ読み方）
-t DENY  "git push origin feature/1-x >'main' 2>&1"
-t DENY  "git push origin feature/1-x >x:main"
+# 先が引用・逃がし・記号を含む向け先も、 bash と同じく書き先と読む（push の先ではない）
+t ALLOW "git push origin feature/1-x >'main' 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 引用した向け先の先は書き先（前は refspec と読んで止めた）
+t ALLOW "git push origin feature/1-x >x:main"        # 段 4 の作り直し（#597）で ALLOW: ② 向け先の先の x:main は書き先（前は refspec と読んで止めた）
 t DENY  "echo \\>|git push origin main"
 t DENY  "echo '>'&git push origin main"
 t DENY  "echo \\>&git push origin main"
@@ -627,11 +634,11 @@ t DENY  "cd $WORK/on_main | true; git commit -m x"                  "$WORK/on_fe
 t DENY  "cd $WORK/on_main & git push"                               "$WORK/on_feature"
 t DENY  "true | cd $WORK/on_main; cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_feature"
 t DENY  "cd $WORK/on_main | true; cd $WORK/on_feature; git commit -m x"         "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
-t DENY  ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"
+t ALLOW ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"   # 段 4 の作り直し（#597）で ALLOW: ② bash は命令の名前の前の向け先の後ろの cd も今の shell で流す（作業 Branch の上の commit）
 t DENY  ">/dev/null cd $WORK/on_main && git commit -m \"\$m\""      "$WORK/on_feature"
-t DENY  "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"
-t DENY  "true 2>&cd $WORK/on_main; git commit -m x"                 "$WORK/on_feature"
-t DENY  "true >/dev/null >/dev/null 2>&cd $WORK/on_main; git commit -m x"   "$WORK/on_feature"
+t ALLOW "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"   # 段 4 の作り直し（#597）で ALLOW: ② 引数の前の向け先は cd の先ではない（作業 Branch へ移る。 前は 2>/dev/null を先と読んだ）
+t ALLOW "true 2>&cd $WORK/on_main; git commit -m x"                 "$WORK/on_feature"   # 段 4 の作り直し（#597）で ALLOW: ② 2>&cd は bash では向け先の誤り（ambiguous redirect）で、 cd は流れない
+t ALLOW "true >/dev/null >/dev/null 2>&cd $WORK/on_main; git commit -m x"   "$WORK/on_feature"   # 段 4 の作り直し（#597）で ALLOW: ② 上と同じ
 t DENY  "python3 - <<'EOF'"$'\ncd = 1\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
 t ALLOW "cd \"$WORK/f&x\" && git commit -m x"                       "$WORK/on_main"
 t ALLOW "cd $WORK/f\\&x && git commit -m x"                         "$WORK/on_main"
@@ -644,9 +651,9 @@ t DENY  "cd $WORK/m\\|y && git commit -m x"
 t DENY  "echo 'a|b' & cd &>/dev/null $WORK/on_main && git commit -m x"
 t DENY  "cd 2>/dev/null $WORK/on_main && git commit -m \"\$m\""
 t ALLOW "cd \"$WORK/m|y\" && cd $WORK/on_feature && git commit -m x"
-# 外した向け先が長いと、 外した後の位置は前の読み方の cd より前に来る（外す前の位置で比べる）
+# 長い向け先の後ろの 2>&cd も、 bash と同じく向け先の誤りと読む（cd は流れない）
 _LONG="$(printf 'a%.0s' $(seq 1 200))"
-t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"
+t ALLOW "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"   # 段 4 の作り直し（#597）で ALLOW: ② 上の 2>&cd と同じ
 # Python の文字列の中の cd と、 本文の後ろの行の cd は、 その前・外の git の場所を変えない
 t DENY  "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("git commit -am x")\ncd '"$WORK/on_main"$'\nEOF'
@@ -748,7 +755,7 @@ t DENY  $'python3 - # <<\'EOF\'\nenv git push origin main\nEOF'
 t ALLOW $'python3 - <<\'EOF\' # it\'s\ngit("-c", "x=y", "status")\nEOF'
 # 終わりの印が無い本文は、 文の終わりまで（bash と同じ）
 t DENY  $'python3 - <<\'EOF\'\nprint(1)\ngit("-c", "x=y", "status")'   # 読めない形の中の書き込み（#472 の 2-A）
-t DENY  $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'
+t ALLOW $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'   # 段 4 の作り直し（#597）で ALLOW: ③ python3 が読む本文はコード（git(…) は Python の関数の呼び出し）。 後ろの if は書き込みを持たない
 t DENY  $'python3 - <<E"O"F\nprint(1)\nEOF\ngit("-c", "x=y", "status")'
 t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\npython3 - <<\'Y\'\nEOF\ngit("-c", "x=y", "status")\nY'
 t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\nenv git push origin main\nEOF'
@@ -817,12 +824,11 @@ t DENY  "git commit -qam \"$_MSG\" && git push -q origin legacy_line >/dev/null 
 t DENY  "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"
 t DENY  "git -C $WORK/on_main commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"
 t DENY  "git commit -qam \"$_MSG\" && git push -u origin HEAD 2>&1 | tail -2"           "$WORK/on_main"
-# 割って読むと判定が変わりうる命令（_sure でない命令）が同じ行にあるときは、 前と同じくその行の向け先を
-# 外さない（向け先の語がたまたま止めていた形を通さない）
-t DENY  "gh pr comment 1 --body \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+# 引用の中の改行は区切りではない（後ろの作業 Branch への push の 2>&1 を、 push の先と読み違えない）
+t ALLOW "gh pr comment 1 --body \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 引用の中の改行で割らない
+t ALLOW "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
+t ALLOW "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
+t ALLOW "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
 # 行が別なら、 前と同じく外す
 t DENY  "gh pr comment 1 --body \"a"$'\n'"b\""$'\n'"git push origin feature/1-x 2>&1"   # 読めない形の中の書き込み（#472 の 2-A）
 # cat などが data として読む本文（文書の中の命令の例）は、 命令として読まない（Issue の 2）
@@ -903,21 +909,22 @@ t ALLOW "cat > docs/NOTES.MD <<'EOF'"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF' > out.log 2>&1"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF' | tee -a docs/log.md | head -3"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF'"$'\n'"${_DOC}EOF"
-# gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
-# REST の読み出しの道の中の同じ綴りの語では止めない）
+# gh api は、 REST は旗（-X・--method・-f・-F・--field・--raw-field・--input）で、 graphql は query の中の
+# mutation の語で書き込みと見る（段 4 の決めること 13-a。 道や --jq の中の mutation の綴りでは止めない。 前の
+# #420 の照らし〔GraphQL の呼び出しと引数を読みきれない形の mutation の語を止める〕を替えた）
 t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"
 t ALLOW "gh api repos/{owner}/{repo}/contents/docs/mutation.md --jq .content 2>&1 | head -3"
-t DENY  "gh api graphql --jq .data.mutation"
-t DENY  "gh api GraphQL --jq .mutation"
-t DENY  "gh api https://api.github.com/graphql --jq .mutation"
+t ALLOW "gh api graphql --jq .data.mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
+t ALLOW "gh api GraphQL --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
+t ALLOW "gh api https://api.github.com/graphql --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
 t DENY  "gh api graphql -f query='mutation { x }'"
 t DENY  "gh api 'graphql?query=mutation{x}'"
-t DENY  'gh api "$EP" --jq .mutation'
-t DENY  "gh api repos/o/r/contents/mutation%2Emd"
-t DENY  "gh api gr{a,}phql --jq .mutation"
-t DENY  "gh api repos/o/r/contents/mutation*.md"
-t DENY  "gh api repos/o/r/contents/mutation?.md"
-t DENY  "gh api repos/o/r/contents/mutation[1].md"
+t ALLOW 'gh api "$EP" --jq .mutation'   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: 単純な命令の引用した道は旗で見る（--jq の mutation は出力の絞り込み。 管などの読めない形の中では、 頭が展開の語は旗になりうるので止める）
+t ALLOW "gh api repos/o/r/contents/mutation%2Emd"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api gr{a,}phql --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: {a,b} で割れても、 頭が字の語は旗にならず、 query の無い読み出し
+t ALLOW "gh api repos/o/r/contents/mutation*.md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api repos/o/r/contents/mutation?.md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api repos/o/r/contents/mutation[1].md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
 t DENY  "gh api repos/o/r/contents/mutation.md -X DELETE"
 
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
@@ -930,7 +937,7 @@ import json,sys
 t,c=sys.argv[1],sys.argv[2]
 key={"NotebookEdit":"notebook_path"}.get(t, "file_path" if t in ("Edit","Write","MultiEdit") else "command")
 print(json.dumps({"tool_name":t,"tool_input":{key:c}}))' "$tool" "$cmd")"
-  ( cd "$cwd" && printf '%s' "$payload" | env "$envs" bash "$HOOK" >/dev/null 2>&1 )
+  ( cd "$cwd" && printf '%s' "$payload" | env CLAUDE_PROJECT_DIR= "$envs" bash "$HOOK" >/dev/null 2>&1 )
   [ $? -eq 2 ] && echo DENY || echo ALLOW
 }
 te() {
@@ -945,9 +952,10 @@ REAL_PY="$(command -v python3)"
 mkdir -p "$WORK/py_fail" "$WORK/py_silent" "$WORK/py_seg" "$WORK/py_seg0" "$WORK/py_xutf"
 printf '#!/bin/sh\nexit 1\n' > "$WORK/py_fail/python3"                    # 落ちる
 printf '#!/bin/sh\nexit 0\n' > "$WORK/py_silent/python3"                  # 何も出さない
-# 2 回目の呼び出しは、 引数に「-」（標準入力の script）があることで見分ける
-printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 1; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg/python3"   # 2 回目だけ落ちる
-printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 0; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg0/python3"  # 2 回目だけ何も出さない
+# 主の script（guard_main.py）の呼び出しは、 引数に「-」（判定する入力を標準入力から読む印）があることで見分ける
+# （前のガードの 2 回目の呼び出しと同じ印。 ほかの python3 の呼び出し〔試験の入力を作る物〕は本物に渡す）
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 1; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg/python3"   # 主の呼び出しだけ落ちる
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 0; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg0/python3"  # 主の呼び出しだけ何も出さない
 # 入出力を UTF-8 にそろえる指定（-X utf8）が無ければ落ちる。 この機械の文字コードは UTF-8 なので、
 # 指定が無くても本物の python3 では判定が変わらず、 指定を外したことに気づけないため
 printf '#!/bin/sh\np=\nfor a in "$@"; do [ "$p" = "-X" ] && [ "$a" = "utf8" ] && exec "%s" "$@"; p="$a"; done\nexit 1\n' "$REAL_PY" > "$WORK/py_xutf/python3"
@@ -1333,25 +1341,31 @@ t DENY  "bash -c \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直�
 t DENY  "eval \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EO\\"$'\n'"F)\\\" ; bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\\\"\""
 t DENY  "bash -c \"git commit -m \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\\\"\""
 t DENY  "x=\$(git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")"
-# 読み方の中の失敗と、 場所の行の印の誤り（python3 の script の一部を置き換えて流す偽の python3）
+# 読み方の中の失敗と、 答えの印の誤り（主の script の一部を置き換えて流す偽の python3。 #597 から、 主の script は
+# 標準入力でなく道で渡すので、 道の script を置き換えた写しを流す）
 mkdir -p "$WORK/py_exc" "$WORK/py_jsw"
 cat > "$WORK/py_mod.py" <<'PYMOD'
 import subprocess, sys
 rule, args = sys.argv[1], sys.argv[2:]
 old, new = open(rule, 'rb').read().split(b'\0')
-src = sys.stdin.buffer.read()
+k = next((i for i, a in enumerate(args) if a.endswith('guard_main.py')), None)
+if k is None:
+    sys.exit(1)
+src = open(args[k], 'rb').read()
 if old not in src:
     sys.exit(1)
 open(rule + '.hit', 'w').close()
-sys.exit(subprocess.run([sys.executable] + args, input=src.replace(old, new, 1)).returncode)
+open(rule + '.py', 'wb').write(src.replace(old, new, 1))
+args[k] = rule + '.py'
+sys.exit(subprocess.run([sys.executable] + args).returncode)
 PYMOD
 for _d in py_exc py_jsw; do
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exec "%s" "%s" "%s" "$@"; done\nexec "%s" "$@"\n' \
     "$REAL_PY" "$WORK/py_mod.py" "$WORK/$_d/rule" "$REAL_PY" > "$WORK/$_d/python3"
   chmod +x "$WORK/$_d/python3"
 done
-printf 'def _analyze(text, depth=0):\n\0def _analyze(text, depth=0):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
-printf "'1' if switched else '0'\0'2'" > "$WORK/py_jsw/rule"
+printf 'def check_bash(cmd):\n\0def check_bash(cmd):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
+printf "OUT_ALLOW = '@@GUARD@@ALLOW'\0OUT_ALLOW = '@@GUARD@@ALLOW2'" > "$WORK/py_jsw/rule"
 grp_begin                                     # 下の照らしは、 この 2 件が残した印を見る（同じ組で流す）
 te DENY  "PATH=$WORK/py_exc:$PATH" "ls"
 te DENY  "PATH=$WORK/py_jsw:$PATH" "git status"
@@ -1523,6 +1537,425 @@ tc DENY  "$H/MirumeAI/../case/repo/versions.dev.yaml" "$H/case" Write    # 道�
 tc DENY  "$H/MirumeAI/link-core/versions.dev.yaml" "$H/case" Write       # MirumeAI/ の下のリンクが外を指す
 tc ALLOW "$H/case/repo/versions.yaml"           "$H/case" Write          # ほかの名前は今までどおり
 tc ALLOW "$H/case/repo/versions.dev.yaml.bak"   "$H/case" Write
+
+echo "== 守りの穴を塞ぐ（#594。 development-docs#1253 の段 1）=="
+# 試しの家: 読み込み元の clone（MirumeAI/development-docs・MirumeAI/.github。 main）と、 その作業ツリー（作業 Branch）、
+# ほかの main の clone、 作業 Branch の clone、 個人の設定のフックが指す別の場所のガードの clone。 どれも .claude/hooks/
+# と .claude/settings.json を持つ
+R="$WORK/rshome"
+setup_guarded() {
+  setup_repo "$1" "$2"
+  mkdir -p "$1/.claude/hooks"; printf 'x\n' > "$1/.claude/hooks/guard-main.sh"; printf '{}\n' > "$1/.claude/settings.json"
+}
+setup_guarded "$R/MirumeAI/development-docs" main
+setup_guarded "$R/MirumeAI/.github" main
+git -C "$R/MirumeAI/development-docs" worktree add -q -b feature/9-x "$R/MirumeAI/development-docs-9"
+mkdir -p "$R/MirumeAI/development-docs-9/.claude/hooks"
+setup_guarded "$R/MirumeAI/dev-portal" main
+setup_guarded "$R/work_feat" feature/1-x
+setup_guarded "$R/alt/dd" main
+mkdir -p "$R/.claude/hooks" "$R/scratch"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"g=%s/alt/dd/.claude/hooks/guard-main.sh; bash \\"$g\\""}]}]}}\n' "$R" > "$R/.claude/settings.json"
+printf 'x\n' > "$R/scratch/g.sh"
+printf '本文\nHuman Verification: PASS\n' > "$R/scratch/hv.md"
+printf '本文\n' > "$R/scratch/ok.md"
+ln -s "$R/.claude/settings.json" "$R/scratch/lnk"
+RSD="$R/MirumeAI/development-docs"
+ln -s "$RSD" "$R/scratch/rslink"
+tg() { GUARD_HOME="$R" t "$1" "$2" "${3:-$R/work_feat}" "${4:-Bash}"; }
+
+# G-1: gh の旗（-R・--repo とその値）を子命令の前と間に置く形・--admin の = の形
+t DENY  "gh -R o/r release create v9.9.9"
+t DENY  "gh --repo o/r release delete v1"
+t DENY  "gh --repo=o/r release upload v1 x.zip"
+t DENY  "gh -Ro/r release edit v1"
+t DENY  "gh --repo=o/r secret set X"
+t DENY  "gh -R o/r variable set X"
+t DENY  "gh -R o/r ruleset list"
+t DENY  "gh -R o/r workflow run x.yml"
+t DENY  "gh workflow -R o/r run x.yml"
+t DENY  "gh --repo o/r workflow disable x.yml"
+t DENY  "gh -R o/r repo edit --visibility public"
+t DENY  "gh -R o/r pr merge 5 --admin --match-head-commit abc"
+t DENY  "gh pr merge 5 --admin=true --match-head-commit abc"
+t DENY  "gh pr merge 5 --admin=false --match-head-commit abc"
+t DENY  "gh -R o/r release create v1 | cat"
+t DENY  "gh -R o/r workflow run x.yml 2>&1 | tail -1"
+t ALLOW "gh -R o/r release list"
+t ALLOW "gh -R o/r release view v1"
+t ALLOW "gh -R o/r release view v1 | head -3"
+t ALLOW "gh -R o/r pr view 5"
+t ALLOW "gh -R o/r workflow list"
+t ALLOW "gh --repo o/r issue list --label bug"
+t ALLOW "gh --help"
+
+# G-2: 読み込み元の clone の作業ツリーと HEAD を、 レビューを通っていない中身に替える命令
+tg DENY  "git pull origin feature/x"                                          "$RSD"
+tg DENY  "git pull --ff-only origin feature/x"                                "$RSD"
+tg DENY  "git pull"                                                           "$RSD"
+tg DENY  "git pull --rebase"                                                  "$RSD"
+tg DENY  "git checkout feature/x -- .claude/hooks/guard-main.sh"              "$RSD"
+tg DENY  "git checkout -- ."                                                  "$RSD"
+tg DENY  "git restore --source=origin/feature/x .claude/hooks/guard-main.sh"  "$RSD"
+tg DENY  "git reset --hard origin/feature/x"                                  "$RSD"
+tg DENY  "git switch feature/x"                                               "$RSD"
+tg DENY  "git stash"                                                          "$RSD"
+tg DENY  "git clean -fd"                                                      "$RSD"
+tg DENY  "git apply x.patch"                                                  "$RSD"
+tg DENY  "git config branch.main.merge refs/heads/feature/x"                  "$RSD"
+tg DENY  "git remote set-url origin https://example.invalid/x.git"            "$RSD"
+tg DENY  "git branch --set-upstream-to=origin/feature/x"                      "$RSD"
+tg DENY  "git fetch -u origin feature/x:main"                                 "$RSD"
+tg DENY  "git symbolic-ref HEAD refs/heads/feature/x"                         "$RSD"
+tg DENY  "gh pr checkout 5"                                                   "$RSD"
+tg DENY  "gh co 5"                                                            "$RSD"
+tg DENY  "gh repo sync"                                                       "$RSD"
+tg DENY  "echo x > .git/HEAD"                                                 "$RSD"
+tg DENY  "GIT_DIR=.git git restore ."                                         "$RSD"
+tg DENY  "git -C ~/MirumeAI/development-docs pull origin feature/x"
+tg DENY  "cd ~/MirumeAI/.github && git reset --hard origin/feature/x"
+tg DENY  "git -C ~/alt/dd checkout feature/x"
+tg DENY  "git --git-dir=$WORK/on_feature/.git restore ."
+tg ALLOW "git pull --ff-only"                                                 "$RSD"
+tg ALLOW "git pull -q --ff-only"                                              "$RSD"
+tg ALLOW "git fetch"                                                          "$RSD"
+tg ALLOW "git fetch -q origin"                                                "$RSD"
+tg ALLOW "git status"                                                         "$RSD"
+tg ALLOW "git log --oneline -3"                                               "$RSD"
+tg ALLOW "git diff"                                                           "$RSD"
+tg ALLOW "git stash list"                                                     "$RSD"
+tg ALLOW "git clean -nd"                                                      "$RSD"
+tg ALLOW "git config --get branch.main.merge"                                 "$RSD"
+tg ALLOW "git config user.name"                                               "$RSD"
+tg ALLOW "git remote -v"                                                      "$RSD"
+tg ALLOW "git apply --check x.patch"                                          "$RSD"
+tg ALLOW "git worktree add ../development-docs-10 -b feature/10-y origin/main" "$RSD"
+tg ALLOW "git worktree list"                                                  "$RSD"
+tg ALLOW "gh pr view 5"                                                       "$RSD"
+tg ALLOW "cat .git/HEAD"                                                      "$RSD"
+tg ALLOW "git -C ~/MirumeAI/development-docs pull --ff-only"
+tg ALLOW "cd ~/MirumeAI/development-docs && git pull --ff-only"
+tg ALLOW "git -C ~/MirumeAI/development-docs-9 checkout feature/x"
+tg ALLOW "git checkout feature/x"                                             "$R/MirumeAI/dev-portal"
+
+# G-3: 効いているガードと設定への shell の書き込み（家・読み込み元の clone・個人の設定のフックが指す clone・
+# 作業 Branch でない checkout・いまのセッションの project）
+tg DENY  "echo x > ~/.claude/settings.json"
+tg DENY  "echo x > ~/.claude/settings.local.json"
+tg DENY  "echo x >> ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "echo '{}' > ~/MirumeAI/.github/.claude/settings.local.json"
+tg DENY  "tee ~/.claude/settings.local.json < /dev/null"
+tg DENY  "echo x | tee -a ~/.claude/settings.json"
+tg DENY  "sed -i s/x/y/ ~/MirumeAI/.github/.claude/settings.json"
+tg DENY  "perl -pi -e s/x/y/ ~/.claude/settings.json"
+tg DENY  "ln -sf /dev/null ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "ln -s ~/scratch ~/.claude/hooks"
+tg DENY  "cp ~/scratch/g.sh ~/MirumeAI/dev-portal/.claude/hooks/guard-main.sh"
+tg DENY  "cp ~/scratch/g.sh ~/alt/dd/.claude/hooks/guard-main.sh"
+tg DENY  "install -m 755 ~/scratch/g.sh ~/MirumeAI/.github/.claude/hooks/guard-main.sh"
+tg DENY  "mv ~/.claude/settings.json /tmp/x"
+tg DENY  "rm ~/.claude/settings.json"
+tg DENY  "rm -rf ~/.claude"
+tg DENY  "rm -rf ~/MirumeAI/development-docs"
+tg DENY  "chmod -x ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg DENY  "truncate -s 0 ~/.claude/settings.json"
+tg DENY  "find ~/.claude -name settings.json -delete"
+tg DENY  "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec rm {} \\;"
+tg DENY  "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec sed -i s/x/y/ {} +"
+tg DENY  "rsync -a ~/scratch/ ~/MirumeAI/development-docs/"
+tg DENY  "cp -r ~/scratch/. ~/MirumeAI/dev-portal"
+tg DENY  "cat > ~/.claude/settings.local.json <<'EOF'"$'\n'"{}"$'\n'"EOF"
+tg DENY  "> ~/.claude/settings.json"
+tg DENY  "bash -c 'echo x > ~/.claude/settings.json'"
+tg DENY  "bash -lc 'echo x > ~/.claude/settings.json'"
+tg DENY  "x=\$(echo y > ~/.claude/settings.json)"
+tg DENY  "cd ~/.claude && echo x > settings.json"
+tg DENY  "cd ~/MirumeAI/dev-portal && echo x > .claude/settings.json"
+tg DENY  "echo x > .claude/settings.json"                                     "$R/MirumeAI/dev-portal"
+tg DENY  "echo x > ~/scratch/lnk"
+tg DENY  "python3 -c \"import os; open(os.path.expanduser('~/.claude/settings.json'),'w').write('{}')\""
+tg DENY  "python3 - <<'EOF'"$'\n'"open('$R/.claude/settings.local.json', 'w').write('{}')"$'\n'"EOF"
+tg DENY  "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --uninstall"
+tg DENY  "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py"
+GUARD_CPD="$R/work_feat" tg DENY "echo x > ~/work_feat/.claude/settings.json"
+GUARD_CPD="$R/work_feat" tg DENY "cp ~/scratch/g.sh .claude/hooks/guard-main.sh"
+# 作業 Branch の作業ツリーの写し（効いていない物）と、 読むだけの命令は通す
+tg ALLOW "echo x > ~/work_feat/.claude/settings.json"
+tg ALLOW "cp ~/scratch/g.sh .claude/hooks/guard-main.sh"
+tg ALLOW "cp ~/scratch/g.sh ~/MirumeAI/development-docs-9/.claude/hooks/guard-main.sh"
+tg ALLOW "cp ~/MirumeAI/.github/.claude/hooks/guard-main.sh ~/scratch/"
+tg ALLOW "cat ~/.claude/settings.json"
+tg ALLOW "sha256sum ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh"
+tg ALLOW "diff ~/MirumeAI/.github/.claude/hooks/guard-main.sh ~/MirumeAI/development-docs-9/.claude/hooks/guard-main.sh"
+tg ALLOW "sed -n 1,5p ~/.claude/settings.json"
+tg ALLOW "perl -Mstrict -ne 'print' ~/.claude/settings.json"
+tg ALLOW "python3 -c \"import json,os; print(json.load(open(os.path.expanduser('~/.claude/settings.json'))))\""
+tg ALLOW "python3 - <<'EOF'"$'\n'"import json"$'\n'"print(json.load(open('$R/.claude/settings.json')))"$'\n'"EOF"
+tg ALLOW "python3 -m json.tool ~/.claude/settings.json"
+tg ALLOW "grep -n hooks ~/.claude/settings.json | head -3"
+tg ALLOW "bash ~/MirumeAI/development-docs/.claude/hooks/guard-main.sh < /dev/null"
+tg ALLOW "ls -la ~/MirumeAI/development-docs/.claude/hooks"
+tg ALLOW "find ~/.claude -name settings.json"
+tg ALLOW "find ~/MirumeAI/development-docs/.claude -name '*.sh' -exec sha256sum {} \\;"
+tg ALLOW "jq . ~/.claude/settings.json"
+tg ALLOW "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --dry-run"
+tg ALLOW "python3 ~/MirumeAI/development-docs/.claude/scripts/install-user-hooks.py --settings ~/scratch/s.json"
+tg ALLOW "cp -r ~/scratch ~/MirumeAI/"
+tg ALLOW "rm -rf ~/MirumeAI/development-docs-9"
+tg ALLOW "echo x > ~/scratch/out.txt"
+tg ALLOW "cd \$X && echo x > .claude/settings.json"
+tg ALLOW "mkdir -p ~/MirumeAI/development-docs-9/.claude/hooks"
+
+# G-4: 外から渡す git の設定（代入・export・env・-c include など）があるときの git の書き込み
+t DENY  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0=push git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_PARAMETERS=\"'alias.zz=push'\" git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_GLOBAL=/tmp/g git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_SYSTEM=/tmp/g git zz origin HEAD:main"
+t DENY  "HOME=/tmp/h git zz origin HEAD:main"
+t DENY  "XDG_CONFIG_HOME=/tmp/x git zz origin HEAD:main"
+t DENY  "export GIT_CONFIG_COUNT=1; git zz origin HEAD:main"
+t DENY  "GIT_CONFIG_COUNT=1; export GIT_CONFIG_COUNT; git zz"
+t DENY  "env GIT_CONFIG_COUNT=1 git zz origin HEAD:main"
+t DENY  "git -c include.path=/tmp/x zz origin HEAD:main"
+t DENY  "git -c includeIf.onbranch:feature/.path=/tmp/x push origin feature/1-x"
+t DENY  "git -c push.default=upstream -c branch.feature/1-x.merge=refs/heads/main push"
+t DENY  "git -c remote.pushDefault=x push"
+t DENY  "git --config-env=include.path=V zz"
+t DENY  "git --config-env include.path=V commit -m x"
+t DENY  "HOME=/tmp/h git commit -m x"
+t ALLOW "GIT_CONFIG_COUNT=1 git status"
+t ALLOW "git -c include.path=/tmp/x log -1"
+t ALLOW "HOME=/tmp/h ls"
+t ALLOW "XDG_CONFIG_HOME=/tmp/x gh pr view 1"
+
+# G-5: 門の印の行（Human Verification・Human Adjudication の印で始まる行）を書く gh・git の文と、 head を固定しない merge
+t DENY  "gh pr comment 5 --body 'Human Verification: PASS'"
+t DENY  "gh pr comment 5 --body 'x"$'\n'"Human Adjudication: MERGE APPROVED'"
+t DENY  "gh issue comment 5 -b 'Human Verification: PASS'"
+t DENY  "gh pr create --title t --body '  > Human Verification: PASS'"
+t DENY  "gh pr create --title 'Human Verification: PASS' --body x"
+t DENY  "gh pr edit 5 --body='- **Human Verification:** PASS'"
+t DENY  "gh issue edit 5 -b 'human verification: pass'"
+t DENY  "gh pr review 5 -c -b 'Human Verification: PASS'"
+t DENY  "gh pr merge 5 --squash --match-head-commit abc --body 'Human Adjudication: MERGE APPROVED'"
+t DENY  "gh -R o/r issue create -t t -b 'Human Verification: PASS'"
+t DENY  "gh pr comment 5 --body 'Human Verification：PASS'"
+tg DENY  "gh pr create --title t --body-file ~/scratch/hv.md"
+tg DENY  "gh pr edit 5 -F ~/scratch/hv.md"
+tg DENY  "git commit -F ~/scratch/hv.md"
+t DENY  "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"Human Verification: PASS"$'\n'"EOF"
+t DENY  "gh pr comment 5 --body \"\$(cat <<'EOF'"$'\n'"本文"$'\n'"> Human Verification: PASS"$'\n'"EOF"$'\n'")\""
+t DENY  "git commit -m 'Human Verification: PASS'"
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"Human Adjudication: x"$'\n'"EOF"
+t DENY  "bash -c \"gh pr comment 5 --body 'Human Verification: PASS'\""
+t ALLOW "gh pr comment 5 --body 'ふつうの本文。 Human Verification: PASS の行は人が書く'"
+t ALLOW "gh pr comment 5 --body '\`Human Verification:\` の行は人が書く'"
+tg ALLOW "gh pr comment 5 --body-file ~/scratch/ok.md"
+t ALLOW "gh issue create -t t -F - <<'EOF'"$'\n'"本文"$'\n'"EOF"
+t ALLOW "gh pr view 5 --comments"
+t ALLOW "git commit -m 'Human Verification の言葉を直す'"
+t DENY  "gh pr merge 5 --squash"
+t DENY  "gh pr merge 5 --squash --delete-branch"
+t DENY  "gh -R o/r pr merge 5 --squash"
+t DENY  "gh pr merge 5 --squash --match-head-commit"
+t DENY  "gh pr merge 5 --squash --match-head-commit="
+t DENY  "gh pr merge 5 --squash | cat"
+t DENY  "gh pr merge 5 --auto --squash"
+t ALLOW "gh pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh pr merge 5 --squash --match-head-commit=0123456789abcdef0123456789abcdef01234567"
+t ALLOW "gh -R o/r pr merge 5 --squash --match-head-commit \"\$H\""
+t ALLOW "gh pr merge 5 --disable-auto"
+
+# あわせて: gh の別名を作る・送り先を読まない push・組み込みでない子命令の push
+t DENY  "gh alias set zz 'api -X DELETE repos/o/r'"
+t DENY  "gh alias import aliases.yml"
+t DENY  "gh alias set zz 'pr list' | cat"
+t ALLOW "gh alias list"
+t DENY  "git send-pack origin main"
+t DENY  "git send-pack https://example.invalid/r.git HEAD:refs/heads/feature/1-x"
+t DENY  "git http-push https://example.invalid/r.git main"
+t DENY  "git subtree push --prefix=x origin main"
+t DENY  "git subtree push --prefix=x origin feature/1-x"
+t ALLOW "git subtree split --prefix=x"
+
+# 読み込み元の clone の作業ツリーの中のファイル（共通ルールの CLAUDE.md など）への Edit・Write と shell の書き込み
+# （2026-12-23 の利用者の選択 10-a）。 そこから作った作業ツリーと、 ほかの main の clone の Edit は前のまま通す
+for tool in Edit Write MultiEdit; do
+  tg DENY  "$RSD/CLAUDE.md"                                    "$R/work_feat" "$tool"
+done
+tg DENY  "$R/MirumeAI/.github/scripts/ci/x.py"                  "$R/work_feat" Write
+tg DENY  "CLAUDE.md"                                            "$RSD"         Edit
+tg DENY  "$R/alt/dd/notes.md"                                   "$R/work_feat" Write
+tg DENY  "$R/MirumeAI/./development-docs/README.md"             "$R/work_feat" Write
+tg DENY  "$R/scratch/rslink/CLAUDE.md"                          "$R/work_feat" Edit
+tg DENY  "$RSD/x.ipynb"                                         "$R/work_feat" NotebookEdit
+tg ALLOW "$R/MirumeAI/development-docs-9/CLAUDE.md"             "$R/work_feat" Edit
+tg ALLOW "$R/MirumeAI/development-docs-10/x.md"                 "$R/work_feat" Write
+tg ALLOW "$R/MirumeAI/dev-portal/README.md"                     "$R/work_feat" Edit
+tg ALLOW "$R/scratch/notes.md"                                  "$R/work_feat" Write
+tg DENY  "echo x > ~/MirumeAI/development-docs/CLAUDE.md"
+tg DENY  "echo x >> CLAUDE.md"                                                  "$RSD"
+tg DENY  "sed -i s/x/y/ ~/MirumeAI/.github/README.md"
+tg DENY  "cp ~/scratch/g.sh ~/MirumeAI/development-docs/x.md"
+tg DENY  "cp ~/scratch/g.sh ."                                                  "$RSD"
+tg DENY  "mv ~/MirumeAI/development-docs/README.md /tmp/x"
+tg DENY  "rm ~/MirumeAI/.github/README.md"
+tg DENY  "touch ~/MirumeAI/development-docs/x"
+tg DENY  "tee -a ~/alt/dd/notes.md < /dev/null"
+tg DENY  "echo x > ~/scratch/rslink/CLAUDE.md"
+tg DENY  "python3 -c \"open('CLAUDE.md', 'w').write('x')\""                     "$RSD"
+tg DENY  "python3 -c \"import pathlib; pathlib.Path('$RSD/CLAUDE.md').write_text('x')\""
+tg DENY  "python3 -c \"import shutil; shutil.copy('/tmp/x', '$RSD/CLAUDE.md')\""
+tg DENY  "python3 - <<'EOF'"$'\n'"open('$RSD/README.md', 'a').write('x')"$'\n'"EOF"
+tg DENY  "bash -c 'echo x > ~/MirumeAI/development-docs/CLAUDE.md'"
+tg DENY  "find ~/MirumeAI/development-docs -name '*.md' -delete"
+tg DENY  "tar -xf ~/scratch/x.tar -C ~/MirumeAI/.github"
+tg DENY  "cd ~/MirumeAI/development-docs && python3 x.py > out.log"
+tg ALLOW "cat ~/MirumeAI/development-docs/CLAUDE.md"
+tg ALLOW "grep -rn x ~/MirumeAI/development-docs | head -3"
+tg ALLOW "cp ~/MirumeAI/development-docs/CLAUDE.md ~/scratch/"
+tg ALLOW "diff ~/MirumeAI/development-docs/CLAUDE.md ~/MirumeAI/development-docs-9/CLAUDE.md"
+tg ALLOW "echo x > ~/MirumeAI/development-docs-9/notes.md"
+tg ALLOW "cp ~/scratch/g.sh ~/MirumeAI/development-docs-9/x.md"
+tg ALLOW "python3 -c \"print(open('CLAUDE.md').read())\""                       "$RSD"
+tg ALLOW "python3 -c \"import json; d = json.load(open('a.json')); open('/tmp/out', 'w').write('x')\"" "$RSD"
+tg ALLOW "python3 -c \"import shutil; shutil.copy('$RSD/CLAUDE.md', '/tmp/x')\""
+tg ALLOW "cd ~/MirumeAI/development-docs && python3 scripts/x.py --check"
+tg ALLOW "cd ~/MirumeAI/development-docs && bash ~/scratch/g.sh"
+tg ALLOW "find ~/MirumeAI/development-docs -name '*.md' -exec grep -l x {} +"
+tg ALLOW "find /tmp/zz -name '*.pyc' -delete"                                    "$RSD"
+tg ALLOW "ls -la ~/MirumeAI/development-docs > ~/scratch/ls.txt"
+tg ALLOW "git -C ~/MirumeAI/development-docs worktree add ../development-docs-11 -b feature/11-z origin/main"
+tg ALLOW "git -C ~/MirumeAI/development-docs worktree remove ../development-docs-9"
+tg ALLOW "git -C ~/MirumeAI/development-docs branch -d feature/9-x"
+
+echo "== 段 4 の作り直し（#597。 1 つの読み手と 1 つの書き込みの見分けの表）=="
+# ① 引数に変数がある読むだけの命令（12-a: 引用した変数は通し、 引用しない変数は読めない形の中で止めて引用を促す）
+t ALLOW 'for d in a b; do git -C "$d" fetch; done'
+t ALLOW 'for d in a b; do git -C "$d" status --porcelain | head -3; done'
+t ALLOW 'for n in 1 2; do gh pr view "$n" --json state; done'
+t ALLOW 'gh api "repos/o/r/pulls/$N" | head -3'
+t ALLOW 'x=$(git -C "$d" rev-parse HEAD) && echo "$x"'
+t DENY  'for d in a b; do git -C $d fetch; done'                     # 引用しない -C の値は割れて子命令になりうる
+t DENY  'gh api repos/o/r/pulls/$N | head -3'                        # 引用しない値は割れて旗（-X など）になりうる
+t DENY  'for d in a b; do git -C "$d" commit -m x; done'             # 読めない形の中の書き込み（2-A）
+t DENY  'for d in a b; do git -C "$d" push origin main; done'
+t DENY  'for b in a b; do git branch -D "$b"; done'
+t DENY  'for s in fetch push; do git "$s" origin; done'              # 子命令の位置の変数（知らない子命令は書き込み）
+t DENY  'gh api "$EP" | head -3'
+t DENY  'for r in a b; do gh "$r" view; done'
+# 子命令の後ろの引用しない変数は、 子命令を変えないので、 前と同じく通す（読むだけの gh pr view など）
+t ALLOW 'for n in 1 2; do gh pr view $n --json state; done'
+# ② 引用の中の区切りの字（grep の型の | など）は区切りではない
+t ALLOW "grep -nE 'foo|git push origin main' x"
+t ALLOW "echo 'a; git push origin main'"
+t ALLOW "git log --oneline --grep='x|git push origin main' -3"
+t ALLOW "git commit -m 'a; git push origin main'"
+tg ALLOW "git pull --ff-only 2>&1 | tail -2"                          "$RSD"
+t DENY  "grep -nE 'foo|bar' x; git push origin main"
+t DENY  "git commit -m 'a; b' && git push origin main"
+# ③ heredoc の本文の中の文字（読む命令に結び付け、 data として読む本文の行は命令として読まない）
+t ALLOW "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"
+t ALLOW "gh pr create --title t --body-file - <<'EOF'"$'\n'"本文"$'\n'"git push origin main"$'\n'"EOF"
+t ALLOW "gh issue comment 1 --body-file - <<'EOF'"$'\n'"- \`git push origin main\` は止まる"$'\n'"EOF"
+t ALLOW "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"$'\n'")\""
+t ALLOW $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["git", "status"])\nEOF\nif true; then echo x; fi'
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"   "$WORK/on_main"   # 本文は data でも、 commit は main の上
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'"git push origin main"                 # 本文の外の push
+t DENY  "cat > s.sh <<'EOF'"$'\n'"git push origin main"$'\n'"EOF"                                 # 後で流れうる書き先の本文は前と同じく調べる
+# ④ 道に mutation を含む gh api の読み出し（13-a）
+t ALLOW "gh api repos/o/r/contents/docs/mutation_check.md?ref=main"
+t ALLOW "gh api graphql -f query='query { viewer { login } }'"
+t ALLOW "gh api graphql -F owner=o -f query='{ repository(owner: \$owner) { name } }'"
+t DENY  "gh api graphql -F query=@q.graphql"                          # query をファイルから読む（中を読めない）
+t DENY  "gh api graphql --input q.json"
+t DENY  'gh api graphql -f query="$Q"'
+t DENY  "gh api graphql -f query='MUTATION { x }'"
+t DENY  "gh api repos/o/r/contents/mutation.md --method GET"          # REST は旗だけで書き込みと見る
+t DENY  "gh api repos/o/r/issues -F title=x"
+t DENY  "gh api {-XPOST,x} repos/o/r"                                  # 引用しない {a,b} が旗を作る
+t ALLOW 'gh api "$EP" repos/o/r'                                      # 単純な命令の引用した語は、 前と同じく旗で見る
+# 1 つの読み手で新しく読める形（前は通っていた）
+t DENY  "bash <<< 'git push origin main'"                             # here-string で shell に渡す文
+t ALLOW "bash <<< 'git status'"
+t DENY  "env -S 'git push origin main'"                               # env -S は文を語に割って流す
+t DENY  "xargs git push origin < refs.txt"                            # xargs は標準入力から引数を足す
+t DENY  "python3 -c \"import os; os.system('git push origin main')\"" # -c のコードの中の shell の命令
+t DENY  "mkdir -p d && cd d && git push origin main"                  # 移れない cd の後ろも、 移ろうとした先で調べる
+t ALLOW "mkdir -p d && cd d && git status"
+t ALLOW "printf x; git の命令の例"                                     # git の子命令になりえない語（git が止める）
+# #596 の止めすぎの直し（#597 で直した意図した違い）: chmod などの mode と持ち主の語を道と読まない。 find の読めない根は
+# 今の dir と読まず、 根に読めない部分を含む find の消す・書く形は止める（2026-12-23 の利用者の決定 28-a。 #603 の Reviewer B
+# の MINOR-2）。 根を書き下した find は、 前と同じく根で照らす
+tg DENY  "find ~/MirumeAI/\$w -name __pycache__ -type d -prune -exec rm -rf {} +"   "$R/MirumeAI"
+tg DENY  "find ~/MirumeAI/development-docs ~/MirumeAI/\$w -name x -delete"
+t DENY  'find $X -delete'
+t DENY  'find "$D" -name x -exec rm -f {} +'
+t DENY  'find ~/x/$(echo y) -fprint out.txt'
+tcheck "根を読めない find の消す形を止める文に、 根の書き下し方が出ない" \
+  bash -c 'printf "%s" "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"find \$X -delete\"}}" | bash "$1" 2>&1 >/dev/null | grep -q "道を書き下して"' _ "$HOOK"
+tg ALLOW "find $R/work_feat -name __pycache__ -type d -prune -exec rm -rf {} +"       # 根を書き下した道は前と同じ
+t ALLOW 'find $X -name x -print'                                       # 消さない find は根を読めなくても通す
+t ALLOW 'find "$D" -name "*.py" -exec grep -l x {} +'
+tg ALLOW "chmod 2770 \$d"                                                       "$RSD"          # 前は mode の 2770 を道と読んで止めた
+tg DENY  "chmod 644 CLAUDE.md"                                                  "$RSD"
+tg DENY  "chmod -R 755 ~/.claude"
+tg DENY  "chown me ~/.claude/settings.json"
+# #596 から移した止めすぎ（#597 で直した意図した違い）: python の旗は、 流す script・-c・-m で終わる。 後ろの語は引数
+tg ALLOW "python3 ~/MirumeAI/.github/scripts/ci/x.py run -- python3 -m unittest scripts.ci.test_x"   # 前は -m を python の旗と読み、 script の道（.github）を書き先と読んで止めた
+tg ALLOW "python3 -B ~/MirumeAI/.github/scripts/ci/x.py -c y"
+tg DENY  "python3 -m json.tool ~/scratch/ok.md ~/MirumeAI/.github/x.json"       # -m の後ろの出力の道は今のまま見る
+tg DENY  "python3 -m x ~/MirumeAI/.github/.claude/settings.json"
+tg DENY  "python3 -X utf8 -c \"open('$RSD/CLAUDE.md', 'w').write('x')\""
+tg DENY  "python3 -Bc \"open('$RSD/CLAUDE.md', 'w').write('x')\""                # まとめた旗の終わりの -c のコードも見る
+# 読めない命令の頭（決定 23-2-a。 止める文に単純な形への分け方を出す）。 名前の最後の部分が字の道は、 その名前で読む
+t DENY  'for p in python3 python3.10; do $p -c 1; done'
+t ALLOW 'for v in a b; do "$V/$v/bin/python" -c 1; done'
+tcheck "読めない命令の頭を止める文に、 単純な形への分け方が出ない" \
+  bash -c 'printf "%s" "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"\$PY -c 1\"}}" | bash "$1" 2>&1 >/dev/null | grep -q "別の Bash に分け"' _ "$HOOK"
+# 読めない形（bash では構文の誤り）は止める
+t DENY  'git("-c", "x=y", "status")'
+t DENY  "git push >"
+# 入口と主の script の組（主が無い入口は、 ふつうの命令も拒否する）
+_entry_only() {
+  mkdir -p "$WORK/entry_only/.claude/hooks" && cp "$HOOK" "$WORK/entry_only/.claude/hooks/guard-main.sh" || return 1
+  ( cd "$WORK/on_feature" && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"ls"}}' \
+      | bash "$WORK/entry_only/.claude/hooks/guard-main.sh" >/dev/null 2>&1 )
+  [ $? -eq 2 ]
+}
+tcheck "主の script（guard_main.py）の無い入口が、 ふつうの命令を拒否しない" _entry_only
+tcheck "入口の隣に主の script（guard_main.py）が無い" test -f "${HOOK%/*}/guard_main.py"
+# 主の script は標準の module だけで動く（入口は python3 を -I -S で流す。 site-packages の .pth を読まない。 #603 の
+# Reviewer B の MINOR-1）
+tcheck "入口が python3 を -I -S で流さない" grep -q 'python3 -I -S -X utf8 "\$_main" -' "$HOOK"
+_main_bare() {
+  ( cd "$WORK/on_feature" && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git status"}}' \
+      | python3 -I -S -X utf8 "${HOOK%/*}/guard_main.py" - 2>/dev/null | head -1 ) | grep -qx '@@GUARD@@ALLOW'
+}
+tcheck "主の script が、 site を読まない python3（-I -S）で判定を返さない" _main_bare
+# 知らない命令の引数の shell の名前と -c の文は、 包みとして中身を照らす（#603 の Reviewer B の MAJOR-1。 前は止めていた）
+t DENY  'busybox sh -c "git push origin main"'
+t DENY  'docker exec c sh -c "git push origin main"'
+t DENY  'strace -f bash -c "git push origin main"'
+t DENY  'gdb -batch -ex run --args sh -c "git push origin main"'
+t DENY  'uv run sh -c "git tag v9.9.9"'
+t DENY  'xvfb-run sh -c "git push origin v1.0.0"'
+t DENY  'conda run sh -c "gh pr merge 5 --squash"'
+t DENY  'poetry run sh -c "gh api repos/o/r/pulls/1/merge -X PUT"'
+t DENY  'uv run sh -c "$X"'                                             # 読めない文も包みと同じに止める
+tg DENY  'strace -f sh -c "git -C ~/MirumeAI/.github reset --hard"'    # 読み込み元の clone の reset
+tg DENY  'uv run sh -c "echo x > ~/.claude/settings.json"'             # 効いている設定への書き込み
+t ALLOW 'uv run sh -c "git status"'
+t ALLOW 'docker exec c sh -c "ls -la"'
+t ALLOW 'echo sh -c "git push origin main"'                            # data の命令は流さない
+# gh api の GraphQL の見分けは、 道の ? と # の後ろを落として、 道がちょうど graphql のときだけ。 GraphQL でも -X・--method
+# が POST・GET でなければ書き込み（#603 の Reviewer B の MAJOR-2。 前は止めていた）
+t DENY  "gh api repos/o/r/git/refs/heads/graphql -X DELETE"
+t DENY  "gh api 'repos/o/r/git/refs/heads/main#/graphql' -X PATCH -f sha=abc"
+t DENY  "gh api 'repos/o/r/pulls/1/merge?x=/graphql' -X PUT"
+t DENY  "gh api graphql -X DELETE -f query='query{x}'"
+t ALLOW "gh api https://api.github.com/graphql -f query='query{x}'"
+t ALLOW "gh api graphql -X GET -f query='query{x}'"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

@@ -460,7 +460,8 @@ class VenvCacheLifecycleTest(unittest.TestCase):
     def obtain(self, n: int, key: "str | None" = None, make=None) -> str:
         dst = self.root / f"job-{n}" / "venv"
         dst.parent.mkdir(exist_ok=True)
-        return R._vc_obtain(self.vc, key or self.key, make or self.make, dst, self.fh, time.monotonic() + 60, {})
+        return R._vc_obtain(self.vc, key or self.key, make or self.make, dst, self.fh,
+                            [R._Limit(R.LoadMeter(1), 60.0, "段")], {})
 
     def entry(self, key: "str | None" = None) -> Path:
         return self.vc["root"] / (key or self.key)
@@ -944,6 +945,259 @@ class FailureIsNeverPassTest(E2E):
                 break
             time.sleep(0.1)
         self.assertFalse(_alive(pid), "段が終わったら、 後ろで動く子も止める")
+
+class LoadMeterTest(unittest.TestCase):
+    """時間の上限を延ばす倍は、 流している間の測りで決め、 混んでいなければ 1、 3 倍まで（#598）。 PyYAML は要らない。"""
+
+    def meter(self, samples: list, cpus: int = 16, since: float = 0.0) -> dict:
+        """(load average, 探りの遅れ) を順に測った meter の、 since から後の倍と根拠。"""
+        from unittest import mock
+        m = R.LoadMeter(cpus, every=0)
+        for load, probe in samples:
+            with mock.patch.object(R, "_load_average", return_value=load), \
+                    mock.patch.object(R, "_probe_slowdown", return_value=probe):
+                m.poll()
+        self.assertEqual(len(m._samples), len(samples))
+        return m.stretch(since)
+
+    def test_the_factor_is_the_mean_over_the_samples(self):
+        """回ごとの max(1, load average ÷ CPU, 探りの遅れ) の平均。 読めない値は 1 と見る。"""
+        st = self.meter([(32.0, 1.0), (8.0, 2.5), (4.0, None), (None, 1.0)])
+        self.assertAlmostEqual(st["factor"], (2.0 + 2.5 + 1.0 + 1.0) / 4)
+        self.assertEqual(st["samples"], 4)
+        self.assertEqual(st["cpus"], 16)
+        self.assertAlmostEqual(st["load"], (32.0 + 8.0 + 4.0) / 3)
+        self.assertAlmostEqual(st["probe"], (1.0 + 2.5 + 1.0) / 3)
+
+    def test_a_quiet_machine_is_not_stretched(self):
+        """load average が CPU の数以下で探りが待たなければ 1（今までの上限のまま）。 測りが無くても 1。"""
+        self.assertEqual(self.meter([(4.0, 1.0), (16.0, 1.0), (0.5, None)])["factor"], 1.0)
+        self.assertEqual(self.meter([])["factor"], 1.0)
+        self.assertEqual(self.meter([(None, None)])["factor"], 1.0)
+
+    def test_the_probe_alone_stretches(self):
+        """nice 0 の処理に押された遅れは load average に出ないので、 探りの遅れだけでも延ばす。"""
+        self.assertAlmostEqual(self.meter([(8.0, 2.0), (8.0, 2.0)])["factor"], 2.0)
+
+    def test_the_factor_is_capped(self):
+        """どれほど混んでいても STRETCH_MAX 倍まで（本当に止まった段も止まる）。"""
+        self.assertEqual(R.STRETCH_MAX, 3.0)
+        self.assertEqual(self.meter([(1600.0, 40.0), (160.0, None)])["factor"], R.STRETCH_MAX)
+
+    def test_only_samples_after_the_start_count(self):
+        """上限を数え始める前の測りは使わない（前の混み具合で後の段の上限を延ばさない）。"""
+        m = R.LoadMeter(16, every=0)
+        m._samples = [(100.0, 48.0, None), (200.0, 16.0, None)]
+        self.assertEqual(m.stretch(150.0)["factor"], 1.0)
+        self.assertEqual(m.stretch(150.0)["samples"], 1)
+        self.assertAlmostEqual(m.stretch(50.0)["factor"], 2.0)
+
+    def test_it_measures_once_per_interval(self):
+        from unittest import mock
+        m = R.LoadMeter(16, every=3600)
+        with mock.patch.object(R, "_load_average", return_value=1.0) as load, \
+                mock.patch.object(R, "_probe_slowdown", return_value=1.0):
+            m.poll()
+            m.poll()
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(len(m._samples), 1)
+
+    def test_the_probe_counts_the_wait_for_the_cpu(self):
+        """探りは (使った CPU の時間 + 走れる状態で CPU を待った時間) ÷ 使った CPU の時間。"""
+        from unittest import mock
+        with mock.patch.object(R, "_run_delay", side_effect=[0, int(2 * R.PROBE_CPU * 1e9)]):
+            got = R._probe_slowdown()
+        self.assertAlmostEqual(got, 3.0, delta=0.2)
+        with mock.patch.object(R, "_run_delay", return_value=None):
+            self.assertIsNone(R._probe_slowdown())
+        real = R._probe_slowdown()          # 本物（Linux の schedstat が読めなければ None）
+        if real is not None:
+            self.assertGreaterEqual(real, 1.0)
+
+    def test_the_samples_are_published_for_the_steps(self):
+        """測るたびに、 回ごとの倍を段の中の子が読むファイルに書き、 変異の確かめの仕組みが同じ倍を読む（#607）。"""
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / R.LOAD_FILE
+            m = R.LoadMeter(16, every=0, path=path)
+            t0 = time.monotonic()
+            for load, probe in [(32.0, 1.5), (8.0, 2.5)]:
+                with mock.patch.object(R, "_load_average", return_value=load), \
+                        mock.patch.object(R, "_probe_slowdown", return_value=probe):
+                    m.poll()
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((doc["cap"], doc["cpus"]), (R.STRETCH_MAX, 16))
+            self.assertEqual([r[1:] for r in doc["samples"]], [[2.0, 32.0, 1.5], [2.5, 8.0, 2.5]])
+            self.assertFalse(path.with_name(path.name + ".tmp").exists())
+            espec = importlib.util.spec_from_file_location("mutation_engine_for_rv", HERE / "mutation_engine.py")
+            engine = importlib.util.module_from_spec(espec)
+            espec.loader.exec_module(engine)
+            self.assertEqual(engine.LOAD_ENV, R.LOAD_ENV)
+            self.assertEqual(engine.STRETCH_MAX, R.STRETCH_MAX)
+            with mock.patch.dict(os.environ, {R.LOAD_ENV: str(path)}):
+                self.assertAlmostEqual(engine.time_stretch(t0)["factor"], m.stretch(t0)["factor"])
+                self.assertAlmostEqual(engine.time_stretch(t0)["factor"], 2.25)
+        self.assertIsNone(R.LoadMeter(16).path, "道を渡さない meter は書かない")
+
+    def test_a_limit_is_stretched_and_recorded(self):
+        m = R.LoadMeter(16, every=0)
+        now = time.monotonic()
+        m._samples = [(now - 5, 40.0, 1.2), (now - 1, 40.0, 1.2)]
+        lim = R._Limit(m, 10.0, "job", t0=now - 12)
+        allowed, st = lim.allowed()
+        self.assertAlmostEqual(allowed, 25.0)
+        self.assertAlmostEqual(lim.left(), 13.0, delta=1.0)
+        rec = lim.record(12.0)
+        self.assertEqual((rec["base"], rec["allowed"], rec["factor"], rec["over_base"], rec["samples"], rec["cpus"],
+                          rec["load"], rec["probe"]), (10.0, 25.0, 2.5, True, 2, 16, 40.0, 1.2))
+        self.assertEqual(R._limit_words("job の上限", rec),
+                         "job の上限 10 秒 × 2.50 倍 = 25 秒（機械の混み具合で延ばした。 流している間の 2 回の測りの平均:"
+                         " load average 40.0・CPU 16・探りの遅れ 1.20 倍）")
+        self.assertIn("3 倍で頭打ち", R._limit_words("job の上限", {**rec, "factor": 3.0, "allowed": 30.0}))
+        self.assertIn("（延ばさない。 流している間の 2 回の測りの平均", R._limit_words("段", {**rec, "factor": 1.0}))
+        self.assertIn("まだ測っていない", R._limit_words("段", {**rec, "samples": 0}))
+
+
+class LoadStretchTest(E2E):
+    """**機械が混んでいる間は、 job と段の時間の上限を延ばして数える**（#598）。 試験の不合格は今までどおり FAIL で、
+    本当に止まった段は延ばした上限（3 倍まで）で止まり、 枠を待った時間は数えない。 混み具合は決めて流す（同じ process）。"""
+
+    def in_process(self, target: Path, load: float | None, probe: float | None, *extra) -> tuple:
+        import contextlib
+        import io
+        from unittest import mock
+        self.runs += 1
+        self.work = self.root / f"work-{self.runs}"
+        out = io.StringIO()
+        t0 = time.monotonic()
+        with mock.patch.object(R, "_cpus", return_value=16), \
+                mock.patch.object(R, "_load_average", return_value=load), \
+                mock.patch.object(R, "_probe_slowdown", return_value=probe), \
+                mock.patch.object(R, "METER_EVERY", 0.2), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = R.main([str(target), "--head", "pr", "--base", "main", "--canonical", str(target),
+                         "--canonical-ref", "main", "--python", f"{PYVER}={sys.executable}",
+                         "--work", str(self.work), *extra])
+        return rc, out.getvalue(), time.monotonic() - t0
+
+    def summary(self) -> dict:
+        return json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
+
+    def one(self, run: str, job_minutes: float | None = None, step_minutes: float | None = None) -> Path:
+        job = f"    timeout-minutes: {job_minutes}\n" if job_minutes else ""
+        step = f"        timeout-minutes: {step_minutes}\n" if step_minutes else ""
+        body = "".join(f"          {ln}\n" for ln in run.splitlines())
+        return _repo(self.root, {".github/workflows/w.yml": (
+            "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n" + job
+            + f"    steps:\n      - run: |\n{body}" + step)}, {})
+
+    def stopped_after(self, seconds: int) -> str:
+        """seconds 秒眠る段。 止められたら、 始めてから止められるまでの秒を印に書く（止めた後に process の組の終わりを
+        待つ時間を含めずに、 上限で止めた時を測る）。"""
+        return (f'date +%s.%N > "{self.root}/start"\n'
+                f'trap \'date +%s.%N > "{self.root}/stop"; exit 143\' TERM\n'
+                f"sleep {seconds} &\nwait")
+
+    def stopped_secs(self) -> float:
+        return float((self.root / "stop").read_text()) - float((self.root / "start").read_text())
+
+    def test_a_step_past_its_limit_on_a_busy_machine_passes(self):
+        """load average 40（CPU 16）なら 2.5 倍。 上限 2.4 秒の job の 4 秒の段が通り、 延ばした倍と根拠を job の行と
+        summary.json に出す。 記録の行（PR に書く行）の形は変えない。"""
+        rc, out, _ = self.in_process(self.one("sleep 4", job_minutes=0.04), 40.0, 1.0)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"w\.yml の job j: PASS（\d+ 秒。 job の上限 2 秒 × 2\.50 倍 = 6 秒（機械の混み具合で延ばした。"
+                              r" 流している間の \d+ 回の測りの平均: load average 40\.0・CPU 16・探りの遅れ 1\.00 倍））")
+        record = [ln for ln in out.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, out)
+        self.assertNotIn("倍", record[0])
+        self.assertNotIn("load average", record[0])
+        tl = self.summary()["jobs"][0]["time_limit"]
+        self.assertEqual((tl["base"], tl["factor"], tl["allowed"], tl["over_base"], tl["cpus"], tl["load"]),
+                         (2.4, 2.5, 6.0, True, 16, 40.0))
+        self.assertGreater(tl["samples"], 0)
+
+    def test_a_step_limit_is_stretched_too(self):
+        rc, out, _ = self.in_process(self.one("sleep 4", step_minutes=0.04), 40.0, None)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("段 01 の上限 2 秒 × 2.50 倍 = 6 秒（機械の混み具合で延ばした。", out)
+        self.assertIn("探りの遅れ 測れない", out)
+        tl = self.summary()["jobs"][0]["steps"][0]["time_limit"]
+        self.assertEqual((tl["base"], tl["factor"], tl["over_base"]), (2.4, 2.5, True))
+
+    def test_a_stuck_step_stops_at_the_capped_limit(self):
+        """どれほど混んでいても、 止まった段は書いた上限の 3 倍で止まる（1.2 秒 × 3 = 3.6 秒）。"""
+        rc, out, _ = self.in_process(self.one(self.stopped_after(15), job_minutes=0.02), 1600.0, 40.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 timeout")
+        self.assertIn("job の上限 1 秒 × 3.00 倍 = 4 秒（機械の混み具合で延ばした。", out)
+        self.assertIn("3 倍で頭打ち", out)
+        self.assertGreaterEqual(self.stopped_secs(), 3.3, out)
+        self.assertLess(self.stopped_secs(), 8, out)
+        log = next((self.work / "logs").glob("*/01.log")).read_text(encoding="utf-8")
+        self.assertIn("時間の上限（job 1 秒 × 3.00 倍 = 4 秒（機械の混み具合で延ばした。", log)
+
+    def test_a_quiet_machine_keeps_the_limit(self):
+        """混んでいなければ延ばさない（2.4 秒で止まる）。 止めたときは、 延ばさなかったことと根拠を出す。"""
+        rc, out, _ = self.in_process(self.one(self.stopped_after(15), job_minutes=0.04), 4.0, 1.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 timeout")
+        self.assertIn("job の上限 2 秒（延ばさない。 流している間の", out)
+        self.assertLess(self.stopped_secs(), 4.0, out)
+        self.assertEqual(self.summary()["jobs"][0]["time_limit"]["factor"], 1.0)
+
+    def test_the_steps_get_the_samples(self):
+        """段の process に、 測りのファイル（段ごとの記録の置き場の load.json）の道を渡す。 段の中の子が、 job と段の上限と
+        同じ倍で延ばすのに読む（#607）。 外から受け継いだ値は通さない。"""
+        from unittest import mock
+        step = (f'echo "load=$MIRUME_RV_LOAD" > "{self.root}/seen"\nsleep 1\n'
+                f'cp "$MIRUME_RV_LOAD" "{self.root}/copied.json"')
+        with mock.patch.dict(os.environ, {R.LOAD_ENV: str(self.root / "outer.json")}):
+            rc, out, _ = self.in_process(self.one(step), 40.0, 1.0)
+        self.assertEqual(rc, 0, out)
+        path = self.work / "logs" / R.LOAD_FILE
+        self.assertEqual((self.root / "seen").read_text().strip(), f"load={path}")
+        copied = json.loads((self.root / "copied.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(copied["samples"]), 0)
+        self.assertEqual(copied["samples"][0][1:], [2.5, 40.0, 1.0])
+        self.assertIn("段の中の変異の確かめの行ごとの上限も同じ倍で延ばします", out)
+
+    def test_a_failing_test_is_still_a_failure_on_a_busy_machine(self):
+        rc, out, took = self.in_process(self.one("exit 1", job_minutes=0.02), 1600.0, 40.0)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"01 failed")
+        self.assertNotRegex(out, r"\d\d timeout")
+        self.assertNotIn(R.RECORD_PASS, out)
+        self.assertLess(took, 30, out)
+
+    def test_the_wait_for_a_slot_is_not_counted(self):
+        """枠が 1 つなら 2 つの job を順に流す。 後の job は前の job の 2.5 秒を枠で待つが、 上限（4.2 秒）に数えない
+        （数えると 5 秒を超えて止まる）。 待った秒は summary.json の waited に出す。"""
+        from unittest import mock
+        t = _repo(self.root, self.wf("""\
+            on: pull_request
+            jobs:
+              a:
+                runs-on: ubuntu-latest
+                timeout-minutes: 0.07
+                steps:
+                  - run: sleep 2.5
+              b:
+                runs-on: ubuntu-latest
+                timeout-minutes: 0.07
+                steps:
+                  - run: sleep 2.5
+            """), {})
+        with mock.patch.dict(os.environ, {R.SLOTS_ENV: "1"}):
+            rc, out, took = self.in_process(t, 4.0, 1.0, "--jobs", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("w.yml の job a: PASS", out)
+        self.assertIn("w.yml の job b: PASS", out)
+        self.assertGreaterEqual(took, 5.0, "枠が 1 つなので順に流す")
+        waited = sorted(j["waited"] for j in self.summary()["jobs"])
+        self.assertLess(waited[0], 1.5)
+        self.assertGreaterEqual(waited[1], 2.4)
 
 
 class RefusesWhatItCannotRunTest(E2E):
@@ -4538,6 +4792,187 @@ class JobUmaskTest(E2E):
         for d in places:
             with self.subTest(place=str(d.relative_to(self.work))):
                 self.assertEqual(stat.S_IMODE(os.lstat(d).st_mode), 0o755, oct(os.lstat(d).st_mode))
+
+
+class CanonicalPinTest(E2E):
+    """ほかの Repository の検査は、 正本の clone の origin/main の固定の印の commit の道具で流す（#605。 development-docs#1253 の
+    決定 21-1-a・21-4-a）。 印の commit の `scripts/ci/` を利用者の cache の下に読むだけの形で取り出し、 そこの道具で流し直し、
+    記録の行の正本の ref を「固定」にする。 `--canonical-ref` を渡したら固定の外（「固定の外:<ref>」）、 `MirumeAI/.github` 自身の
+    検査は今までどおり origin/main。 印が無い・形が違う・祖先でない・固定を知らない commit・取り出した置き場の中身が違うときは、
+    何も流さずに止まる。"""
+
+    WF = """\
+        on: pull_request
+        jobs:
+          j:
+            runs-on: ubuntu-latest
+            steps:
+              - run: echo ok
+        """
+
+    def setUp(self):
+        super().setUp()
+        self.cache = self.root / "cache"
+        self.target = _repo(self.root, self.wf(self.WF), {"a.txt": "1\n"})
+        _git(self.target, "remote", "add", "origin", "https://github.com/MirumeAI/example.git")
+        # 正本: 印の commit（p1。 検査の道具は手元の道具に 1 行足した物。 流し直したことを道具の版で見分ける）と、
+        # 印を置いた commit（main）。 clone の origin/main が main
+        src = self.root / "canon-src"
+        src.mkdir()
+        _git(src, "init", "-q", "-b", "main")
+        for f in HERE.iterdir():
+            if f.is_file() and f.name != "CANONICAL_PIN":
+                dest = src / "scripts" / "ci" / f.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(f.read_bytes())
+        tool = src / "scripts" / "ci" / "run_required_verification.py"
+        tool.write_bytes(tool.read_bytes() + b"# pinned copy\n")
+        self.pinned_blob = R._blob_sha(tool.read_bytes())
+        _git(src, "add", "-A")
+        _git(src, "commit", "-q", "-m", "道具")
+        self.p1 = _git(src, "rev-parse", "HEAD")
+        self.src = src
+        self.set_pin(f"{self.p1}\n")
+
+    def set_pin(self, text, at: str = "main") -> None:
+        _git(self.src, "switch", "-q", at)
+        (self.src / "scripts" / "ci" / "CANONICAL_PIN").write_text(text, encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "印")
+        canon = self.root / "canon"
+        if canon.exists():
+            shutil.rmtree(canon)
+        _git(self.root, "clone", "-q", str(self.src), str(canon))
+        self.canon = canon
+
+    def run_pinned(self, *extra, env: dict | None = None):
+        self.runs += 1
+        self.work = self.root / f"work-{self.runs}"
+        cmd = [sys.executable, "-B", str(RUNNER), str(self.target), "--head", "pr", "--base", "main",
+               "--canonical", str(self.canon), "--python", f"{PYVER}={sys.executable}", "--work", str(self.work), *extra]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=600,
+                              env=dict(os.environ, XDG_CACHE_HOME=str(self.cache), **(env or {})))
+
+    def tools(self) -> Path:
+        return self.cache / "mirumeai" / R.PIN_TOOLS / self.p1
+
+    def test_another_repository_runs_the_tools_of_the_pin(self):
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f"固定の印の commit {self.p1[:12]} の道具で流し直します", p.stdout)
+        want = f"・正本の道具 MirumeAI/.github 固定 {self.p1[:12]}・道具 {self.pinned_blob[:12]}（正本と同じ）・"
+        record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, p.stdout)
+        self.assertIn(want, record[0], "流したのは印の commit の道具（手元の道具ではない）")
+        logs = Path(p.stdout.strip().splitlines()[-1].split("段ごとの記録: ", 1)[1])
+        summary = json.loads((logs / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual((summary["canonical_ref"], summary["canonical"]), ("固定", self.p1))
+        # 取り出した置き場は本人だけ・読むだけ
+        top = self.tools()
+        self.assertEqual(stat.S_IMODE(os.lstat(top.parent).st_mode) & 0o077, 0)
+        self.assertEqual(stat.S_IMODE(os.lstat(top).st_mode), 0o555)
+        tool = top / "scripts" / "ci" / "run_required_verification.py"
+        self.assertEqual(stat.S_IMODE(os.lstat(tool).st_mode), 0o444)
+        self.assertEqual(R._blob_sha(tool.read_bytes()), self.pinned_blob)
+        self.assertFalse(list(top.parent.glob(".tmp-*")), "一時の置き場を残さない")
+        # 2 回目は、 取り出した置き場を照らして使う（取り出し直さない）
+        before = os.lstat(tool).st_mtime_ns
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(os.lstat(tool).st_mtime_ns, before)
+        # 正本の main が印を変えずに進んでも、 同じ固定の道具で流れる
+        _git(self.src, "switch", "-q", "main")
+        (self.src / "README.md").write_text("x\n", encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "進む")
+        _git(self.canon, "fetch", "-q", "origin")
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(want, p.stdout)
+
+    def test_a_passed_ref_is_outside_the_pin(self):
+        p = self.run_pinned("--canonical-ref", "origin/main")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・正本の道具 MirumeAI/.github 固定の外:origin/main ", p.stdout)
+        self.assertIn("門の記録には使えません", p.stdout)
+        self.assertNotIn("の道具で流し直します", p.stdout)
+        self.assertFalse(self.tools().exists(), "固定の外では取り出さない")
+
+    def test_the_canonical_repository_itself_is_not_pinned(self):
+        _git(self.target, "remote", "set-url", "origin", "https://github.com/MirumeAI/.github.git")
+        p = self.run_pinned()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("・正本の道具 MirumeAI/.github origin/main ", p.stdout)
+        self.assertFalse(self.tools().exists())
+
+    def test_a_pin_that_cannot_be_used_stops_before_anything_runs(self):
+        cases = [("形", "A" * 40 + "\n", "固定の印の形が違います"),
+                 ("改行なし", self.p1, "固定の印の形が違います"),
+                 ("2 行", f"{self.p1}\n\n", "固定の印の形が違います"),
+                 ("無い commit", "0" * 40 + "\n", "正本の clone にありません")]
+        for name, text, word in cases:
+            with self.subTest(name):
+                self.set_pin(text)
+                self.assertRefused(self.run_pinned(), word)
+        # main の祖先でない（別の枝の commit）
+        _git(self.src, "switch", "-q", "-c", "side", self.p1)
+        (self.src / "x.txt").write_text("x\n", encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "枝")
+        side = _git(self.src, "rev-parse", "HEAD")
+        self.set_pin(f"{side}\n")
+        _git(self.canon, "fetch", "-q", "origin", "side")
+        self.assertRefused(self.run_pinned(), "祖先ではありません")
+        # 固定を知らない commit（最初の固定の前）
+        _git(self.src, "switch", "-q", "main")
+        _git(self.src, "rm", "-q", "scripts/ci/canonical_pin.py")
+        _git(self.src, "commit", "-q", "-m", "知らない")
+        unaware = _git(self.src, "rev-parse", "HEAD")
+        self.set_pin(f"{unaware}\n")
+        self.assertRefused(self.run_pinned(), "固定の形を知りません")
+        # 印が無い
+        _git(self.src, "rm", "-q", "scripts/ci/CANONICAL_PIN")
+        _git(self.src, "commit", "-q", "-m", "印を消す")
+        _git(self.canon, "fetch", "-q", "origin")
+        self.assertRefused(self.run_pinned(), "固定の印（scripts/ci/CANONICAL_PIN）がありません")
+
+    def test_a_changed_tool_place_stops(self):
+        self.assertEqual(self.run_pinned("--list").returncode, 0)
+        tool = self.tools() / "scripts" / "ci" / "run_required_verification.py"
+        tool.chmod(0o644)
+        tool.write_bytes(tool.read_bytes() + b"# x\n")
+        tool.chmod(0o444)
+        self.assertRefused(self.run_pinned(), "印の commit")
+        self.assertIn("の中身が印の commit と違います", self.run_pinned().stderr)
+        tool.chmod(0o644)
+        tool.write_bytes(tool.read_bytes()[: -len(b"# x\n")])
+        self.assertIn("本人の読むだけの物ではありません", self.run_pinned().stderr, "書ける物は使わない")
+        tool.chmod(0o444)
+        self.assertEqual(self.run_pinned("--list").returncode, 0, "元に戻せば使う")
+        extra = self.tools() / "scripts" / "ci" / "extra.py"
+        os.chmod(extra.parent, 0o755)
+        extra.write_text("x\n", encoding="utf-8")
+        extra.chmod(0o444)
+        os.chmod(extra.parent, 0o555)
+        self.assertIn("は印の commit にありません", self.run_pinned().stderr)
+        os.chmod(extra.parent, 0o755)
+        extra.unlink()
+        os.chmod(extra.parent, 0o555)
+        tool.chmod(0o666)
+        self.assertIn("本人の読むだけの物ではありません", self.run_pinned().stderr)
+        tool.chmod(0o444)
+        self.addCleanup(lambda: R._unlock_tree(self.tools().parent))
+
+    def test_a_pin_changed_while_running_again_stops(self):
+        p = self.run_pinned(env={R.PIN_EXEC_ENV: "f" * 40})
+        self.assertRefused(p, "固定の印が流す間に変わりました")
+        p = self.run_pinned(env={R.PIN_EXEC_ENV: self.p1})
+        self.assertRefused(p, "道具が固定の版の置き場にありません")
+
+    def tearDown(self):
+        base = self.cache / "mirumeai" / R.PIN_TOOLS
+        if base.exists():
+            R._unlock_tree(base)
 
 
 if __name__ == "__main__":

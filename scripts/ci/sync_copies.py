@@ -27,8 +27,8 @@ Branch も無い）と返し、 remote の ref も 1 つも無い Repository は
 `apply` が Repository ごとに行うこと（済んだものは飛ばす。 止まったら、 原因を
 直して同じ命令で続きから）:
 
-  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）を、 正本の main と
-     比べる。 差が無ければ何もしない（`CLAUDE.md` の回帰テストの件数の行は、 #406 で直さなくした。
+  1. clone（済んでいれば fetch）し、 写し（`copy_sync_check.SHARED`）を、 正本の main の固定の印の commit
+     （`scripts/ci/CANONICAL_PIN`。 ほかの Repository の正本の検査の写しの照合が比べる物。 #605）と比べる。 差が無ければ何もしない（`CLAUDE.md` の回帰テストの件数の行は、 #406 で直さなくした。
      ガードの回帰テストが文書の件数と照らさなくなり、 件数は文書に書かない）
   2. Feature の Issue を作る（本文は正本の Issue Form の道具で確かめる）
   3. 作業ツリーに `feature/<Issue 番号>-sync-copies` を作り、 写しを正本の中身に
@@ -149,9 +149,17 @@ ORG = "MirumeAI"
 CANONICAL = ".github"
 REMOTE_BASE = f"https://github.com/{ORG}"
 SHARED = copy_sync_check.SHARED
+#: 組の写し（前の物を持つ Repository に、 後ろの物が無ければ正本から足す。 #604）と、 やめた写し（持つ Repository で消す）
+PAIRS = copy_sync_check.PAIRS
+RETIRED = copy_sync_check.RETIRED
 ALLOW_FILE = copy_sync_check.ALLOW_FILE
 #: ガードの回帰テストの写し（写しの種類の「ガードの回帰テスト」。 前は件数の行を直すかを決めた。 #406 の後は試験が読む）
 GUARD_TEST = "scripts/ci/test_guard_main.sh"
+#: やめた写しを確認なしに流す許可の行。 やめた写しを消す同期で、 `.claude/settings.json` の許可の一覧から外す（写さない道に
+#: 後から物を置くと、 何も照らさずに確認なしで流れる。 前に写しをやめた検査の道具も、 写しと許可の行を段 2 の Pull Request で
+#: 消した。 #530。 #604）。 写しを `.ci-copy-allow` に書いた Repository では外さない
+SETTINGS = ".claude/settings.json"
+RETIRED_RULES = {GUARD_TEST: ("Bash(bash scripts/ci/test_guard_main.sh:*)",)}
 DEFAULT_STATE = Path.home() / ".cache" / "mirumeai" / "sync-copies"
 #: 検査の作業の置き場の既定。 状態の置き場と別の、 短い道（その下で試験が作る Unix ソケットの道を短くする。 #226）
 DEFAULT_WORK = Path.home() / ".cache" / "mirumeai" / "sw"
@@ -185,6 +193,7 @@ WORK_BRANCH = re.compile(r"^feature/[0-9]+-[a-z0-9][a-z0-9-]*$")
 #: 写しも、 各案件で消した後に照合の対象から外した）は写しでない
 KINDS = (
     ("ガード", ".claude/hooks/"),
+    ("Claude Code の設定", SETTINGS),
     ("ガードの回帰テスト", "scripts/ci/test_guard_main.sh"),
     ("据え付けの道具", "deploy/bundle/"),
     ("納品書類の作業場所", "docs/マニュアル_仕様書/"),
@@ -274,7 +283,21 @@ class Runner:
 
 
 # ---------------------------------------------------------------- 正本
+def _canonical_pin_module():
+    """固定の印の部品（`canonical_pin.py`。 この道具と同じ置き場。 #605）。"""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import canonical_pin
+    return canonical_pin
+
+
 class Canonical:
+    """写しの正本。 `commit` は、 正本の main（`main`）の固定の印の commit（#605。 development-docs#1253 の決定 21-1-a）。
+    ほかの Repository の正本の検査は固定の印の commit の道具で流れ、 写しの照合もその commit の写しと比べるので、 写しを
+    その commit の中身に合わせる（正本の main の先の中身に合わせると、 写しの照合が落ちる）。 写しの中身を入れた正本の
+    Pull Request が固定に入るまでは、 印を上げてから同期する。"""
+
     def __init__(self, root: Path, run: Runner, remote_base: "str | None" = None) -> None:
         self.root, self.run = root, run
         if remote_base is not None:
@@ -286,7 +309,15 @@ class Canonical:
                     raise Fatal(f"正本の clone（{root}）の origin が {ORG}/{CANONICAL} ではありません")
         run(["git", "-C", root, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"],
             retries=3, what="正本の fetch")
-        self.commit = run(["git", "-C", root, "rev-parse", "origin/main"]).out.strip()
+        self.main = run(["git", "-C", root, "rev-parse", "origin/main"]).out.strip()
+        cp = _canonical_pin_module()
+        pin = run(["git", "-C", root, "cat-file", "blob", f"{self.main}:{cp.PIN_REL}"], check=False, binary=True)
+        try:
+            self.commit = cp.parse(pin.out if pin.rc == 0 else None)
+        except cp.PinError as e:
+            raise Fatal(f"正本の main の固定の印（{cp.PIN_REL}）を読めません（{e}）") from None
+        if run(["git", "-C", root, "merge-base", "--is-ancestor", self.commit, self.main], check=False).rc != 0:
+            raise Fatal(f"正本の固定の印の commit {self.commit[:12]} が、 正本の main の祖先ではありません")
 
     def blob(self, rel: str) -> "bytes | None":
         r = self.run(["git", "-C", self.root, "show", f"{self.commit}:{rel}"], check=False, binary=True)
@@ -335,7 +366,8 @@ def check_source(gh, canon: Canonical, source: int) -> None:
     info = json.loads(r.out or "{}")
     oid = (info.get("mergeCommit") or {}).get("oid", "")
     if info.get("state") != "MERGED" or not oid or not canon.contains(oid):
-        raise Fatal(f"{ORG}/{CANONICAL}#{source} が正本の main（{canon.commit[:12]}）に入っていません")
+        raise Fatal(f"{ORG}/{CANONICAL}#{source} が正本の main の固定の印の commit（{canon.commit[:12]}）に入っていません"
+                    "（入っていなければ、 固定の印を上げる Pull Request の merge の後に同期する。 #605）")
 
 
 # ---------------------------------------------------------------- 対象の Repository
@@ -425,23 +457,41 @@ def allowed(raw: "bytes | None") -> set:
 @dataclass
 class Analysis:
     main: str
-    files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow
+    files: list = field(default_factory=list)       # (道, 状態)。 same・old・unknown・allow・add・remove
     origins: dict = field(default_factory=dict)     # 道 → 写しの中身を変えた正本の commit（Canonical.origins）
+    rules: list = field(default_factory=list)       # 設定から外す、 やめた写しを確認なしに流す許可の行（#604）
 
     def changes(self) -> list:
-        return [rel for rel, st in self.files if st in ("old", "unknown")]
+        """変える写し（設定の許可の行は含まない。 写しでないので、 正本の中身を書かない）。"""
+        return [rel for rel, st in self.files if st in ("old", "unknown", "add", "remove")]
+
+    def of(self, *states: str) -> list:
+        return [rel for rel, st in self.files if st in states]
+
+    def touched(self) -> list:
+        """変える道（写しと、 許可の行を外す設定）。"""
+        return self.changes() + ([SETTINGS] if self.rules else [])
 
     def needed(self) -> bool:
-        return bool(self.changes())
+        return bool(self.touched())
 
 
 def analyze(t: Target, canon: Canonical, run: Runner) -> Analysis:
     main = run(["git", "-C", t.clone, "rev-parse", "origin/main"]).out.strip()
     a = Analysis(main)
     allow = allowed(blob(run, t.clone, main, ALLOW_FILE))
+    for rel in RETIRED:                                    # やめた写し（持つ Repository で消す。 #604）
+        if blob(run, t.clone, main, rel) is not None:
+            a.files.append((rel, "allow" if rel in allow else "remove"))
     for rel in SHARED:
         cur = blob(run, t.clone, main, rel)
         if cur is None:
+            # 組の写しの後ろの物は、 前の物を持つ Repository に正本から足す（ガードの入口は主の script が無いと全部の命令を
+            # 拒否する。 #604）。 ほかの持っていない写しは足さない
+            if rel not in allow and any(rel == b and blob(run, t.clone, main, f) is not None for f, b in PAIRS):
+                if canon.blob(rel) is None:
+                    raise Stop(f"正本に無い組の写しがあります: {rel}")
+                a.files.append((rel, "add"))
             continue                                       # 持っていない写し
         if rel in allow:
             a.files.append((rel, "allow"))
@@ -460,16 +510,73 @@ def analyze(t: Target, canon: Canonical, run: Runner) -> Analysis:
         known = canon.known(oid)
         a.files.append((rel, "old" if known else "unknown"))
         a.origins[rel] = canon.origins(rel, oid) if known else None
+    # やめた写しを確認なしに流す許可の行（写しを手で消した後に残った行も外す。 写しを .ci-copy-allow に書いた物は残す）
+    rules = [r for rel in RETIRED if rel not in allow for r in RETIRED_RULES.get(rel, ())]
+    raw = blob(run, t.clone, main, SETTINGS) if rules else None
+    if raw is not None:
+        mode = run(["git", "-C", t.clone, "ls-tree", main, "--", SETTINGS]).out.split()[:1]
+        found = settings_rules(raw, rules)
+        if found and mode != ["100644"]:
+            raise Stop(f"設定が普通のファイルではありません（{SETTINGS}）")
+        a.rules = found
     return a
 
 
+def settings_rules(raw: bytes, rules) -> list:
+    """設定の許可の一覧にある行。"""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Stop(f"設定（{SETTINGS}）を JSON として読めません") from None
+    allow = d.get("permissions", {}).get("allow", []) if isinstance(d, dict) and isinstance(d.get("permissions"), dict) \
+        else []
+    return [r for r in rules if isinstance(allow, list) and r in allow]
+
+
+def drop_rules(raw: bytes, rules: list) -> bytes:
+    """設定から許可の行を 1 行ずつ外す（ほかの行と書き方は変えない）。 1 行の形（`"<行>",` だけの行が 1 つ）か、 一覧の
+    最後の要素の形（`"<行>"` だけの行が 1 つで、 すぐ前の行の末尾が `,`。 その行を消し、 すぐ前の行の末尾の `,` だけを
+    消す。 #617）で外せないとき・外した後が許可の一覧から行を除いただけの中身にならないときは止める（手で外す）。"""
+    text = raw.decode("utf-8")
+    before = json.loads(text)
+    for rule in rules:
+        lines = text.splitlines(keepends=True)
+        word = r"[ \t]*" + re.escape(json.dumps(rule))
+        one = [k for k, ln in enumerate(lines) if re.fullmatch(word + r",[ \t]*\r?\n", ln)]
+        last = [k for k, ln in enumerate(lines) if re.fullmatch(word + r"[ \t]*\r?\n", ln)]
+        if len(one) == 1 and not last:
+            del lines[one[0]]
+        elif len(last) == 1 and not one and last[0] > 0 and re.search(r",[ \t]*\r?\n\Z", lines[last[0] - 1]):
+            k = last[0]
+            lines[k - 1] = re.sub(r",([ \t]*\r?\n)\Z", r"\1", lines[k - 1])
+            del lines[k]
+        else:
+            raise Stop(f"設定（{SETTINGS}）の許可の行（{rule}）を、 1 行の形で外せません。 この道具の外で、 手で外してください")
+        text = "".join(lines)
+    try:
+        after = json.loads(text)
+    except ValueError:
+        after = None
+    want = json.loads(json.dumps(before))
+    want["permissions"]["allow"] = [r for r in want["permissions"]["allow"] if r not in rules]
+    if after != want:
+        raise Stop(f"設定（{SETTINGS}）の許可の行を外すと、 ほかの所も変わります。 この道具の外で、 手で外してください")
+    return text.encode("utf-8")
+
+
 def describe(a: Analysis) -> str:
-    n = {s: [r for r, st in a.files if st == s] for s in ("same", "old", "unknown", "allow")}
+    n = {s: [r for r, st in a.files if st == s] for s in ("same", "old", "unknown", "allow", "add", "remove")}
     parts = [f"同じ {len(n['same'])}"]
     if n["old"]:
         parts.append(f"前の正本 {len(n['old'])}（{'・'.join(n['old'])}）")
     if n["unknown"]:
         parts.append(f"正本の履歴に無い中身 {len(n['unknown'])}（{'・'.join(n['unknown'])}）")
+    if n["add"]:
+        parts.append(f"組で足す {len(n['add'])}（{'・'.join(n['add'])}）")
+    if n["remove"]:
+        parts.append(f"やめた写しを消す {len(n['remove'])}（{'・'.join(n['remove'])}）")
+    if a.rules:
+        parts.append(f"設定の許可の行を外す {len(a.rules)}")
     if n["allow"]:
         parts.append(f"対象外 {len(n['allow'])}")
     head = "同期が要る" if a.needed() else "同期は要らない"
@@ -495,7 +602,7 @@ def origin_lines(a: Analysis) -> list:
     そのファイルに触れていないときも、 Reviewer と門の記録が中身の出どころの門の記録をたどれるように。"""
     lines = []
     state = dict(a.files)
-    for rel in a.changes():
+    for rel in a.of("old", "unknown"):
         items = a.origins.get(rel)
         if items:
             lines.append(f"  - `{rel}`: {'・'.join(_origin(i) for i in items)}")
@@ -521,9 +628,27 @@ def origin_bare_commits(a: Analysis) -> list:
                               if not number))
 
 
+def change_lines(a: Analysis, done: bool) -> list:
+    """変えた写しの行（置き換える・組で足す・やめた写しを消す）。 done: 済んだ形の文（Pull Request の本文）"""
+    out = []
+    if a.of("old", "unknown"):
+        out.append(f"- 写し（{_list(a.of('old', 'unknown'))}）を正本の中身に置き換え{'た（バイトで同じ）' if done else 'る'}")
+    if a.of("add"):
+        out.append(f"- 組の写し（{_list(a.of('add'))}）を正本から足{'した' if done else 'す'}（ガードの入口と主の script の組。"
+                   f"`{ORG}/{CANONICAL}#604`）")
+    if a.of("remove"):
+        out.append(f"- やめた写し（{_list(a.of('remove'))}）を消{'した' if done else 'す'}（正本の検査だけが使う。"
+                   f"MirumeAI/development-docs#1253 の決定 25-a。`{ORG}/{CANONICAL}#604`）")
+    if a.rules:
+        out.append(f"- やめた写しを確認なしに流す許可の行（{_list(a.rules)}）を `{SETTINGS}` から外{'した' if done else 'す'}"
+                   f"（写さない道に後から物を置くと、確認なしに流れる。`{ORG}/{CANONICAL}#530` と同じ扱い。"
+                   f"`{ORG}/{CANONICAL}#604`）")
+    return out
+
+
 def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
-    ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
-    change = [f"- 写し（{_list(a.changes())}）を正本の中身に置き換える"] if a.changes() else []
+    ref = f"`{ORG}/{CANONICAL}` の main の固定の印の commit {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
+    change = change_lines(a, False)
     change += origin_lines(a)
     return "\n".join([
         "### 目的", "", f"共通のファイルの写しを、正本（{ref}）に合わせる。", "",
@@ -541,7 +666,7 @@ def issue_body(a: Analysis, canon: Canonical, source: int) -> str:
 def scope(a: Analysis) -> str:
     """変えた写しの種類から、 影響範囲の文を作る。"""
     kinds = []
-    for rel in a.changes():
+    for rel in a.touched():
         kind = next((k for k, prefix in KINDS if rel.startswith(prefix)), "共通のファイル")
         if kind not in kinds:
             kinds.append(kind)
@@ -554,7 +679,7 @@ def pr_title(subject: str, source: int) -> str:
 
 def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
             rv_line: str, overwritten: list, footer: str, first: str = "") -> str:
-    ref = f"`{ORG}/{CANONICAL}` の main {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
+    ref = f"`{ORG}/{CANONICAL}` の main の固定の印の commit {canon.commit[:12]}。`{ORG}/{CANONICAL}#{source}`"
     purpose = f"共通のファイルの写しを、正本（{ref}）に合わせる。"
     related = f"`{ORG}/{CANONICAL}#{source}`"
     # Reviewer には、 名指しした `--source` だけでなく、 中身を入れた正本の Pull Request をそれぞれ確かめてもらう
@@ -570,7 +695,13 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
                   f"（{'・'.join(f'`{ORG}/{CANONICAL}#{n}`' for n in others)}）それぞれの門の記録がある")
     else:
         gates += "の門の記録がある"
-    lost = [rel for rel in a.changes() if not a.origins.get(rel)]
+    lost = [rel for rel in a.of("old", "unknown") if not a.origins.get(rel)]
+    moved = a.of("add", "remove") + ([SETTINGS] if a.rules else [])
+    if moved:
+        # 足す写し・消す写し・設定の許可の行は、 写しの中身の置き換えでない。 `gate --sync` は、 決まった 3 つの形だけを
+        # 照らして通す（2026-12-23 の利用者の決定 27-a。 #604・#611）
+        gates += (f"・写しの中身の置き換えでない差（{_list(moved)}）は、決まった 3 つの形（組の写しを足す・やめた写しを消す・"
+                  "その許可の行を設定から外す。2026-12-23 の利用者の決定 27-a）だけで、`gate --sync` がその形を照らす")
     if lost:
         # 前の写しの版が分からず、 写す中身を入れた正本の Pull Request を挙げられないので、 その門の記録をたどれない。
         # 差の説明で門の記録に代えず、 同期の扱いから外す（#354。 #353 の Reviewer B の MAJOR 1 と同じ考え）
@@ -593,8 +724,7 @@ def pr_body(issue: int, a: Analysis, canon: Canonical, source: int,
         purpose += (f"同期を始めた後に正本の main が進んだ（{first[:12]} → {canon.commit[:12]}）ので、"
                     "その間に main に入った正本の Pull Request の変更も含む。")
         related += f"と、正本の main の {first[:12]}..{canon.commit[:12]} の変更"
-    change = ([f"- この Repository が持つ写し（{_list(a.changes())}）を正本の中身に置き換えた（バイトで同じ）"]
-              if a.changes() else [])
+    change = change_lines(a, True)
     change += origin_lines(a)
     if overwritten:
         change.append(f"- **正本の履歴に無い中身を置き換えた**: {_list(overwritten)}（`--overwrite-unknown`）")
@@ -919,17 +1049,37 @@ def bring_main(run: Runner, wt: Path) -> None:
 
 
 def write_changes(ctx: Ctx, t: Target, a: Analysis, wt: Path) -> list:
-    """写しを正本の中身にする。 変えた道を返す。"""
+    """写しを正本の中身にする（組の写しは足し、 やめた写しは消す。 #604）。 変えた道を返す。"""
     touched = []
+    remove = set(a.of("remove"))
     for rel in a.changes():
-        if (wt / rel).is_symlink():
+        if (wt / rel).is_symlink() and rel not in remove:
             raise Stop(f"写しのファイルが symlink です（{rel}）")
     for rel in a.changes():
-        want = ctx.canon.blob(rel)
         p = wt / rel
-        if p.read_bytes() != want:
+        if rel in remove:
+            if p.is_symlink() or p.exists():
+                p.unlink()
+                touched.append(rel)
+            continue
+        want = ctx.canon.blob(rel)
+        if not p.exists():
+            if not p.parent.is_dir() or p.parent.is_symlink():
+                raise Stop(f"組の写しを足す dir がありません（{rel}）")
             p.write_bytes(want)
             touched.append(rel)
+        elif p.read_bytes() != want:
+            p.write_bytes(want)
+            touched.append(rel)
+    if a.rules:
+        p = wt / SETTINGS
+        if p.is_symlink() or not p.is_file():
+            raise Stop(f"設定が普通のファイルではありません（{SETTINGS}）")
+        raw = p.read_bytes()
+        new = drop_rules(raw, settings_rules(raw, a.rules))
+        if new != raw:
+            p.write_bytes(new)
+            touched.append(SETTINGS)
     return touched
 
 
@@ -1003,6 +1153,9 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
     if "（正本と同じ）" not in line:
         raise Stop(f"Required Verification の道具が正本の main と違います（記録: {log}）。"
                    " 正本の clone を main にしてから流し直してください")
+    if f"・正本の道具 {ORG}/{CANONICAL} {_canonical_pin_module().PIN_WORD} " not in line:
+        raise Stop(f"Required Verification の記録が、 正本の固定の印の版の道具の物ではありません（記録: {log}。 #605）。"
+                   " 正本の clone を main にしてから、 --canonical-ref を渡さずに流し直してください")
     m = re.search(r"試験 ([0-9]+) 件・飛ばした試験 ([0-9]+) 件", line)
     summary = f"試験 {m.group(1)} 件・飛ばした {m.group(2)} 件" if m else "件数は記録の行に無い"
     # 門に渡せる記録（PASS・基準を含む・道具が正本と同じ）のときだけ、 伏せていない記録を残す（#383）
@@ -1143,7 +1296,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     if touched:
         msg = ctx.run_dir / "bodies" / f"{t.alias}-commit.txt"
         msg.write_text(f"{pr_title(ctx.subject, ctx.source)}\n\n"
-                       f"- 写しを正本（{ORG}/{CANONICAL} の main {ctx.canon.commit[:12]}）の中身にする\n"
+                       f"- 写しを正本（{ORG}/{CANONICAL} の main の固定の印の commit {ctx.canon.commit[:12]}）の中身にする\n"
                        + ("\n" + "\n".join(ctx.trailers) + "\n" if ctx.trailers else ""), encoding="utf-8")
         run(["git", "-C", wt, "add", "--", *touched])
         run(["git", "-C", wt, "commit", "-q", "-F", msg], what="commit")
@@ -1154,7 +1307,7 @@ def apply_one(ctx: Ctx, t: Target, a: Analysis) -> str:
     diff = [f for f in run(["git", "-C", wt, "diff", "-z", "--name-only", "origin/main...HEAD"]).out.split("\0") if f]
     if not diff:
         return (f"差が無い（Issue #{st['issue']} と、 作っていれば Pull Request を、 確かめてから閉じてください）")
-    expected = set(SHARED)
+    expected = set(SHARED) | set(RETIRED) | ({SETTINGS} if a.rules else set())
     extra = sorted(set(diff) - expected)
     if extra:
         # 道に案件の言葉が入りうるので、 画面には数だけを出す
@@ -1418,7 +1571,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         say(f"知らない別名: {', '.join(sorted(unknown_only))}", err=True)
         return 2
     targets = [t for t in targets if not only or t.alias in only]
-    say(f"正本: {ORG}/{CANONICAL} の main {canon.commit[:12]}")
+    say(f"正本: {ORG}/{CANONICAL} の main {canon.main[:12]} の固定の印の commit {canon.commit[:12]}（写しを合わせる中身。 #605）")
 
     if args.cmd == "apply":
         run_dir.mkdir(parents=True, exist_ok=True)

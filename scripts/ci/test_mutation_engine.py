@@ -8,7 +8,9 @@ Verification と各 Core の試験の段で流し、 各 Core の変異の job �
 
 守ること（小さな偽のリポジトリで確かめる）:
   ・壊す前から落ちる検査があれば、 壊さずに失敗を返し、 どれが落ちたかを言う。 通る検査なら壊して確かめる。
-    まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前を出す（subTest の値は出さない。 #388）
+    まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行で落ちた試験の名前を出す（subTest の値は出さない。 #388）。
+    まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（ファイル・行・関数と例外の名前）も出し、 試験の中の値と文は
+    出さず、 手元の道は記号にする（#625）。 外から止める試験は、 落ちたら仕組みの出力の末尾と終了コードを失敗の文に出す
   ・通ってしまった行・壊す対象が見つからない行・壊す先のファイルが無い行は失敗。 通ってしまった行は、 何が
     起きたのか（出力の末尾）を出す。 行ごとに写しを元へ戻す。 検査ごとの一時の作業ルートを渡して消し、
     バイトコードを書かせない。 `script:` の `.sh` は bash で流す
@@ -107,6 +109,12 @@ class _Repo:
         self.addCleanup(td.cleanup)
         self.tmp = Path(td.name)
         self.repo = self.tmp / "repo"
+        # 正本の検査の道具の段の中で流しても、 道具の機械の混み具合の測りで上限を延ばさない（#607。 延ばす試験は
+        # StretchTest が自分の測りを置く）
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(E.LOAD_ENV, None)
         self.write("pkg/__init__.py", "")
         self.write("pkg/guard.py", GUARD)
         self.write("test_guard.py", TEST_GUARD)
@@ -175,6 +183,65 @@ class BaselineTest(_Repo, unittest.TestCase):
         self.assertNotIn("value_of_the_test", out, "subTest の値を出した")
         # 名前の行が無ければ、 無いと言う（合否は変えない）
         self.assertIn("落ちた試験の行（FAIL:・ERROR:）が無い", E._failed_together([]))
+
+    def test_checks_that_fail_only_together_record_where_they_failed(self) -> None:
+        """まとめて流すと落ち 1 つずつなら通るときは、 まとめた実行の終了コードと、 落ちた試験ごとの落ちた所（写しの中の
+        ファイル・行・関数）と例外の名前を出す。 例外の文・assert の文・subTest の値は出さない（#625）。"""
+        self.write("test_pair_a.py", "import builtins\nimport unittest\n\n\nclass A(unittest.TestCase):\n"
+                                     "    def test_a(self):\n        builtins.mirume_pair = True\n")
+        self.write("test_pair_b.py", "import builtins\nimport unittest\n\n\nclass B(unittest.TestCase):\n"
+                                     "    def test_b(self):\n"
+                                     "        with self.subTest(value='value_of_the_test'):\n"
+                                     "            self.assertFalse(getattr(builtins, 'mirume_pair', False), 'text_of_the_assert')\n\n"
+                                     "    def test_c(self):\n"
+                                     "        if getattr(builtins, 'mirume_pair', False):\n"
+                                     "            raise RuntimeError('text_of_the_error')\n")
+        rows = [("守り 1: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_a"),
+                ("守り 2: 負の数も通す", "pkg/guard.py", "return x > 0", "return True", "test_pair_b")]
+        code, out = self.main(rows=rows)
+        self.assertEqual(code, 1, out)
+        self.assertIn("      | まとめた実行の終了コード 1。 落ちた所（試験の中の値と文は出さない。 手元の道は記号）:\n", out)
+        self.assertRegex(out, r"      \| ERROR: test_c \(test_pair_b\.B[.a-z_]*\)\n(      \|   .*\n)*"
+                              r"      \|   <写し>/test_pair_b\.py:12（test_c）\n      \|   → RuntimeError\n")
+        self.assertRegex(out, r"      \| FAIL: test_b \(test_pair_b\.B[.a-z_]*\)\n(      \|   .*\n)*"
+                              r"      \|   <写し>/test_pair_b\.py:8（test_b）\n      \|   → AssertionError\n")
+        for word in ("text_of_the_error", "text_of_the_assert", "value_of_the_test", str(self.tmp), tempfile.gettempdir()):
+            self.assertNotIn(word, out, "試験の中の文と値・手元の道を出した")
+
+    def test_failure_places_keep_only_places_and_names(self) -> None:
+        """落ちた所は、 試験ごとに内側から 12 まで・試験は 10 件まで。 道は記号にし、 例外の文は出さない（#625）。"""
+        sep, dash = "=" * 70, "-" * 70
+        copy = self.tmp / "copy"
+        inner = [f'  File "{copy}/pkg/m{i}.py", line {i + 1}, in f{i}\n    secret_line_{i}()' for i in range(20)]
+        block = "\n".join([sep, "ERROR: test_x (pkg.test_m.T) [secret_subtest] (value=1)", dash,
+                           "Traceback (most recent call last):",
+                           f'  File "{sys.prefix}/lib/subprocess.py", line 5, in wait\n    x()',
+                           '  File "/elsewhere/deep/tool.py", line 7, in run\n    y()',
+                           '  File "relative/mod.py", line 9, in g\n    z()',
+                           *inner, "subprocess.TimeoutExpired: Command 'secret_command' timed out after 20 seconds",
+                           "secret_continued_line: more", "",
+                           "During handling of the above exception, another exception occurred:", "",
+                           "Traceback (most recent call last):",
+                           f'  File "{copy}/pkg/test_m.py", line 3, in test_x\n    w()',
+                           "AssertionError: secret_assert", ""])
+        got = E.failure_places(block + "\n" + dash + "\nRan 1 test in 0.1s\n", copy)
+        self.assertEqual(got[0], "ERROR: test_x (pkg.test_m.T)")
+        self.assertEqual(len(got), 1 + E.PLACES_FRAMES + 1, got)
+        self.assertEqual(got[-2], "  <写し>/pkg/test_m.py:3（test_x）")
+        self.assertEqual(got[-1], "  → subprocess.TimeoutExpired → AssertionError")
+        self.assertIn("  <写し>/pkg/m19.py:20（f19）", got)
+        self.assertNotIn("  <写し>/pkg/m0.py:1（f0）", got, "内側から 12 までにしていない")
+        self.assertNotIn("secret", "\n".join(got))
+        self.assertNotIn(str(copy), "\n".join(got))
+        # Python の置き場・ほかの絶対の道・相対の道
+        few = E.failure_places(block.replace("\n".join(inner) + "\n", ""), copy)
+        self.assertIn("  <python>/lib/subprocess.py:5（wait）", few)
+        self.assertIn("  <道>/tool.py:7（run）", few)
+        self.assertIn("  relative/mod.py:9（g）", few)
+        # 試験は 10 件まで
+        many = E.failure_places("\n".join([block] * 12), copy)
+        self.assertEqual(sum(1 for ln in many if ln.startswith("ERROR: ")), E.PLACES_TESTS)
+        self.assertEqual(many[-1], "（ほかに落ちた試験の所は出さない。 10 件まで）")
 
     def test_a_check_that_passes_is_still_used_to_break(self) -> None:
         code, out = self.main("test_guard")
@@ -376,6 +443,131 @@ def _left(pids: "list[int]", secs: float = 1.0) -> "list[int]":
         time.sleep(0.05)
 
 
+class StretchTest(_Repo, unittest.TestCase):
+    """**機械が混んでいる間は、 行の上限（壊す前の確かめの上限も）を延ばす**（#607）。 倍は、 正本の検査の道具が段に
+    環境変数 `LOAD_ENV` で渡す測りのファイルの、 上限を数え始めてから後の回の倍の平均で、 3 倍まで（道具が job と段の
+    上限を延ばすのと同じ決め方）。 環境変数・ファイル・測りが無い・混んでいないときは延ばさない。 延ばした倍と根拠を
+    出し、 合否は変えない（守りの不合格は不合格、 延ばした上限で止めた行は時間で止めた行）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.load = self.tmp / "load.json"
+        self.pids = self.tmp / "pids.txt"
+        self.addCleanup(self.kill_left)
+
+    def kill_left(self) -> None:
+        if self.pids.exists():
+            for pid in [int(n) for n in self.pids.read_text(encoding="utf-8").split()]:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+
+    def publish(self, rows: list, cap: float = 3.0, cpus: int = 16) -> None:
+        """測りのファイル（道具が書く形）を置いて、 環境変数で名指しする。 rows は [測った時刻, 倍, load average, 探りの遅れ]。"""
+        doc = {"cap": cap, "cpus": cpus, "every": 5.0, "samples": rows}
+        self.load.write_text(json.dumps(doc), encoding="utf-8")
+        os.environ[E.LOAD_ENV] = str(self.load)
+
+    def busy(self, factor: float) -> None:
+        """これから始める上限に数える測りを 1 回置く（時刻は先にする）。"""
+        self.publish([[time.monotonic() + 3600, factor, 40.0, 1.2]])
+
+    def test_without_the_samples_nothing_is_stretched(self) -> None:
+        """環境変数が無い・ファイルが無い・読めない・混んでいない（どの回も 1）ときは 1（今の上限のまま）。"""
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.assertEqual(E.time_stretch(0.0)["samples"], 0)
+        os.environ[E.LOAD_ENV] = str(self.tmp / "none.json")
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.load.write_text("{", encoding="utf-8")
+        os.environ[E.LOAD_ENV] = str(self.load)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 1.0)
+        self.publish([[10.0, 1.0, 4.0, 1.0], [20.0, 1.0, None, None]])
+        st = E.time_stretch(0.0)
+        self.assertEqual((st["factor"], st["samples"]), (1.0, 2))
+        self.assertEqual(E.stretch_words(E.limit_record(180.0, st, 10.0)), "")
+
+    def test_the_factor_is_the_mean_of_the_samples_after_the_start(self) -> None:
+        """上限を数え始めてから後の回の倍の平均。 前の回は使わない。"""
+        self.publish([[100.0, 3.0, 48.0, None], [300.0, 2.0, 32.0, 1.5], [400.0, 1.0, 4.0, 1.1]])
+        st = E.time_stretch(200.0)
+        self.assertEqual((st["factor"], st["samples"], st["cpus"]), (1.5, 2, 16))
+        self.assertAlmostEqual(st["load"], 18.0)
+        self.assertAlmostEqual(st["probe"], 1.3)
+        self.assertEqual(E.time_stretch(50.0)["factor"], 2.0)
+        self.assertEqual(E.time_stretch(500.0)["factor"], 1.0)
+
+    def test_the_factor_is_capped(self) -> None:
+        """どれほど混んでいても 3 倍まで（道具の上限が小さければ、 その値まで）。"""
+        self.assertEqual(E.STRETCH_MAX, 3.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]])
+        self.assertEqual(E.time_stretch(0.0)["factor"], 3.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]], cap=2.0)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 2.0)
+        self.publish([[10.0, 40.0, 1600.0, 40.0]], cap=9.0)
+        self.assertEqual(E.time_stretch(0.0)["factor"], 3.0)
+
+    def test_a_stuck_check_stops_at_the_stretched_limit(self) -> None:
+        """延ばした上限（0.5 秒 × 2 倍 = 1 秒）で待つのをやめる。 早く終わる検査は待たない。"""
+        self.busy(2.0)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        t0 = time.monotonic()
+        stopped, rec = E.wait_stretched(proc, 0.5, every=0.1)
+        took = time.monotonic() - t0
+        self.assertTrue(stopped)
+        self.assertGreaterEqual(took, 0.95)
+        self.assertLess(took, 6)
+        self.assertEqual((rec["base"], rec["factor"], rec["allowed"], rec["over_base"]), (0.5, 2.0, 1.0, True))
+        quick = subprocess.Popen([sys.executable, "-c", "pass"])
+        stopped, rec = E.wait_stretched(quick, 30.0, every=0.1)
+        self.assertFalse(stopped)
+        self.assertEqual(quick.returncode, 0)
+        self.assertFalse(rec["over_base"])
+
+    def slow_test(self, secs: float) -> None:
+        """いつも secs 秒かかり、 守りを壊すと落ちる試験。"""
+        self.write("test_slow.py", "import time\nimport unittest\nfrom pkg.guard import ok\n\n\n"
+                                   "class T(unittest.TestCase):\n"
+                                   "    def test_negative_is_refused(self):\n"
+                                   f"        time.sleep({secs})\n"
+                                   "        self.assertFalse(ok(-1))\n")
+
+    def test_a_slow_row_on_a_busy_machine_runs_on_and_is_reported(self) -> None:
+        """行の上限 1.5 秒・混み具合 3 倍なら、 2.5 秒の行（と壊す前の確かめ）を止めずに流し、 延ばした倍と根拠を出す。
+        混んでいなければ、 同じ行は時間で止める。"""
+        self.slow_test(2.5)
+        code, out = self.main(check="test_slow", row_timeout=1.5)
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        self.busy(3.0)
+        code, out = self.main(check="test_slow", row_timeout=1.5)
+        self.assertEqual(code, 0, out)
+        self.assertIn("行 1 つの上限: 1.5 秒（機械が混んでいる間は、 正本の検査の道具の測りで 3 倍まで延ばす。 #607）", out)
+        self.assertRegex(out, r"\n  OK  守り: 負の数も通す → test_slow は落ちた（[0-9.]+ 秒）\n"
+                              r"        行 1 つの上限 1\.5 秒を超えて流した（上限 1\.5 秒を、 機械の混み具合で 3\.00 倍の "
+                              r"\d+ 秒に延ばした。 流している間の 1 回の測りの平均: load average 40\.0・CPU 16・"
+                              r"探りの遅れ 1\.20 倍。 3 倍で頭打ち）\n")
+        self.assertIn("\n機械の混み具合で行の上限を延ばして流した行: 1 件（延ばす前の上限 1.5 秒を超えた。", out)
+        self.assertEqual(set(E.seconds_of([out])[0]), {"test_slow"}, "秒の表を作る道具が行を読めない")
+        self.assertNotIn("時間の上限", out)
+
+    def test_a_stopped_row_on_a_busy_machine_names_the_stretched_limit(self) -> None:
+        """延ばした上限（1 秒 × 2 倍）でも終わらない行は時間で止め（合格にしない）、 延ばした倍と根拠を名指しする。"""
+        self.write("test_hang.py", _hang_test(self.pids, 10))
+        self.busy(2.0)
+        rows = [("守り: 長く止まる", "pkg/guard.py", "return x > 0", "return True", "test_hang")]
+        with mock.patch.object(E, "STOP_GRACE", 0.5):
+            code, out = self.main(rows=rows, row_timeout=1.0)
+        self.assertEqual(code, E.STOPPED_EXIT, out)
+        m = re.search(r"  TO  守り: 長く止まる → test_hang は\*\*時間で止めた\*\*（([0-9.]+) 秒。 行 1 つの上限 1 秒）", out)
+        self.assertIsNotNone(m, out)
+        self.assertGreaterEqual(float(m.group(1)), 1.9, out)
+        self.assertLess(float(m.group(1)), 10, out)
+        self.assertIn("  守り: 長く止まる: test_hang は 2 秒を過ぎたので止めた（上限 1 秒を、 機械の混み具合で 2.00 倍の"
+                      " 2 秒に延ばした。 流している間の 1 回の測りの平均: load average 40.0・CPU 16・探りの遅れ 1.20 倍）"
+                      "（守りを確かめていない）", out)
+        self.assertNotIn("時間の上限", out)
+
+
 class StopTest(_Repo, unittest.TestCase):
     """行ごとの時間の上限（#475）。 長く止まった行は、 処理の組（子の子も）ごと止めて名指しし、 落ちた・通ってしまったと
     分けて数え、 残りの行を流し、 合格にしない（守りの不合格が無ければ終了コード 3、 あれば 1）。 壊す前の確かめも同じ。"""
@@ -516,12 +708,19 @@ class SignalTest(_Repo, unittest.TestCase):
         self.write("test_hang.py", _hang_test(pids, 10))
         temp = self.tmp / "temp"
         temp.mkdir()
-        proc = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ENGINE), str(self.repo)],
-                                env={**os.environ, "TMPDIR": str(temp)}, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+        # 仕組みの出力は、 落ちたときに失敗の文へ出す（まとめて流したときだけ落ちたときに、 原因を追うため。 #625）
+        said = self.tmp / "driver.txt"
+        with open(said, "wb") as fh:
+            proc = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ENGINE), str(self.repo)],
+                                    env={**os.environ, "TMPDIR": str(temp)}, stdout=fh, stderr=subprocess.STDOUT)
 
         def started() -> "list[int]":
             return [int(n) for n in pids.read_text(encoding="utf-8").split()] if pids.exists() else []
+
+        def why(what: str) -> str:
+            lines = said.read_text(encoding="utf-8", errors="replace").splitlines() if said.exists() else []
+            return (f"{what}（終了コード {proc.poll()}・始めてから {time.monotonic() - t0:.1f} 秒）。 仕組みの出力の末尾:\n"
+                    + "\n".join(lines[-20:]))
 
         def kill_left() -> None:
             for pid in [proc.pid, *started()]:
@@ -529,12 +728,18 @@ class SignalTest(_Repo, unittest.TestCase):
                     os.kill(pid, signal.SIGKILL)
             proc.wait()
         self.addCleanup(kill_left)
-        end = time.monotonic() + 30
+        t0 = time.monotonic()
+        end = t0 + 30
         while len(started()) < 2 and proc.poll() is None and time.monotonic() < end:
             time.sleep(0.05)
-        self.assertEqual(len(started()), 2, "止まる検査が始まらなかった")
+        self.assertEqual(len(started()), 2, why("止まる検査が始まらなかった"))
         proc.send_signal(signal.SIGTERM)
-        self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+        sent = time.monotonic()
+        try:
+            code = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail(why(f"SIGTERM から {time.monotonic() - sent:.1f} 秒たっても終わらない"))
+        self.assertEqual(code, 128 + signal.SIGTERM, why(f"SIGTERM から {time.monotonic() - sent:.1f} 秒で終わった"))
         self.assertEqual(_left(started()), [], "外から止めたのに、 検査の処理の組が残った")
         self.assertEqual(list(temp.iterdir()), [], "外から止めたのに、 一時のフォルダ（写し）を残した")
 
@@ -583,7 +788,7 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
     "scripts/ci/test_scoped_check.py", "scripts/ci/test_secret_scan.py", "scripts/ci/test_sync_copies.py",
-    "scripts/ci/test_version_format.py",
+    "scripts/ci/test_version_format.py", "scripts/ci/test_merge_queue.py",
     "deploy/bundle/test_install_set.py", "deploy/bundle/test_install_venvs.py", "dev/test_make_venvs.py",
     "scripts/ci/test_guard_main.sh")
 #: 正本で、 git を字で書く試験を探す置き場（試験は `test_*.py`・`test_*.sh`。 #292）
@@ -597,7 +802,7 @@ GIT_USE = re.compile(r"""["'](?:[\w./-]*/)?git["']|"""
 GIT_LOCATION_TOOLS = ("scripts/ci/sync_copies.py", "scripts/ci/new_customer_repo.py", "scripts/ci/gate_record.py",
                       "scripts/ci/run_required_verification.py", "scripts/ci/case_cleanup.py", "scripts/ci/case_cache.py",
                       "scripts/ci/evaluation_record_check.py", "scripts/ci/standard_layout_check.py",
-                      "scripts/ci/case_mutation.py")
+                      "scripts/ci/case_mutation.py", "scripts/ci/merge_queue.py")
 
 
 def _is_canonical(root: Path) -> bool:

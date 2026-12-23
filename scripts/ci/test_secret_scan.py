@@ -70,6 +70,8 @@ def guard_root(td: str, hook: "str | None" = None) -> Path:
     if hook is None:
         hook = (HERE.parents[1] / ".claude" / "hooks" / "guard-main.sh").read_text(encoding="utf-8")
     (hook_dir / "guard-main.sh").write_text(hook, encoding="utf-8")
+    # 入口は隣の主の script を流す（入口と主の組。 #597）
+    shutil.copy(HERE.parents[1] / ".claude" / "hooks" / "guard_main.py", hook_dir / "guard_main.py")
     # 回帰テストは、 呼び出し側の .claude/settings.json のフックも確かめる
     shutil.copy(HERE.parents[1] / ".claude" / "settings.json", root / ".claude")
     return root

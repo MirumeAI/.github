@@ -1479,7 +1479,9 @@ def _origins(canon: str, rel: str, old: "str | None", prefix) -> "list | None":
 def _dropped_rules(before: bytes, after: bytes, rules) -> list:
     """設定（`.claude/settings.json`）の差が、 決まった許可の行（`rules`。 写しの同期の道具の `RETIRED_RULES`）を 1 行ずつ
     外しただけか（#611。 決定 27-a の (3)）。 外した行を返す。 ほかの行は 1 字でも違えば、 外した行が `"<行>",` だけの行で
-    ない・決まった行でない・同じ行を 2 回外した・外した後の中身が許可の一覧から行を除いただけでなければ SyncMiss。"""
+    ない・決まった行でない・同じ行を 2 回外した・外した後の中身が許可の一覧から行を除いただけでなければ SyncMiss。 一覧の
+    最後の要素の形（外した 1 行が `"<行>"` だけの行で、 ほかの変化はすぐ前の行の末尾の `,` を外しただけ）も受ける
+    （(3) の中の形。 #617）。"""
     name = "`.claude/settings.json`"
     try:
         b_txt, a_txt = before.decode("utf-8"), after.decode("utf-8")
@@ -1487,21 +1489,31 @@ def _dropped_rules(before: bytes, after: bytes, rules) -> list:
     except (UnicodeDecodeError, ValueError):
         raise SyncMiss(f"(a) {name} を JSON として読めません") from None
     bl, al = b_txt.splitlines(keepends=True), a_txt.splitlines(keepends=True)
-    dropped, j = [], 0
-    for line in bl:                                        # 後の行の並びが、 前の行の並びから行を外しただけか
-        if j < len(al) and al[j] == line:
-            j += 1
-        else:
-            dropped.append(line)
-    if j != len(al) or not dropped:
-        raise SyncMiss(f"(a) {name} の差が、決まった許可の行を外すだけではありません（ほかの行も変わる）")
     out = []
-    for line in dropped:
-        rule = next((r for r in rules if re.fullmatch(r"[ \t]*" + re.escape(json.dumps(r)) + r",[ \t]*\r?\n", line)),
-                    None)
-        if rule is None or rule in out:
-            raise SyncMiss(f"(a) {name} から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません")
-        out.append(rule)
+    # 一覧の最後の要素の形（#617）: 外した 1 行が `"<行>"` だけの行（後ろに `,` が無い）で、 ほかの変化は、 すぐ前の行の
+    # 末尾の `,` を外しただけ（前と後で、 その 2 行のほかの行はバイトまで同じ）
+    for k in range(1, len(bl)) if len(bl) == len(al) + 1 else ():
+        tail = re.fullmatch(r"(.*),([ \t]*\r?\n)", bl[k - 1], re.S)
+        rule = next((r for r in rules if re.fullmatch(r"[ \t]*" + re.escape(json.dumps(r)) + r"[ \t]*\r?\n", bl[k])), None)
+        if tail and rule is not None and al[k - 1] == tail[1] + tail[2] and bl[:k - 1] == al[:k - 1] \
+                and bl[k + 1:] == al[k:]:
+            out = [rule]
+            break
+    if not out:
+        dropped, j = [], 0
+        for line in bl:                                    # 後の行の並びが、 前の行の並びから行を外しただけか
+            if j < len(al) and al[j] == line:
+                j += 1
+            else:
+                dropped.append(line)
+        if j != len(al) or not dropped:
+            raise SyncMiss(f"(a) {name} の差が、決まった許可の行を外すだけではありません（ほかの行も変わる）")
+        for line in dropped:
+            rule = next((r for r in rules if re.fullmatch(r"[ \t]*" + re.escape(json.dumps(r)) + r",[ \t]*\r?\n", line)),
+                        None)
+            if rule is None or rule in out:
+                raise SyncMiss(f"(a) {name} から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません")
+            out.append(rule)
     want = json.loads(json.dumps(b_json))
     perms = want.get("permissions") if isinstance(want, dict) else None
     if not isinstance(perms, dict) or not isinstance(perms.get("allow"), list):

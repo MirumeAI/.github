@@ -2300,6 +2300,8 @@ RULE = "Bash(bash scripts/ci/test_guard_main.sh:*)"
 SETTINGS_TEXT = ('{\n  "permissions": {\n    "allow": [\n      "Bash(git status:*)",\n      "' + RULE + '",\n'
                  '      "Bash(gh auth status)"\n    ],\n    "deny": []\n  }\n}\n')
 RULE_LINE = '      "' + RULE + '",\n'
+#: 許可の行が一覧の最後の要素の設定（各 Repository の設定の形。 #617）
+LAST_TEXT = SETTINGS_TEXT.replace(RULE_LINE, "").replace('"Bash(gh auth status)"\n', '"Bash(gh auth status)",\n      "' + RULE + '"\n')
 
 
 class Link(str):
@@ -2644,6 +2646,14 @@ class SyncGateTest(unittest.TestCase):
                      f"- `{MAIN_PY}`: 無い（組の写しを足す） → `{sha256('m1' + chr(10))}`\n"):
             self.assertIn(line, out)
         self.assertIn("知らせ: ガードの写しを含みます。", err)
+        # 許可の行が一覧の最後の要素の形（各 Repository の設定の形）でも、 その行と、 すぐ前の行の末尾の `,` だけを外せば
+        # 通る（#617）
+        w = self.world("last", main_files={SETTINGS: LAST_TEXT})
+        w.change({GUARD_TEST: None, SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
+        rc, out, err = w.sync()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("  - 設定（`.claude/settings.json`）から、やめた写しを確認なしに流す決まった許可の行だけを外す: "
+                      f"`{RULE}`（ほかの行はバイトまで同じ）\n", out)
         # 決まった形が 1 つだけでも通る（写しを手で消した後に残った許可の行だけを外す）
         w = self.world("rule-only", main_files={SETTINGS: SETTINGS_TEXT, GUARD_TEST: None})
         w.change({COPY: "v1\n", SETTINGS: SETTINGS_TEXT.replace(RULE_LINE, "")})
@@ -2679,8 +2689,14 @@ class SyncGateTest(unittest.TestCase):
              "(a) `.claude/settings.json` から外した行が、やめた写しを確認なしに流す決まった許可の行ではありません"),
             ("add-line", {SETTINGS: drop}, False, {SETTINGS: SETTINGS_TEXT},
              "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
-            ("last-form", {SETTINGS: drop.replace('"Bash(gh auth status)"\n', f'"Bash(gh auth status)",\n      "{RULE}"\n')},
-             False, {SETTINGS: drop}, "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            # 一覧の最後の要素の形（#617）でも、 ほかの行が変わる・前の行の `,` を残す・ほかの行を外すと外れる
+            ("last-and-more", {SETTINGS: LAST_TEXT}, False, {SETTINGS: drop.replace('"deny": []', '"deny":  []')},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
+            ("last-keeps-comma", {SETTINGS: LAST_TEXT}, False,
+             {SETTINGS: drop.replace('"Bash(gh auth status)"\n', '"Bash(gh auth status)",\n')},
+             "(a) `.claude/settings.json` を JSON として読めません"),
+            ("last-other", {SETTINGS: LAST_TEXT.replace(f'"{RULE}"\n', '"Bash(x:*)"\n')}, False, {SETTINGS: drop},
+             "(a) `.claude/settings.json` の差が、決まった許可の行を外すだけでは"),
             ("deny", {SETTINGS: drop.replace('"deny": []', f'"deny": [\n{RULE_LINE}      "y"\n    ]')}, False,
              {SETTINGS: drop.replace('"deny": []', '"deny": [\n      "y"\n    ]')},
              "(a) `.claude/settings.json` の差が、許可の一覧から決まった行を除いただけの中身ではありません"),

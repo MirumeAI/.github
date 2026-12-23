@@ -168,9 +168,10 @@ def _reusable_steps(test: unittest.TestCase) -> list:
             if any(f"inputs.{name}" in str(st.get("if", "")) for name in off):
                 continue
             for line in str(st.get("run", "")).splitlines():
-                m = re.fullmatch(r"\s*(python|bash) validators/(scripts/ci/\S+)\s*", line)
+                # 引数は正本の置き場の道だけを受ける（ガードの回帰テストの広さを決める道具が、 流す回帰テストの道を受ける。 #599）
+                m = re.fullmatch(r"\s*(python|bash) validators/(scripts/ci/\S+)((?:\s+validators/scripts/ci/\S+)*)\s*", line)
                 if m:
-                    steps.append(m.groups())
+                    steps.append((m.group(1), m.group(2), *(a[len("validators/"):] for a in m.group(3).split())))
     return steps
 
 
@@ -839,11 +840,11 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             tgt = Path(td) / "target"
             _materialize(PLAN.tree, tgt)
             env = dict(os.environ, CI_ROOT=str(tgt), CANONICAL_ROOT=str(ROOT))
-            for prog, script in steps:
+            for prog, script, *args in steps:
                 with self.subTest(script=script):
                     r = subprocess.run(
                         [*([sys.executable, "-B"] if prog == "python" else ["bash"]),
-                         str(ROOT / script)],
+                         str(ROOT / script), *(str(ROOT / x) for x in args)],
                         env=env, cwd=str(tgt), capture_output=True, text=True)
                     out = r.stdout + r.stderr
                     self.assertEqual(r.returncode, 0, out[-1200:])
@@ -1761,10 +1762,11 @@ class TheIsolationPathTest(unittest.TestCase):
             self.assertGreaterEqual(len(steps), 5, steps)
             self.assertIn(("python", "scripts/ci/release_record_check.py"), steps)
             env = dict(os.environ, CI_ROOT=str(tgt), CANONICAL_ROOT=str(ROOT))
-            for prog, script in steps:
+            for prog, script, *args in steps:
                 with self.subTest(script=script):
                     r = subprocess.run(
-                        [*([sys.executable, "-B"] if prog == "python" else ["bash"]), str(ROOT / script)],
+                        [*([sys.executable, "-B"] if prog == "python" else ["bash"]), str(ROOT / script),
+                         *(str(ROOT / x) for x in args)],
                         env=env, cwd=str(tgt), capture_output=True, text=True)
                     outs.append(r.stdout + r.stderr)
                     self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-1200:])

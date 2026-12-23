@@ -326,6 +326,11 @@ jobs:
       - name: VERSION の形
         run: python scripts/ci/test_version_format.py
 
+      # **再利用 workflow のガードの回帰テストの広さ**（#599）。 呼び手のガードが正本とバイトまで同じなら呼び手の設定の件だけ、
+      # 違う・この Repository なら全部の件（本物の回帰テストは、 呼び手の設定の件だけを流す形で照らす）
+      - name: ガードの回帰テストの広さを決める道具
+        run: python scripts/ci/test_guard_test_scope.py
+
       # **試しの束を作る道具（`scripts/platform/`。 プラットフォームのセッションが、 Release していない Core の commit から
       # 管理者の試しの venv に入れる束を作る手元の道具。 #470）。** 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、
       # この Repository の検査だけが流す。 作り物の Core の木と注釈つきのタグを一時の git に作り、 作る前の照らしを 1 つずつ
@@ -422,6 +427,10 @@ jobs:
       # scripts/ci/mutation_check.py の表。 isolation の job が流す）
       - name: Core の決め打ちの検査
         run: python scripts/ci/test_hardcode_check.py
+
+      # **手元の試験を正本の検査と同じ枠を取って流す道具**（#599）。 錠は試験ごとの一時の置き場で取る
+      - name: 手元の試験の枠の道具
+        run: python scripts/ci/test_rv_slot.py
 
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の

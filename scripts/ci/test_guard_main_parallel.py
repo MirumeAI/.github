@@ -366,7 +366,9 @@ class TheCountIsReadAsBeforeTest(unittest.TestCase):
 
 
 class TheWholeRunsAtTheTopTest(unittest.TestCase):
-    """**検査の段は、 回帰テストを一部だけにしない**（一部の値と組の印を workflow に書かない）。"""
+    """**検査の段は、 一部の値と組の印を workflow に書かない**。 この Repository の検査は、 回帰テストの全部の件を流す。 ほかの
+    Repository の再利用 workflow の段の広さ（呼び手のガードが正本とバイトまで同じなら、 呼び手の設定の件だけ）は、
+    `guard_test_scope.py` が決める（#599。 その試験 `test_guard_test_scope.py` が照らす）。"""
 
     def test_no_workflow_runs_a_part(self) -> None:
         files = sorted((ROOT / ".github" / "workflows").glob("*.yml")) + sorted(

@@ -255,6 +255,25 @@ class PlanTest(Base):
         self.assertEqual(self.entry(36)["status"], mq.PENDING)
         self.assertIn("列に入れなかった Pull Request", out)
 
+    def test_impossible_or_future_judgment_times_are_left_out(self) -> None:
+        # 人の判断の日時は、 門の記録の道具の記録の読み（`load_record`）が、 あり得る日時で今より先でないことを照らす
+        # （#640。 前は列の道具の日時の読みが 2 月 30 日を通し、 先の日時を古い順の並びに入れた）
+        w1, h1 = self.make_pr(37)
+        w2, h2 = self.make_pr(38)
+        w3, h3 = self.make_pr(39)
+        q = self.queue([
+            {"pr": 37, "worktree": str(w1), "record": self.record(37, h1, "2026-02-30 10:00 JST")},
+            {"pr": 38, "worktree": str(w2), "record": self.record(38, h2, "9999-12-31 23:59 JST")},
+            {"pr": 39, "worktree": str(w3), "record": self.record(39, h3, "2026-12-23 16:20 JST ごろ")},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        reasons = {x["pr"]: x["reason"] for x in self.state()["entries"] if x["status"] == mq.STOPPED}
+        self.assertEqual(set(reasons), {37, 38})
+        self.assertIn("あり得ない日時", reasons[37])
+        self.assertIn("5 分を超えて先", reasons[38])
+        self.assertEqual(self.entry(39)["status"], mq.PENDING)
+
     def test_one_queue_is_one_repository(self) -> None:
         w1, _ = self.make_pr(41)
         w2, _ = self.make_pr(42, DOT)

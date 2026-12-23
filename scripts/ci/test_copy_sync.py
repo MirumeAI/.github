@@ -94,6 +94,22 @@ class ItFindsDriftTest(unittest.TestCase):
             self.assertEqual(code, 1, out[-400:])
             self.assertIn(".claude/hooks/guard-main.sh", out)
 
+    def test_the_hook_without_its_main_script_fails(self) -> None:
+        """**ガードの入口だけを持ち、 主の script を持たない Repository は止まること**（#597。 組の写し）。
+
+        入口は隣の主の script を流し、 無ければ全部の命令を拒否する。 主だけを持つ形は、 入口を持たないので照らさない。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            can, tgt = base / "can", base / "tgt"
+            _canonical_tree(can)
+            _canonical_tree(tgt)
+            (tgt / ".claude/hooks/guard_main.py").unlink()
+            code, out = self._run(tgt, can)
+            self.assertEqual(code, 1, out[-400:])
+            self.assertIn("組の写しが欠けています（.claude/hooks/guard_main.py）", out)
+            self.assertEqual(C.PAIRS, ((".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py"),))
+
     def test_every_compared_file_is_checked(self) -> None:
         """**照合の対象は、 どれも 1 文字のずれで止まること。** 見本は `SHARED` から作るので、 足した物も見る。"""
         for rel in C.SHARED:
@@ -133,7 +149,7 @@ class ItFindsDriftTest(unittest.TestCase):
         ここも直す。
         """
         self.assertEqual(set(C.SHARED), {
-            ".claude/hooks/guard-main.sh", "scripts/ci/test_guard_main.sh",
+            ".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py", "scripts/ci/test_guard_main.sh",
             "deploy/bundle/install_venvs.py", "deploy/bundle/make_product_bundle.py", "deploy/bundle/install_set.py",
             "deploy/bundle/test_install_venvs.py", "deploy/bundle/test_install_set.py",
             "docs/マニュアル_仕様書/.gitignore", "docs/技術仕様書/.gitignore",
@@ -284,7 +300,7 @@ class ItFindsDriftTest(unittest.TestCase):
         （下の試験）。 新しい command を足しても、 ここに足さない。
         """
         under = sorted(rel for rel in C.SHARED if rel.startswith(".claude/"))
-        self.assertEqual(under, [".claude/hooks/guard-main.sh"])
+        self.assertEqual(under, [".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py"])   # 入口と主の組（#597）
         for f in sorted((ROOT / ".claude" / "hooks").iterdir()):
             if f.is_file():
                 with self.subTest(file=f.name):

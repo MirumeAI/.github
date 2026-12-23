@@ -111,6 +111,7 @@ DOCS_GITIGNORE = "docs/マニュアル_仕様書/.gitignore"
 #: 流す。 #406）。 写すのはガードとその試験と、 Repository の中に要るファイルだけ
 FROM_CANONICAL = (
     ".claude/hooks/guard-main.sh",
+    ".claude/hooks/guard_main.py",           # ガードの主の script（入口と組で写す。 #597）
     "scripts/ci/test_guard_main.sh",
     DOCS_GITIGNORE,
 )

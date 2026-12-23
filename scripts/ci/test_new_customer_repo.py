@@ -479,7 +479,7 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertNotIn(".claude/scripts/issue-form.sh", C.SHARED)
         self.assertEqual([rel for rel in PLAN.tree if rel.startswith((".claude/commands/", ".claude/scripts/"))], [])
         self.assertEqual(sorted(rel for rel in PLAN.tree if rel.startswith(".claude/")),
-                         [".claude/hooks/guard-main.sh", N.SETTINGS])
+                         [".claude/hooks/guard-main.sh", ".claude/hooks/guard_main.py", N.SETTINGS])   # ガードは入口と主の組（#597）
 
     def test_tools_that_are_not_copied_are_not_run_without_asking(self) -> None:
         """**写さない検査の道具を、 確認なしに流す許可を持ち込まない**（#406）。 写さない道に後から物を置くと、 照合の対象から

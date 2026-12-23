@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # guard-main.sh の回帰テスト。
 #
+# ガードは、 入口（.claude/hooks/guard-main.sh）と主の script（.claude/hooks/guard_main.py）の組（#597）。 試験は黒箱で、
+# 入口に JSON を渡して終了コード 2 を DENY と見る。 段 4 の作り直しで判定が変わった件は、 件の後ろの注釈に
+# 「段 4 の作り直し（#597）で ALLOW」と、 変わった理由（誤検知の 4 種の ①〜④・決めること 12-a・13-a）を書く。
+#
 # **主張ではなく実行で確かめる。** 以前は「N ケース確認した」と PR 本文に
 # 書くだけで、 次に直したとき同じ確認ができなかった。
 #
@@ -552,9 +556,9 @@ t DENY  "gh api -X POST repos/o/r/issues 2>&1"
 t DENY  "git push origin main>log"
 t DENY  "git push origin 2024&>/dev/null"
 t DENY  "git push origin '>legacy' 2>&1"
-# 先が引用・逃がし・記号を含む向け先は外さない（前と同じ読み方）
-t DENY  "git push origin feature/1-x >'main' 2>&1"
-t DENY  "git push origin feature/1-x >x:main"
+# 先が引用・逃がし・記号を含む向け先も、 bash と同じく書き先と読む（push の先ではない）
+t ALLOW "git push origin feature/1-x >'main' 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 引用した向け先の先は書き先（前は refspec と読んで止めた）
+t ALLOW "git push origin feature/1-x >x:main"        # 段 4 の作り直し（#597）で ALLOW: ② 向け先の先の x:main は書き先（前は refspec と読んで止めた）
 t DENY  "echo \\>|git push origin main"
 t DENY  "echo '>'&git push origin main"
 t DENY  "echo \\>&git push origin main"
@@ -628,11 +632,11 @@ t DENY  "cd $WORK/on_main | true; git commit -m x"                  "$WORK/on_fe
 t DENY  "cd $WORK/on_main & git push"                               "$WORK/on_feature"
 t DENY  "true | cd $WORK/on_main; cd $WORK/on_feature | true; git commit -m x"   "$WORK/on_feature"
 t DENY  "cd $WORK/on_main | true; cd $WORK/on_feature; git commit -m x"         "$WORK/on_main"   # 読めない形の中の書き込み（#472 の 2-A）
-t DENY  ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"
+t ALLOW ">/dev/null cd $WORK/on_feature; git commit -m x"           "$WORK/on_main"   # 段 4 の作り直し（#597）で ALLOW: ② bash は命令の名前の前の向け先の後ろの cd も今の shell で流す（作業 Branch の上の commit）
 t DENY  ">/dev/null cd $WORK/on_main && git commit -m \"\$m\""      "$WORK/on_feature"
-t DENY  "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"
-t DENY  "true 2>&cd $WORK/on_main; git commit -m x"                 "$WORK/on_feature"
-t DENY  "true >/dev/null >/dev/null 2>&cd $WORK/on_main; git commit -m x"   "$WORK/on_feature"
+t ALLOW "cd 2>/dev/null $WORK/on_feature; git push"                 "$WORK/on_main"   # 段 4 の作り直し（#597）で ALLOW: ② 引数の前の向け先は cd の先ではない（作業 Branch へ移る。 前は 2>/dev/null を先と読んだ）
+t ALLOW "true 2>&cd $WORK/on_main; git commit -m x"                 "$WORK/on_feature"   # 段 4 の作り直し（#597）で ALLOW: ② 2>&cd は bash では向け先の誤り（ambiguous redirect）で、 cd は流れない
+t ALLOW "true >/dev/null >/dev/null 2>&cd $WORK/on_main; git commit -m x"   "$WORK/on_feature"   # 段 4 の作り直し（#597）で ALLOW: ② 上と同じ
 t DENY  "python3 - <<'EOF'"$'\ncd = 1\nimport os\nos.system("git commit -am x")\nEOF'   "$WORK/on_main"
 t ALLOW "cd \"$WORK/f&x\" && git commit -m x"                       "$WORK/on_main"
 t ALLOW "cd $WORK/f\\&x && git commit -m x"                         "$WORK/on_main"
@@ -645,9 +649,9 @@ t DENY  "cd $WORK/m\\|y && git commit -m x"
 t DENY  "echo 'a|b' & cd &>/dev/null $WORK/on_main && git commit -m x"
 t DENY  "cd 2>/dev/null $WORK/on_main && git commit -m \"\$m\""
 t ALLOW "cd \"$WORK/m|y\" && cd $WORK/on_feature && git commit -m x"
-# 外した向け先が長いと、 外した後の位置は前の読み方の cd より前に来る（外す前の位置で比べる）
+# 長い向け先の後ろの 2>&cd も、 bash と同じく向け先の誤りと読む（cd は流れない）
 _LONG="$(printf 'a%.0s' $(seq 1 200))"
-t DENY  "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"
+t ALLOW "true 2>$_LONG 2>&cd $WORK/on_main; git commit -m x"   # 段 4 の作り直し（#597）で ALLOW: ② 上の 2>&cd と同じ
 # Python の文字列の中の cd と、 本文の後ろの行の cd は、 その前・外の git の場所を変えない
 t DENY  "python3 - <<'EOF'"$'\nimport os\nos.system("cd '"$WORK/on_main"$' && git status")\nEOF\ngit commit -m x'   # 読めない形の中の書き込み（#472 の 2-A）
 t ALLOW "python3 - <<'EOF'"$'\nimport os\nos.system("git commit -am x")\ncd '"$WORK/on_main"$'\nEOF'
@@ -749,7 +753,7 @@ t DENY  $'python3 - # <<\'EOF\'\nenv git push origin main\nEOF'
 t ALLOW $'python3 - <<\'EOF\' # it\'s\ngit("-c", "x=y", "status")\nEOF'
 # 終わりの印が無い本文は、 文の終わりまで（bash と同じ）
 t DENY  $'python3 - <<\'EOF\'\nprint(1)\ngit("-c", "x=y", "status")'   # 読めない形の中の書き込み（#472 の 2-A）
-t DENY  $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'
+t ALLOW $'python3 - <<\'EOF\'\ngit("-c", "x=y", "status")\nEOF\nif true; then echo x; fi'   # 段 4 の作り直し（#597）で ALLOW: ③ python3 が読む本文はコード（git(…) は Python の関数の呼び出し）。 後ろの if は書き込みを持たない
 t DENY  $'python3 - <<E"O"F\nprint(1)\nEOF\ngit("-c", "x=y", "status")'
 t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\npython3 - <<\'Y\'\nEOF\ngit("-c", "x=y", "status")\nY'
 t DENY  $'python3 - <<EOF\nprint(1) \\\nEOF\nenv git push origin main\nEOF'
@@ -818,12 +822,11 @@ t DENY  "git commit -qam \"$_MSG\" && git push -q origin legacy_line >/dev/null 
 t DENY  "git commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"   "$WORK/on_main"
 t DENY  "git -C $WORK/on_main commit -qam \"$_MSG\" && git push -q origin feature/1-x 2>&1 | tail -2"
 t DENY  "git commit -qam \"$_MSG\" && git push -u origin HEAD 2>&1 | tail -2"           "$WORK/on_main"
-# 割って読むと判定が変わりうる命令（_sure でない命令）が同じ行にあるときは、 前と同じくその行の向け先を
-# 外さない（向け先の語がたまたま止めていた形を通さない）
-t DENY  "gh pr comment 1 --body \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
-t DENY  "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"
+# 引用の中の改行は区切りではない（後ろの作業 Branch への push の 2>&1 を、 push の先と読み違えない）
+t ALLOW "gh pr comment 1 --body \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 引用の中の改行で割らない
+t ALLOW "git -c x.y=1 commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
+t ALLOW "env git commit -m \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
+t ALLOW "git tag -l \"a"$'\n'"b\" && git push origin feature/1-x 2>&1"   # 段 4 の作り直し（#597）で ALLOW: ② 同じ
 # 行が別なら、 前と同じく外す
 t DENY  "gh pr comment 1 --body \"a"$'\n'"b\""$'\n'"git push origin feature/1-x 2>&1"   # 読めない形の中の書き込み（#472 の 2-A）
 # cat などが data として読む本文（文書の中の命令の例）は、 命令として読まない（Issue の 2）
@@ -904,21 +907,22 @@ t ALLOW "cat > docs/NOTES.MD <<'EOF'"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF' > out.log 2>&1"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF' | tee -a docs/log.md | head -3"$'\n'"${_DOC}EOF"
 t ALLOW "cat <<'EOF'"$'\n'"${_DOC}EOF"
-# gh api の mutation の語は、 GraphQL の呼び出しと、 引数を読みきれない形のときだけ止める（Issue のコメントの形。
-# REST の読み出しの道の中の同じ綴りの語では止めない）
+# gh api は、 REST は旗（-X・--method・-f・-F・--field・--raw-field・--input）で、 graphql は query の中の
+# mutation の語で書き込みと見る（段 4 の決めること 13-a。 道や --jq の中の mutation の綴りでは止めない。 前の
+# #420 の照らし〔GraphQL の呼び出しと引数を読みきれない形の mutation の語を止める〕を替えた）
 t ALLOW "gh api repos/o/r/contents/docs/mutation_notes.md --jq .content"
 t ALLOW "gh api repos/{owner}/{repo}/contents/docs/mutation.md --jq .content 2>&1 | head -3"
-t DENY  "gh api graphql --jq .data.mutation"
-t DENY  "gh api GraphQL --jq .mutation"
-t DENY  "gh api https://api.github.com/graphql --jq .mutation"
+t ALLOW "gh api graphql --jq .data.mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
+t ALLOW "gh api GraphQL --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
+t ALLOW "gh api https://api.github.com/graphql --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: graphql の query が無い（--jq の mutation は出力の絞り込み）
 t DENY  "gh api graphql -f query='mutation { x }'"
 t DENY  "gh api 'graphql?query=mutation{x}'"
-t DENY  'gh api "$EP" --jq .mutation'
-t DENY  "gh api repos/o/r/contents/mutation%2Emd"
-t DENY  "gh api gr{a,}phql --jq .mutation"
-t DENY  "gh api repos/o/r/contents/mutation*.md"
-t DENY  "gh api repos/o/r/contents/mutation?.md"
-t DENY  "gh api repos/o/r/contents/mutation[1].md"
+t ALLOW 'gh api "$EP" --jq .mutation'   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: 単純な命令の引用した道は旗で見る（--jq の mutation は出力の絞り込み。 管などの読めない形の中では、 頭が展開の語は旗になりうるので止める）
+t ALLOW "gh api repos/o/r/contents/mutation%2Emd"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api gr{a,}phql --jq .mutation"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: {a,b} で割れても、 頭が字の語は旗にならず、 query の無い読み出し
+t ALLOW "gh api repos/o/r/contents/mutation*.md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api repos/o/r/contents/mutation?.md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
+t ALLOW "gh api repos/o/r/contents/mutation[1].md"   # 段 4 の作り直し（#597）で ALLOW: ④ 13-a: REST の読み出し（道の中の mutation の綴り）
 t DENY  "gh api repos/o/r/contents/mutation.md -X DELETE"
 
 echo "== 判断できないときは拒否する（壊れた python3・古い bash・内部の失敗） =="
@@ -946,9 +950,10 @@ REAL_PY="$(command -v python3)"
 mkdir -p "$WORK/py_fail" "$WORK/py_silent" "$WORK/py_seg" "$WORK/py_seg0" "$WORK/py_xutf"
 printf '#!/bin/sh\nexit 1\n' > "$WORK/py_fail/python3"                    # 落ちる
 printf '#!/bin/sh\nexit 0\n' > "$WORK/py_silent/python3"                  # 何も出さない
-# 2 回目の呼び出しは、 引数に「-」（標準入力の script）があることで見分ける
-printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 1; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg/python3"   # 2 回目だけ落ちる
-printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 0; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg0/python3"  # 2 回目だけ何も出さない
+# 主の script（guard_main.py）の呼び出しは、 引数に「-」（判定する入力を標準入力から読む印）があることで見分ける
+# （前のガードの 2 回目の呼び出しと同じ印。 ほかの python3 の呼び出し〔試験の入力を作る物〕は本物に渡す）
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 1; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg/python3"   # 主の呼び出しだけ落ちる
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exit 0; done\nexec "%s" "$@"\n' "$REAL_PY" > "$WORK/py_seg0/python3"  # 主の呼び出しだけ何も出さない
 # 入出力を UTF-8 にそろえる指定（-X utf8）が無ければ落ちる。 この機械の文字コードは UTF-8 なので、
 # 指定が無くても本物の python3 では判定が変わらず、 指定を外したことに気づけないため
 printf '#!/bin/sh\np=\nfor a in "$@"; do [ "$p" = "-X" ] && [ "$a" = "utf8" ] && exec "%s" "$@"; p="$a"; done\nexit 1\n' "$REAL_PY" > "$WORK/py_xutf/python3"
@@ -1334,25 +1339,31 @@ t DENY  "bash -c \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直�
 t DENY  "eval \"gh pr create --title t --body \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EO\\"$'\n'"F)\\\" ; bash -x -c 'git -C $WORK/on_main commit -m y'"$'\n'"EOF"$'\n'")\\\"\""
 t DENY  "bash -c \"git commit -m \\\"\\\$(cat <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")\\\"\""
 t DENY  "x=\$(git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'")"
-# 読み方の中の失敗と、 場所の行の印の誤り（python3 の script の一部を置き換えて流す偽の python3）
+# 読み方の中の失敗と、 答えの印の誤り（主の script の一部を置き換えて流す偽の python3。 #597 から、 主の script は
+# 標準入力でなく道で渡すので、 道の script を置き換えた写しを流す）
 mkdir -p "$WORK/py_exc" "$WORK/py_jsw"
 cat > "$WORK/py_mod.py" <<'PYMOD'
 import subprocess, sys
 rule, args = sys.argv[1], sys.argv[2:]
 old, new = open(rule, 'rb').read().split(b'\0')
-src = sys.stdin.buffer.read()
+k = next((i for i, a in enumerate(args) if a.endswith('guard_main.py')), None)
+if k is None:
+    sys.exit(1)
+src = open(args[k], 'rb').read()
 if old not in src:
     sys.exit(1)
 open(rule + '.hit', 'w').close()
-sys.exit(subprocess.run([sys.executable] + args, input=src.replace(old, new, 1)).returncode)
+open(rule + '.py', 'wb').write(src.replace(old, new, 1))
+args[k] = rule + '.py'
+sys.exit(subprocess.run([sys.executable] + args).returncode)
 PYMOD
 for _d in py_exc py_jsw; do
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-" ] && exec "%s" "%s" "%s" "$@"; done\nexec "%s" "$@"\n' \
     "$REAL_PY" "$WORK/py_mod.py" "$WORK/$_d/rule" "$REAL_PY" > "$WORK/$_d/python3"
   chmod +x "$WORK/$_d/python3"
 done
-printf 'def _analyze(text, depth=0):\n\0def _analyze(text, depth=0):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
-printf "'1' if switched else '0'\0'2'" > "$WORK/py_jsw/rule"
+printf 'def check_bash(cmd):\n\0def check_bash(cmd):\n    raise ValueError(1)\n' > "$WORK/py_exc/rule"
+printf "OUT_ALLOW = '@@GUARD@@ALLOW'\0OUT_ALLOW = '@@GUARD@@ALLOW2'" > "$WORK/py_jsw/rule"
 grp_begin                                     # 下の照らしは、 この 2 件が残した印を見る（同じ組で流す）
 te DENY  "PATH=$WORK/py_exc:$PATH" "ls"
 te DENY  "PATH=$WORK/py_jsw:$PATH" "git status"
@@ -1763,6 +1774,74 @@ t DENY  "git http-push https://example.invalid/r.git main"
 t DENY  "git subtree push --prefix=x origin main"
 t DENY  "git subtree push --prefix=x origin feature/1-x"
 t ALLOW "git subtree split --prefix=x"
+
+echo "== 段 4 の作り直し（#597。 1 つの読み手と 1 つの書き込みの見分けの表）=="
+# ① 引数に変数がある読むだけの命令（12-a: 引用した変数は通し、 引用しない変数は読めない形の中で止めて引用を促す）
+t ALLOW 'for d in a b; do git -C "$d" fetch; done'
+t ALLOW 'for d in a b; do git -C "$d" status --porcelain | head -3; done'
+t ALLOW 'for n in 1 2; do gh pr view "$n" --json state; done'
+t ALLOW 'gh api "repos/o/r/pulls/$N" | head -3'
+t ALLOW 'x=$(git -C "$d" rev-parse HEAD) && echo "$x"'
+t DENY  'for d in a b; do git -C $d fetch; done'                     # 引用しない -C の値は割れて子命令になりうる
+t DENY  'gh api repos/o/r/pulls/$N | head -3'                        # 引用しない値は割れて旗（-X など）になりうる
+t DENY  'for d in a b; do git -C "$d" commit -m x; done'             # 読めない形の中の書き込み（2-A）
+t DENY  'for d in a b; do git -C "$d" push origin main; done'
+t DENY  'for b in a b; do git branch -D "$b"; done'
+t DENY  'for s in fetch push; do git "$s" origin; done'              # 子命令の位置の変数（知らない子命令は書き込み）
+t DENY  'gh api "$EP" | head -3'
+t DENY  'for r in a b; do gh "$r" view; done'
+# 子命令の後ろの引用しない変数は、 子命令を変えないので、 前と同じく通す（読むだけの gh pr view など）
+t ALLOW 'for n in 1 2; do gh pr view $n --json state; done'
+# ② 引用の中の区切りの字（grep の型の | など）は区切りではない
+t ALLOW "grep -nE 'foo|git push origin main' x"
+t ALLOW "echo 'a; git push origin main'"
+t ALLOW "git log --oneline --grep='x|git push origin main' -3"
+t ALLOW "git commit -m 'a; git push origin main'"
+tg ALLOW "git pull --ff-only 2>&1 | tail -2"                          "$RSD"
+t DENY  "grep -nE 'foo|bar' x; git push origin main"
+t DENY  "git commit -m 'a; b' && git push origin main"
+# ③ heredoc の本文の中の文字（読む命令に結び付け、 data として読む本文の行は命令として読まない）
+t ALLOW "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"
+t ALLOW "gh pr create --title t --body-file - <<'EOF'"$'\n'"本文"$'\n'"git push origin main"$'\n'"EOF"
+t ALLOW "gh issue comment 1 --body-file - <<'EOF'"$'\n'"- \`git push origin main\` は止まる"$'\n'"EOF"
+t ALLOW "git commit -m \"\$(cat <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"$'\n'")\""
+t ALLOW $'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["git", "status"])\nEOF\nif true; then echo x; fi'
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"git push origin main"$'\n'"EOF"   "$WORK/on_main"   # 本文は data でも、 commit は main の上
+t DENY  "git commit -F - <<'EOF'"$'\n'"直し"$'\n'"EOF"$'\n'"git push origin main"                 # 本文の外の push
+t DENY  "cat > s.sh <<'EOF'"$'\n'"git push origin main"$'\n'"EOF"                                 # 後で流れうる書き先の本文は前と同じく調べる
+# ④ 道に mutation を含む gh api の読み出し（13-a）
+t ALLOW "gh api repos/o/r/contents/docs/mutation_check.md?ref=main"
+t ALLOW "gh api graphql -f query='query { viewer { login } }'"
+t ALLOW "gh api graphql -F owner=o -f query='{ repository(owner: \$owner) { name } }'"
+t DENY  "gh api graphql -F query=@q.graphql"                          # query をファイルから読む（中を読めない）
+t DENY  "gh api graphql --input q.json"
+t DENY  'gh api graphql -f query="$Q"'
+t DENY  "gh api graphql -f query='MUTATION { x }'"
+t DENY  "gh api repos/o/r/contents/mutation.md --method GET"          # REST は旗だけで書き込みと見る
+t DENY  "gh api repos/o/r/issues -F title=x"
+t DENY  "gh api {-XPOST,x} repos/o/r"                                  # 引用しない {a,b} が旗を作る
+t ALLOW 'gh api "$EP" repos/o/r'                                      # 単純な命令の引用した語は、 前と同じく旗で見る
+# 1 つの読み手で新しく読める形（前は通っていた）
+t DENY  "bash <<< 'git push origin main'"                             # here-string で shell に渡す文
+t ALLOW "bash <<< 'git status'"
+t DENY  "env -S 'git push origin main'"                               # env -S は文を語に割って流す
+t DENY  "xargs git push origin < refs.txt"                            # xargs は標準入力から引数を足す
+t DENY  "python3 -c \"import os; os.system('git push origin main')\"" # -c のコードの中の shell の命令
+t DENY  "mkdir -p d && cd d && git push origin main"                  # 移れない cd の後ろも、 移ろうとした先で調べる
+t ALLOW "mkdir -p d && cd d && git status"
+t ALLOW "printf x; git の命令の例"                                     # git の子命令になりえない語（git が止める）
+# 読めない形（bash では構文の誤り）は止める
+t DENY  'git("-c", "x=y", "status")'
+t DENY  "git push >"
+# 入口と主の script の組（主が無い入口は、 ふつうの命令も拒否する）
+_entry_only() {
+  mkdir -p "$WORK/entry_only/.claude/hooks" && cp "$HOOK" "$WORK/entry_only/.claude/hooks/guard-main.sh" || return 1
+  ( cd "$WORK/on_feature" && printf '%s' '{"tool_name":"Bash","tool_input":{"command":"ls"}}' \
+      | bash "$WORK/entry_only/.claude/hooks/guard-main.sh" >/dev/null 2>&1 )
+  [ $? -eq 2 ]
+}
+tcheck "主の script（guard_main.py）の無い入口が、 ふつうの命令を拒否しない" _entry_only
+tcheck "入口の隣に主の script（guard_main.py）が無い" test -f "${HOOK%/*}/guard_main.py"
 
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は

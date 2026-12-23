@@ -962,8 +962,9 @@ class ShapesTest(Base):
         self.assertEqual(K.status_counts(b""), (0, 0, 0))
 
     def test_work_branch_matches_the_guard(self) -> None:
-        guard = (HERE.parents[1] / ".claude" / "hooks" / "guard-main.sh").read_text(encoding="utf-8")
-        self.assertIn('is_work() { case "$1" in feature/?*|fix/?*|experiment/?*) return 0 ;; *) return 1 ;; esac; }',
+        # ガードの主の script（#597）の作業 Branch の形
+        guard = (HERE.parents[1] / ".claude" / "hooks" / "guard_main.py").read_text(encoding="utf-8")
+        self.assertIn("return bool(re.match(r'(?:feature|fix|experiment)/.', b or '', re.S))",
                       guard, "ガードの作業 Branch の形が変わった。 WORK_BRANCH も合わせる")
         for name, work in (("feature/1-a", True), ("fix/x", True), ("experiment/2", True), ("feature/", False),
                            ("main", False), ("legacy/feature/1", False), ("features/1", False), ("release/1", False)):

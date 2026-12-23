@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SCRIPT = HERE / "test_guard_main.sh"
 REAL_HOOK = ROOT / ".claude" / "hooks" / "guard-main.sh"
+#: ガードの主の script（入口と組で置く。 #597）
+REAL_MAIN = ROOT / ".claude" / "hooks" / "guard_main.py"
 SETTINGS = ROOT / ".claude" / "settings.json"
 
 _spec = importlib.util.spec_from_file_location("run_required_verification", HERE / "run_required_verification.py")
@@ -76,6 +78,7 @@ class _Caller:
         h = self.root / ".claude" / "hooks" / "guard-main.sh"
         h.write_text(hook, encoding="utf-8")
         h.chmod(0o755)
+        shutil.copy(REAL_MAIN, self.root / ".claude" / "hooks" / "guard_main.py")   # 入口は隣の主の script を流す
         shutil.copy(SETTINGS, self.root / ".claude" / "settings.json")
         self.tmp = base / "t"                    # 回帰テストの一時の dir の置き場（偽の hook が名前を伏せる）
         self.tmp.mkdir()

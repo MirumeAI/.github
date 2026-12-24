@@ -35,6 +35,13 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
     記録（`releases/<タグ>.json`）の `build.python` と本体の wheel の札（cpXY-cpXY。 `build.python` の無い前の記録は札だけ）。
     撮像側は、 commit の lock が選ぶ判定側の wheel の札（祖先の撮像側の Release の記録の `build.python` があれば同じでなければ
     止める。 依存は祖先の束から入れるので、 版が違うと試しの venv を組めない）。 受ける版は 3.10 と 3.12（`PYTHONS`）
+  - 判定側の commit の依存の lock（`requirements-lock.txt`。 MirumeAI/.github#642）: lock に書いた wheel の CPython の版に縛られた
+    abi の札（cpXY）が 2 つ以上の版なら止める。 1 つの版で、 それが祖先の Release の版と違えば（例: 3.12 に移した commit と 3.10 の
+    祖先の Release）、 組み立ての Python はその版にし、 依存を commit の lock から取って束に載せる（下の「依存を載せる」。 祖先の
+    束の依存は使わない）。 lock が無い・札が無い・祖先と同じ版なら今までのまま（依存は載せない）。 依存を載せるときは、 lock が
+    判定側の lock の道具（`scripts/update_requirements_lock.py`）の書く形（`#` の注・空行・https の取り先の行と、 `# <wheel の
+    名前>`・`<名前>==<版> \\`・`    --hash=sha256:<64 桁>` の組。 組の名前と版が wheel の名前と同じで、 同じ名前が 2 度出ない）
+    でなければ止める。 撮像側は lock を読まない（撮像側の版の移りは段 3 で決める）
   - `--python` がその版（渡さなければ PATH の `python<版>`。 例: python3.12。 無ければ、 何を入れればよいかを出して止める。
     この道具は Python を入れない）
   - `--out` が `--tree` の中でなく、 Git の作業ツリーの中でなく、 家の下なら `~/MirumeAI/` の下（案件のフォルダに書かない）。
@@ -52,19 +59,28 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
     `METADATA` の Name と Version が名前と同じ・中身が Core の
     名前空間の下と `<名前>-<版>.dist-info/` の下だけ・名前空間の下のどのファイルも commit の木の同じ道のファイルとバイトまで
     同じ（組んだ物・作業ツリーの物が入らない。 記録の `build.compiled` が false）
+  - 依存を載せる（判定側の lock の版が祖先と違うときだけ。 #642）: 組み立ての venv の pip で、 commit の lock を
+    `pip download --require-hashes --no-deps --only-binary=:all:` で取る（`--isolated`。 判定側の束の組み立て
+    `build_release.sh` が依存を取る形と同じ。 取り先は lock の取り先の行）。 取った物が lock の組と 1 対 1（ファイルの名前と
+    sha256。 余分・足りない・wheel でない物を断る）で、 abi の札に別の版の物が無いことを照らす
 
 出す物（`--out/<Core>-<commit の 12 桁>/`。 書き込みの権限を外す。 消すときは、 プラットフォームのセッションが権限を戻して消す）:
   wheelhouse/<Core の wheel>   試す commit から作った物だけ（依存は入れない）
   try.json                     記録（下）
   gdm_inspection.lock.json     撮像側だけ。 commit の木の物の写し（組合せの正本）
   docs/env_names.tsv           撮像側だけ。 commit の木の物の写し（Release の束と同じ物）
+  requirements-lock.txt        依存を載せた判定側の束だけ。 commit の木の lock の写し
+  deps/<依存の wheel>          依存を載せた判定側の束だけ。 lock の組の wheel（lock と 1 対 1）
   README.md                    束の説明（開発の機体の試しの venv だけで使う）
   SHA256SUMS                   SHA256SUMS のほかの全部（`<sha256>  <道>`。 try.json も載る）
 
-try.json: `schema_version`（1）・`kind`（`try`）・`core`（CORES の値）・`repository`・`commit`・`tree`（40 桁）・`version`・
-`wheel`・`wheel_sha256`・`base`（`tag`・`commit`・`sha256sums_sha256`・`wheel_sha256`・`ahead`〔祖先のタグの commit から
-試す commit までの commit の数。 1 以上〕）・撮像側だけ `gdm_lock`（lock の GDM の節）・`build`（`tool`・`tool_commit`・
-`core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。
+try.json: `schema_version`（1。 依存を載せた束は 2）・`kind`（`try`）・`core`（CORES の値）・`repository`・`commit`・`tree`
+（40 桁）・`version`・`wheel`・`wheel_sha256`・`base`（`tag`・`commit`・`sha256sums_sha256`・`wheel_sha256`・`ahead`〔祖先の
+タグの commit から試す commit までの commit の数。 1 以上〕）・撮像側だけ `gdm_lock`（lock の GDM の節）・依存を載せた束だけ
+`deps`（`lock`〔`requirements-lock.txt`〕・`lock_sha256`・`python`〔lock の版の X.Y〕・`wheels`〔組の数〕。 開発の venv の道具の
+`--try` は、 判定の venv の依存を祖先の束でなくここから入れ、 venv の Python をこの版にする。 祖先の束〔`base`〕は組合せの照らしに
+使う）・`build`（`tool`・`tool_commit`・`core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。 形の版を
+分けるのは、 `deps` を読まない前の道具が、 依存を祖先の束から入れずに断るため。
 
 標準出力は次の 3 行だけ（顧客の名前を含まない。 Core の Issue のコメントに写して案件のセッションへ渡す）。 進みと大きさは
 標準エラーに出す。
@@ -74,7 +90,8 @@ try.json: `schema_version`（1）・`kind`（`try`）・`core`（CORES の値）
     sha256sums_sha256=<束の SHA256SUMS の sha256>
 
 **しないこと**: 案件のフォルダを読む・書く、 Core の clone と作業ツリーの checkout を動かす、 取りに行く（fetch）、 タグを打つ、
-GitHub に書く。 index から取るのは、 組み立ての venv に入れる固定した道具だけ（Core の名前は取らない）。 Core の木の組み立ての
+GitHub に書く。 index から取るのは、 組み立ての venv に入れる固定した道具と、 依存を載せるときの commit の lock の依存（hash で
+照らす）だけ（Core の名前は取らない）。 Core の木の組み立ての
 道具（撮像側の `scripts/build_wheel.py` と、 判定側の `setup.py`・`pyproject.toml` を読む setuptools）は Core のコードとして
 流れる（中身を読んでから流す。 箱ではない）。
 
@@ -143,6 +160,19 @@ PYTHONS = ((3, 10), (3, 12))
 #: Release の記録の build.python（X.Y.Z。 X.Y も読む）と、 CPython の版に縛られた wheel の札（cpXY。 後ろの印も版で読む）
 PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
 CP_TAG = re.compile(r"cp([0-9])([0-9]+)[a-z]*")
+#: 判定側の commit の依存の lock（`scripts/build_release.sh` の LOCK_FILE の既定。 判定側の `scripts/update_requirements_lock.py`
+#: が書く）と、 依存を載せた束の依存の wheel の置き場・try.json の形の版（依存を載せない束は SCHEMA。 #642。 開発の venv の道具の
+#: TRY_DEPS_LOCK・TRY_DEPS_DIR・TRY_DEPS_SCHEMA と同じ）
+DEPS_LOCK = "requirements-lock.txt"
+DEPS_DIR = "deps"
+DEPS_SCHEMA = 2
+#: lock の組の 3 行（`# <wheel の名前>`・`<名前>==<版> \`・`    --hash=sha256:<64 桁>`）と、 組の外で受ける取り先の行（https だけ）。
+#: 開発の venv の道具の DEPS_WHEEL・DEPS_PIN・DEPS_HASH・DEPS_INDEX と同じ（往復の試験が、 2 つの読み方の答えを並べて照らす）
+DEPS_WHEEL = re.compile(r"# ([A-Za-z0-9][A-Za-z0-9_.]*)-([0-9][0-9A-Za-z.+!_]*)(?:-[0-9][0-9A-Za-z_.]*)?"
+                        r"-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl")
+DEPS_PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][0-9A-Za-z.+!_]*) \\")
+DEPS_HASH = re.compile(r"    --hash=sha256:([0-9a-f]{64})")
+DEPS_INDEX = re.compile(r"--(?:extra-)?index-url https://[^\s\\]+")
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -344,11 +374,81 @@ def release_python(rel: dict, where: str) -> "tuple[int, int] | None":
     return recorded or tagged
 
 
-def build_version(core: str, base: dict, base_python: "tuple[int, int] | None",
-                  copies: "dict[str, bytes]") -> "tuple[tuple[int, int], str]":
-    """組み立ての Python の版と、 それを決めた物の文（#632）。 判定側は祖先の Release の記録の版。 撮像側は commit の lock が
-    選ぶ判定側の wheel の札の版で、 祖先の撮像側の Release の記録の版があれば同じでなければ止める（依存は祖先の束から入れる
-    ので、 版が違うと試しの venv を組めない）。 受けない版（PYTHONS の外）・決められないときも止める。"""
+def normalize(name: str) -> str:
+    """配布物の名前の正しい形（PEP 503）。"""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def abi_pythons(name: str) -> "set[tuple[int, int]]":
+    """wheel のファイルの名前の abi の札のうち、 CPython の版に縛られた物（cpXY）の版の集まり（abi3・none は入れない。 開発の
+    venv の道具の abi_pythons と同じ）。"""
+    parts = name[:-4].split("-") if name.endswith(".whl") else []
+    if len(parts) < 5:
+        return set()
+    return {(int(m.group(1)), int(m.group(2))) for m in map(CP_TAG.fullmatch, parts[-2].split(".")) if m}
+
+
+def read_deps_lock(data: bytes, where: str) -> "list[tuple[str, str, str, str]]":
+    """判定側の依存の lock の組（wheel のファイルの名前, 名前, 版, sha256）の並び（#642）。 lock の道具の書く形だけを受ける:
+    組（DEPS_WHEEL・DEPS_PIN・DEPS_HASH の 3 行）と、 組の外の `#` の注（`.whl` で終わらない物）・空行・https の取り先の行
+    （DEPS_INDEX）。 ほかの行・組の名前と版が wheel の名前と違う・同じ名前か wheel が 2 度・組が無ければ止める（開発の venv の
+    道具の read_deps_lock と同じ決まり）。"""
+    try:
+        lines = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        raise Refuse(f"{where} を読めません") from None
+    if lines and lines[-1] == "":
+        lines.pop()
+    out, names, files, i = [], set(), set(), 0
+    while i < len(lines):
+        line = lines[i]
+        wheel = DEPS_WHEEL.fullmatch(line)
+        if wheel is None:
+            if not (line == "" or (line.startswith("#") and not line.endswith(".whl")) or DEPS_INDEX.fullmatch(line)):
+                raise Refuse(f"{where} の {i + 1} 行目が、 lock の道具の書く形でありません")
+            i += 1
+            continue
+        pin = DEPS_PIN.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
+        digest = DEPS_HASH.fullmatch(lines[i + 2]) if i + 2 < len(lines) else None
+        if pin is None or digest is None:
+            raise Refuse(f"{where} の {i + 1} 行目からの組が、 `# <wheel>`・`<名前>==<版> \\`・`    --hash=sha256:<64 桁>` でありません")
+        filename, name = line[2:], normalize(pin.group(1))
+        if normalize(wheel.group(1)) != name or wheel.group(2) != pin.group(2):
+            raise Refuse(f"{where} の {i + 1} 行目からの組の名前と版が、 wheel の名前と違います: {filename}")
+        if name in names or filename in files:
+            raise Refuse(f"{where} に、 同じ名前の組が 2 度あります: {name}")
+        names.add(name)
+        files.add(filename)
+        out.append((filename, pin.group(1), pin.group(2), digest.group(1)))
+        i += 3
+    if not out:
+        raise Refuse(f"{where} に組がありません")
+    return out
+
+
+def lock_python(data: bytes, where: str) -> "tuple[int, int] | None":
+    """判定側の依存の lock の Python の版（#642）: lock に書いた wheel の名前（`# <名前>.whl` の行）の、 CPython の版に縛られた
+    abi の札（cpXY）の版。 札が無ければ None。 2 つ以上の版があれば止める（1 つの Python で作った lock でない）。"""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refuse(f"{where} を読めません") from None
+    found = set()
+    for line in text.split("\n"):
+        if DEPS_WHEEL.fullmatch(line):
+            found |= abi_pythons(line[2:])
+    if len(found) > 1:
+        raise Refuse(f"{where} の wheel の札に、 Python の版が {len(found)} つあります（{'・'.join(map(py_text, sorted(found)))}）")
+    return found.pop() if found else None
+
+
+def build_version(core: str, base: dict, base_python: "tuple[int, int] | None", copies: "dict[str, bytes]",
+                  deps_python: "tuple[int, int] | None" = None) -> "tuple[tuple[int, int], str, bool]":
+    """組み立ての Python の版と、 それを決めた物の文と、 依存を載せるか（#632・#642）。 判定側は祖先の Release の記録の版で、
+    commit の依存の lock の版（deps_python）がそれと違えば lock の版にして依存を載せる。 撮像側は commit の lock が選ぶ判定側の
+    wheel の札の版で、 祖先の撮像側の Release の記録の版があれば同じでなければ止める（依存は祖先の束から入れるので、 版が違うと
+    試しの venv を組めない）。 受けない版（PYTHONS の外）・決められないときも止める。"""
+    with_deps = False
     if core == ENGINE:
         lock = load_lock(copies[LOCK_NAME])
         version = wheel_python(lock["wheel"])
@@ -362,9 +462,25 @@ def build_version(core: str, base: dict, base_python: "tuple[int, int] | None",
                          " 本体の wheel の札 cpXY-cpXY もありません）")
         version = base_python
         why = f"祖先の Release {base['tag']} は Python {py_text(version)} で組んだ物"
+        if deps_python is not None and deps_python != base_python:
+            version, with_deps = deps_python, True
+            why = (f"commit の {DEPS_LOCK} は Python {py_text(deps_python)} の物（祖先の Release {base['tag']} は Python "
+                   f"{py_text(base_python)}。 依存は commit の lock から取って束に載せる）")
     if version not in PYTHONS:
         raise Refuse(f"{why}です（組み立ての Python として受ける版は {'・'.join(map(py_text, PYTHONS))}）")
-    return version, why
+    return version, why, with_deps
+
+
+def commit_deps(tree: Path, commit: str, core: str) -> "tuple[bytes, tuple[int, int] | None] | None":
+    """判定側の commit の依存の lock（中身, Python の版）。 撮像側と、 lock の無い commit は None（#642）。"""
+    if core != GDM:
+        return None
+    data = blob(tree, commit, DEPS_LOCK)
+    if data is None:
+        if git(tree, "cat-file", "-e", f"{commit}:{DEPS_LOCK}", check=False).returncode == 0:
+            raise Refuse(f"commit の {DEPS_LOCK} が普通のファイルでありません（リンクなど）")
+        return None
+    return data, lock_python(data, f"commit の {DEPS_LOCK}")
 
 
 def load_lock(data: bytes) -> dict:
@@ -565,6 +681,31 @@ def build_gdm(py: Path, stage: Path, made: Path) -> Path:
     return wheels[0]
 
 
+def fetch_deps(py: Path, lock: Path, dest: Path) -> None:
+    """依存を載せる束（#642）: 組み立ての venv の pip で、 commit の lock の依存を dest に取る（判定側の `build_release.sh` が
+    依存を取る形と同じ。 `--isolated` で pip の環境変数と利用者の設定を読まず、 lock の hash で照らし、 依存をたどらず、 源から
+    組まない。 取り先は lock の取り先の行）。"""
+    run([str(py), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "download", "--no-input", "--quiet",
+         "--require-hashes", "--no-deps", "--only-binary=:all:", "-r", str(lock), "--dest", str(dest)], lock.parent,
+        f"commit の {DEPS_LOCK} の依存を取る命令（pip download）", timeout=7200)
+
+
+def check_deps(dest: Path, entries: "list[tuple[str, str, str, str]]") -> None:
+    """取った依存が lock の組と 1 対 1（ファイルの名前と sha256。 余分・足りない・普通のファイルでない物を断る）であることを
+    照らす（#642。 abi の札の版は、 作る前に lock の wheel の名前で照らしてある〔lock_python〕）。"""
+    want = {filename: digest for filename, _, _, digest in entries}
+    got = sorted(p.name for p in dest.iterdir())
+    if got != sorted(want):
+        extra, missing = sorted(set(got) - set(want)), sorted(set(want) - set(got))
+        raise Refuse(f"取った依存が {DEPS_LOCK} の組と 1 対 1 でありません（余分 {extra[:3]}・足りない {missing[:3]}）")
+    for name in got:
+        path = dest / name
+        if path.is_symlink() or not path.is_file():
+            raise Refuse(f"取った依存が普通のファイルでありません: {name}")
+        if sha256_file(path) != want[name]:
+            raise Refuse(f"取った依存の sha256 が {DEPS_LOCK} と違います: {name}")
+
+
 def check_wheel(wheel: Path, made: Path, tree: Path, commit: str, core: str,
                 python: "tuple[int, int] | None" = None) -> str:
     """作った wheel を照らし、 版を返す。 python（組み立ての Python の版）を渡すと、 CPython の版に縛られた abi の札（cpXY）が
@@ -631,9 +772,17 @@ Release していない Core（{repository}）の commit `{commit}` から作っ
 - 置いた後は書き換えません。作り直した物を同じ置き場に置きません
 """
 
+#: 依存を載せた束の README に足す行（#642）
+README_DEPS = """- **依存を載せた束です。** 試す commit の `requirements-lock.txt` は Python {python} の物で、祖先の Product Release
+  （{base}。Python {base_python}）と版が違うので、依存は祖先の束でなく、その lock から取って `deps/` に載せました（lock の写しも
+  載っています。`try.json` の `deps`）。開発の venv の道具の `--try` は、判定の venv の依存を `deps/` から lock の hash で照らして
+  入れ、venv を Python {python} で作ります。祖先の束は組合せの照らしに使います
+"""
 
-def write_bundle(bundle: Path, files: "dict[str, bytes]", wheel: Path) -> str:
-    """束を作り、 書き込みの権限を外し、 `SHA256SUMS` の sha256 を返す。 途中で落ちたら、 作った束を消す。"""
+
+def write_bundle(bundle: Path, files: "dict[str, bytes]", wheel: Path, deps: "Path | None" = None) -> str:
+    """束を作り、 書き込みの権限を外し、 `SHA256SUMS` の sha256 を返す。 deps（取った依存の dir）を渡すと、 その中の物を束の
+    `deps/` に写す（#642）。 途中で落ちたら、 作った束を消す。"""
     try:
         bundle.parent.mkdir(exist_ok=True)
         os.mkdir(bundle)
@@ -644,6 +793,10 @@ def write_bundle(bundle: Path, files: "dict[str, bytes]", wheel: Path) -> str:
     try:
         (bundle / "wheelhouse").mkdir()
         shutil.copyfile(wheel, bundle / "wheelhouse" / wheel.name)
+        if deps is not None:
+            (bundle / DEPS_DIR).mkdir()
+            for path in sorted(deps.iterdir()):
+                shutil.copyfile(path, bundle / DEPS_DIR / path.name)
         for rel, data in files.items():
             path = bundle / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -672,7 +825,9 @@ def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str
     base, base_python = find_base(tree, commit)
     pins = read_pins(tree, commit, core)
     copies = check_sources(tree, commit, core)
-    want, why = build_version(core, base, base_python, copies)
+    lock = commit_deps(tree, commit, core)
+    want, why, with_deps = build_version(core, base, base_python, copies, lock[1] if lock else None)
+    entries = read_deps_lock(lock[0], f"commit の {DEPS_LOCK}") if with_deps else None
     python, py_version = python_version(python, want, why)
     bundle = check_out(out, tree, name)
     tool_commit = tool_identity()
@@ -690,13 +845,25 @@ def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str
             stage_tree(tree, commit, stage, work)
             wheel = build_gdm(py, stage, made)
         version = check_wheel(wheel, made, tree, commit, core, want)
+        deps = None
+        if with_deps:
+            deps, lockfile = work / DEPS_DIR, work / DEPS_LOCK
+            deps.mkdir()
+            lockfile.write_bytes(lock[0])
+            note(f"{name}: 依存 {len(entries)} 個を commit の {DEPS_LOCK} から取ります（大きい物は時間がかかります）")
+            fetch_deps(py, lockfile, deps)
+            check_deps(deps, entries)
         record = {
-            "schema_version": SCHEMA, "kind": "try", "core": core, "repository": f"{ORG}/{core}", "commit": commit,
+            "schema_version": DEPS_SCHEMA if with_deps else SCHEMA, "kind": "try", "core": core,
+            "repository": f"{ORG}/{core}", "commit": commit,
             "tree": git_out(tree, "rev-parse", f"{commit}^{{tree}}"), "version": version, "wheel": wheel.name,
             "wheel_sha256": sha256_file(wheel), "base": base,
         }
         if core == ENGINE:
             record["gdm_lock"] = load_lock(copies[LOCK_NAME])
+        if with_deps:
+            record["deps"] = {"lock": DEPS_LOCK, "lock_sha256": hashlib.sha256(lock[0]).hexdigest(),
+                              "python": py_text(want), "wheels": len(entries)}
         record["build"] = {
             "tool": TOOL, "tool_commit": tool_commit, "core_tool": spec["core_tool"],
             "core_tool_blob": git_out(tree, "rev-parse", f"{commit}:{spec['core_tool']}"), "compiled": False,
@@ -704,8 +871,12 @@ def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str
         }
         files = dict(copies)
         files["try.json"] = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        files["README.md"] = README.format(name=name, repository=f"{ORG}/{core}", commit=commit).encode("utf-8")
-        sums = write_bundle(bundle, files, wheel)
+        readme = README.format(name=name, repository=f"{ORG}/{core}", commit=commit)
+        if with_deps:
+            files[DEPS_LOCK] = lock[0]
+            readme += README_DEPS.format(python=py_text(want), base=base["tag"], base_python=py_text(base_python))
+        files["README.md"] = readme.encode("utf-8")
+        sums = write_bundle(bundle, files, wheel, deps)
     size = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
     note(f"{name}: 作りました（{size} バイト・{time.monotonic() - started:.0f} 秒）")
     return name, sums
@@ -716,8 +887,8 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--tree", required=True, help="~/MirumeAI/ の直下の Core の作業ツリー")
     ap.add_argument("--commit", required=True, help="試す commit（40 桁）")
     ap.add_argument("--out", required=True, help="束を作る置き場（この下に <Core>-<12 桁>/ を作る）")
-    ap.add_argument("--python", help="組み立ての venv の Python（既定: 祖先の Release の記録〔撮像側は lock が選ぶ判定側の束〕の"
-                    "版の PATH の python<版>。 例: python3.12）")
+    ap.add_argument("--python", help="組み立ての venv の Python（既定: 祖先の Release の記録〔撮像側は lock が選ぶ判定側の束。"
+                    " 判定側は commit の requirements-lock.txt の版が祖先と違えばその版〕の版の PATH の python<版>。 例: python3.12）")
     args = ap.parse_args(argv)
     if not HEX40.fullmatch(args.commit):
         print("[make_try_bundle] --commit は 40 桁の小文字の 16 進にします", file=sys.stderr)

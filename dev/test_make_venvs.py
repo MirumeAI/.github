@@ -2592,6 +2592,17 @@ def anchor_of(bundle):
     return hashlib.sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
 
 
+def deps_lock_text(files, head=""):
+    """判定側の lock の道具の書く形の lock（頭の注・取り先の行・`# <wheel>`・`<名前>==<版> \\`・`    --hash=sha256:` の組。 #642）。"""
+    lines = ["# requirements.txt から作った一覧。 手で直さない。", "# requirements.txt sha256: " + "0" * 64,
+             "--index-url https://pypi.org/simple", "--extra-index-url https://download.pytorch.org/whl/cu128",
+             *([head] if head else []), ""]
+    for name, data in sorted(files.items()):
+        dist, version = name.split("-")[:2]
+        lines += [f"# {name}", f"{MV.normalize(dist)}=={version} \\", f"    --hash=sha256:{hashlib.sha256(data).hexdigest()}"]
+    return "\n".join(lines) + "\n"
+
+
 def writable(root):
     """書き込みの権限を外した束（この道具が置いた物）を、 試験が変える・消すために戻す。"""
     for path in [root, *root.rglob("*")]:
@@ -2713,8 +2724,10 @@ class TrialCase(CaseTmp):
     def placed(self, key):
         return self.tmp / "wheelhouse" / "try" / self.name(key)
 
-    def try_bundle(self, key, tags="py3-none-any"):
-        """案件のフォルダの外の試しの束（試しの束を作る道具と同じ形。 wheel の札は tags）を作り直し、 錨を返す。"""
+    def try_bundle(self, key, tags="py3-none-any", deps=None, deps_python="3.12", deps_lock=None):
+        """案件のフォルダの外の試しの束（試しの束を作る道具と同じ形。 wheel の札は tags）を作り直し、 錨を返す。 deps（依存の
+        wheel のファイルの名前 → 中身）を渡すと、 依存を載せた束（#642。 lock の写し〔deps_lock を渡せばその文〕・deps/・形の版 2 と
+        try.json の deps。 deps の python は deps_python）にする。"""
         ia = key == NEW["ia_key"]
         bundle = self.src(key)
         if bundle.exists():
@@ -2739,6 +2752,15 @@ class TrialCase(CaseTmp):
             (bundle / "docs").mkdir()
             (bundle / "docs" / "env_names.tsv").write_text("MIRUME_X\tpublic\n", encoding="utf-8")
             rec["gdm_lock"] = lock
+        if deps is not None:
+            text = deps_lock_text(deps) if deps_lock is None else deps_lock
+            (bundle / MV.TRY_DEPS_LOCK).write_text(text, encoding="utf-8")
+            (bundle / MV.TRY_DEPS_DIR).mkdir()
+            for name, data in deps.items():
+                (bundle / MV.TRY_DEPS_DIR / name).write_bytes(data)
+            rec["schema_version"] = 2
+            rec["deps"] = {"lock": "requirements-lock.txt", "lock_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                           "python": deps_python, "wheels": len(deps)}
         (bundle / "README.md").write_text("# 試しの束\n", encoding="utf-8")
         (bundle / "try.json").write_text(json.dumps(rec), encoding="utf-8")
         anchor = sign(bundle)
@@ -3276,6 +3298,171 @@ class TrialChecks(TrialCase):
             self.assertEqual(rc, 1, out + err)
             self.assertIn("--try-from の", err)
         self.assertNothingTried()
+
+
+class TrialDeps(TrialCase):
+    """依存を載せた PDM の試しの束（#642。 判定側の試す commit の lock の Python の版〔3.12〕が祖先の Release〔3.10〕と違うとき）:
+    venv の Python は束の依存の版で決め、 判定の venv の PDM の依存は祖先の束でなく束の deps/ から lock の hash で入れる。 照らし
+    （頭の説明の (6)）のどれかが外れたら、 作るときも --check でも、 置かず・入れずに止まる。"""
+
+    #: 3.12 の lock の依存（CPython の版に縛られた札・none・版に local の印のある物）
+    DEPS = {"fastapi-1.0.0-py3-none-any.whl": b"fastapi",
+            "numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.whl": b"numpy",
+            "torch-2.10.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl": b"torch"}
+    PY = "3 12 9"
+
+    def deps_case(self, ia_python="3.12.20", guard=("cryptography==50.0.2",)):
+        """PDM は依存を載せた試しの束（祖先の束 v2.0.0 は 3.10 の札と記録）・撮像側は Product Release の束（build.python は
+        ia_python。 門番の lock は guard）。 1 つの試験で 1 度だけ流す（作り直すのは set_ia と fresh）。"""
+        self.trial_case(ia="release", pdm="try")
+        self.key = NEW["pdm_key"]
+        self.set_ia(ia_python, guard)
+        self.fresh()
+
+    def set_ia(self, ia_python="3.12.20", guard=("cryptography==50.0.2",)):
+        """撮像側の Product Release の束を、 build.python と門番の lock を替えて作り直す（versions.yaml の sha256 も）。"""
+        wh = self.tmp / "wheelhouse"
+        writable(self.ia_rel)
+        self.ia_rel = ia_bundle(wh / NEW_PLACES["ia"] / "v1.0.0", _R_IA, tag="v1.0.0", version="1.0.0", python=ia_python,
+                                guard=guard)
+        rj = json.loads((self.ia_rel / "release.json").read_text(encoding="utf-8"))
+        rj["pdm"] = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
+        (self.ia_rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
+        self.ia_sums = MV.check_sums(self.ia_rel)
+        self.versions(ia=_R_IA, pdm=_R_PDM, ia_sums=self.ia_sums)
+
+    def fresh(self, deps=None, tags="cp312-cp312-linux_x86_64"):
+        """依存を載せた PDM の試しの束を作り直す（deps を渡せばその依存、 tags は試しの wheel の札）。"""
+        self.anchors[self.key] = self.try_bundle(self.key, tags=tags, deps=self.DEPS if deps is None else deps)
+
+    def test_a_try_gdm_with_deps_is_installed_from_its_deps(self):
+        """venv を束の依存の版（3.12）で作り、 判定の venv は束の deps/ から lock の hash で依存を入れてから試しの PDM の wheel を
+        入れる（祖先の束の wheelhouse から <PDM の配布物>[web] を入れない。 祖先の束の 3.10 の札の wheel では止めない）。"""
+        self.deps_case()
+        make, made = self.trial_runner()
+        rc, out, err = self.trial(run=make, python=self.PY)
+        self.assertEqual(rc, 0, out + err)
+        name = self.name(self.key)
+        self.assertIn(f"（PDM の試しの束 {name}（依存を載せた束。 commit の requirements-lock.txt） は Python 3.12 で組んだ物）", out)
+        self.assertIn("依存は試しの束の deps/ から（commit の requirements-lock.txt の 3 個。 Python 3.12。 hash を lock と照らし"
+                      "ました）。 祖先の Product Release の束", out)
+        placed = self.placed(self.key)
+        self.assertEqual(sorted(p.name for p in (placed / "deps").iterdir()), sorted(self.DEPS))
+        ai = [c for c in installs([c for r in made for c in r.calls]) if c[0].endswith("/try/ai/bin/python")]
+        first = ai[0]
+        for flag in ("--isolated", "--no-index", "--only-binary=:all:", "--require-hashes", "--no-deps"):
+            self.assertIn(flag, first, first)
+        self.assertEqual(first[first.index("--find-links") + 1], str(placed / "deps"))
+        lockfile = self.tmp / ".venvs" / MV.TRY / "ai" / MV.TRY_DEPS_LOCKS[self.key]
+        self.assertEqual(first[-1], str(lockfile))
+        self.assertEqual(lockfile.read_text(encoding="utf-8"),
+                         "".join(f"{MV.normalize(n.split('-')[0])}=={n.split('-')[1]} --hash=sha256:"
+                                 f"{hashlib.sha256(d).hexdigest()}\n" for n, d in sorted(self.DEPS.items())))
+        self.assertTrue(ai[1][-1].endswith(MV.TRY_LOCKS[self.key]))
+        self.assertFalse([a for c in ai for a in c if a.startswith(f"{NEW['pdm_dist']}[web]")])
+        self.assertNotIn(str(self.pdm_rel / "wheelhouse"), [a for c in ai for a in c])
+        for n in MV.VENVS:
+            self.assertEqual(self.mark(n)["python"], "3.12.9")
+        self.assertEqual((self.mark("ai")[f"{self.key}_try"], self.mark("ai")[f"{self.key}_release"]), (name, "v2.0.0"))
+        self.assertClonesUntouched()
+        rc, out, err = self.trial("--check", try_from=False, python=self.PY)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/try/ai の確かめ: 合う", out)
+
+    def test_deps_need_an_engine_of_the_same_python(self):
+        """撮像側の束が束の依存の版でなければ、 置かず・入れずに止まる（2 つの venv は同じ Python で作る）。 版の違う Python も。"""
+        self.deps_case(ia_python="3.10.20")
+        self.stops_before_placing(f"撮像側の配布物 v1.0.0 は Python 3.10 で組んだ物で、 PDM の試しの束 {self.name(self.key)}"
+                                  "（依存を載せた束。 commit の requirements-lock.txt） の Python 3.12 と違います", python=self.PY)
+        self.set_ia()
+        self.stops_before_placing("Python 3.12 で流してください（今は 3.10.20。 PDM の試しの束", python="3 10 20")
+
+    def test_the_gate_lock_is_checked_against_the_deps(self):
+        """撮像側の門番の lock が、 束の依存と同じ名前を違う版で固定していれば止まる（祖先の束でなく束の依存の版と照らす）。"""
+        self.deps_case(guard=("cryptography==50.0.2", "torch==2.9.0"))
+        self.stops_before_placing("torch==2.9.0 が PDM の配布物の 2.10.0+cu128 と違う", python=self.PY)
+
+    def test_the_installed_deps_are_the_lock_versions(self):
+        """入れた後の確かめ: 判定の venv の依存の版を、 束の lock の版と照らす（lock のままでなければ、 印を途中に戻して止まる）。"""
+        self.deps_case()
+        make, _ = self.trial_runner(have={"numpy": "2.2.5", "cryptography": "50.0.2"})
+        rc, out, err = self.trial("--only", "ai", run=make, python=self.PY)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("配布物の numpy 2.2.6 が、 入っている版（2.2.5）と違います（lock のままでない）", out)
+        self.assertIs(self.mark("ai")["complete"], False)
+
+    def redo(self, change):
+        """置く前の束の中身を change(束) で替え、 SHA256SUMS を書き直して錨を替える。"""
+        b = self.src(self.key)
+        writable(b)
+        change(b)
+        self.anchors[self.key] = sign(b)
+
+    def test_the_deps_are_checked(self):
+        """deps と依存の照らし: 形の版・deps の形と python・lock の写しの sha256 と形と組の数・deps/ の wheel と lock の 1 対 1・
+        sha256・別の版の札・試しの wheel の札・deps の無い束の lock の写し。"""
+        numpy = "numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.whl"
+        lock = "requirements-lock.txt"
+        cases = (
+            (lambda r: r.update(schema_version=1), "schema_version が整数の 2 でありません（依存〔deps〕を載せた束の形の版）"),
+            (lambda r: r.update(schema_version=True), "schema_version が整数の 2 でありません"),
+            (lambda r: r.pop("deps"), "schema_version が整数の 1 でありません"),
+            (lambda r: (r.pop("deps"), r.update(schema_version=1)), f"{lock} がありますが、 try.json に deps がありません"),
+            (lambda r: r["deps"].update(extra="x"), "deps の形が違います"),
+            (lambda r: r["deps"].update(lock="other.txt"), "deps の形が違います"),
+            (lambda r: r["deps"].update(lock_sha256="X" * 64), "deps の形が違います"),
+            (lambda r: r["deps"].update(wheels="3"), "deps の形が違います"),
+            (lambda r: r["deps"].update(python=3.12), "deps の形が違います"),
+            (lambda r: r.update(deps=[]), "deps の形が違います"),
+            (lambda r: r["deps"].update(python="3.11"), "deps の python（3.11）が、 受ける版（3.10・3.12）でありません"),
+            (lambda r: r["deps"].update(python="3.12.9"), "deps の python（3.12.9）が、 受ける版"),
+            (lambda r: r["deps"].update(lock_sha256="0" * 64), f"の {lock} の sha256 が、 try.json の deps の lock_sha256 と違います"),
+            (lambda r: r["deps"].update(wheels=4), f"の {lock} の組の数（3）が、 try.json の deps の wheels（4）と違います"),
+        )
+        self.deps_case()
+        for change, words in cases:
+            with self.subTest(words=words):
+                self.fresh()
+                self.edit(self.key, change)
+                self.stops_before_placing(words, python=self.PY)
+
+        def other(b, text):
+            (b / lock).write_text(text, encoding="utf-8")
+            rec = json.loads((b / "try.json").read_text(encoding="utf-8"))
+            rec["deps"]["lock_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            (b / "try.json").write_text(json.dumps(rec), encoding="utf-8")
+
+        files = (
+            (lambda b: (b / "deps" / "extra-1.0-py3-none-any.whl").write_bytes(b"x"),
+             f"deps/ が、 {lock} の組の wheel と 1 対 1 でありません"),
+            (lambda b: (b / "deps" / numpy).unlink(), f"deps/ が、 {lock} の組の wheel と 1 対 1 でありません"),
+            (lambda b: (b / "deps" / numpy).write_bytes(b"changed"), f"deps/{numpy} の sha256 が、 {lock} の hash と違います"),
+            (lambda b: (b / lock).unlink(), f"の SHA256SUMS に {lock} が載っていません"),
+            (lambda b: other(b, deps_lock_text(self.DEPS, head="--trusted-host example.invalid")),
+             f"{lock} の 5 行目が、 lock の道具の書く形でありません"),
+            (lambda b: other(b, deps_lock_text(self.DEPS).replace("numpy==2.2.6", "numpy==2.2.7")),
+             f"の名前と版が、 wheel の名前と違います: {numpy}"),
+        )
+        for change, words in files:
+            with self.subTest(words=words):
+                self.fresh()
+                self.redo(change)
+                self.stops_before_placing(words, python=self.PY)
+        for deps, tags, words in (
+                ({**self.DEPS, "pillow-12.3.0-cp310-cp310-manylinux_2_28_x86_64.whl": b"p"}, "cp312-cp312-linux_x86_64",
+                 "deps/ に、 Python 3.12 でない wheel があります: pillow-12.3.0-cp310-cp310-manylinux_2_28_x86_64.whl"),
+                (self.DEPS, "cp310-cp310-linux_x86_64", "の deps の python（3.12）の cpXY-cpXY でありません"),
+                (self.DEPS, "py3-none-any", "の deps の python（3.12）の cpXY-cpXY でありません")):
+            with self.subTest(words=words):
+                self.fresh(deps, tags)
+                self.stops_before_placing(words, python=self.PY)
+
+    def test_deps_only_on_a_gdm_bundle(self):
+        """依存を載せるのは PDM の試しの束だけ（撮像側の試しの束の deps は、 置かず・入れずに止まる）。"""
+        self.trial_case()
+        ia = NEW["ia_key"]
+        self.anchors[ia] = self.try_bundle(ia, deps=self.DEPS)
+        self.stops_before_placing("try.json に deps があります（依存を載せるのは PDM の試しの束だけ）")
 
 
 class ReleaseCase(TrialCase):

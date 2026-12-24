@@ -4127,6 +4127,14 @@ class DecisionTest(unittest.TestCase):
         q = json.loads(json.dumps(self.QUESTION))
         q[1]["options"][0]["recommended"] = False
         self.assertRefuses(self.run_tool(words="おすすめで", question=q), "決めること 2 におすすめがありません")
+        # 「推奨」も「おすすめ」と同じに読む（#651）
+        rc, out, err = self.run_tool(words="推奨で進めたいです")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 当たる形（言葉が「おすすめ」を指したので、決めることごとのおすすめ。", out)
+        self.assertIn("  > 推奨で進めたいです\n", out, "言葉は書き直さずに写す")
+        self.assertIn("→ 1-a: ", out)
+        self.assertIn("→ 2-a: ", out)
+        self.assertRefuses(self.run_tool(words="推奨で", question=q), "決めること 2 におすすめがありません")
 
     def test_words_that_do_not_read_as_a_choice_are_refused(self) -> None:
         self.assertRefuses(self.run_tool(words="1-a 2-d"), "問いの選べる形に無い選びの番号の形が 1 個")
@@ -4134,6 +4142,7 @@ class DecisionTest(unittest.TestCase):
         self.assertRefuses(self.run_tool(words="1 で行きます"), "問いの選べる形に無い")
         self.assertRefuses(self.run_tool(words="1-a 1-b"), "決めること 1 に、2 つの選び")
         self.assertRefuses(self.run_tool(words="1-a、ほかはおすすめで"), "選びの番号と「おすすめ」の両方")
+        self.assertRefuses(self.run_tool(words="1-a、ほかは推奨で"), "選びの番号と「おすすめ」の両方")
         self.assertRefuses(self.run_tool(words="よろしくお願いします"), "言葉から選びが読めません")
 
     def test_names_addresses_and_marks_are_refused(self) -> None:

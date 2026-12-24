@@ -860,11 +860,16 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         """**製品のパッケージの試験（workflow の `product` の job）が、 作った Repository で通る**（#216）。
 
         job は守りの検査（checks）の後に、 3.10 で、 PyYAML だけを入れて `tests/product/` を流す。 流すのは
-        workflow に書いた命令そのもの（pip は流さず、 この試験の Python の PyYAML を使う）。
+        workflow に書いた命令そのもの（pip は流さず、 この試験の Python の PyYAML を使う）。 約束の配布物のある版を選ぶまでの
+        形なので、 再利用 workflow の製品の job（入力 `run-product-tests`）は有効にせず、 移る形を注で示す（#648）。
         """
         _need_yaml(self)
-        wf = yaml.safe_load(PLAN.tree[N.WORKFLOW][1].decode("utf-8"))
+        text = PLAN.tree[N.WORKFLOW][1].decode("utf-8")
+        wf = yaml.safe_load(text)
         self.assertEqual(sorted(wf["jobs"]), ["checks", "product"])
+        self.assertEqual(wf["jobs"]["checks"]["with"], {"run-isolation-check": False})
+        for line in ("      #   run-product-tests: true\n", "      #   product-python-version: >-\n", "      #     3.12\n"):
+            self.assertIn(line, text)
         job = wf["jobs"]["product"]
         self.assertEqual(job["needs"], "checks")
         self.assertEqual([s.get("uses") for s in job["steps"] if "uses" in s],
@@ -885,9 +890,68 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             # 雛形の守りの試験がそろっている（外すと、 どの案件にも当てはまる守りが抜ける）
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
-                             ["test_doctor.py", "test_drift.py", "test_guard_policy_sample.py",
+                             ["test_contract.py", "test_doctor.py", "test_drift.py", "test_guard_policy_sample.py",
                               "test_guard_policy_source.py", "test_launch.py", "test_main.py", "test_no_core_import.py",
                               "test_pyproject.py"])
+            # 偽物は、 約束の配布物のある版を選ぶまでの雛形の物と、 選び手（#648。 雛形の偽物は全部の案件が移るまで残す）
+            for name in ("core_fakes.py", "core_testing.py"):
+                self.assertTrue((tgt / "tests/product" / name).is_file(), name)
+
+    def test_the_product_tests_follow_the_chosen_contract(self) -> None:
+        """**約束の配布物のある版を選んだら、 製品の試験はその約束の配布物で流れ、 無ければ落ちる**（#648。 決定 58）。
+
+        作った Repository で両 Core の v0.26.0 を選び、 雛形の `tests/product/` を流す。 約束の配布物が無ければ、 雛形の偽物に
+        戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の名前と形で出す物。 Core のコードを写さない）を
+        入れると、 その偽物で流れて通り、 入った版・公開の面の表・部品の名指しの鍵の照らしに外れると落ちる。 本物の束の
+        約束の配布物で通るかは、 作成者が正本の検査の道具の `--wheelhouse` で確かめる（Pull Request の本文）。"""
+        _need_yaml(self)
+        a40, sums = "a" * 40, "b" * 64
+        chosen = ("schema_version: 3\n"
+                  "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n"
+                  f"  tag: v0.26.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n"
+                  "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n"
+                  f"  tag: v0.26.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n")
+        unset = "    DIST_IA: None,\n    DIST_PDM: None,\n"
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            _materialize(PLAN.tree, tgt)
+            (tgt / "versions.yaml").write_text(chosen, encoding="utf-8")
+            cores = tgt / "src/example_part/cores.py"
+            text = cores.read_text(encoding="utf-8")
+            self.assertEqual(text.count(unset), 1)
+            cores.write_text(text.replace(unset, "    DIST_IA: ('0.26.0', '0.27'),\n    DIST_PDM: ('0.26.0', '0.27'),\n"),
+                             encoding="utf-8")
+            assembly = tgt / "src/example_part/assembly.py"
+            parts = "PARTS = ra.Parts(dist=PROG, names={})\n"
+            self.assertEqual(assembly.read_text(encoding="utf-8").count(parts), 1)
+
+            def run(house: "Path | None") -> "tuple[int, str]":
+                env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+                if house is not None:
+                    env["PYTHONPATH"] = str(house)
+                r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/product"],
+                                   cwd=str(tgt), env=env, capture_output=True, text=True)
+                return r.returncode, r.stdout + r.stderr
+
+            code, out = run(None)
+            self.assertNotEqual(code, 0, out[-2000:])
+            self.assertIn("mirumeai-gdm-inspection-engine-contract が入っていません", out)
+            base = Path(td) / "houses"
+            code, out = run(_fake_contracts(base / "ok"))
+            self.assertEqual(code, 0, out[-2000:])
+            self.assertNotIn("skipped", out)
+            for name, house, needle in (
+                    ("版", _fake_contracts(base / "old", version="0.25.0"), "の版が versions.yaml と違います"),
+                    ("公開の面", _fake_contracts(base / "public", drop=("Plan",)), "test_the_public_face_table"),
+                    ("名指しの鍵", _fake_contracts(base / "keys", designations=("extra_checks",)),
+                     "test_the_part_designations")):
+                with self.subTest(name=name):
+                    if name == "名指しの鍵":
+                        assembly.write_text(assembly.read_text(encoding="utf-8").replace(
+                            parts, 'PARTS = ra.Parts(dist=PROG, names={"web_extensions": ("p1",)})\n'), encoding="utf-8")
+                    code, out = run(house)
+                    self.assertNotEqual(code, 0, out[-2000:])
+                    self.assertIn(needle, out)
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版と同じ MAJOR.MINOR の版（「.0」から選んだ版まで。
@@ -945,7 +1009,9 @@ class ItPassesTheFirstCITest(unittest.TestCase):
     def test_the_launch_test_holds_the_base_version(self) -> None:
         """**雛形の骨組みの試験は、 撮像側の範囲の下限が、 起動の土台と組み立ての部品の口と守りがそろった版より前なら落とす**
         （#444）。 作った Repository で `cores.py` の撮像側の範囲を書き、 雛形の `tests/product/test_launch.py` の
-        `RangeTest` を、 その Repository の根から名指しで流す（偽物の置き場を読み込めることも確かめる）。"""
+        `RangeTest` を、 その Repository の根から名指しで流す（偽物の置き場を読み込めることも確かめる。 偽物の選び手は
+        `versions.yaml` を PyYAML で読む。 #648）。"""
+        _need_yaml(self)
         unset = "    DIST_IA: None,\n"
         cases = {("0.19.0", "0.20"): "より前です", ("0.12.0", "0.13"): "より前です", ("0.20.0", "0.21"): None,
                  ("0.21.0", "0.22"): None}
@@ -969,6 +1035,44 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                     else:
                         self.assertNotEqual(r.returncode, 0, out[-2000:])
                         self.assertIn(needle, out)
+
+
+#: 試験の作り物の約束の配布物の撮像側の偽物（雛形の偽物を、 約束の配布物の名前と形で出す。 Core のコードを写さない）
+FAKE_CONTRACT_TESTING = """\
+import types
+from contextlib import contextmanager
+
+import core_fakes as _f
+import test_no_core_import as _t
+from core_fakes import (PARENT, Fakes, Product, Machine, AssembleRequest, Assembled, Refused, Failed, RecipeError,
+                        AssemblyError, Parts, Case, MachineConfig, ProductRecipe, ProductFiles, Draft)
+
+product_launch = types.SimpleNamespace(__all__=sorted(_t.PUBLIC["product_launch"] - set({drop!r})))
+recipe_assembly = types.SimpleNamespace(__all__=sorted(_t.PUBLIC["recipe_assembly"] - set({drop!r})))
+
+
+@contextmanager
+def installed(forget=()):
+    assert tuple(forget) == _f.CASE_MODULES, forget
+    with _f.installed() as fakes:
+        fakes.recipe_assembly.DESIGNATIONS = {designations!r}
+        yield fakes
+"""
+
+
+def _fake_contracts(dst: Path, version: str = "0.26.0", drop: tuple = (),
+                    designations: tuple = ("extra_checks", "extract_methods", "web_extensions")) -> Path:
+    """試験の作り物の両 Core の約束の配布物の置き場（PYTHONPATH に渡す。 版は dist-info の METADATA）。"""
+    for name in ("mirumeai_gdm_inspection_engine_contract", "mirumeai_gdm_inspection_contract"):
+        (dst / name).mkdir(parents=True)
+        (dst / name / "__init__.py").write_text("", encoding="utf-8")
+        info = dst / f"{name}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: {version}\n\n",
+                                       encoding="utf-8")
+    (dst / "mirumeai_gdm_inspection_engine_contract" / "testing.py").write_text(
+        FAKE_CONTRACT_TESTING.format(drop=drop, designations=designations), encoding="utf-8")
+    return dst
 
 
 def _load_install_tool(name: str):

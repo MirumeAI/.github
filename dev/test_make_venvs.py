@@ -189,6 +189,31 @@ def ia_bundle(release, commit, web=("numpy==2.2.6",), guard=("cryptography==50.0
     return release
 
 
+def fake_venv_python(venv):
+    """偽の venv の実行できる bin/python と、 その本体の置き場（bin/）を home に書いた pyvenv.cfg（venv の Python の置き場の
+    照らし〔home_problem。 #652〕に合う形）。 bin/python の道を返す。"""
+    py = venv / "bin" / "python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text("#!/bin/sh\n", encoding="utf-8")
+    py.chmod(0o755)
+    (venv / "pyvenv.cfg").write_text(f"home = {py.parent.resolve()}\ninclude-system-site-packages = false\n", encoding="utf-8")
+    return py
+
+
+def real_venv(venv, python):
+    """`python -m venv` が作る形の venv（bin/<名前> は渡した Python の道〔辿らない絶対の道〕へのリンク、 bin/python と
+    bin/python3 はそのリンクへの相対のリンク、 pyvenv.cfg の home は渡した道の置き場）。 venv を作る命令は流さない（#652）。"""
+    exe = Path(os.path.abspath(python))
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    (venv / "bin" / exe.name).symlink_to(exe)
+    for name in ("python", "python3"):
+        if name != exe.name:
+            (venv / "bin" / name).symlink_to(exe.name)
+    (venv / "pyvenv.cfg").write_text(f"home = {exe.parent}\ninclude-system-site-packages = false\nversion = 3.12.9\n",
+                                     encoding="utf-8")
+    return venv
+
+
 def installs(calls):
     return [c for c in calls if "pip" in c and "install" in c]
 
@@ -1269,10 +1294,7 @@ class FakeRun:
         if "-m" in cmd and cmd[cmd.index("-m") + 1] == "venv":
             if self.venv_fails:
                 raise MV.Stop("落ちました: python -I -m venv …（Error: ensurepip が無い）")
-            py = Path(cmd[-1]) / "bin" / "python"
-            py.parent.mkdir(parents=True, exist_ok=True)
-            py.write_text("#!/bin/sh\n", encoding="utf-8")
-            py.chmod(0o755)
+            fake_venv_python(Path(cmd[-1]))
             return ""
         if self.check_fails and "pip" in cmd and cmd[-1] == "check":
             raise MV.Stop("落ちました: python -I -m pip check …（mirumeai-gdm-inspection requires fastapi, which is not installed.）")
@@ -1779,6 +1801,32 @@ class CaseTmp(Tmp):
         (clone / "next.txt").write_text("next\n", encoding="utf-8")
         return commit_all(clone, "next")
 
+    def linked_python(self, py):
+        """py（偽の Python）を指すリンク（PATH のリンクの Python の形）を、 案件のフォルダの外の置き場に置いて返す（#652）。"""
+        place = tempfile.TemporaryDirectory()
+        self.addCleanup(place.cleanup)
+        link = Path(place.name).resolve() / "bin" / "python3.12"
+        link.parent.mkdir()
+        link.symlink_to(py)
+        return str(link)
+
+    def made_from(self, venv, python):
+        """印のある venv を、 python（リンクの Python）から `python -m venv` で作った形にする（bin/ の python と pyvenv.cfg を
+        替える。 印はそのまま。 #652）。"""
+        for path in (venv / "bin").glob("python*"):
+            path.unlink()
+        (venv / "pyvenv.cfg").unlink()
+        real_venv(venv, python)
+
+    def venv_calls(self, made):
+        """venv を作る命令の、 Python と venv の道の並び。"""
+        return [(c[0], c[-1]) for r in made for c in r.calls if c[1:4] == ["-I", "-m", "venv"]]
+
+    def says_home(self, out, label, link, py):
+        """venv の Python の置き場が合わない理由（どの python を辿った本体が、 どの home に無いか）を出した（#652）。"""
+        self.assertIn(f"{label}: {MV.STATE_TEXT['home']}: bin/python を辿った本体 {py} が、 pyvenv.cfg の home"
+                      f"（{Path(link).parent}）にありません", out)
+
 
 class PlanTests:
     """計画（何も作らない）。両方の宣言の形で流す。"""
@@ -2249,6 +2297,38 @@ class MainTests:
         self.assertEqual(installs(made[-1].calls), [])
         self.assertIs(self.mark("web")["complete"], False)
 
+    def test_a_venv_made_from_a_linked_python_is_made_again(self):
+        """venv は、 リンクの Python でなく、 リンクを辿った本体から作る（#652）。 リンクの Python から作った印のある venv
+        （pyvenv.cfg の home がリンクの置き場）は、 印が今の計画と同じでも作り直しが要る物: --check は理由を出して合わないと
+        言い、 --rebuild を付けなければ止まり（venv を消さない）、 --rebuild はその venv だけを作り直す。"""
+        self.case()
+        py = self.fake_python()
+        link = self.linked_python(py)
+        make, made = self.runner()
+        rc, out, err = self.main("--python", link, run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"venv の Python: {py}（", out)
+        venvs = self.tmp / ".venvs"
+        self.assertEqual(self.venv_calls(made), [(py, str(venvs / n)) for n in MV.VENVS])
+        self.made_from(venvs / "ai", link)
+        for extra in (("--check",), ()):
+            with self.subTest(extra=extra):
+                make, made = self.runner()
+                rc, out, err = self.main("--python", link, *extra, run=make)
+                self.assertEqual(rc, 1, out + err)
+                self.says_home(out, ".venvs/ai", link, py)
+                self.assertIn(".venvs/web: 今の計画と同じ", out)
+                self.assertEqual((self.venv_calls(made), installs([c for r in made for c in r.calls])), ([], []))
+                self.assertTrue((venvs / "ai" / MV.MARK).is_file())
+        self.assertIn(f".venvs/ai は{MV.STATE_TEXT['home']}物です（--rebuild で、 この道具が作った venv だけを作り直します）", err)
+        make, made = self.runner()
+        rc, out, err = self.main("--python", link, "--rebuild", run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/ai を消しました", out)
+        self.assertNotIn(".venvs/web を消しました", out)
+        self.assertEqual(self.venv_calls(made), [(py, str(venvs / "ai"))])
+        self.assertEqual(self.main("--python", link, "--check")[0], 0)
+
     def test_one_stale_venv_reinstalls_both(self):
         self.case()
         py = self.fake_python()
@@ -2554,7 +2634,107 @@ class FormerNames(Tmp):
         with self.assertRaisesRegex(MV.Stop, "別の製品のパッケージ（other-product）"):
             MV.venv_state(web, want)
         self.assertIn("作り直しが要る", MV.STATE_TEXT["former"])
-        self.assertEqual(MV.REBUILD_STATES, ("other", "partial", "former"))
+        # 作り直しが要る今（venv の Python の置き場が pyvenv.cfg の home と合わない venv も。 #652）
+        self.assertEqual(MV.REBUILD_STATES, ("other", "partial", "former", "home"))
+
+
+class VenvHome(Tmp):
+    """venv の Python の置き場（#652）: venv は、 渡した・PATH の Python のリンクを辿った本体から作る。 印のある venv は、
+    撮像側の起動の土台と同じに、 bin/python と bin/ の python で始まるリンクを辿った本体の置き場が pyvenv.cfg の home で
+    なければ作り直しが要る物（`home`）。 偽の Python の本体（base/bin/python3.12）と、 それを指すリンク（links/python3.12）で
+    照らす。"""
+
+    def setUp(self):
+        super().setUp()
+        self.py = self.tmp / "base" / "bin" / "python3.12"
+        self.py.parent.mkdir(parents=True)
+        self.py.write_text("#!/bin/sh\necho 3 12 9\n", encoding="utf-8")
+        self.py.chmod(0o755)
+        self.links = self.tmp / "links"
+        self.links.mkdir()
+        self.link = self.links / "python3.12"
+        self.link.symlink_to(self.py)
+        self.want = {"tool": "dev/make_venvs.py", "schema": MV.SCHEMA, "venv": "web", "product_name": "fake-case"}
+        self.why = "PDM の配布物 v2 は Python 3.12 で組んだ物"
+
+    def venv(self, python, name, complete=True, mark=None):
+        """python から `python -m venv` で作った形の、 この道具の印のある venv。"""
+        venv = real_venv(self.tmp / name, python)
+        MV.write_mark(venv, mark or self.want, complete=complete)
+        return venv
+
+    def test_the_venv_python_is_the_file_behind_the_links(self):
+        """--python のリンク・PATH の python<版> のリンク・名前だけの --python は、 リンクを辿った本体にする（版の照らしは
+        本体で。 本体はそのまま）。 名前だけで PATH に無ければ止まる。"""
+        real = str(self.py)
+        self.assertEqual(MV.choose_python(str(self.link), (3, 12), self.why), (real, (3, 12, 9)))
+        two = self.tmp / "two"
+        two.mkdir()
+        (two / "python3").symlink_to(os.path.relpath(self.link, two))      # 相対のリンクの先がまたリンク
+        self.assertEqual(MV.choose_python(str(two / "python3"), (3, 12), self.why)[0], real)
+        self.assertEqual(MV.choose_python(real, (3, 12), self.why)[0], real)
+        with mock.patch.object(MV.shutil, "which", lambda n: str(self.link) if n == "python3.12" else None):
+            self.assertEqual(MV.choose_python(None, (3, 12), self.why)[0], real)
+            self.assertEqual(MV.choose_python("python3.12", (3, 12), self.why)[0], real)
+            with self.assertRaisesRegex(MV.Stop, "Python を流せません: python9"):
+                MV.choose_python("python9", (3, 12), self.why)
+        with self.assertRaisesRegex(MV.Stop, r"Python 3\.10 で流してください（今は 3\.12\.9"):
+            MV.choose_python(str(self.link), (3, 10), self.why)
+
+    def test_a_venv_made_from_a_link_needs_a_rebuild(self):
+        """リンクの Python から作った venv（home がリンクの置き場）は、 印が今の計画と同じでも違っても `home`。 本体から作った
+        venv は今のとおり（same・other）。 途中の印・前の鍵の印は今のとおり。 印の無い venv は止める（触れない）。"""
+        bad = self.venv(self.link, "bad")
+        self.assertEqual(MV.home_problem(bad), f"bin/python を辿った本体 {self.py} が、 pyvenv.cfg の home（{self.links}）"
+                                               "にありません")
+        self.assertEqual(MV.venv_state(bad, self.want), "home")
+        self.assertEqual(MV.venv_state(bad, {**self.want, "venv": "x"}), "home")
+        self.assertIn("home", MV.REBUILD_STATES)
+        self.assertEqual(MV.state_text(bad, "home"), f"{MV.STATE_TEXT['home']}: {MV.home_problem(bad)}")
+        self.assertEqual(MV.state_text(bad, "other"), MV.STATE_TEXT["other"])
+        good = self.venv(self.py, "good")
+        self.assertIsNone(MV.home_problem(good))
+        self.assertEqual(MV.venv_state(good, self.want), "same")
+        self.assertEqual(MV.venv_state(good, {**self.want, "venv": "x"}), "other")
+        self.assertEqual(MV.venv_state(self.venv(self.link, "partial", complete=False), self.want), "partial")
+        former = self.venv(self.link, "former", mark={**self.want, "schema": 1})
+        self.assertEqual(MV.venv_state(former, self.want), "former")
+        with self.assertRaisesRegex(MV.Stop, "この道具が作った venv ではありません"):
+            MV.venv_state(real_venv(self.tmp / "unmarked", self.link), self.want)
+
+    def test_every_python_of_the_venv_and_the_cfg_are_checked(self):
+        """bin/ の python で始まるリンクのどれかの本体が home に無い・pyvenv.cfg が無い・home の行が 1 つでないなら `home`。
+        python で始まる名前のリンクでないファイルは照らさない。 bin/python が無い venv は照らさない（印があるのに python が
+        無いと、 今のとおり venv_python が止める）。"""
+        good = self.venv(self.py, "good")
+        (good / "bin" / "python-tool").write_text("#!/bin/sh\n", encoding="utf-8")        # リンクでない物は照らさない
+        self.assertEqual(MV.venv_state(good, self.want), "same")
+        other = self.tmp / "other" / "python3"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\n", encoding="utf-8")
+        (good / "bin" / "python3").unlink()
+        (good / "bin" / "python3").symlink_to(other)
+        self.assertEqual(MV.home_problem(good), f"bin/python3 を辿った本体 {other} が、 pyvenv.cfg の home（{self.py.parent}）"
+                                                "にありません")
+        self.assertEqual(MV.venv_state(good, self.want), "home")
+        twice = f"home = {self.py.parent}\nhome = {self.py.parent}\n"
+        for n, (text, says) in enumerate(((None, "pyvenv.cfg がありません（か読めません）"),
+                                          (twice, "pyvenv.cfg の home の行が 1 つでありません（2 行）"),
+                                          ("include-system-site-packages = false\n",
+                                           "pyvenv.cfg の home の行が 1 つでありません（0 行）"))):
+            with self.subTest(says=says):
+                venv = self.venv(self.py, f"cfg{n}")
+                if text is None:
+                    (venv / "pyvenv.cfg").unlink()
+                else:
+                    (venv / "pyvenv.cfg").write_text(text, encoding="utf-8")
+                self.assertEqual((MV.home_problem(venv), MV.venv_state(venv, self.want)), (says, "home"))
+        gone = self.venv(self.link, "gone")
+        (gone / "bin" / "python").unlink()
+        self.assertIsNone(MV.home_problem(gone))
+        self.assertEqual(MV.venv_state(gone, self.want), "same")
+        with self.assertRaisesRegex(MV.Stop, "印があるのに python がありません"):
+            MV.venv_python(self.tmp, "gone")
 
 
 #: 試しの試験の commit（案件のフォルダの Core の clone に無い。 試しは clone を読まない）: 撮像側と PDM の Product Release の
@@ -2883,6 +3063,32 @@ class TrialMain(TrialCase):
         self.assertIn(f"venv の Python: {self.trial_python()}（PDM の配布物 v2.0.0 は Python 3.12 で組んだ物）", out)
         self.assertEqual({self.mark(n)["python"] for n in MV.VENVS}, {"3.12.9"})
         self.assertEqual({c[0] for c in self.made_calls(made) if c[1:4] == ["-I", "-m", "venv"]}, {self.trial_python()})
+
+    def test_a_trial_venv_made_from_a_linked_python_is_made_again(self):
+        """試しの venv も、 リンクの Python から作った印のある venv は作り直しが要る物（#652）: --check は理由を出して合わないと
+        言い、 --rebuild を付けなければ止まり、 --rebuild はその venv だけを作り直す。 リンクを渡しても、 本体から作る。"""
+        self.trial_case()
+        self.assertEqual(self.trial()[0], 0)
+        py = self.trial_python()
+        link = self.linked_python(py)
+        ai = self.tmp / ".venvs" / MV.TRY / "ai"
+        self.made_from(ai, link)
+        for extra in (("--check",), ()):
+            with self.subTest(extra=extra):
+                make, made = self.trial_runner()
+                rc, out, err = self.trial(*extra, run=make)
+                self.assertEqual(rc, 1, out + err)
+                self.says_home(out, ".venvs/try/ai", link, py)
+                self.assertIn(".venvs/try/web: 今の計画と同じ", out)
+                self.assertEqual(self.venv_calls(made), [])
+                self.assertTrue((ai / MV.MARK).is_file())
+        make, made = self.trial_runner()
+        anchors = [x for k, v in self.anchors.items() for x in ("--try-sums", f"{k}={v}")]
+        rc, out, err = self.main("--python", link, "--try", *anchors, "--rebuild", run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/try/ai を消しました", out)
+        self.assertEqual(self.venv_calls(made), [(py, str(ai))])
+        self.assertEqual(self.trial("--check")[0], 0)
 
     def test_makes_from_a_try_bundle_and_a_release(self):
         """撮像側は試しの束・PDM は Product Release の束: 置いて照らして入れ、 印に試しの束を残す。 2 度目は確かめだけ。"""
@@ -3503,9 +3709,7 @@ class ReleaseCase(TrialCase):
         """作業ツリーから editable で入れた今の組の venv（印は完了。 --release の前の形）を置く。"""
         for name in names:
             venv = self.tmp / ".venvs" / name
-            (venv / "bin").mkdir(parents=True)
-            (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
-            (venv / "bin" / "python").chmod(0o755)
+            fake_venv_python(venv)
             MV.write_mark(venv, {"tool": "dev/make_venvs.py", "schema": MV.SCHEMA, "python": "3.10.20", NEW["ia_key"]: _R_IA,
                                  "product": str(self.repo), "product_name": self.dist, "venv": name}, complete=True)
 
@@ -3541,6 +3745,31 @@ class ReleaseGroup(ReleaseCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual({self.mark(n)["python"] for n in MV.VENVS}, {"3.12.9"})
         self.assertEqual({c[0] for r in made for c in r.calls if c[1:4] == ["-I", "-m", "venv"]}, {self.trial_python()})
+
+    def test_a_group_venv_made_from_a_linked_python_is_made_again(self):
+        """配布物から入れた組（--release）も、 リンクの Python から作った印のある venv は作り直しが要る物（#652）: --check は
+        理由を出して合わないと言い、 --rebuild を付けなければ止まり、 --rebuild はその venv だけを作り直す（本体から作る）。"""
+        self.release_case(py=(3, 12))
+        self.assertEqual(self.grouped()[0], 0)
+        py = self.trial_python()
+        link = self.linked_python(py)
+        ai = self.tmp / ".venvs" / "ai"
+        self.made_from(ai, link)
+        for extra in (("--check",), ()):
+            with self.subTest(extra=extra):
+                make, made = self.trial_runner()
+                rc, out, err = self.grouped(*extra, run=make)
+                self.assertEqual(rc, 1, out + err)
+                self.says_home(out, ".venvs/ai", link, py)
+                self.assertIn(".venvs/web: 今の計画と同じ", out)
+                self.assertEqual(self.venv_calls(made), [])
+                self.assertTrue((ai / MV.MARK).is_file())
+        make, made = self.trial_runner()
+        rc, out, err = self.main("--python", link, "--release", "--rebuild", run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/ai を消しました", out)
+        self.assertEqual(self.venv_calls(made), [(py, str(ai))])
+        self.assertEqual(self.grouped("--check")[0], 0)
 
     def test_makes_the_group_from_the_releases(self):
         self.release_case()
@@ -3970,10 +4199,7 @@ class FakeMvRun:
         cmd = [str(c) for c in cmd]
         self.calls.append(cmd)
         if "-m" in cmd and cmd[cmd.index("-m") + 1] == "venv":
-            py = Path(cmd[-1]) / "bin" / "python"
-            py.parent.mkdir(parents=True, exist_ok=True)
-            py.write_text("#!/bin/sh\n", encoding="utf-8")
-            py.chmod(0o755)
+            fake_venv_python(Path(cmd[-1]))
             return ""
         if cmd[-1] == "import torch" and not self.torch:
             raise MV.Stop("落ちました: python -I -c import torch …（ModuleNotFoundError）")
@@ -4051,6 +4277,34 @@ class MachineVisionMain(CaseTmp):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("--rebuild でも消しません", out)                 # 出来上がった venv と人の torch を消さない
         self.assertTrue((self.tmp / ".venvs" / "mv" / "kept-by-human").is_file())
+
+    def test_an_mv_venv_made_from_a_linked_python_is_made_again(self):
+        """マシンビジョンの組の venv も、 リンクを辿った本体から作り、 リンクの Python から作った印のある venv は作り直しが
+        要る物（#652）: --check は理由を出して合わないと言い、 --rebuild を付けなければ、 venv を消さずに入れ直す形では直らない
+        ので、 入れずに止まり、 --rebuild は venv を消して作り直す（人が入れた torch も入れ直しが要る）。"""
+        py = self.fake_python()
+        link = self.linked_python(py)
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", link, run=run)
+        self.assertEqual(rc, 0, out + err)
+        mv = self.tmp / ".venvs" / "mv"
+        self.assertEqual(self.venv_calls(made), [(py, str(mv))])
+        self.made_from(mv, link)
+        for extra in (("--check",), ()):
+            with self.subTest(extra=extra):
+                run, made = self.mv_runner()
+                rc, out, err = self.main("--python", link, *extra, run=run)
+                self.assertEqual(rc, 1, out + err)
+                self.says_home(out, ".venvs/mv", link, py)
+                self.assertEqual((self.venv_calls(made), self.installs(made)), ([], []))
+                self.assertTrue((mv / MV.MARK).is_file())
+        self.assertIn("venv を消さずに入れ直しても直りません。 --rebuild で", err)
+        run, made = self.mv_runner()
+        rc, out, err = self.main("--python", link, "--rebuild", run=run)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/mv を消しました（この道具が作った、 途中・別の版・Python の置き場の合わない物", out)
+        self.assertEqual(self.venv_calls(made), [(py, str(mv))])
+        self.assertEqual(self.main("--python", link, "--check", run=self.mv_runner()[0])[0], 0)
 
     def test_a_new_commit_reinstalls_without_removing_the_venv(self):
         py = self.fake_python()

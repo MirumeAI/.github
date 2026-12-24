@@ -503,9 +503,9 @@ class VersionsYamlTest(unittest.TestCase):
         self.assertIn("versions.yaml: 未選択", out)
 
     def test_a_selection_passes_the_form_and_says_what_it_did_not_check(self) -> None:
-        code, out = self._run(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)))
+        code, out = self._run(_versions(("v0.12.3", self.A40), ("v0.4.0", self.B40)))
         self.assertEqual(code, 0, out)
-        self.assertIn("gdm_inspection_engine v1.2.3・gdm_inspection v0.4.0", out)
+        self.assertIn("gdm_inspection_engine v0.12.3・gdm_inspection v0.4.0", out)
         self.assertIn("Core の写しを CORE_ROOT_GDM_INSPECTION_ENGINE・CORE_ROOT_GDM_INSPECTION に渡したときだけ照らす", out)
 
     def test_the_bundle_and_wheel_hashes_are_optional_and_checked(self) -> None:
@@ -514,7 +514,7 @@ class VersionsYamlTest(unittest.TestCase):
         # 引用符で囲まない字のまま書く（撮像側の Core の起動の土台が読む形。 #538）。 数字だけの 64 桁は YAML が数と読むので、
         # 16 進の字を混ぜる
         h1, h2 = "1" * 63 + "a", "f" * 64
-        ok = _more(_more(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)), self.A40,
+        ok = _more(_more(_versions(("v0.12.3", self.A40), ("v0.4.0", self.B40)), self.A40,
                          f", sha256sums_sha256: {h1}, wheel_sha256: {h2}"), self.B40, f", sha256sums_sha256: {h2}")
         self.assertIn("sha256sums_sha256", ok)
         code, out = self._run(ok)
@@ -530,7 +530,7 @@ class VersionsYamlTest(unittest.TestCase):
         for label, value in bad.items():
             with self.subTest(value=label):
                 v = "null" if value is None else value
-                text = _more(_versions(("v1.2.3", self.A40)), self.A40, f", wheel_sha256: {v}")
+                text = _more(_versions(("v0.12.3", self.A40)), self.A40, f", wheel_sha256: {v}")
                 code, out = self._run(text)
                 self.assertEqual(code, 1, out)
                 self.assertIn("gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進", out)
@@ -538,14 +538,45 @@ class VersionsYamlTest(unittest.TestCase):
             "commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: {h1}\ngdm_inspection:"))
         self.assertEqual(code, 1, out)
         self.assertIn("未選択の gdm_inspection_engine に sha256sums_sha256 は書けません", out)
-        code, out = self._run(_more(_versions(("v1.2.3", self.A40)), self.A40, f", bundle_sha256: {h1}"))
+        code, out = self._run(_more(_versions(("v0.12.3", self.A40)), self.A40, f", bundle_sha256: {h1}"))
         self.assertEqual(code, 1, out)
         self.assertIn("知らない項目", out)
+
+    def test_a_version_with_the_contract_needs_the_bundle_hash(self) -> None:
+        """約束の配布物の在る版（v0.25.0 から）を選んだ外観検査の Core には sha256sums_sha256 が要る（正本の検査が製品の job に
+        入れる約束の配布物を照らす錨。 #648 の決定 58-4-a）。 前の版と、 マシンビジョンの組の Core は今までどおり任意。"""
+        h = "1" * 63 + "a"
+        need = "は約束の配布物の在る版（v0.25.0 から）なので、 sha256sums_sha256"
+        both = _versions(("v0.25.0", self.A40), ("v0.25.0", self.B40))
+        for label, text, missing in (
+                ("どちらにも無い", both, ("gdm_inspection_engine", "gdm_inspection")),
+                ("判定側に無い", _more(both, self.A40, f", sha256sums_sha256: {h}"), ("gdm_inspection",)),
+                ("撮像側に無い", _more(both, self.B40, f", sha256sums_sha256: {h}"), ("gdm_inspection_engine",)),
+                ("後の版", _versions(("v1.0.0", self.A40)), ("gdm_inspection_engine",)),
+                ("wheel_sha256 だけ", _more(_versions(("v0.26.0", self.A40)), self.A40, f", wheel_sha256: {h}"),
+                 ("gdm_inspection_engine",)),
+                ("形の版 4 の外観検査の組", both.replace("schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n"),
+                 ("gdm_inspection_engine", "gdm_inspection"))):
+            with self.subTest(label):
+                code, out = self._run(text)
+                self.assertEqual(code, 1, out)
+                for key in missing:
+                    self.assertIn(f"versions.yaml: {key} の v", out)
+                self.assertEqual(out.count(need), len(missing), out)
+        for label, text in (
+                ("両方に書いた", _more(_more(both, self.A40, f", sha256sums_sha256: {h}"), self.B40,
+                                       f", sha256sums_sha256: {h}")),
+                ("前の版", _versions(("v0.24.0", self.A40), ("v0.24.0", self.B40))),
+                ("マシンビジョンの組", _mv("v1.0.0", self.A40))):
+            with self.subTest(label):
+                code, out = self._run(text)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn(need, out)
 
     def test_the_former_forms_are_refused(self) -> None:
         """PDM→GDM の名前替えの互換の期間に受けた形（形の版 2 の前の鍵・前の Repository の名前）は、 段 6 で外した。 書けば
         止め、 前の鍵には今の鍵を知らせる（#281。 development-docs#687）。 選んだ物でも止める。"""
-        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        chosen = _versions(("v0.12.3", self.A40), ("v0.4.0", self.B40))
         cases = {
             _v2(_versions()): ("schema_version の 2 は知らない形式です",
                                "schema 2（前の鍵 image_acquisition_pdm・pdm）は段 6 で外しました"),
@@ -572,7 +603,7 @@ class VersionsYamlTest(unittest.TestCase):
         """形の版は字のまま（一番上の行に 1 度だけ、 注釈と空白を外した字が版の数字そのもの）。 YAML が同じ数と読む別の
         書き方・2 度書き（YAML は黙って後の値を読む）・流れの形は、 写しの道具（字のまま読む）が止めるので、 記録の検査も
         受けない（#276。 古い形の 1 も同じ。 #230）。"""
-        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        chosen = _versions(("v0.12.3", self.A40), ("v0.4.0", self.B40))
         for line in ("schema_version: 3  # 形の版\n", "schema_version: 3 # 注釈 # 2 つ\n"):
             with self.subTest(ok=line):
                 code, out = self._run(chosen.replace("schema_version: 3\n", line))
@@ -625,7 +656,7 @@ class VersionsYamlTest(unittest.TestCase):
         """ファイル全体の行を、 写しの道具（dev/make_venvs.py・deploy/bundle/install_venvs.py）と同じ strict の読み方で照らす。
         YAML では文字列の中になる行を字のままの照らしが拾う形・YAML が同じ鍵と読む別の書き方・文書の区切りと指示の行・
         行の区切りになる字は、 道具が止めるので受けない（古い形の 1 も。 #306。 #305 の Reviewer A・B の Backlog）。"""
-        chosen = _versions(("v1.2.3", self.A40), ("v0.4.0", self.B40))
+        chosen = _versions(("v0.12.3", self.A40), ("v0.4.0", self.B40))
         cases = {
             # 本物の鍵を引用符で書き、 ほかの鍵の複数行の引用符の値の中に `schema_version: 1` の行を置く（#305 の B の MINOR 1）
             "文字列の中の版の行": '"schema_version": 0x1\nnote: "a\n\nschema_version: 1\n"\npdm:\n  repository: MirumeAI/PDM\n',
@@ -635,17 +666,17 @@ class VersionsYamlTest(unittest.TestCase):
             "文書の区切り（頭）": "---\n" + chosen,
             "文書の終わり": chosen + "...\n",
             "%YAML の指示": "%YAML 1.1\n---\n" + chosen,
-            "NEL": chosen.replace("tag: v1.2.3", "tag: v1.2.3\x85"),
+            "NEL": chosen.replace("tag: v0.12.3", "tag: v0.12.3\x85"),
             "U+2028": chosen + "# 注釈\u2028\n",
             "引用符の Core の鍵": chosen.replace("\ngdm_inspection:\n", '\n"gdm_inspection":\n'),
             "節の見出しの値": chosen.replace("\ngdm_inspection:\n", "\ngdm_inspection: x\n"),
             # 節のすべての行を 4 つの空白で字下げ（YAML は読む。 道具は止める）
             "4 つの空白の字下げ": chosen.replace("\n  ", "\n    "),
-            "節の中の 2 度書き": chosen.replace("  tag: v1.2.3\n", "  tag: v9.9.9\n  tag: v1.2.3\n"),
+            "節の中の 2 度書き": chosen.replace("  tag: v0.12.3\n", "  tag: v9.9.9\n  tag: v0.12.3\n"),
             "節の 2 度書き": chosen + _node("gdm_inspection", "MirumeAI/GDM-inspection"),
-            "複数行の値": chosen.replace("  tag: v1.2.3\n", "  tag: >\n    v1.2.3\n"),
-            "アンカー": chosen.replace("  tag: v1.2.3\n", "  tag: &t v1.2.3\n"),
-            "字下げのタブ": chosen.replace("  tag: v1.2.3", "\ttag: v1.2.3"),
+            "複数行の値": chosen.replace("  tag: v0.12.3\n", "  tag: >\n    v0.12.3\n"),
+            "アンカー": chosen.replace("  tag: v0.12.3\n", "  tag: &t v0.12.3\n"),
+            "字下げのタブ": chosen.replace("  tag: v0.12.3", "\ttag: v0.12.3"),
         }
         for label, text in cases.items():
             with self.subTest(label=label):
@@ -669,7 +700,7 @@ class VersionsYamlTest(unittest.TestCase):
                 self.assertIn(needle, self._run(cases[label])[1])
         # 注釈・空の行・値の後の注釈は受ける（道具と同じ。 引用符で閉じた値は、 道具の strict の読み方は受けるが、 形の版 3 では
         # 撮像側の Core の起動の土台の形で断る。 下の test_the_lines_are_read_as_the_launch_base_reads_them。 #538）
-        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: v1.2.3  # 版\n")
+        ok = ("# 選択\n\n" + chosen.replace("  tag: v0.12.3\n", "  tag: v0.12.3  # 版\n")
               .replace("\ngdm_inspection:\n", "\ngdm_inspection:  # GDM\n"))
         code, out = self._run(ok)
         self.assertEqual(code, 0, out)
@@ -679,16 +710,16 @@ class VersionsYamlTest(unittest.TestCase):
         引用符で囲んだ値・`:` の後の 2 つ以上の空白・行の終わりの空白は、 strict の読み方と YAML は受けるが、 起動の土台は
         組を起こす前に断る（#538）。 どれも、 ほかの照らしは通る（この照らしだけが断る）形で並べる。"""
         h = "0123456789abcdef" * 4
-        chosen = _more(_versions(("v1.2.3", self.A40), ("v0.4.0", self.B40)), self.A40, f", sha256sums_sha256: {h}")
+        chosen = _more(_versions(("v0.12.3", self.A40), ("v0.4.0", self.B40)), self.A40, f", sha256sums_sha256: {h}")
         sums = f"  sha256sums_sha256: {h}\n"
         self.assertEqual(chosen.count(sums), 1)
         n = chosen.splitlines().index(sums.rstrip("\n")) + 1
-        tag_n = chosen.splitlines().index("  tag: v1.2.3") + 1
+        tag_n = chosen.splitlines().index("  tag: v0.12.3") + 1
         head_n = chosen.splitlines().index("gdm_inspection:") + 1
         cases = {
             "二重の引用符の hash": (chosen.replace(sums, f'  sha256sums_sha256: "{h}"\n'), n),
             "引用符の hash と注釈": (chosen.replace(sums, f"  sha256sums_sha256: '{h}'  # 束\n"), n),
-            "引用符の tag": (chosen.replace("  tag: v1.2.3\n", "  tag: 'v1.2.3'\n"), tag_n),
+            "引用符の tag": (chosen.replace("  tag: v0.12.3\n", "  tag: 'v0.12.3'\n"), tag_n),
             "`:` の後の 2 つの空白": (chosen.replace(sums, f"  sha256sums_sha256:  {h}\n"), n),
             "行の終わりの空白": (chosen.replace(sums, f"  sha256sums_sha256: {h} \n"), n),
             "見出しの行の終わりの空白": (chosen.replace("\ngdm_inspection:\n", "\ngdm_inspection: \n"), head_n),
@@ -702,7 +733,7 @@ class VersionsYamlTest(unittest.TestCase):
                 # ほかの照らしは通る形（この照らしだけが断る）
                 self.assertIn("NG: 1 件", out)
         # 今の形（字のままの値・注釈・空の行・空白だけの行・字下げした注釈・見出しの行の注釈）は受ける
-        ok = ("# 選択\n\n" + chosen.replace("  tag: v1.2.3\n", "  tag: v1.2.3  # 版\n  # 節の中の注釈\n   \n")
+        ok = ("# 選択\n\n" + chosen.replace("  tag: v0.12.3\n", "  tag: v0.12.3  # 版\n  # 節の中の注釈\n   \n")
               .replace("\ngdm_inspection:\n", "\ngdm_inspection:  # GDM\n"))
         code, out = self._run(ok)
         self.assertEqual(code, 0, out)
@@ -723,14 +754,14 @@ class VersionsYamlTest(unittest.TestCase):
             "schema_version: yes\n": "知らない形式",
             "schema_version: 1.0\n": "知らない形式",
             "schema_version: \"1\"\n": "知らない形式",
-            _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: 3.0\n"): "知らない形式",
-            _versions(("v1.2.3", self.A40)).replace("schema_version: 3\n", "schema_version: '3'\n"): "知らない形式",
+            _versions(("v0.12.3", self.A40)).replace("schema_version: 3\n", "schema_version: 3.0\n"): "知らない形式",
+            _versions(("v0.12.3", self.A40)).replace("schema_version: 3\n", "schema_version: '3'\n"): "知らない形式",
             "schema_version: 3\n": "versions.yaml: gdm_inspection_engine の節がありません",
             _versions(extra="migration:\n  status: x\n"): "選択のほかの項目",
-            _versions(("v1.2.3", None)): "gdm_inspection_engine.commit は 40 桁",
+            _versions(("v0.12.3", None)): "gdm_inspection_engine.commit は 40 桁",
             _versions((None, self.A40)): "gdm_inspection_engine.tag は Product Release のタグ",
-            _versions(("v1.2.3.dev0", self.A40)): "gdm_inspection_engine.tag は Product Release のタグ",
-            _versions(("v1.2.3", self.A40.upper())): "commit は 40 桁",
+            _versions(("v0.12.3.dev0", self.A40)): "gdm_inspection_engine.tag は Product Release のタグ",
+            _versions(("v0.12.3", self.A40.upper())): "commit は 40 桁",
             _versions(pdm=("v0.4.0", self.B40)): "PDM だけを選べません（PDM は撮像側のタグの gdm_inspection.lock.json に従います）",
             _versions().replace("repository: MirumeAI/GDM-inspection\n", "repository: MirumeAI/Other\n"):
                 "gdm_inspection.repository は MirumeAI/GDM-inspection です",
@@ -738,7 +769,7 @@ class VersionsYamlTest(unittest.TestCase):
                 "gdm_inspection.repository は",
             _versions().replace("commit: null\ngdm_inspection:", "commit: null\n  ref: main\ngdm_inspection:"):
                 "gdm_inspection_engine に知らない項目",
-            _more(_versions(("v1.2.3", self.A40)), self.A40, ", wheel_sha256: x"):
+            _more(_versions(("v0.12.3", self.A40)), self.A40, ", wheel_sha256: x"):
                 "gdm_inspection_engine.wheel_sha256 は 64 桁の小文字の 16 進",
             _versions().replace("commit: null\ngdm_inspection:", f"commit: null\n  sha256sums_sha256: {h1}\ngdm_inspection:"):
                 "未選択の gdm_inspection_engine に sha256sums_sha256 は書けません",
@@ -988,11 +1019,11 @@ class VersionsSchema4Test(unittest.TestCase):
                 self.assertIn(needle, out)
 
     def test_the_inspection_set_reads_like_schema_3(self) -> None:
-        text = _versions(("v1.2.3", self.A40), ("v0.4.0", "b" * 40)).replace(
+        text = _versions(("v0.12.3", self.A40), ("v0.4.0", "b" * 40)).replace(
             "schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n")
         code, out = self._run(text)
         self.assertEqual(code, 0, out)
-        self.assertIn("gdm_inspection_engine v1.2.3・gdm_inspection v0.4.0", out)
+        self.assertIn("gdm_inspection_engine v0.12.3・gdm_inspection v0.4.0", out)
         code, out = self._run(text.replace("\ngdm_inspection:\n", "\ngdm_inspection_x:\n"))
         self.assertEqual(code, 1, out)
         self.assertIn("gdm_inspection の節がありません", out)
@@ -1100,15 +1131,15 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
             r.mkdir()
             self.git(r, "init", "-q")
         self.p1 = self.commit(self.pdm, "a.txt", "1\n")
-        self.git(self.pdm, "tag", "-a", "v1.2.3", "-m", "Product Release v1.2.3")
+        self.git(self.pdm, "tag", "-a", "v0.12.3", "-m", "Product Release v0.12.3")
         self.p2 = self.commit(self.pdm, "a.txt", "2\n")
-        self.git(self.pdm, "tag", "-a", "v1.2.4", "-m", "Product Release v1.2.4")
+        self.git(self.pdm, "tag", "-a", "v0.12.4", "-m", "Product Release v0.12.4")
         self.git(self.pdm, "tag", "v1.2.5")                      # 注釈なし
         self.i1 = self.commit(self.ia, "a.txt", "1\n")
         self.git(self.ia, "tag", "-a", "v0.1.0", "-m", "Product Release v0.1.0")  # lock 無し
-        lock = ('{"schema_version": 1, "pdm": {"version": "1.2.3", "tag": "v1.2.3", '
+        lock = ('{"schema_version": 1, "pdm": {"version": "0.12.3", "tag": "v0.12.3", '
                 f'"tag_object": "{"c" * 40}", "commit": "{self.p1}", '
-                '"wheel": "mirumeai_gdm_inspection-1.2.3-cp310-cp310-linux_x86_64.whl", '
+                '"wheel": "mirumeai_gdm_inspection-0.12.3-cp310-cp310-linux_x86_64.whl", '
                 f'"wheel_sha256": "{"d" * 64}", "sha256sums_sha256": "{"e" * 64}"}}}}\n')
         self.lock = lock
         # v0.2.0 は前の名前の lock（pdm.lock.json）だけ（段 6 で読まなくした。 #281）。 v0.3.0 は今の名前の lock だけ。
@@ -1118,7 +1149,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         self.git(self.ia, "rm", "-q", "pdm.lock.json")
         self.i3 = self.commit(self.ia, "gdm_inspection.lock.json", lock)
         self.git(self.ia, "tag", "-a", "v0.3.0", "-m", "Product Release v0.3.0")
-        self.i5 = self.commit(self.ia, "pdm.lock.json", lock.replace(self.p1, self.p2).replace('"v1.2.3"', '"v1.2.4"'))
+        self.i5 = self.commit(self.ia, "pdm.lock.json", lock.replace(self.p1, self.p2).replace('"v0.12.3"', '"v0.12.4"'))
         self.git(self.ia, "tag", "-a", "v0.5.0", "-m", "Product Release v0.5.0")
 
     def tearDown(self) -> None:
@@ -1129,38 +1160,38 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                                                          "CORE_ROOT_GDM_INSPECTION": str(self.pdm)})
 
     def test_a_matching_selection_passes(self) -> None:
-        code, out = self.run_with_cores(_versions(("v0.3.0", self.i3), ("v1.2.3", self.p1)))
+        code, out = self.run_with_cores(_versions(("v0.3.0", self.i3), ("v0.12.3", self.p1)))
         self.assertEqual(code, 0, out)
-        self.assertIn("gdm_inspection_engine v0.3.0・gdm_inspection v1.2.3（タグ・commit・lock を Core の写しで照らした）", out)
+        self.assertIn("gdm_inspection_engine v0.3.0・gdm_inspection v0.12.3（タグ・commit・lock を Core の写しで照らした）", out)
         code, out = self.run_with_cores(_versions(("v0.3.0", self.i3)))
         self.assertEqual(code, 0, out)
         # 前の名前の lock が違う PDM を選んでいても、 読まない（今の名前の lock に従う。 #281）
-        code, out = self.run_with_cores(_versions(("v0.5.0", self.i5), ("v1.2.3", self.p1)))
+        code, out = self.run_with_cores(_versions(("v0.5.0", self.i5), ("v0.12.3", self.p1)))
         self.assertEqual(code, 0, out)
 
     def test_the_inspection_set_of_schema_4_checks_the_lock_too(self) -> None:
         """形の版 4 の外観検査の組も、 形の版 3 と同じにタグ・commit・撮像側の lock を照らす（#317）。"""
         def v4(text: str) -> str:
             return text.replace("schema_version: 3\n", "schema_version: 4\ncore_set: inspection\n")
-        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))))
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v0.12.3", self.p1))))
         self.assertEqual(code, 0, out)
         self.assertIn("（タグ・commit・lock を Core の写しで照らした）", out)
-        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v1.2.4", self.p2))))
+        code, out = self.run_with_cores(v4(_versions(("v0.3.0", self.i3), ("v0.12.4", self.p2))))
         self.assertEqual(code, 1, out)
-        self.assertIn("gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います", out)
+        self.assertIn("gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v0.12.3）と違います", out)
 
     def test_mismatches_are_rejected(self) -> None:
         cases = {
-            _versions(("v0.3.0", self.i1), ("v1.2.3", self.p1)):
+            _versions(("v0.3.0", self.i1), ("v0.12.3", self.p1)):
                 "gdm_inspection_engine.commit が v0.3.0 の指す commit と違います",
-            _versions(("v0.3.0", self.i3), ("v1.2.4", self.p2)):
-                "gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v1.2.3）と違います",
-            _versions(("v0.5.0", self.i5), ("v1.2.4", self.p2)):
-                "gdm_inspection の行が撮像側の v0.5.0 の gdm_inspection.lock.json（v1.2.3）と違います",
+            _versions(("v0.3.0", self.i3), ("v0.12.4", self.p2)):
+                "gdm_inspection の行が撮像側の v0.3.0 の gdm_inspection.lock.json（v0.12.3）と違います",
+            _versions(("v0.5.0", self.i5), ("v0.12.4", self.p2)):
+                "gdm_inspection の行が撮像側の v0.5.0 の gdm_inspection.lock.json（v0.12.3）と違います",
             _versions(("v0.3.0", self.i3), ("v1.2.5", self.p2)): "gdm_inspection の v1.2.5 が Core の写しに注釈つきの",
-            _versions(("v0.1.0", self.i1), ("v1.2.3", self.p1)): "撮像側の v0.1.0 の commit に gdm_inspection.lock.json が無く",
+            _versions(("v0.1.0", self.i1), ("v0.12.3", self.p1)): "撮像側の v0.1.0 の commit に gdm_inspection.lock.json が無く",
             # 前の名前の lock（pdm.lock.json）しか無いタグは、 組合せを確かめられない（段 6 で読まなくした。 #281）
-            _versions(("v0.2.0", self.i2), ("v1.2.3", self.p1)): "撮像側の v0.2.0 の commit に gdm_inspection.lock.json が無く",
+            _versions(("v0.2.0", self.i2), ("v0.12.3", self.p1)): "撮像側の v0.2.0 の commit に gdm_inspection.lock.json が無く",
             _versions(("v0.9.9", self.i3)): "注釈つきのタグとしてありません",
         }
         for text, needle in cases.items():
@@ -1173,14 +1204,14 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
     def test_a_lock_without_the_gdm_section_is_not_read(self) -> None:
         """撮像側のタグの lock に、 GDM の組合せの節（`pdm`。 lock の中の鍵の名前は Core が決める）が辞書で無ければ、 組合せを
         確かめられないので止める（#272。 #271 の Reviewer A の INFO）。"""
-        forms = {"節が無い": '{"schema_version": 1}\n', "節が文字": '{"schema_version": 1, "pdm": "v1.2.3"}\n',
+        forms = {"節が無い": '{"schema_version": 1}\n', "節が文字": '{"schema_version": 1, "pdm": "v0.12.3"}\n',
                  "節が null": '{"schema_version": 1, "pdm": null}\n', "一覧": '[{"pdm": {}}]\n', "JSON でない": "pdm: x\n"}
         for n, (label, body) in enumerate(forms.items()):
             with self.subTest(form=label):
                 tag = f"v0.6.{n}"
                 commit = self.commit(self.ia, "gdm_inspection.lock.json", body)
                 self.git(self.ia, "tag", "-a", tag, "-m", f"Product Release {tag}")
-                code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
+                code, out = self.run_with_cores(_versions((tag, commit), ("v0.12.3", self.p1)))
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"versions.yaml: 撮像側の {tag} の gdm_inspection.lock.json を読めません", out)
                 self.assertNotIn("照らした", out)
@@ -1190,8 +1221,8 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         MirumeAI/development-docs#1226 の表 N13）。 両方あって中身が同じなら通し、 違えば止める（どちらを信じるか
         決められない）。 前の名前だけの lock は上の試験のとおり今どおり通る。"""
         section = json.loads(self.lock)["pdm"]
-        other = dict(section, version="1.2.4", tag="v1.2.4", commit=self.p2)
-        done = "gdm_inspection v1.2.3（タグ・commit・lock を Core の写しで照らした）"
+        other = dict(section, version="0.12.4", tag="v0.12.4", commit=self.p2)
+        done = "gdm_inspection v0.12.3（タグ・commit・lock を Core の写しで照らした）"
         mixed = "の GDM の節が、 新しい名前 gdm_inspection と前の名前 pdm で違います"
         forms = {
             "新しい名前だけ": ({"gdm_inspection": section}, 0, done),
@@ -1199,7 +1230,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
             "両方が違う": ({"gdm_inspection": section, "pdm": other}, 1, mixed),
             "両方が違う（前の名前が合う）": ({"gdm_inspection": other, "pdm": section}, 1, mixed),
             "新しい名前の節が違う版": ({"gdm_inspection": other}, 1,
-                                       "gdm_inspection の行が撮像側の v0.7.4 の gdm_inspection.lock.json（v1.2.4）と違います"),
+                                       "gdm_inspection の行が撮像側の v0.7.4 の gdm_inspection.lock.json（v0.12.4）と違います"),
         }
         for n, (label, (sections, want, needle)) in enumerate(forms.items()):
             with self.subTest(form=label):
@@ -1207,7 +1238,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 body = json.dumps({"schema_version": 1, **sections}) + "\n"
                 commit = self.commit(self.ia, "gdm_inspection.lock.json", body)
                 self.git(self.ia, "tag", "-a", tag, "-m", f"Product Release {tag}")
-                code, out = self.run_with_cores(_versions((tag, commit), ("v1.2.3", self.p1)))
+                code, out = self.run_with_cores(_versions((tag, commit), ("v0.12.3", self.p1)))
                 self.assertEqual(code, want, out)
                 self.assertIn(needle, out)
                 if want:
@@ -1216,7 +1247,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
     def test_the_former_variable_names_stop(self) -> None:
         """段 6 で替えた前の変数の名前（CORE_ROOT_IMAGE_ACQUISITION_PDM・CORE_ROOT_PDM）で Core の写しを渡すと、 黙って
         照らさずに進めずに止める（今の名前と一緒に渡しても。 #281）。"""
-        text = _versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))
+        text = _versions(("v0.3.0", self.i3), ("v0.12.3", self.p1))
         former = {"CORE_ROOT_IMAGE_ACQUISITION_PDM": str(self.ia), "CORE_ROOT_PDM": str(self.pdm)}
         now = {"CORE_ROOT_GDM_INSPECTION_ENGINE": str(self.ia), "CORE_ROOT_GDM_INSPECTION": str(self.pdm)}
         for env, named in ((former, "CORE_ROOT_IMAGE_ACQUISITION_PDM・CORE_ROOT_PDM"),
@@ -1235,9 +1266,9 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         return self.commit(root, f"releases/{tag}.json", body + "\n")
 
     def with_hashes(self, ia: "dict | None" = None, pdm: "dict | None" = None) -> str:
-        """撮像側 v0.3.0・GDM v1.2.3 を選び、 Core の節に配布物の hash を書いた versions.yaml（値は引用符で囲まない。 撮像側の
+        """撮像側 v0.3.0・GDM v0.12.3 を選び、 Core の節に配布物の hash を書いた versions.yaml（値は引用符で囲まない。 撮像側の
         Core の起動の土台が読む形。 #538）。"""
-        text = _versions(("v0.3.0", self.i3), ("v1.2.3", self.p1))
+        text = _versions(("v0.3.0", self.i3), ("v0.12.3", self.p1))
         for commit, hs in ((self.i3, ia), (self.p1, pdm)):
             if hs:
                 text = _more(text, commit, "".join(f", {k}: {v}" for k, v in hs.items()))
@@ -1268,7 +1299,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
         self.assertIn("記録 releases/v0.3.0.json のタグか commit が、 gdm_inspection_engine の選択と違います", out)
         # 合う記録（GDM の記録は lock と同じ値）
         self.record(self.ia, "v0.3.0", self.i3, **ia_h)
-        self.record(self.pdm, "v1.2.3", self.p1, **lock_h)
+        self.record(self.pdm, "v0.12.3", self.p1, **lock_h)
         code, out = self.run_with_cores(self.with_hashes(ia=ia_h, pdm=lock_h))
         self.assertEqual(code, 0, out)
         self.assertIn("gdm_inspection_engine の配布物の hash（sha256sums_sha256・wheel_sha256）を Core の記録（HEAD）と照らした",
@@ -1284,7 +1315,7 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
             self.with_hashes(ia={**ia_h, "wheel_sha256": "c" * 64}):
                 "gdm_inspection_engine.wheel_sha256 が Core の記録 releases/v0.3.0.json の wheel_sha256 と違います",
             self.with_hashes(pdm={**lock_h, "sha256sums_sha256": "f" * 64}):
-                "gdm_inspection.sha256sums_sha256 が Core の記録 releases/v1.2.3.json の sha256sums_sha256 と違います",
+                "gdm_inspection.sha256sums_sha256 が Core の記録 releases/v0.12.3.json の sha256sums_sha256 と違います",
         }
         for text, needle in cases.items():
             with self.subTest(needle=needle):
@@ -1293,12 +1324,12 @@ class VersionsAgainstCoreCopiesTest(unittest.TestCase):
                 self.assertIn(needle, out)
                 self.assertNotIn("を Core の記録（", out)
         # GDM の記録が lock と違う値でも、 lock と違う hash は止める（組合せの正本は撮像側の lock）
-        self.record(self.pdm, "v1.2.3", self.p1, **{**lock_h, "wheel_sha256": "f" * 64})
+        self.record(self.pdm, "v0.12.3", self.p1, **{**lock_h, "wheel_sha256": "f" * 64})
         code, out = self.run_with_cores(self.with_hashes(pdm={**lock_h, "wheel_sha256": "f" * 64}))
         self.assertEqual(code, 1, out)
         self.assertIn("gdm_inspection.wheel_sha256 が撮像側の v0.3.0 の gdm_inspection.lock.json の wheel_sha256 と違います",
                       out)
-        self.assertNotIn("Core の記録 releases/v1.2.3.json の wheel_sha256 と違います", out)
+        self.assertNotIn("Core の記録 releases/v0.12.3.json の wheel_sha256 と違います", out)
         self.assertNotIn("gdm_inspection の配布物の hash", out)          # lock と違えば「照らした」と出さない
         # 写しに origin/main があれば、 HEAD でなく origin/main の記録を読む（記録を置く前の commit を指すと、 無い）
         self.git(self.ia, "update-ref", "refs/remotes/origin/main", self.i5)
@@ -1962,8 +1993,8 @@ class StrictReadingMatchesTheCopyToolsTest(unittest.TestCase):
         ("schema_version: 'a", None), ("schema_version:3", None), ("Schema_version: 3", None),
         ("---", None), ("--- x", None), ("...", None), ("... x", None), ("%YAML 1.1", None), ("-x: 1", None),
         ("gdm_inspection:", None), ("gdm_inspection: x", None), ("gdm_inspection:  # x", None), ("pdm: x", None),
-        ("  tag: v1.2.3", "gdm_inspection"), ("  tag: v1.2.3", None), ("   tag: v1", "gdm_inspection"),
-        ("    tag: v1", "gdm_inspection"), (" tag: v1", "gdm_inspection"), ("  tag: 'v1.2.3'", "gdm_inspection"),
+        ("  tag: v0.12.3", "gdm_inspection"), ("  tag: v0.12.3", None), ("   tag: v1", "gdm_inspection"),
+        ("    tag: v1", "gdm_inspection"), (" tag: v1", "gdm_inspection"), ("  tag: 'v0.12.3'", "gdm_inspection"),
         ("  commit: null", "gdm_inspection"), ("  tag: v1\u3000", "gdm_inspection"), ("  \u3000tag: v1", "gdm_inspection"),
         ("  gdm_inspection: x", "gdm_inspection"), ("  tag: a b", "gdm_inspection"), ("  tag: a:b", "gdm_inspection"),
     ]
@@ -2016,9 +2047,9 @@ class LaunchLineMatchesTheLaunchBaseTest(unittest.TestCase):
     同じに断る。"""
 
     LINES = ["schema_version: 3", "schema_version: 3  # 版", "gdm_inspection:", "gdm_inspection:  # GDM",
-             "  tag: v1.2.3", "  tag: v1.2.3 # x", "  tag: null", "  commit: ~", "  repository: MirumeAI/GDM-inspection",
-             "  tag: 'v1.2.3'", '  tag: "v1.2.3"', "  tag:  v1.2.3", "  tag: v1.2.3 ", "gdm_inspection: ", "  tag:",
-             "  tag: v1.2.3#x", "   tag: v1", " tag: v1", "\ttag: v1", "  tag:\tv1", "  0tag: v1", "Tag: v1", "  tag: a b",
+             "  tag: v0.12.3", "  tag: v0.12.3 # x", "  tag: null", "  commit: ~", "  repository: MirumeAI/GDM-inspection",
+             "  tag: 'v0.12.3'", '  tag: "v0.12.3"', "  tag:  v0.12.3", "  tag: v0.12.3 ", "gdm_inspection: ", "  tag:",
+             "  tag: v0.12.3#x", "   tag: v1", " tag: v1", "\ttag: v1", "  tag:\tv1", "  0tag: v1", "Tag: v1", "  tag: a b",
              "  tag: a:b", "  tag: é", "---", "  # 注釈", "   ", ""]
 
     def test_the_form_is_the_launch_base_form(self) -> None:
@@ -2048,8 +2079,8 @@ class LaunchLineMatchesTheLaunchBaseTest(unittest.TestCase):
                             tool_ok = False
                         self.assertEqual(tool_ok, want)
         # 引用符の値は、 strict の読み方は受けるが、 起動の土台の形では断る（#538 の食い違い）
-        self.assertIsNone(rrc._strict_line("v", 1, "  tag: 'v1.2.3'", "gdm_inspection", ("gdm_inspection",)))
-        self.assertIsNotNone(rrc._launch_problem("v", "  tag: 'v1.2.3'"))
+        self.assertIsNone(rrc._strict_line("v", 1, "  tag: 'v0.12.3'", "gdm_inspection", ("gdm_inspection",)))
+        self.assertIsNotNone(rrc._launch_problem("v", "  tag: 'v0.12.3'"))
 
 
 class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
@@ -2061,9 +2092,9 @@ class WholeFileReadingMatchesTheCopyToolsTest(unittest.TestCase):
     A, C = "a" * 40, "c" * 40
     #: どちらの道具も受ける versions.yaml（gdm_inspection_engine の節に `  commit: <A>` の行を持つ）
     BASE = ("schema_version: 3\n"
-            "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n  tag: v1.2.3\n"
+            "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n  tag: v0.12.3\n"
             f"  commit: {'a' * 40}\n"
-            "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: v1.2.3\n"
+            "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n  tag: v0.12.3\n"
             f"  commit: {'b' * 40}\n")
     #: どちらの道具も受ける versions.dev.yaml
     DEV_BASE = f"schema_version: 1\ngdm_inspection: {'c' * 40}\n"

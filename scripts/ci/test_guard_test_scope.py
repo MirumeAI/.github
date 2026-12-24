@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -174,8 +175,10 @@ class WorkflowTest(unittest.TestCase):
     def test_the_reusable_step_runs_the_tool(self) -> None:
         # 段の行で読む（PyYAML の無い手元でも流せる。 段の中身は注釈を除いた行）
         text = (ROOT / ".github/workflows/basic-checks-reusable.yml").read_text(encoding="utf-8")
+        # 段は checks の job の中だけで読む（次の job〔製品の job。 #648〕の頭の行を、 checks の最後の段に混ぜない）
+        checks = re.split(r"\n  [A-Za-z_][A-Za-z0-9_-]*:\n", text.split("\n  checks:\n", 1)[1], maxsplit=1)[0]
         steps = [[ln.strip() for ln in ("      - name:" + s).splitlines() if ln.strip() and not ln.strip().startswith("#")]
-                 for s in text.split("\n      - name:")[1:]]
+                 for s in checks.split("\n      - name:")[1:]]
         mine = [s for s in steps if s[0] == "- name: guard-main.sh の回帰テスト"]
         self.assertEqual(mine, [["- name: guard-main.sh の回帰テスト",
                                  "if: ${{ inputs.run-guard-test }}",

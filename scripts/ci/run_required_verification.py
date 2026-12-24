@@ -9,7 +9,7 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 
     python3 <.github の clone>/scripts/ci/run_required_verification.py <検査する Repository の clone>
         [--head <commit>] [--base origin/main] [--python 3.10=<道>] [--jobs N] [--no-wait] [--wait-limit 秒]
-        [--nice N] [--work <道>] [--all-mutations] [--list] [--keep]
+        [--nice N] [--work <道>] [--wheelhouse <道>] [--all-mutations] [--list] [--keep]
 
 引数を渡さなければ、 低い優先度（nice 10）で、 利用者の cache の下の短い作業の場所（`mirumeai/w/<番号>`）で流す
 （#415）。 案件のセッションは、 優先度と作業の場所のための包み（shell の script）を持たずに、 この道具を直に流せる。
@@ -118,6 +118,19 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     渡したときは、 その ref で流し、 記録の行の ref を「固定の外:<ref>」にする（門に使わない。 21-4-a）。
     `MirumeAI/.github` 自身の検査は、 今までどおり `origin/main`（か渡した ref）の道具で流す（固定は、 ほかの
     Repository の検査の物）
+  ・**正本の再利用 workflow の製品の job（`product`。 入力 `run-product-tests`）には、 段の前に、 選んだ Core の約束の配布物と
+    依存を照らして渡す**（#648。 MirumeAI/.github#648 の 2026-12-25 の利用者の決定 58-1-a〜58-6-a）。 取り出し元は案件のフォルダの
+    `wheelhouse/` の Product Release の束（`--wheelhouse <道>`。 既定は、 検査する clone が案件のフォルダの直下に在るときの
+    `<案件のフォルダ>/wheelhouse`。 読むだけ）。 道具（PR のコードの外）が、 head の versions.yaml が選んだ約束の配布物の在る版
+    （v0.25.0 から）の各 Core の `<wheelhouse>/<Core の置き場>/<タグ>/` を、 versions.yaml の sha256sums_sha256 = SHA256SUMS の
+    sha256 → 約束の配布物の wheel・撮像側の Web の lock（requirements-web.lock）・依存の wheel の sha256 = SHA256SUMS の順に照らし、
+    release.json の tag・commit（versions.yaml と同じ）・contract.wheel_sha256（SHA256SUMS と同じ）・build.python（job の Python
+    と同じ）を食い違いの照らしに使う。 依存は撮像側の束の Web の lock から撮像側自身の行を除いた全部（名前を手で並べない）。
+    照らした物だけを job の置き場（`job-NN/contract/`）に新しく写し（写したバイトを照らす）、 hash つきの lock を書いて、 job には
+    置き場の道 1 つ（環境変数 `MIRUME_CONTRACT_HOUSE`）だけを渡す（案件のフォルダの道は渡さない）。 照らせない・束が無い・値が
+    無い・約束の配布物の在る版を選んでいないときは、 その段（番号 0）を落として入れない（飛ばして PASS にしない）。 呼び手の
+    workflow の job と、 製品の job を有効にしていない呼び手には、 何も渡さず何も変えない。 出力と記録の行には、 束の置き場の
+    道を出さず、 Core・タグ・SHA256SUMS の sha256 の頭だけを出す
   ・**job ごとに、 新しい clone・workflow の Python の版の新しい venv・仮の HOME
     で流す。** 元の clone と HOME は変えない（pip と Playwright の cache と、 下の venv の cache だけ共有）。
   ・**venv は、 入れる物の hash を鍵にした cache から写して使う**（#600。 MirumeAI/development-docs#1253 の 2026-12-23 の
@@ -189,7 +202,8 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
 結果は段ごとの終了コード・試験の件数・飛ばした試験の件数で、 PASS のときは
 PR に書く記録の行を出す。 記録の行には、 head が基準を含むか・正本の ref（固定の印の版なら「固定」。 #605）・
 流した道具の版（正本と同じか。 選び方の道具 `scoped_check.py` も正本と同じときだけ「正本と同じ」）・
-変異の確かめの形（全部か、 選んだ行の数）・job の umask も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
+変異の確かめの形（全部か、 選んだ行の数）・job の umask と、 製品の job に約束の配布物を渡したときはその Core・タグ・
+SHA256SUMS の sha256 の頭（#648）も入れる。 終了コード: 0 PASS ／ 1 FAIL ／
 2 流せない（書き方・Python の版・引数・対象の workflow が無い・`--no-wait` でほかの検査が流れている・
 `--wait-limit` の上限まで待っても錠が空かない・`--work` の場所が使えない・既定の作業の場所が使えない〔道が
 長すぎるなど〕・`--nice` が 0 から 19 でない）。
@@ -343,6 +357,43 @@ SOCKET_TAIL = "/job-01/temp/tmpxxxxxxxx/site_fakepkg_stop2/fakepkg_stop2/sub/s"
 #: 流さずに止める（`--work` で渡した道は照らさない。 今までどおり）
 WORK_PATH_MAX = SOCKET_PATH_MAX - len(SOCKET_TAIL.encode("utf-8"))
 
+#: 製品のパッケージの試験の job に、 選んだ Core の約束の配布物（Core の公開の面の型だけを持つ小さな wheel）と依存を照らして
+#: 渡す（#648。 MirumeAI/.github#648 の 2026-12-25 の利用者の決定 58-1-a〜58-6-a。 MirumeAI/development-docs#1319 の決定 52-a）。
+#: 渡すのは、 正本の再利用 workflow（CONTRACT_WORKFLOW）の中の製品の job（CONTRACT_JOB）だけ（呼び手の workflow の job には
+#: 渡さない。 再利用 workflow は正本の固定の版から読むので、 Pull Request が渡し先を変えられない）。 job の入力（CONTRACT_INPUT）
+#: は流す前の知らせだけに使う（流すかは job の条件が決める）
+CONTRACT_WORKFLOW = ".github/workflows/basic-checks-reusable.yml"
+CONTRACT_JOB = "product"
+CONTRACT_INPUT = "run-product-tests"
+#: job に渡す環境変数（job の置き場の中の、 照らして写した物の置き場の道 1 つ。 案件のフォルダの道は渡さない）と、 その置き場の
+#: 名前（`job-NN/` の下。 job の物と同じく、 終わったら消す）と、 道具が書く hash つきの lock のファイルの名前
+CONTRACT_ENV = "MIRUME_CONTRACT_HOUSE"
+CONTRACT_DIR = "contract"
+CONTRACT_LOCK = "lock.txt"
+#: 約束の配布物の在る最初の版（両 Core の束に `contract/` が在るのは v0.25.0 から）。 これより前の版を選んだ Core には約束の
+#: 配布物が無い。 版の記録の照らし（release_record_check.CONTRACT_SINCE。 この版から sha256sums_sha256 を求める）と同じ（試験が
+#: 照らす）
+CONTRACT_SINCE = (0, 25, 0)
+#: 外観検査の組の Core（versions.yaml の節の鍵 → 出力に出す Repository の名前・束の置き場〔`--wheelhouse` の下〕・本体の配布物の
+#: 名前・約束の配布物の名前。 名前は PEP 503 の形）。 撮像側を先に。 置き場と本体の名前は開発の venv の道具（dev/make_venvs.py の
+#: BUNDLE_DIRS の新しい名前・IA_DIST・PDM_DIST）と同じ（試験が照らす）。 前の名前の置き場（ia・pdm）は v0.10.0 までの束の物で、
+#: 約束の配布物の在る束は無いので読まない
+CONTRACT_CORES = {
+    "gdm_inspection_engine": ("GDM-inspection-engine", "gdm-inspection-engine", "mirumeai-gdm-inspection-engine",
+                              "mirumeai-gdm-inspection-engine-contract"),
+    "gdm_inspection": ("GDM-inspection", "gdm-inspection", "mirumeai-gdm-inspection",
+                       "mirumeai-gdm-inspection-contract"),
+}
+#: 依存の組を取る Core と lock（撮像側の束の Web の venv の lock から、 撮像側自身の行を除いた全部。 決定 58-3-a。 名前を手で
+#: 並べない）と、 束の中の依存の wheel の置き場
+CONTRACT_DEPS_CORE = "gdm_inspection_engine"
+CONTRACT_DEPS_LOCK = "requirements-web.lock"
+CONTRACT_WHEELS = "wheelhouse"
+#: 束の中で SHA256SUMS に載らない物（SHA256SUMS そのものと、 その sha256 を持つ release.json。 開発の venv の道具の SUMS_SELF と同じ）
+CONTRACT_UNLISTED = ("SHA256SUMS", "release.json")
+#: 読む小さなファイル（SHA256SUMS・release.json・lock）の大きさの上限（バイト）
+CONTRACT_TEXT_MAX = 4 * 1024 * 1024
+
 #: 変異の行を選ぶ置き場（head と正本の新しい clone）と、 選んだ行を置く置き場（作業の場所の下。 名前が `job-` で始まるので、
 #: job の clone と同じく、 終わったとき・止めたときに消す。 `--keep` なら残す。 #514）
 MUTATION_SELECT_DIR = "job-mutation-select"
@@ -406,6 +457,18 @@ JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 #: 再利用 workflow は正本の main だけ。 ほかの Repository や枝を指すものは、
 #: 手元で同じものを取れる保証が無いので止める。
 REUSABLE = re.compile(r"^MirumeAI/\.github/(\.github/workflows/[^@/]+\.ya?ml)@main$")
+
+#: 約束の配布物を照らす形（#648）。 lock の 1 行と SHA256SUMS の 1 行と build.python は、 開発の venv の道具（dev/make_venvs.py の
+#: LOCK_LINE・SUMS_LINE・PY_RECORD）と同じ形（写しの組なので、 試験が同じことを照らす）。 wheel のファイルの名前は
+#: `<名前>-<版>(-<build>)-<python>-<abi>-<platform>.whl`（名前と版に `-` は無い）
+_LOCK_LINE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9A-Za-z][0-9A-Za-z.+!_-]*)((?:\s+--hash=sha256:[0-9a-f]{64})+)")
+_SUMS_LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
+_PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
+_WHEEL_NAME = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._]*[A-Za-z0-9])?)-([0-9][0-9A-Za-z.+!_]*)(?:-[0-9][A-Za-z0-9_.]*)?"
+                         r"-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl")
+_CONTRACT_TAG = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 #: 読める鍵。 **`defaults` は入れない**（段の shell や置き場所を変えるのに、
 #: 読まずに流すと別の場所・別の shell で PASS になる）。
@@ -1210,6 +1273,8 @@ def plan_for(target: Path, head: str, canonical: Path, canonical_sha: str, base_
                     # 呼ぶ側の条件は、 呼ぶ側の needs で 1 度だけ評価する。 中の job は、 中の needs だけで決める（#360）
                     e["caller_needs_names"] = [(n, n) for n in needs]
                     e["workflow_env"] = rw.get("env") or {}
+                    # 約束の配布物を照らして渡すのは、 正本の再利用 workflow の中の製品の job だけ（#648）
+                    e["contract"] = m.group(1) == CONTRACT_WORKFLOW and ij == CONTRACT_JOB
                     plan.jobs.append(e)
             else:
                 e = _job_entry(wf, jn, spec, {}, needs, f"{wf} の job {jn}", plan, target_slug)
@@ -3004,6 +3069,291 @@ def _vc_summary() -> str:
             f" install の行が無い段 {s.get('deps_none', 0)}")
 
 
+# ------------------------------------------------------------------ 約束の配布物（#648）
+class ContractError(Exception):
+    """約束の配布物を照らせない（入れずに落とす。 飛ばして PASS にしない）。 文には束の置き場の道を入れない（案件のフォルダの
+    名前が入る。 出すのは Core・タグ・束の中の道・SHA256SUMS の sha256 の頭だけ）。"""
+
+
+def _dist(name: str) -> str:
+    """配布物の名前の正規化（PEP 503。 開発の venv の道具の normalize と同じ）。"""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _wheelhouse(a: argparse.Namespace) -> "Path | None":
+    """束の置き場（#648）。 `--wheelhouse` で渡した物、 無ければ、 検査する clone が案件のフォルダの直下に在るときの
+    `<案件のフォルダ>/wheelhouse`（clone の隣の `wheelhouse/` が dir のとき。 無ければ None）。 道は出力に出さない。"""
+    if a.wheelhouse:
+        return Path(a.wheelhouse)
+    near = a.target.parent / "wheelhouse"
+    return near if near.is_dir() else None
+
+
+def _contract_choice(text: "str | None") -> list:
+    """head の versions.yaml の、 約束の配布物の在る版（CONTRACT_SINCE から）を選んだ外観検査の Core の
+    [(鍵, タグ, commit, sha256sums_sha256)]（撮像側を先に）。 未選択と、 前の版を選んだ Core は入れない。 選んだ Core の
+    tag・commit の形が違う・約束の配布物の在る版なのに sha256sums_sha256 が無いときは止める（決定 58-4-a。 版の記録の照らしも
+    同じ値を求める）。"""
+    if text is None:
+        raise ContractError("head に versions.yaml がありません（選んだ Core が分かりません）")
+    try:
+        d = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+        raise ContractError("head の versions.yaml を読めません") from None
+    if not isinstance(d, dict):
+        raise ContractError("head の versions.yaml を読めません")
+    out = []
+    for key in CONTRACT_CORES:
+        node = d.get(key)
+        if not isinstance(node, dict) or (node.get("tag") is None and node.get("commit") is None):
+            continue
+        tag, commit = node.get("tag"), node.get("commit")
+        m = _CONTRACT_TAG.fullmatch(tag) if isinstance(tag, str) else None
+        if m is None or not (isinstance(commit, str) and _HEX40.fullmatch(commit)):
+            raise ContractError(f"versions.yaml の {key} の tag・commit の形が違います")
+        if tuple(int(x) for x in m.groups()) < CONTRACT_SINCE:
+            continue
+        sums = node.get("sha256sums_sha256")
+        if not (isinstance(sums, str) and _HEX64.fullmatch(sums)):
+            raise ContractError(f"versions.yaml の {key} に sha256sums_sha256（64 桁の小文字の 16 進）がありません（{tag} は"
+                                f"約束の配布物の在る版。 束の SHA256SUMS と照らす錨なので、 Core の記録 releases/{tag}.json から写す）")
+        out.append((key, tag, commit, sums))
+    return out
+
+
+def _contract_open(root: str, rel: str, what: str) -> int:
+    """束（root はリンクをたどった道）の中の普通のファイル rel を、 読むだけで開いた fd。 束の外・リンク・リンクを通る道・普通の
+    ファイルでない物は断る。"""
+    path = os.path.join(root, rel)
+    if os.path.realpath(path) != os.path.normpath(path):
+        raise ContractError(f"{what}の {_show(rel)} が、 リンクか、 リンクを通る道です")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as e:
+        raise ContractError(f"{what}の {_show(rel)} を読めません（{_show(e.strerror or type(e).__name__)}）") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ContractError(f"{what}の {_show(rel)} が普通のファイルではありません")
+    return fd
+
+
+def _contract_read(root: str, rel: str, what: str) -> bytes:
+    """束の中の小さなファイル（CONTRACT_TEXT_MAX まで）の中身。"""
+    fd = _contract_open(root, rel, what)
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(CONTRACT_TEXT_MAX + 1)
+    if len(data) > CONTRACT_TEXT_MAX:
+        raise ContractError(f"{what}の {_show(rel)} が大きすぎます")
+    return data
+
+
+def _contract_sums(data: bytes, what: str) -> dict:
+    """SHA256SUMS の {束の中の道: sha256}。 どの行も `<64 桁>  <道>` の形で、 道は束の中の相対の道（絶対の道・`..`・`.`・空の
+    段・載らない物〔CONTRACT_UNLISTED〕・重なりを断る。 開発の venv の道具の bundle_sums と同じ形）。"""
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        raise ContractError(f"{what}の SHA256SUMS を読めません") from None
+    out: dict = {}
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        m = _SUMS_LINE.fullmatch(line)
+        rel = m.group(2) if m else ""
+        steps = rel.split("/")
+        if (not m or rel.startswith("/") or ".." in steps or "." in steps or "" in steps or rel in CONTRACT_UNLISTED
+                or rel in out):
+            raise ContractError(f"{what}の SHA256SUMS の {n} 行目の形が違います")
+        out[rel] = m.group(1)
+    return out
+
+
+def _contract_deps(root: str, sums: dict, own: str, what: str) -> list:
+    """撮像側の束の Web の venv の lock（CONTRACT_DEPS_LOCK。 SHA256SUMS で照らす）から、 撮像側自身の行（own）を除いた全部の
+    依存の [(名前, 版, 束の中の wheel の道)]（決定 58-3-a）。 どの行も `名前==版 --hash=sha256:…` の形で、 撮像側自身の行が
+    1 つだけあること。 形の違う行・2 度出る名前・ほかの Core の配布物の行は止める。 wheel は、 行の hash と同じ sha256 で
+    SHA256SUMS に載った束の `wheelhouse/` の物がちょうど 1 つで、 名前と版が行と同じこと。"""
+    if CONTRACT_DEPS_LOCK not in sums:
+        raise ContractError(f"{what}の SHA256SUMS に {CONTRACT_DEPS_LOCK} が載っていません")
+    data = _contract_read(root, CONTRACT_DEPS_LOCK, what)
+    if hashlib.sha256(data).hexdigest() != sums[CONTRACT_DEPS_LOCK]:
+        raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} の sha256 が SHA256SUMS と違います")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} を読めません") from None
+    cores = {name for _repo, _place, *names in CONTRACT_CORES.values() for name in names}
+    by_sha: dict = {}
+    for rel, sha in sums.items():
+        if rel.startswith(CONTRACT_WHEELS + "/") and rel.count("/") == 1 and rel.endswith(".whl"):
+            by_sha.setdefault(sha, []).append(rel)
+    out, seen, owns = [], set(), 0
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _LOCK_LINE.fullmatch(line)
+        if not m:
+            raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} の {n} 行目の形が違います（`名前==版 --hash=sha256:…` でない）")
+        dist, ver = _dist(m.group(1)), m.group(2)
+        if dist in seen:
+            raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} に {dist} が 2 度あります")
+        seen.add(dist)
+        if dist == own:
+            owns += 1
+            continue
+        if dist in cores:
+            raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} の {n} 行目は Core の配布物 {dist} です")
+        hits = sorted({rel for h in re.findall(r"sha256:([0-9a-f]{64})", m.group(3)) for rel in by_sha.get(h, ())})
+        if len(hits) != 1:
+            raise ContractError(f"{what}の {CONTRACT_WHEELS}/ に、 {CONTRACT_DEPS_LOCK} の {dist}=={ver} の hash の wheel が"
+                                f"{'ありません' if not hits else ' 2 つ以上あります'}")
+        wm = _WHEEL_NAME.fullmatch(hits[0].split("/", 1)[1])
+        if wm is None or _dist(wm.group(1)) != dist or wm.group(2) != ver:
+            raise ContractError(f"{what}の {_show(hits[0])} の名前か版が、 {CONTRACT_DEPS_LOCK} の {dist}=={ver} と違います")
+        out.append((dist, ver, hits[0]))
+    if owns != 1:
+        raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} に、 撮像側自身（{own}）の行がありません")
+    return out
+
+
+def _contract_copy(root: str, rel: str, dest: Path, want: str, what: str) -> None:
+    """束の中の rel を dest に新しく写し、 写したバイトの sha256 が want（SHA256SUMS の値）と同じことを照らす（照らした物と
+    渡す物を同じバイトにする）。 違えば写した物を消して止める。"""
+    fd = _contract_open(root, rel, what)
+    h = hashlib.sha256()
+    try:
+        out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    except OSError as e:
+        os.close(fd)
+        raise ContractError(f"{what}の {_show(rel)} を job の置き場に写せません（{_show(e.strerror or type(e).__name__)}）") from None
+    try:
+        with os.fdopen(fd, "rb") as src, os.fdopen(out, "wb") as dst:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                h.update(chunk)
+                dst.write(chunk)
+    except OSError as e:
+        dest.unlink(missing_ok=True)
+        raise ContractError(f"{what}の {_show(rel)} を写せません（{_show(e.strerror or type(e).__name__)}）") from None
+    if h.hexdigest() != want:
+        dest.unlink(missing_ok=True)
+        raise ContractError(f"{what}の {_show(rel)} の sha256 が SHA256SUMS と違います")
+
+
+def _contract_house(text: "str | None", wheelhouse: "Path | None", python: "str | None", dest: Path) -> dict:
+    """約束の配布物と依存を照らし、 照らした物だけを dest（job の置き場の中）に写して、 hash つきの lock（CONTRACT_LOCK）を
+    書く（#648）。 錨は head の versions.yaml の sha256sums_sha256 で、 束の SHA256SUMS → 約束の配布物の wheel・撮像側の
+    Web の lock・依存の wheel の順にたどる。 release.json の tag・commit（versions.yaml と同じ）・sha256sums_sha256・
+    contract.wheel_sha256（SHA256SUMS と同じ）・build.python（job の Python と同じ。 決定 58-5-a）は食い違いの照らしに使う。
+    読むのは `<wheelhouse>/<Core の置き場>/<タグ>/` の下だけ。 照らせない・束が無い・値が無いときは ContractError（入れずに
+    落とす）。 返すのは出力と記録に出す物（Core・タグ・SHA256SUMS の sha256 の頭・依存の数・Python）。"""
+    chosen = _contract_choice(text)
+    if not chosen:
+        raise ContractError(f"versions.yaml が選んだ Core に、 約束の配布物の在る版（v{'.'.join(map(str, CONTRACT_SINCE))} から）"
+                            "がありません（製品の job〔再利用 workflow の入力 run-product-tests〕は、 その版を選んでから有効にする）")
+    if CONTRACT_DEPS_CORE not in [c[0] for c in chosen]:
+        raise ContractError(f"撮像側（{CONTRACT_DEPS_CORE}）に約束の配布物の在る版を選んでいないので、 依存の組（撮像側の束の"
+                            f" {CONTRACT_DEPS_LOCK}）を決められません")
+    if wheelhouse is None:
+        raise ContractError("Product Release の束の置き場がありません（正本の検査の道具の --wheelhouse で、 利用者の承認を受けた"
+                            "案件のフォルダの wheelhouse/ を渡すか、 検査する clone を案件のフォルダの直下に置いて流す）")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", python or ""):
+        raise ContractError("製品の job の Python の版（setup-python）が分かりません")
+    files: dict = {}            # 写す先の名前 → (束, 束の中の道, sha256, 文に出す名前)
+    lines, shown = [], []
+    for key, tag, commit, want in chosen:
+        repo, place, own, contract = CONTRACT_CORES[key]
+        what = f"{repo} {tag} の束"
+        bundle = wheelhouse / place / tag
+        if not bundle.is_dir():
+            raise ContractError(f"{what}が置き場にありません（wheelhouse の {place}/{tag}/）")
+        root = os.path.realpath(bundle)
+        data = _contract_read(root, "SHA256SUMS", what)
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != want:
+            raise ContractError(f"{what}の SHA256SUMS の sha256（{digest[:12]}）が、 versions.yaml の sha256sums_sha256"
+                                f"（{want[:12]}）と違います")
+        sums = _contract_sums(data, what)
+        try:
+            rec = json.loads(_contract_read(root, "release.json", what).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            rec = None
+        if not isinstance(rec, dict):
+            raise ContractError(f"{what}の release.json を読めません")
+        if rec.get("tag") != tag or rec.get("commit") != commit:
+            raise ContractError(f"{what}の release.json の tag・commit が versions.yaml と違います")
+        if rec.get("sha256sums_sha256") not in (None, digest):
+            raise ContractError(f"{what}の release.json の sha256sums_sha256 が SHA256SUMS と違います")
+        build = rec.get("build")
+        bp = build.get("python") if isinstance(build, dict) else None
+        pm = _PY_RECORD.fullmatch(bp) if isinstance(bp, str) else None
+        if pm is None:
+            raise ContractError(f"{what}の release.json に build.python（X.Y.Z）がありません（製品の job の Python と照らせません）")
+        if f"{pm.group(1)}.{pm.group(2)}" != python:
+            raise ContractError(f"{what}は Python {pm.group(1)}.{pm.group(2)} で組んだ物で、 製品の job の Python {python} と"
+                                "違います（再利用 workflow の入力 product-python-version を、 選んだ束の build.python と同じ版にする）")
+        c = rec.get("contract")
+        wheel = c.get("wheel") if isinstance(c, dict) else None
+        wm = _WHEEL_NAME.fullmatch(wheel) if isinstance(wheel, str) else None
+        if wm is None:
+            raise ContractError(f"{what}の release.json に約束の配布物（contract.wheel）がありません")
+        rel = f"{CONTRACT_DIR}/{wheel}"
+        if rel not in sums:
+            raise ContractError(f"{what}の SHA256SUMS に {_show(rel)} が載っていません")
+        if c.get("wheel_sha256") != sums[rel]:
+            raise ContractError(f"{what}の release.json の contract.wheel_sha256 が SHA256SUMS と違います")
+        if _dist(wm.group(1)) != contract or wm.group(2) != tag[1:]:
+            raise ContractError(f"{what}の約束の配布物が {contract}=={tag[1:]} ではありません")
+        picked = [(contract, tag[1:], rel)]
+        if key == CONTRACT_DEPS_CORE:
+            picked += _contract_deps(root, sums, own, what)
+        for dist, ver, path in picked:
+            name = path.rsplit("/", 1)[1]
+            if name in files and files[name][:3] != (root, path, sums[path]):
+                raise ContractError(f"写す wheel の名前 {_show(name)} が 2 つの物に当たります")
+            files[name] = (root, path, sums[path], what)
+            lines.append(f"{dist}=={ver} --hash=sha256:{sums[path]}")
+        shown.append((repo, tag, digest[:12]))
+    _job_dir(dest)
+    for name, (root, path, sha, what) in sorted(files.items()):
+        _contract_copy(root, path, dest / name, sha, what)
+    fd = os.open(dest / CONTRACT_LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("# 正本の検査の道具が、 versions.yaml の sha256sums_sha256 から照らして書いた（MirumeAI/.github#648。 手で直さない）\n"
+                + "".join(f"{line}\n" for line in sorted(set(lines))))
+    return {"cores": shown, "deps": len(files) - len(shown), "python": python}
+
+
+def _contract_note(got: dict) -> str:
+    """記録の行と出力に出す、 照らした約束の配布物（Core・タグ・SHA256SUMS の sha256 の頭だけ。 道は出さない）。"""
+    return "約束の配布物 " + "／".join(f"{repo} {tag} SHA256SUMS {head}" for repo, tag, head in got["cores"])
+
+
+def _contract_step(job: dict, a: argparse.Namespace, jobdir: Path, logdir: Path, env: dict) -> tuple:
+    """製品の job の段の前に、 約束の配布物と依存を照らして job の置き場（`job-NN/contract/`）に写し、 置き場の道を job の
+    環境変数（CONTRACT_ENV）1 つで渡す（#648）。 (段の結果〔番号 0〕, 照らした物か None)。 照らせなければ段は failed で、
+    job の後の段は流れない（`if: always()` などの段のほか）。"""
+    r = {"n": 0, "name": "約束の配布物と依存を照らして job の置き場に写す（正本の検査の道具。 #648）", "result": "failed",
+         "secs": 0.0, "ran": 0, "skipped_tests": 0}
+    t0 = time.monotonic()
+    got = None
+    try:
+        p = subprocess.run(["git", "-C", str(a.target), "cat-file", "blob", f"{a.head_sha}:versions.yaml"],
+                           capture_output=True)
+        text = p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+        got = _contract_house(text, getattr(a, "wheelhouse_dir", None), _job_python(job), jobdir / CONTRACT_DIR)
+        env[CONTRACT_ENV] = str(jobdir / CONTRACT_DIR)
+        r["result"] = "ok"
+        r["detail"] = f"{_contract_note(got)}・依存 {got['deps']} 個（撮像側の束の {CONTRACT_DEPS_LOCK}）・Python {got['python']}"
+    except ContractError as e:
+        r["detail"] = f"照らせないので入れません: {e}"
+    except OSError as e:                # 読み書きの思わぬ誤り。 文に道を入れない（束の置き場の道が入りうる）
+        r["detail"] = f"照らせないので入れません: 読み書きできません（{_show(e.strerror or type(e).__name__)}）"
+    r["secs"] = round(time.monotonic() - t0, 1)
+    (logdir / "00.log").write_text(r["detail"] + "\n", encoding="utf-8")
+    return r, got
+
+
 def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, logdir: Path,
              pythons: dict, real_cache: Path, thread_env: dict | None = None) -> dict:
     spec = job["spec"]
@@ -3041,6 +3391,14 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
     # いる間は延ばす（#598）
     job_limit = _Limit(a.meter, float(spec.get("timeout-minutes") or 360) * 60, "job")
     status, results = "success", []
+    # 正本の再利用 workflow の製品の job は、 段の前に約束の配布物と依存を照らして job の置き場に写し、 置き場の道を渡す（#648）。
+    # 照らせなければ入れずに落とす（後の段は、 落ちた後と同じく `if: always()` などの段だけが流れる）
+    contract = None
+    if job.get("contract"):
+        first, contract = _contract_step(job, a, jobdir, logdir, env)
+        results.append(first)
+        if contract is None:
+            status = "failure"
     vstate: dict = {}               # job の venv の様子（venv の cache。 setup-python の後に run の段がまだ流れていないか。 #600）
     for i, step in enumerate(spec["steps"], 1):
         name = step.get("name") or step.get("uses") or str(step.get("run", "")).strip().splitlines()[0][:60]
@@ -3076,7 +3434,7 @@ def _run_job(job: dict, ctx_base: dict, a: argparse.Namespace, jobdir: Path, log
             status = "failure"
     # job の上限と、 延ばした倍と根拠。 job を始めるまで待った秒（needs と枠。 上限に数えない）も残す（#598）
     return {"status": status, "steps": results, "time_limit": job_limit.record(time.monotonic() - job_limit.t0),
-            "waited": round(max(0.0, job_limit.t0 - a.meter.started), 1)}
+            "waited": round(max(0.0, job_limit.t0 - a.meter.started), 1), "contract": contract}
 
 
 def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits, vstate: "dict | None" = None) -> bool:
@@ -3496,6 +3854,10 @@ def _main(argv: list | None, state: dict) -> int:
                     f"{WORK_PATH_MAX} バイト〔その下で試験が作る Unix ソケットの道が上限 {SOCKET_PATH_MAX} バイトに収まる長さ〕を"
                     "超えるときは何も流さずに止める。 渡した道は、 無ければ本人だけが読める形〔700〕で作り"
                     "〔足りない上のフォルダも〕、 既にある場所は、 この利用者の空の dir で、 グループと others の権限が無いときだけ使う）")
+    ap.add_argument("--wheelhouse", metavar="道",
+                    help="製品の job（正本の再利用 workflow の product）に入れる約束の配布物と依存を取る、 Product Release の束の置き場"
+                         "（案件のフォルダの wheelhouse/。 読むだけ。 #648）。 既定は、 検査する clone が案件のフォルダの直下に在るときの"
+                         " <案件のフォルダ>/wheelhouse（clone の隣の wheelhouse/ が dir のとき）。 道は出力と記録に出さない")
     ap.add_argument("--nice", type=int, default=DEFAULT_NICE, metavar="N",
                     help=f"道具と段の process の nice の値を N にして、 優先度を下げて流す（既定 {DEFAULT_NICE}。 0 から {NICE_MAX}。"
                          " 今の値が N 以上なら変えない〔優先度は上げない〕。 0 なら下げない）")
@@ -3520,6 +3882,12 @@ def _main(argv: list | None, state: dict) -> int:
         _VC_STATS.clear()
     if a.work:
         a.work = os.path.abspath(a.work)  # 段は clone の中で流すので、 相対の道は今の dir から決めておく
+    if a.wheelhouse:
+        # 束の置き場（#648）。 渡した道は出力に出さない（案件のフォルダの名前が入る）。 --list でも止める
+        a.wheelhouse = os.path.abspath(a.wheelhouse)
+        if not os.path.isdir(a.wheelhouse):
+            print("流せません: --wheelhouse に渡した置き場が dir ではありません（道は出しません）", file=sys.stderr)
+            return 2
     _STOP.clear()
     if a.jobs is not None and a.jobs < 1:
         print("流せません: --jobs は 1 以上にしてください", file=sys.stderr)
@@ -3567,6 +3935,7 @@ def _main(argv: list | None, state: dict) -> int:
         print(f"流せません: {_show(e)}（基準の ref が無いときは、 先に git fetch してください）", file=sys.stderr)
         return 2
     a.target_slug, a.origin_url = _slug(a.target)
+    a.wheelhouse_dir = _wheelhouse(a)       # 製品の job に入れる約束の配布物の束の置き場（#648。 無ければ None）
     a.head_ref = _head_ref(a.target, a.head, a.head_sha)
     merge_base = _git(a.target, "merge-base", base_sha, a.head_sha, check=False)
     if not merge_base:
@@ -3643,12 +4012,19 @@ def _main(argv: list | None, state: dict) -> int:
         print(f"対象外: {_show(wf)}（{_show(why)}）")
     if not scope_same:
         print(f"注意: 変異の行の選び方の道具（{SCOPE_REL}）が、 正本の {_show(a.canonical_label)} と違います（記録の行は「正本と違う」）")
+    if any(j.get("contract") and j["inputs"].get(CONTRACT_INPUT) is True for j in jobs):
+        # 製品の job を有効にした呼び手だけに出す（#648。 有効にしていない呼び手の出力は変えない）。 束の置き場の道は出さない
+        where = ("--wheelhouse で渡した物" if a.wheelhouse else
+                 "検査する clone の隣の wheelhouse/" if a.wheelhouse_dir is not None else "無し（製品の job は落ちます）")
+        print(f"約束の配布物: 製品の job の段の前に、 versions.yaml が選んだ Core の Product Release の束を sha256sums_sha256 から"
+              f"照らし、 照らした物だけを job の置き場に写して {CONTRACT_ENV} で渡します（束の置き場: {where}。 道は出しません。 #648）")
     if a.list:
         decide_jobs()                   # 今の機械で決めた数を出す（流すときは、 ロックを取った後に決め直す）
         decide_threads()
         for j in jobs:
             print(f"  {_show(j['workflow'])} の job {_show(j['name'])}: 段 {len(j['spec']['steps'])}"
-                  + (f"・needs {', '.join(_show(n) for n in j['needs'])}" if j["needs"] else ""))
+                  + (f"・needs {', '.join(_show(n) for n in j['needs'])}" if j["needs"] else "")
+                  + ("・段の前に約束の配布物を照らして渡す（#648）" if j.get("contract") else ""))
         print("変異の確かめ: 流すときに、 Pull Request の差から行を選ぶか全部を流すかを決めます（--list では選びません。 #514）")
         return 0
 
@@ -3883,6 +4259,8 @@ def _main(argv: list | None, state: dict) -> int:
                                                             if r["skipped_tests"] else "")
                                      if r["ran"] else "")
                             lines.append(f"  {r['n']:02d} {r['result']:<8} {_show(r['name'])}（{r['secs']} 秒{tests}）")
+                            if r.get("detail"):     # 道具が流した段（約束の配布物。 #648）の中身と、 落とした理由
+                                lines.append(f"     {_show(r['detail'])}")
                         blocks[idx] = "\n".join(lines)
                         if not a.keep:
                             _rmtree(work / f"job-{idx:02d}")
@@ -3908,6 +4286,12 @@ def _main(argv: list | None, state: dict) -> int:
     n_tests = sum(s["ran"] for s in ran)
     n_skip = sum(s["skipped_tests"] for s in ran)
     passed = all(v in ("success", "skipped") for v in outcome.values()) and bool(results)
+    # 製品の job に照らして渡した約束の配布物（#648。 Core・タグ・SHA256SUMS の sha256 の頭だけ。 道は出さない）
+    contracts: list = []                        # 撮像側を先に（照らした順）。 同じ物は 1 度
+    for _, r in results.values():
+        for c in (r.get("contract") or {}).get("cores", ()):
+            if tuple(c) not in contracts:
+                contracts.append(tuple(c))
     summary = {"repository": a.target_slug, "head": a.head_sha, "head_ref": a.head_ref,
                "base": base_sha, "merge_base": merge_base, "head_has_base": has_base,
                "canonical_ref": a.canonical_label, "canonical": a.canonical_sha,
@@ -3915,7 +4299,8 @@ def _main(argv: list | None, state: dict) -> int:
                "passed": passed, "jobs": [{"label": label, **res} for label, res in results.values()],
                "skipped_workflows": plan.skipped,
                # job と段の process の umask と、 流した人の shell の umask（#527。 8 進の 3 桁）
-               "umask": f"{a.umask_now:03o}", "caller_umask": f"{a.umask_before:03o}"}
+               "umask": f"{a.umask_now:03o}", "caller_umask": f"{a.umask_before:03o}",
+               "contract": [{"repository": r, "tag": t, "sha256sums": h} for r, t, h in contracts]}
     # 名前に孤立した surrogate があっても落ちずに書く（JSON の文字列の中で \udXXX の escape になる。 #121）
     logs.mkdir(parents=True, exist_ok=True)     # job が 1 つも流れないと、 置き場がまだ無い（#360）
     (logs / "summary.json").write_bytes(
@@ -3923,8 +4308,11 @@ def _main(argv: list | None, state: dict) -> int:
     wfs = len({j["workflow"] for j in jobs})
     # job の umask も記録の行に入れる（#527。 流した人の umask によらず同じ。 この項の無い記録は前の版の道具の物で、
     # 流した人の umask を job が受け継いでいる）
+    # 製品の job に約束の配布物を渡したときは、 その Core・タグ・SHA256SUMS の sha256 の頭も入れる（#648。 umask の後）
     detail = (f"{a.target_slug} head {a.head_sha[:12]}・{base_note}・{canon_note}・{tool_note}・{scope.note()}・"
-              f"umask {a.umask_now:03o}・workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・"
+              f"umask {a.umask_now:03o}・"
+              + (f"{_contract_note({'cores': contracts})}・" if contracts else "")
+              + f"workflow {wfs}・job {len(results)}・段 {len(ran)}・試験 {n_tests} 件・"
               f"飛ばした試験 {n_skip} 件・{time.monotonic() - t_all:.0f} 秒")
     if a.venv_cache is not None:
         print(f"\n{_vc_summary()}")         # 記録の行には入れない（#600。 記録の行と門の記録の読み方は変えない）

@@ -18,7 +18,8 @@
   ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
     数の配列も止める守りを壊す行（#586）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
-    見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）
+    見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）と、 ほかのモジュールの NamedTuple・dataclass の見分け
+    （2026-12-25 の利用者の決定 62-1-a）を壊す行（#659）
   ・版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守りを
     壊す行（#589）
   ・据え付けの道具（`deploy/bundle/install_venvs.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具
@@ -594,6 +595,48 @@ MUTATIONS = [
      "        return isinstance(n, ast.Call) and dotted(n.func, self.al) in WEB_DECLARATIONS\n",
      "        return isinstance(n, ast.Call)\n",
      "scripts.ci.test_hardcode_check.WebRouteTest.test_route_declarations_are_not_counted_and_app_additions_are"),
+    # ほかのモジュールの型（2026-12-25 の利用者の決定 62-1-a。 #659）: 照らすパッケージの中の型に辿れる物だけを数えない
+    ("決め打ちの検査: import したほかのモジュールの名前の呼び出しを、 型かを辿らずに全部数えない（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        return self.types.is_record(self.here, self.links[f.id] + "".join(f".{a}" for a in reversed(attrs)))\n',
+     "        return True\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_records_of_other_modules_are_not_counted "
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: ほかのモジュールの関数とふつうのクラスも型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.records = set() if "*" in counts else {n for n in self.data if counts.get(n) == 1}\n',
+     '        self.records = set() if "*" in counts else {n for n in counts if counts.get(n) == 1}\n',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_records_of_other_modules_are_not_counted"),
+    ("決め打ちの検査: 縛り直した名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.links = {} if "*" in counts else {n: t for n, t in links.items() if counts.get(n) == 1}\n',
+     '        self.links = {} if "*" in counts else links\n',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: 関数の global 文で縛り直す名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "                if isinstance(g, ast.Global):\n",
+     "                if False:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: * の import のあるモジュールの名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.links = {} if "*" in counts else {',
+     '        self.links = {} if False else {',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: ほかのモジュールの型の上のメソッドの呼び出し（Row.make()）も作る呼び出しと読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "            if not rest and head in records:\n",
+     "            if head in records:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: import の受け渡しの輪で辿る段の上限を見ない（止まらない。 決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "        if full is None or depth > RESOLVE_DEPTH:\n",
+     "        if full is None:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: __init__.py の無い dir もパッケージと読む（モジュールの名前を取り違える。 決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '    while top > 0 and (d / "__init__.py").is_file() and not (d / "__init__.py").is_symlink():\n',
+     "    while top > 0:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_the_module_names_follow_the_init_files"),
     ("決め打ちの検査: Python として読めないファイルを飛ばして照らす",
      "scripts/ci/hardcode_check.py",
      "        raise CannotCount(f\"{rel} の {e.lineno or '?'} 行を Python として読めません\") from None\n",

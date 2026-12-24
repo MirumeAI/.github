@@ -24,8 +24,9 @@ from unittest import mock
 
 import make_try_bundle as mtb
 
-#: 試験が替える前の、 判定側の wheel を作る関数（Base は作り物に替える）
+#: 試験が替える前の、 判定側の wheel を作る関数と依存を取る関数（Base は作り物に替える。 依存は網に出ずに置く）
 REAL_BUILD_GDM = mtb.build_gdm
+REAL_FETCH_DEPS = mtb.fetch_deps
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
       "-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null"]
@@ -77,6 +78,31 @@ def put(root: Path, files: "dict[str, str | bytes]", msg: str) -> str:
     return g(root, "rev-parse", "HEAD")
 
 
+#: 3.12 の判定側の commit の lock の依存の作り物（wheel のファイルの名前 → 中身。 CPython の版に縛られた札・abi3・none と、 版に
+#: local の印のある物。 #642）
+DEPS_312 = {"fastapi-0.162.5-py3-none-any.whl": b"fastapi",
+            "numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": b"numpy",
+            "watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.whl": b"watchfiles",
+            "torch-2.10.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl": b"torch",
+            "typing_extensions-4.16.0-py3-none-any.whl": b"typing"}
+DEPS_310 = {"fastapi-0.162.5-py3-none-any.whl": b"fastapi",
+            "numpy-2.2.6-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": b"numpy310"}
+
+
+def lock_text(files: "dict[str, bytes]", head: str = "", entry=None) -> str:
+    """判定側の lock の道具（`scripts/update_requirements_lock.py`）の書く形の lock（頭の注・取り先の行・組）。 entry を渡すと、
+    組の 3 行をそれで作る（形を崩す試験）。"""
+    lines = ["# requirements.txt から作った、 推移の依存まで版と hash で固定した一覧（#897）。 手で直さない。",
+             "# requirements.txt sha256: " + "0" * 64, "--index-url https://pypi.org/simple",
+             "--extra-index-url https://download.pytorch.org/whl/cu128", *([head] if head else []), ""]
+    for name, data in sorted(files.items()):
+        dist, version = name.split("-")[:2]
+        rows = [f"# {name}", f"{re.sub(r'[-_.]+', '-', dist).lower()}=={version} \\",
+                f"    --hash=sha256:{hashlib.sha256(data).hexdigest()}"]
+        lines += entry(rows) if entry else rows
+    return "\n".join(lines) + "\n"
+
+
 def write_wheel(path: Path, files: "dict[str, bytes]", meta_name: str, meta_version: str, meta_extra: str = "",
                 metadata: bool = True) -> Path:
     dist = path.name.split("-")[0]
@@ -107,6 +133,9 @@ class Base(unittest.TestCase):
         #: 偽の組み立ての Python が答える版と、 作り物の判定側の wheel の札（#632。 既定は 3.10 の束の形）
         self.py_answer = "3.10.20"
         self.gdm_tags = "cp310-cp310-linux_x86_64"
+        #: 偽の依存の取り方が置く物（wheel のファイルの名前 → 中身。 None なら lock の組のとおり）と、 取りに来た lock の中身（#642）
+        self.fetch_files = None
+        self.fetch_seen = []
 
         def build_env(python, pins, work):
             self.pins_seen.append(list(pins))
@@ -114,7 +143,7 @@ class Base(unittest.TestCase):
 
         for name, value in (("HOME", self.home), ("PLATFORM_ROOT", self.platform),
                             ("make_build_env", build_env), ("tool_identity", lambda: TOOL_COMMIT),
-                            ("build_gdm", self.fake_build_gdm)):
+                            ("build_gdm", self.fake_build_gdm), ("fetch_deps", self.fake_fetch_deps)):
             p = mock.patch.object(mtb, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -174,6 +203,20 @@ class Base(unittest.TestCase):
         return write_wheel(made / f"mirumeai_gdm_inspection-{VERSION}-{self.gdm_tags}.whl", files,
                            "mirumeai-gdm-inspection", VERSION)
 
+    def fake_fetch_deps(self, py, lock, dest):
+        """依存を取る命令（pip download）の代わり（#642）: 網に出ず、 lock の組の wheel（`self.fetch_files` を渡せばその物）を置く。"""
+        self.fetch_seen.append(lock.read_bytes())
+        files = self.fetch_files
+        if files is None:
+            files = {}
+            for name in re.findall(r"^# (\S+\.whl)$", lock.read_text(encoding="utf-8"), re.M):
+                files[name] = (DEPS_312 | DEPS_310)[name]
+        for name, data in files.items():
+            if isinstance(data, Path):
+                (dest / name).symlink_to(data)
+            else:
+                (dest / name).write_bytes(data)
+
     def answering_python(self) -> str:
         """組み立ての Python の版を答える偽物（`self.py_answer` を出す。 組み立ての venv は替えてあるので、 版の照らしだけに使う）。"""
         py = self.base / "fake-build-python"
@@ -206,7 +249,7 @@ class Base(unittest.TestCase):
 class MakesBundleTest(Base):
     """照らしが全部通ると、 決めた形の束を作り、 書き込みの権限を外し、 3 行だけを出す。"""
 
-    def check_common(self, tree: Path, commit: str, core: str, stdout: str) -> "tuple[Path, dict]":
+    def check_common(self, tree: Path, commit: str, core: str, stdout: str, schema: int = 1) -> "tuple[Path, dict]":
         name = f"{core}-{commit[:12]}"
         bundle = self.out / name
         sums = (bundle / "SHA256SUMS").read_bytes()
@@ -227,7 +270,7 @@ class MakesBundleTest(Base):
         wheel = bundle / "wheelhouse" / record["wheel"]
         self.assertEqual([p.name for p in (bundle / "wheelhouse").iterdir()], [record["wheel"]])
         self.assertEqual(record["wheel_sha256"], hashlib.sha256(wheel.read_bytes()).hexdigest())
-        self.assertEqual(record["schema_version"], 1)
+        self.assertEqual(record["schema_version"], schema)
         self.assertEqual(record["kind"], "try")
         self.assertEqual(record["core"], core)
         self.assertEqual(record["repository"], f"MirumeAI/{core}")
@@ -704,6 +747,156 @@ class BuildPythonTest(Base):
                 tree, commit = self.core(mtb.ENGINE, name=f"e-{n}", try_files={
                     "gdm_inspection.lock.json": json.dumps({"schema_version": 1, "gdm_inspection": lock})})
                 self.refused(tree, commit, "wheel の名前が版と合いません")
+
+
+class DepsFromTheCommitLockTest(Base):
+    """判定側の commit の依存の lock の Python の版が祖先の Release と違うとき（例: 3.12 に移した commit と 3.10 の祖先の
+    Release）、 その版で組み、 依存を commit の lock から取って束に載せる（#642）。 版が同じ・lock が無い commit は今のまま。"""
+
+    R312 = {"wheel": "mirumeai_gdm_inspection-0.1.0-cp312-cp312-linux_x86_64.whl", "build": {"python": "3.12.16"}}
+    check_common = MakesBundleTest.check_common
+
+    def lock_core(self, text: str, name: str = "", release: "dict | None" = None) -> "tuple[Path, str]":
+        return self.core(mtb.GDM, name=name, release=release, try_files={"requirements-lock.txt": text})
+
+    def test_a_312_commit_on_a_310_release_carries_the_lock_deps(self):
+        """3.12 の lock の commit と 3.10 の祖先の Release: 3.12 で組み、 lock の写しと lock の組の wheel を `deps/` に載せ、
+        try.json の形の版を 2 にして deps を書く。 祖先の記録（base）は今と同じ。"""
+        lock = lock_text(DEPS_312)
+        tree, commit = self.lock_core(lock)
+        self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("組み立ての Python 3.12.9（commit の requirements-lock.txt は Python 3.12 の物（祖先の Release v0.1.0 は"
+                      " Python 3.10。 依存は commit の lock から取って束に載せる））", stderr)
+        bundle, record = self.check_common(tree, commit, mtb.GDM, stdout, schema=2)
+        files = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file())
+        self.assertEqual(files, sorted(["README.md", "SHA256SUMS", "try.json", "requirements-lock.txt",
+                                        f"wheelhouse/mirumeai_gdm_inspection-{VERSION}-cp312-cp312-linux_x86_64.whl",
+                                        *(f"deps/{n}" for n in DEPS_312)]))
+        for name, data in DEPS_312.items():
+            self.assertEqual((bundle / "deps" / name).read_bytes(), data)
+        self.assertEqual((bundle / "requirements-lock.txt").read_text(encoding="utf-8"), lock)
+        self.assertEqual(record["deps"], {"lock": "requirements-lock.txt", "python": "3.12", "wheels": len(DEPS_312),
+                                          "lock_sha256": hashlib.sha256(lock.encode("utf-8")).hexdigest()})
+        self.assertEqual(record["build"]["python"], "3.12.9")
+        self.assertEqual(self.fetch_seen, [lock.encode("utf-8")])
+        self.assertIn("依存を載せた束です", (bundle / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("Python 3.12 で作ります", (bundle / "README.md").read_text(encoding="utf-8"))
+
+    def test_a_310_commit_on_a_312_release_carries_the_lock_deps_too(self):
+        """逆の向き（3.10 の lock の commit と 3.12 の祖先の Release）も、 lock の版で組んで依存を載せる。"""
+        tree, commit = self.lock_core(lock_text(DEPS_310), release=self.R312)
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        _, record = self.check_common(tree, commit, mtb.GDM, stdout, schema=2)
+        self.assertEqual((record["deps"]["python"], record["deps"]["wheels"]), ("3.10", 2))
+
+    def test_a_lock_of_the_same_version_or_without_cp_tags_changes_nothing(self):
+        """祖先と同じ版の lock・CPython の版に縛られた札の無い lock・lock の無い commit・撮像側の commit の lock は、 今の形
+        （形の版 1。 依存を載せず、 取りに行かない）。"""
+        pure = {k: v for k, v in DEPS_312.items() if "none-any" in k}
+        for n, (core, text, release, answer, tags) in enumerate((
+                (mtb.GDM, lock_text(DEPS_310), None, "3.10.20", "cp310-cp310-linux_x86_64"),
+                (mtb.GDM, lock_text(DEPS_312), self.R312, "3.12.9", "cp312-cp312-linux_x86_64"),
+                (mtb.GDM, lock_text(pure), None, "3.10.20", "cp310-cp310-linux_x86_64"),
+                (mtb.GDM, None, None, "3.10.20", "cp310-cp310-linux_x86_64"),
+                (mtb.ENGINE, lock_text(DEPS_312), None, "3.10.20", "cp310-cp310-linux_x86_64"))):
+            with self.subTest(n=n):
+                self.py_answer, self.gdm_tags = answer, tags
+                files = {"requirements-lock.txt": text} if text else {}
+                tree, commit = self.core(core, name=f"s-{n}", release=release, try_files=files)
+                out = self.base / f"out-{n}"
+                code, stdout, stderr = self.run_tool(tree, commit, out)
+                self.assertEqual(code, 0, stderr)
+                bundle = out / stdout.splitlines()[0].split("=", 1)[1]
+                record = json.loads((bundle / "try.json").read_text(encoding="utf-8"))
+                self.assertEqual(record["schema_version"], 1)
+                self.assertNotIn("deps", record)
+                self.assertFalse((bundle / "deps").exists() or (bundle / "requirements-lock.txt").exists())
+                self.assertEqual(record["build"]["python"], answer)
+        self.assertEqual(self.fetch_seen, [])
+
+    def test_the_lock_python_must_be_one_accepted_version(self):
+        """lock の札が 2 つの版・受けない版（3.11）なら、 作る前に止まる。"""
+        mixed = {**DEPS_312, **{k: v for k, v in DEPS_310.items() if "cp310" in k}}
+        mixed.pop("numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl")
+        tree, commit = self.lock_core(lock_text(mixed), name="g-mixed")
+        self.refused(tree, commit, "commit の requirements-lock.txt の wheel の札に、 Python の版が 2 つあります（3.10・3.12）")
+        tree, commit = self.lock_core(lock_text({"numpy-2.2.6-cp311-cp311-manylinux_2_17_x86_64.whl": b"n"}), name="g-311")
+        self.refused(tree, commit, "commit の requirements-lock.txt は Python 3.11 の物（祖先の Release v0.1.0 は Python 3.10。"
+                                   " 依存は commit の lock から取って束に載せる）です（組み立ての Python として受ける版は 3.10・3.12）")
+
+    def test_a_lock_not_in_the_written_form_is_refused(self):
+        """依存を載せるときは、 lock が lock の道具の書く形でなければ、 作る前に止まる（ほかの行・取り先が https でない・組の
+        名前と版が wheel の名前と違う・組の行が欠ける・同じ名前が 2 度）。"""
+        torch = "torch-2.10.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl"
+        cases = (
+            (lock_text(DEPS_312, head="--trusted-host example.invalid"), "行目が、 lock の道具の書く形でありません"),
+            (lock_text(DEPS_312, head="--extra-index-url http://example.invalid/simple"), "行目が、 lock の道具の書く形"),
+            (lock_text(DEPS_312, head="-e ."), "行目が、 lock の道具の書く形でありません"),
+            (lock_text(DEPS_312, head="# x.whl"), "行目が、 lock の道具の書く形でありません"),
+            (lock_text(DEPS_312, entry=lambda r: [r[0], r[1].replace("numpy==", "numpy2=="), r[2]]),
+             "の名前と版が、 wheel の名前と違います"),
+            (lock_text(DEPS_312, entry=lambda r: [r[0], r[1].replace("==2.10.0+cu128", "==2.10.0"), r[2]]),
+             f"の名前と版が、 wheel の名前と違います: {torch}"),
+            (lock_text(DEPS_312, entry=lambda r: r[:2]), "からの組が"),
+            (lock_text(DEPS_312, entry=lambda r: [r[0], r[1][:-2], r[2]]), "からの組が"),
+            (lock_text(DEPS_312, entry=lambda r: [r[0], r[1], r[2] + " --hash=sha256:" + "0" * 64]), "からの組が"),
+            (lock_text({**DEPS_312, "numpy-2.2.7-cp312-cp312-manylinux_2_17_x86_64.whl": b"n2"}), "同じ名前の組が 2 度あります"),
+        )
+        for n, (text, words) in enumerate(cases):
+            with self.subTest(words=words, n=n):
+                self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+                tree, commit = self.lock_core(text, name=f"g-{n}")
+                self.refused(tree, commit, words)
+        self.assertEqual(self.fetch_seen, [])
+
+    def test_a_lock_that_is_not_a_plain_file_is_refused(self):
+        tree, _ = self.core(mtb.GDM)
+        os.symlink("requirements.txt", tree / "requirements-lock.txt")
+        new = put(tree, {}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "commit の requirements-lock.txt が普通のファイルでありません")
+
+    def test_the_fetched_deps_are_checked(self):
+        """取った依存が lock の組と 1 対 1 でない（余分・足りない）・sha256 が違う・普通のファイルでなければ、 束を残さずに止まる。"""
+        outside = self.base / "outside.whl"
+        outside.write_bytes(b"numpy")
+        numpy = "numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+        cases = (
+            ({**DEPS_312, "extra-1.0-py3-none-any.whl": b"x"}, "1 対 1 でありません（余分 ['extra-1.0-py3-none-any.whl']"),
+            ({k: v for k, v in DEPS_312.items() if k != numpy}, f"1 対 1 でありません（余分 []・足りない ['{numpy}']"),
+            ({**DEPS_312, numpy: b"changed"}, f"取った依存の sha256 が requirements-lock.txt と違います: {numpy}"),
+            ({**DEPS_312, numpy: outside}, f"取った依存が普通のファイルでありません: {numpy}"),
+        )
+        for n, (files, words) in enumerate(cases):
+            with self.subTest(words=words):
+                self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+                self.fetch_files = files
+                tree, commit = self.lock_core(lock_text(DEPS_312), name=f"g-{n}")
+                self.refused(tree, commit, words, before_build=False)
+
+    def test_the_deps_are_fetched_with_hashes_from_the_index_of_the_lock(self):
+        """依存を取る命令: 組み立ての venv の pip で、 pip の環境変数と設定を読まず（--isolated）、 lock の hash で照らし、 依存を
+        たどらず、 源から組まずに、 lock を -r で渡して dest に取る（取り先は lock の行。 index を命令で替えない）。"""
+        work = self.base / "work"
+        work.mkdir()
+        seen = work / "args.json"
+        py = work / "python"
+        py.write_text(f"#!{sys.executable}\nimport json, sys\nopen({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
+                      encoding="utf-8")
+        py.chmod(0o755)
+        lock = work / "requirements-lock.txt"
+        lock.write_text(lock_text(DEPS_312), encoding="utf-8")
+        REAL_FETCH_DEPS(py, lock, work / "deps")
+        args = json.loads(seen.read_text(encoding="utf-8"))
+        self.assertEqual(args[:3], ["-I", "-m", "pip"])
+        for flag in ("--isolated", "download", "--require-hashes", "--no-deps", "--only-binary=:all:"):
+            self.assertIn(flag, args)
+        self.assertEqual(args[args.index("-r") + 1], str(lock))
+        self.assertEqual(args[args.index("--dest") + 1], str(work / "deps"))
+        self.assertFalse([a for a in args if "index" in a or "find-links" in a])
 
 
 class RefusesTheBuildTest(Base):

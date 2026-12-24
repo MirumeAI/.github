@@ -2695,8 +2695,7 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
         return q
     p = again()
     make_from_bundles(opts, p, repo, only, venv_states, run, label, again, say)
-    say(f"できました（{label}）。 起こすのは撮像側の起動の土台の直し（MirumeAI/GDM-inspection-engine#1068）と、 その Release の"
-        "後です。 確かめ直すときは --check を付けて流します")
+    say(f"できました（{label}）。 確かめ直すときは --check を付けて流します")
     return 0
 
 

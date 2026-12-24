@@ -2084,6 +2084,8 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
     #: 試験のファイルでない、 段で流す検査（命令の言葉の並び）
     CHECKS = (("scripts/ci/basic_checks.py",), ("scripts/ci/import_check.py",), ("scripts/ci/customer_data_check.py",),
               ("scripts/ci/mutation_engine.py", "self"), ("scripts/ci/mutation_check.py",))
+    #: 表を `--part K/N` で分けて流してよい検査（変異の表。 組ごとに別の job で 1 度ずつ。 #654）
+    PARTED = {"scripts/ci/mutation_check.py"}
     #: 試験のファイルを探さない dir（雛形は案件の Repository で流す。 ほかは Git の中・cache・venv）
     SKIP_DIRS = {"templates", ".git", "__pycache__", "node_modules", ".venv", "venv"}
 
@@ -2105,6 +2107,16 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
         return [shlex.split(ln) for ln in str(step.get("run", "")).splitlines()
                 if ln.strip() and not ln.strip().startswith("#")]
 
+    @staticmethod
+    def _part(words: list) -> "str | None":
+        """段の命令の `--part K/N`（`--part=K/N`）の値（無ければ None）。"""
+        for i, w in enumerate(words):
+            if w == "--part" and i + 1 < len(words):
+                return words[i + 1]
+            if w.startswith("--part="):
+                return w.split("=", 1)[1]
+        return None
+
     @classmethod
     def problems(cls, jobs: dict, files: list) -> list:
         """段の数え方の誤り（無ければ空）。 jobs は workflow の jobs、 files は試験のファイルの道。"""
@@ -2120,7 +2132,8 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
                     named.update(" ".join(c) for c in cls.CHECKS
                                  if any(tuple(words[i:i + len(c)]) == c for i in range(len(words))))
                     for n in named:
-                        runs.setdefault(n, []).append((job, env))
+                        runs.setdefault(n, []).append(
+                            (job, {**env, "--part": cls._part(words)} if n in cls.PARTED else env))
         out = []
         for f in files:
             where = runs.get(f, []) + runs.get("discover:" + str(Path(f).parent.as_posix()), [])
@@ -2134,9 +2147,20 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
             elif len(where) != 1:
                 out.append(f"{f}: {len(where)} 度流れる（{', '.join(job for job, _ in where) or 'どの job でも流れない'}）")
         for c in cls.CHECKS:
-            where = runs.get(" ".join(c), [])
-            if len(where) != 1:
-                out.append(f"{' '.join(c)}: {len(where)} 度流れる")
+            n = " ".join(c)
+            where = runs.get(n, [])
+            if n in cls.PARTED and any(env.get("--part") is not None for _, env in where):
+                got = sorted(str(env.get("--part")) for _, env in where)
+                totals = {g.partition("/")[2] for g in got}
+                want = None
+                if len(totals) == 1 and next(iter(totals)).isdigit():
+                    want = sorted(f"{k}/{next(iter(totals))}" for k in range(1, int(next(iter(totals))) + 1))
+                if got != want:
+                    out.append(f"{n}: 組（--part）ごとに 1 度ずつ流れていない: {got}")
+                elif len({job for job, _ in where}) != len(where):
+                    out.append(f"{n}: 組を同じ job で流している")
+            elif len(where) != 1:
+                out.append(f"{n}: {len(where)} 度流れる")
         dirs = {str(Path(f).parent.as_posix()) for f in files}
         for n, where in runs.items():
             if n.startswith("discover:"):
@@ -2190,6 +2214,8 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
             "検査の段を 2 度流す": (twice("basic_checks.py"), self.files),
             "組の 1 つを落とす": (no_heavy, self.files),
             "組の 1 つを 2 度流す": (two_heavy, self.files),
+            "変異の表の組の 1 つを落とす": (without("mutation_check.py --part 2/2"), self.files),
+            "変異の表の組の 1 つを 2 度流す": (twice("mutation_check.py --part 1/2"), self.files),
             "段の無い新しい試験": (self.jobs, [*self.files, "scripts/ci/test_not_wired.py"]),
         }
         for what, (jobs, files) in cases.items():

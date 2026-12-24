@@ -302,13 +302,8 @@ jobs:
       - name: 混入の検査そのもの
         run: python scripts/ci/test_customer_data.py
 
-      # **混入の検査の守りを 1 つずつ壊すと、 上の試験が落ちること**（#509）。 前は両 Core の変異の表が Core の
-      # 写しに当てていた。 Core が写しを持たなくなると当てる先が無いので、 ここで正本に当てる（#406 の段 2）。
-      # 開発の venv の道具（dev/make_venvs.py）の試しの venv と組の作業ツリーの守りを壊す行も、 同じ表に置く（#470。
-      # 試験は dev/test_make_venvs.py で、 偽の束と命令で流れ、 pip を流さない）。
-      # 表は scripts/ci/mutation_check.py（形は Core の表と同じ。 仕組み自身を壊す行は mutation_self の job）
-      - name: 混入の検査と venv の道具の守りを壊す変異
-        run: python scripts/ci/mutation_check.py
+      # 混入の検査と venv の道具の守りを壊す変異の段は、 表が大きくなり job の上限の 10 分に近づいたので、 下の
+      # isolation_mut_1・isolation_mut_2 の 2 つの job に分けた（#654）。
 
       # **顧客の間の混入の検査そのもの。** 顧客 Repository の最初の登録で、
       # 別の案件の構成のファイルと PLC の表が入り、 名前の検査にも配る道具の
@@ -348,6 +343,52 @@ jobs:
       # 道具を変える PR で確かめ、 確かめた範囲を PR の本文に書く）
       - name: 試しの束を作る道具
         run: python -I -B -m unittest discover -s scripts/platform -p 'test_*.py' -v
+
+  # **混入の検査の守りを 1 つずつ壊すと、 その試験が落ちること**（#509）。 前は両 Core の変異の表が Core の
+  # 写しに当てていた。 Core が写しを持たなくなると当てる先が無いので、 ここで正本に当てる（#406 の段 2）。
+  # 開発の venv の道具（dev/make_venvs.py）の試しの venv と組の作業ツリーの守りを壊す行も、 同じ表に置く（#470。
+  # 試験は dev/test_make_venvs.py で、 偽の束と命令で流れ、 pip を流さない）。
+  # 表は scripts/ci/mutation_check.py（形は Core の表と同じ。 仕組み自身を壊す行は mutation_self の job）。 表を 2 つに
+  # 分けて 2 つの job で流す（前は isolation の job の 1 つの段で、 job の上限の 10 分に近づいた。 #654）。
+  # 前の段の結果に頼らない。 入れる物は元の job（isolation）と同じ。
+  isolation_mut_1:
+    name: 混入の検査と venv の道具の守りを壊す変異（1/2）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
+
+      - name: 混入の検査と venv の道具の守りを壊す変異（1/2）
+        run: python scripts/ci/mutation_check.py --part 1/2
+
+  # **混入の検査の守りを 1 つずつ壊すと、 その試験が落ちること**（#509）。 前は両 Core の変異の表が Core の
+  # 写しに当てていた。 Core が写しを持たなくなると当てる先が無いので、 ここで正本に当てる（#406 の段 2）。
+  # 開発の venv の道具（dev/make_venvs.py）の試しの venv と組の作業ツリーの守りを壊す行も、 同じ表に置く（#470。
+  # 試験は dev/test_make_venvs.py で、 偽の束と命令で流れ、 pip を流さない）。
+  # 表は scripts/ci/mutation_check.py（形は Core の表と同じ。 仕組み自身を壊す行は mutation_self の job）。 表を 2 つに
+  # 分けて 2 つの job で流す（前は isolation の job の 1 つの段で、 job の上限の 10 分に近づいた。 #654）。
+  # 前の段の結果に頼らない。 入れる物は元の job（isolation）と同じ。
+  isolation_mut_2:
+    name: 混入の検査と venv の道具の守りを壊す変異（2/2）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: PyYAML を入れる
+        run: python -m pip install --quiet pyyaml
+
+      - name: 混入の検査と venv の道具の守りを壊す変異（2/2）
+        run: python scripts/ci/mutation_check.py --part 2/2
 
   # 段は 1 つだけ（上の注釈。 #499。 前は tools の段）。 前の段の結果に頼らない。 入れる物は元の job（tools）と同じ。
   rv_tool:
@@ -423,7 +464,7 @@ jobs:
       # 変異の表 `tests/mutation_table.py` だけを持って clone から流す手元の道具。 #446）。** 表を実行せずにデータとして
       # 読むこと・壊す先の道を根の中に限り正本の写しを壊さないこと・一時の写しの上だけで壊し流す間に作業ツリーが変わったら
       # 不合格にすること・commit していない変更があれば記録の行を出さないこと・umask 022 で流して戻すことを、 一時の dir の
-      # 偽の顧客 Repository で照らす（守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表。 isolation の job が流す）
+      # 偽の顧客 Repository で照らす（守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表。 isolation_mut_1・isolation_mut_2 の job が流す）
       - name: 顧客 Repository の変異の表を流す道具
         run: python scripts/ci/test_case_mutation.py
 
@@ -432,7 +473,7 @@ jobs:
       # 守りの印・Web の経路の登録の扱い（2026-12-22 の利用者の決定 3-a）と、 基準の表との照らし（表に無い当たり・消えた当たり・
       # 数の増減・長さの伸びで止まり、 `--shrink` は減る向きにだけ直す・表の形の誤りで照らさずに止まる）と、 再利用 workflow の
       # 段と同じ流し方を照らす。 照らすコードを import せず、 値を出さないことも照らす（守りを 1 つずつ壊す行は
-      # scripts/ci/mutation_check.py の表。 isolation の job が流す）
+      # scripts/ci/mutation_check.py の表。 isolation_mut_1・isolation_mut_2 の job が流す）
       - name: Core の決め打ちの検査
         run: python scripts/ci/test_hardcode_check.py
 
@@ -451,13 +492,13 @@ jobs:
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の
   # 必須の検査を満たしてしまうので、 `if: always()` で流して結果を自分で確かめる（#357）。
   checks:
-    needs: [basics, mutation_self, secret_scan, copies, new_repo_ci, new_repo, isolation, rv_tool, tools]
+    needs: [basics, mutation_self, secret_scan, copies, new_repo_ci, new_repo, isolation, isolation_mut_1, isolation_mut_2, rv_tool, tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 分けた job がすべて通ったか
-        if: ${{ needs.basics.result != 'success' || needs.mutation_self.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo_ci.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.rv_tool.result != 'success' || needs.tools.result != 'success' }}
+        if: ${{ needs.basics.result != 'success' || needs.mutation_self.result != 'success' || needs.secret_scan.result != 'success' || needs.copies.result != 'success' || needs.new_repo_ci.result != 'success' || needs.new_repo.result != 'success' || needs.isolation.result != 'success' || needs.isolation_mut_1.result != 'success' || needs.isolation_mut_2.result != 'success' || needs.rv_tool.result != 'success' || needs.tools.result != 'success' }}
         run: |
           echo "basics: ${{ needs.basics.result }}"
           echo "mutation_self: ${{ needs.mutation_self.result }}"
@@ -466,6 +507,8 @@ jobs:
           echo "new_repo_ci: ${{ needs.new_repo_ci.result }}"
           echo "new_repo: ${{ needs.new_repo.result }}"
           echo "isolation: ${{ needs.isolation.result }}"
+          echo "isolation_mut_1: ${{ needs.isolation_mut_1.result }}"
+          echo "isolation_mut_2: ${{ needs.isolation_mut_2.result }}"
           echo "rv_tool: ${{ needs.rv_tool.result }}"
           echo "tools: ${{ needs.tools.result }}"
           exit 1

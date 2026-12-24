@@ -4145,6 +4145,90 @@ class DecisionTest(unittest.TestCase):
         self.assertRefuses(self.run_tool(words="1-a、ほかは推奨で"), "選びの番号と「おすすめ」の両方")
         self.assertRefuses(self.run_tool(words="よろしくお願いします"), "言葉から選びが読めません")
 
+    #: 問いの番号つきの問い（#658）: 問い 58 は決めること 2 つ、 59〜62 は 1 つずつ（60 だけ b がおすすめ）、 63 は 2 つ
+    NUMBERED = [{"title": f"問い {n} の決めること {k}", "options": [
+        {"id": f"{n}-{k}-a", "text": f"{n}-{k} の一つ目", "recommended": n != 60},
+        {"id": f"{n}-{k}-b", "text": f"{n}-{k} の二つ目", "recommended": n == 60}]}
+        for n, items in ((58, 2), (59, 1), (60, 1), (61, 1), (62, 1), (63, 2)) for k in range(1, items + 1)]
+
+    def picks(self, words: str, question=None) -> "dict[str, str]":
+        """当たる形の行（決めることの題 → 選びの番号。 答えの無い物は「-」）。"""
+        rc, out, err = self.run_tool(words=words, question=self.NUMBERED if question is None else question)
+        self.assertEqual(rc, 0, err)
+        got = re.findall(r"^  - 決めること [0-9]+「([^」]*)」→ (?:([0-9A-Za-z-]+): |答えが無い)", out, re.M)
+        return {title: pick or "-" for title, pick in got}
+
+    def test_question_numbers_pick_the_named_questions(self) -> None:
+        """問いの番号の名指しに「おすすめ」「推奨」か 1 字の英字が続く形は、 名指しした問いの決めることごとの選び（#658）。"""
+        rc, out, err = self.run_tool(words="59〜62 のすべてで全部おすすめ\n63 も全部おすすめ", question=self.NUMBERED)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- 当たる形（言葉が問い 59〜63 を名指ししたので、その問いの決めることごとに、言葉が当てたおすすめか"
+                      "字の選び。出した問いの「選べる形」の文のまま）:\n", out)
+        self.assertIn("  > 59〜62 のすべてで全部おすすめ\n  > 63 も全部おすすめ\n", out, "言葉は書き直さずに写す")
+        self.assertIn("  - 決めること 4「問い 60 の決めること 1」→ 60-1-b: 60-1 の二つ目\n", out)
+        self.assertIn("  - 決めること 1「問い 58 の決めること 1」→ 答えが無い（決まっていない）\n", out)
+        self.assertTrue(out.endswith("- merge の承認ではない\n"))
+        self.assertEqual(self.picks("58 は全部 a"), {
+            "問い 58 の決めること 1": "58-1-a", "問い 58 の決めること 2": "58-2-a", "問い 59 の決めること 1": "-",
+            "問い 60 の決めること 1": "-", "問い 61 の決めること 1": "-", "問い 62 の決めること 1": "-",
+            "問い 63 の決めること 1": "-", "問い 63 の決めること 2": "-"})
+        # 範囲（`59-62`・`59~62`）・並び（`59・60`・`59、60`・`59 と 60`）・「推奨」・全角・大文字の字・字の選びと名指しと
+        # 選びの番号を並べた形
+        both = {"問い 59 の決めること 1": "59-1-b", "問い 60 の決めること 1": "60-1-b"}
+        for words in ("59・60 は B", "59、60 は b", "５９と６０はｂ", "59 と 60 は全部 b"):
+            with self.subTest(words=words):
+                self.assertEqual({k: v for k, v in self.picks(words).items() if v != "-"}, both)
+        for words in ("59-62 は推奨", "59~62 はおすすめ", "59 - 62 も推奨で進めてください"):
+            with self.subTest(words=words):
+                self.assertEqual({k: v for k, v in self.picks(words).items() if v != "-"}, {
+                    "問い 59 の決めること 1": "59-1-a", "問い 60 の決めること 1": "60-1-b", "問い 61 の決めること 1": "61-1-a",
+                    "問い 62 の決めること 1": "62-1-a"})
+        self.assertEqual({k: v for k, v in self.picks("58 は全部 b、59 はおすすめ、60-1-a、63-2-b").items() if v != "-"}, {
+            "問い 58 の決めること 1": "58-1-b", "問い 58 の決めること 2": "58-2-b", "問い 59 の決めること 1": "59-1-a",
+            "問い 60 の決めること 1": "60-1-a", "問い 63 の決めること 2": "63-2-b"})
+        # 番号の頭が決めることの番号の問い（`1-a`）でも、 名指しは同じに読む
+        self.assertEqual(self.picks("1 はおすすめ、2 は c", question=self.QUESTION),
+                         {"記録の型": "1-a", "照らしの形": "2-c"})
+
+    def test_question_numbers_that_do_not_read_are_refused(self) -> None:
+        """名指しした問いが無い・重なる・選びが続かない・当てた選びが無い形は、 今と同じく断る（#658）。"""
+        refusals = [
+            ("64 はおすすめ", "名指しした問いの番号のうち 1 個が、記録の問い（選びの番号の頭）に無いか"),
+            ("58〜64 は全部 a", "名指しした問いの番号のうち 1 個が"),
+            ("62〜59 はおすすめ", "名指しした問いの番号のうち 1 個が"),
+            ("1-999 はおすすめ", "読めない範囲（逆・20 を超える）"),
+            ("59 はおすすめ、59-1-b", "問い 59 に、問いの番号の名指しと選びの番号の両方があります"),
+            ("58-2-b、58 は全部 a", "問い 58 に、問いの番号の名指しと選びの番号の両方があります"),
+            ("59 はおすすめ、59〜60 は a", "同じ問いを 2 度名指ししています"),
+            ("59 は a、59 は a", "同じ問いを 2 度名指ししています"),
+            ("58 は全部 c", "言葉が問い 58 に選び `c` を当てていますが、決めること 1 に選び `c` がありません"),
+            ("59 は a、ほかはおすすめ", "選びの番号と「おすすめ」の両方"),
+            ("おすすめは 59", "問いの選べる形に無い選びの番号の形が 1 個"),
+            # 名指しと選びの間にほかの言葉がある（読み違えない）・選びが続かない・並びの区切りでない言葉がある
+            ("59 は保留でおすすめは後で", "問いの選べる形に無い選びの番号の形が 1 個"),
+            ("59 以外はおすすめ", "問いの選べる形に無い選びの番号の形が 1 個"),
+            ("59 は保留、60 はおすすめ", "問いの選べる形に無い選びの番号の形が 1 個"),
+            ("59・60 で", "問いの選べる形に無い選びの番号の形が 2 個"),
+            ("59 は a と b", "問いの選べる形に無い選びの番号の形が 1 個"),
+            ("全部 a", "問いの選べる形に無い選びの番号の形が 1 個"),
+            ("59〜60〜62 はおすすめ", "問いの選べる形に無い"),
+        ]
+        for words, word in refusals:
+            with self.subTest(words=words):
+                self.assertRefuses(self.run_tool(words=words, question=self.NUMBERED), word)
+        q = json.loads(json.dumps(self.NUMBERED))
+        q[2]["options"][0]["recommended"] = False
+        self.assertRefuses(self.run_tool(words="59 はおすすめ", question=q),
+                           "言葉が問い 59 におすすめを当てていますが、決めること 3 におすすめがありません")
+        # 頭のそろわない決めること・`-` の無い選びの番号の決めることは名指しできない
+        q = json.loads(json.dumps(self.NUMBERED))
+        q[2]["options"][1]["id"] = "64-1-b"
+        self.assertRefuses(self.run_tool(words="59 はおすすめ", question=q), "名指しした問いの番号のうち 1 個が")
+        q = [{"title": "x", "options": [{"id": "a", "text": "y", "recommended": True}, {"id": "b", "text": "z"}]}]
+        self.assertRefuses(self.run_tool(words="1 はおすすめ", question=q), "名指しした問いの番号のうち 1 個が")
+        # 1 字の英字の選びの番号がある問いでは、 名指しに続く字を選びの番号とも読めるので断る
+        self.assertRefuses(self.run_tool(words="59 は a", question=self.NUMBERED + q), "問いの選べる形に無い")
+
     def test_names_addresses_and_marks_are_refused(self) -> None:
         cases = [
             ({"words": "1-a 2-a（MirumeAI/sample-repo も同じ）"}, "言葉 に、名前を出してよい Repository の一覧の外"),

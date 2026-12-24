@@ -34,8 +34,14 @@ A・B の読みを書かない。 立てた Pull Request は `"requested"` に�
      "question": [{"title": "<決めることの題>", "options": [{"id": "1-a", "text": "<出した文のまま>", "recommended": true}]}]}
 
 選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字。 おすすめは
-決めることごとに 1 つまで。 言葉の「推奨」は「おすすめ」と同じに読む（#651）。 当たる形の決め方と断る形は、 開発の手順の
-「報告の形」。 人の判断と決定の記録の `at` の中の日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DD`）は、 あり得る日時で、 今
+決めることごとに 1 つまで。 言葉の「推奨」は「おすすめ」と同じに読む（#651）。 言葉の中の問いの番号（選びの番号の頭の
+共通の部分。 `59-1-a` の `59`）の名指し（`59`・範囲の `59〜62`・`59-62`・並びの `59・60`）に、 `DECISION_FILLER` の言葉
+（「は」「も」「全部」など）だけを挟んで「おすすめ」「推奨」か 1 字の英字（`a`）が続く形は、 名指しした問いの決めることごとの
+おすすめか、 選びの番号の最後がその字の選びにする（「59〜62 のすべてで全部おすすめ」「63 も全部おすすめ」「58 は全部 a」。
+#658）。 名指しした問いが記録に無い・範囲が逆か決めることの数の上限を超える・同じ問いを 2 度名指しする・名指しした問いに
+選びの番号もある・名指しに続く選びが無い・当てた選びが無い・名指しに結ばない「おすすめ」がほかの選びと並ぶ形は断る。
+決定の記録は merge の承認ではなく、 門の記録（`gate`）の人の判断の読み方は変えない。 当たる形の決め方と断る形は、 開発の
+手順の「報告の形」。 人の判断と決定の記録の `at` の中の日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DD`）は、 あり得る日時で、 今
 （日本時間）より 5 分を超えて先でないこと（`at_problem`）。
 
 終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない（引数・ファイル・git・gh）。
@@ -2238,6 +2244,15 @@ DECISION_URL = re.compile(r"github\.com\s*/\s*([0-9A-Za-z_.-]+)\s*/\s*([0-9A-Za-
 DECISION_MAX = 20
 #: おすすめの言葉（「推奨」も同じに読む。 #651）
 RECOMMENDED = ("おすすめ", "推奨")
+#: 問いの番号の名指しの形（#658。 `59` と、 範囲の `59-62`。 選びの番号の形に当たる物は選びの番号と読む）
+DECISION_NAMED = re.compile(r"([0-9]+)(?:-([0-9]+))?", re.ASCII)
+#: 名指しの並びの区切り（`59・60`・`59、60`・`59 と 60`。 空白だけも）と、 範囲の区切り（`59〜62`・`59~62`。 #658）
+DECISION_LIST_SEP = re.compile(r"\s*(?:[・、,]|と)?\s*")
+DECISION_RANGE_SEP = re.compile(r"\s*[〜~-]\s*")
+#: 問いの番号の名指しと、 それに続く選び（おすすめ・1 字の英字）の間に挟んでよい言葉（#658。 「59〜62 のすべてで全部
+#: おすすめ」「63 も全部おすすめ」「58 は全部 a」）。 ほかの言葉を挟んだら名指しと選びを結ばない（「59 は保留でおすすめは
+#: 後で」を、 59 をおすすめと読み違えない）
+DECISION_FILLER = re.compile(r"(?:\s|は|も|の|で|を|に|が|番|すべて|全て|全部|いずれも|どれも|とも)*")
 
 
 def _says_recommended(words: str) -> bool:
@@ -2249,6 +2264,77 @@ def _says_recommended(words: str) -> bool:
 def _choice_like(token: str) -> bool:
     """選びの番号の形か（数字を含む並びと、 1 字の英字）。"""
     return bool(re.search(r"[0-9]", token)) or len(token) == 1
+
+
+def _question_of(d: dict) -> "int | None":
+    """決めることの問いの番号（選びの番号の頭の共通の部分。 `59-1-a` の `59`。 #658）。 `-` の無い選びの番号がある・頭が
+    そろわない・頭が数字でないときは None（名指しできない）。"""
+    heads = {o["id"].split("-")[0] for o in d["options"]}
+    if len(heads) != 1 or any("-" not in o["id"] for o in d["options"]):
+        return None
+    head = heads.pop()
+    return int(head) if head.isdigit() else None
+
+
+def _read_words(words: str, where: dict) -> dict:
+    """言葉を、 選びの番号（`picks`）・問いの番号の名指しと選び（`named`: [(範囲の並び, "rec" か 1 字の英字)]）・名指しに
+    結ばない「おすすめ」「推奨」（`bare_rec`）・読めない番号の形の数（`unread`）に分ける（#658）。 名指しは、 番号（`59`）・
+    範囲（`59〜62`・`59-62`）・並び（`59・60`）の後に、 `DECISION_FILLER` の言葉だけを挟んで「おすすめ」「推奨」か 1 字の
+    英字が続く形だけ。 選びの続かない名指しは読めない番号の形に数える。"""
+    t = _bare(words, "NFKC")
+    events = [(m.start(), m.end(), m[0]) for m in DECISION_TOKEN.finditer(t) if _choice_like(m[0])]
+    events += [(m.start(), m.end(), None) for w in RECOMMENDED for m in re.finditer(re.escape(w), t)]
+    events.sort(key=lambda e: e[0])
+    out: dict = {"picks": [], "named": [], "bare_rec": False, "unread": 0}
+    group: "dict | None" = None             # 選びを待つ名指し: {"spans": [(始め, 終わり)], "end": 位置, "n": 番号の形の数}
+    for start, end, tok in events:
+        between = t[group["end"]:start] if group is not None else ""
+        if tok is None:                     # 「おすすめ」「推奨」
+            if group is not None and DECISION_FILLER.fullmatch(between):
+                out["named"].append((group["spans"], "rec"))
+            else:
+                out["unread"] += group["n"] if group is not None else 0
+                out["bare_rec"] = True
+            group = None
+            continue
+        cf = tok.casefold()
+        m = None if cf in where else DECISION_NAMED.fullmatch(tok)
+        if m:
+            span = (int(m[1]), int(m[2] or m[1]))
+            if group is not None and DECISION_RANGE_SEP.fullmatch(between) and span[0] == span[1] \
+                    and group["spans"][-1][0] == group["spans"][-1][1]:
+                group["spans"][-1] = (group["spans"][-1][0], span[0])
+            elif group is not None and DECISION_LIST_SEP.fullmatch(between):
+                group["spans"].append(span)
+            else:
+                out["unread"] += group["n"] if group is not None else 0
+                group = {"spans": [span], "n": 0}
+            group["end"], group["n"] = end, group["n"] + 1
+            continue
+        if group is not None and len(tok) == 1 and tok.isalpha() and cf not in where \
+                and DECISION_FILLER.fullmatch(between):
+            out["named"].append((group["spans"], cf))
+            group = None
+            continue
+        out["unread"] += group["n"] if group is not None else 0
+        group = None
+        if cf in where:
+            out["picks"].append(cf)
+        else:
+            out["unread"] += 1
+    out["unread"] += group["n"] if group is not None else 0
+    return out
+
+
+def _named_text(numbers: "list[int]") -> str:
+    """名指しした問いの番号の並び（続く番号は `59〜62` にまとめる）。"""
+    runs: "list[list[int]]" = []
+    for n in sorted(numbers):
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return "・".join(f"{r[0]}〜{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs)
 
 
 def _decision_text(value, what: str) -> str:
@@ -2329,19 +2415,46 @@ def cmd_decision(a) -> "tuple[None, str]":
         for o in d["options"]:
             _decision_refusals(o["text"], f"選べる形 {o['id']} の文")
     where = {o["id"].casefold(): (i, o) for i, d in enumerate(q) for o in d["options"]}
-    tokens = [m[0] for m in DECISION_TOKEN.finditer(_bare(words, "NFKC")) if _choice_like(m[0])]
-    missing = [t for t in tokens if t.casefold() not in where]
-    if missing:
-        raise Stop(f"言葉の中に、問いの選べる形に無い選びの番号の形が {len(missing)} 個あります（日付の `12-28` なども数える。"
-                   "言葉を書き直さず、人に選びの番号で答え直してもらう）")
-    by_recommendation = False
-    if tokens:
-        if _says_recommended(words):
+    read = _read_words(words, where)
+    if read["unread"]:
+        raise Stop(f"言葉の中に、問いの選べる形に無い選びの番号の形が {read['unread']} 個あります（日付の `12-28` なども"
+                   "数える。問いの番号の名指し〔`59`・`59〜62`・`59-62`・`59・60`〕は、「は」「も」「全部」などだけを挟んで"
+                   "「おすすめ」「推奨」か 1 字の英字が続く形だけを読む。言葉を書き直さず、人に選びの番号で答え直してもらう）")
+    # 名指しした問いの番号（逆の範囲と、 決めることの数の上限を超える範囲は、 読めない範囲として下で断る）
+    by_recommendation, named = False, sorted({n for spans, _ in read["named"] for a, b in spans
+                                              if b - a < DECISION_MAX for n in range(a, b + 1)})
+    if read["picks"] or read["named"]:
+        if read["bare_rec"]:
             raise Stop("言葉に選びの番号と「おすすめ」の両方があります（どの決めることをおすすめで答えたか読めない。人に聞き直す）")
         picked: "dict[int, list]" = {}
-        for t in dict.fromkeys(t.casefold() for t in tokens):
+        questions = [_question_of(d) for d in q]
+        # 名指しした問いが記録に無い・範囲が逆か大きすぎる・同じ問いを 2 度名指しした形は断る（#658）
+        absent = sum(1 for spans, _ in read["named"] for a, b in spans if a > b or b - a >= DECISION_MAX) + sum(
+            1 for n in named if n not in questions)
+        if absent:
+            raise Stop(f"言葉が名指しした問いの番号のうち {absent} 個が、記録の問い（選びの番号の頭）に無いか、読めない範囲"
+                       f"（逆・{DECISION_MAX} を超える）です（名指しした問いが無い。人に聞き直す）")
+        if sum(len(range(a, b + 1)) for spans, _ in read["named"] for a, b in spans) != len(named):
+            raise Stop("言葉が同じ問いを 2 度名指ししています（重なる。人に聞き直す）")
+        for t in dict.fromkeys(read["picks"]):
             i, o = where[t]
+            if questions[i] in named:
+                raise Stop(f"問い {questions[i]} に、問いの番号の名指しと選びの番号の両方があります（重なる。人に聞き直す）")
             picked.setdefault(i, []).append(o)
+        for spans, how in read["named"]:
+            for i, d in enumerate(q):
+                if not any(questions[i] is not None and a <= questions[i] <= b for a, b in spans):
+                    continue
+                if how == "rec":
+                    opts = [o for o in d["options"] if o.get("recommended")]
+                    what = "おすすめ"
+                else:
+                    opts = [o for o in d["options"] if o["id"].rsplit("-", 1)[-1].casefold() == how]
+                    what = f"選び `{how}` "
+                if not opts:
+                    raise Stop(f"言葉が問い {questions[i]} に{what}を当てていますが、決めること {i + 1} に{what}がありません"
+                               "（人に聞き直す）")
+                picked.setdefault(i, []).extend(opts)
     elif _says_recommended(words):
         by_recommendation = True
         picked = {}
@@ -2362,6 +2475,8 @@ def cmd_decision(a) -> "tuple[None, str]":
     lines = ["利用者の決定（チャット）", "", f"- 日時: {rec['at']}", "- 言葉（そのまま）:", ""]
     lines += [f"  > {ln}" if ln else "  >" for ln in words.replace("\r\n", "\n").split("\n")]
     lines += ["", "- 当たる形（" + ("言葉が「おすすめ」を指したので、決めることごとのおすすめ。" if by_recommendation else "")
+              + (f"言葉が問い {_named_text(named)} を名指ししたので、その問いの決めることごとに、言葉が当てたおすすめか"
+                 "字の選び。" if named else "")
               + "出した問いの「選べる形」の文のまま）:"]
     for i, d in enumerate(q):
         head = f"  - 決めること {i + 1}「{item(d['title'])}」→ "

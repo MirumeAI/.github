@@ -39,6 +39,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -97,6 +98,8 @@ UHEAD_HINT = ('命令の名前（頭の語）を変数や置換で書かず、 �
               '書けば、 その名前で読みます）。 for などで命令を替えて流すときは、 命令ごとに別の Bash に分け、 包みや括弧を'
               '使わない単純な形（cd と && でつないだ並び）で流してください（決定 23-2-a）。')
 API_HINT = 'Repository の内容や設定を API で直接変更しないでください。'
+SUBW_HINT = ('git・gh の子命令（push・merge など）を変数や置換で書かず、 字で書き下してください（for などで命令を替えて流す'
+             'ときは、 命令ごとに別の Bash に分けてください）。')
 
 
 def is_work(b):
@@ -218,11 +221,12 @@ class Heredoc:
 
 
 class Cmd:
-    __slots__ = ('words', 'sep', 'after', 'depth', 'wt', 'hds', 'subs', 'hs')
+    __slots__ = ('words', 'sep', 'after', 'depth', 'wt', 'hds', 'subs', 'hs', 'rin')
 
-    def __init__(self, words, sep, depth, wt, hds, subs, hs):
+    def __init__(self, words, sep, depth, wt, hds, subs, hs, rin=()):
         self.words, self.sep, self.after, self.depth = words, sep, '', depth
         self.wt, self.hds, self.subs, self.hs = wt, hds, subs, hs
+        self.rin = list(rin)                       # 標準入力の向け先（`< <ファイル>` の語。 #614）
 
 
 def close_of(s, i, close):
@@ -291,7 +295,7 @@ class Lex:
     def __init__(self, s, top=False):
         self.s, self.n, self.top = s, len(s), top
         self.cmds, self.flags, self.hds = [], set(), []
-        self.words, self.wt, self.chds, self.csubs, self.chs = [], [], [], [], []
+        self.words, self.wt, self.chds, self.csubs, self.chs, self.cin = [], [], [], [], [], []
         self.sep, self.depth, self.cmd_depth = '', 0, 0
         self.pending = []
         self.skip_target, self.rop = False, ''
@@ -334,6 +338,8 @@ class Lex:
                 self.wt.append((self.rop, w))
             elif self.rop == '<<<':
                 self.chs.append(w)                 # here-string（命令の標準入力の文）
+            elif self.rop == '<':
+                self.cin.append(w)                 # 標準入力のファイル（shell に流し込む文。 #614）
         else:
             if w.rd and not w.quoted and not any(not ASSIGN.match(x.value) for x in self.words):
                 v = w.value
@@ -353,8 +359,8 @@ class Lex:
         self.end_word(self.i)
         if self.skip_target:
             raise Unreadable                       # 向け先の先が無い（bash の構文の誤り）
-        if self.words or self.wt or self.chds or self.csubs or self.chs:
-            c = Cmd(self.words, self.sep, self.cmd_depth, self.wt, self.chds, self.csubs, self.chs)
+        if self.words or self.wt or self.chds or self.csubs or self.chs or self.cin:
+            c = Cmd(self.words, self.sep, self.cmd_depth, self.wt, self.chds, self.csubs, self.chs, self.cin)
             c.after = nsep
             for h in self.chds:
                 h.cmd = c
@@ -366,7 +372,7 @@ class Lex:
             pass
         else:
             self.sep = nsep if nsep else self.sep
-        self.words, self.wt, self.chds, self.csubs, self.chs = [], [], [], [], []
+        self.words, self.wt, self.chds, self.csubs, self.chs, self.cin = [], [], [], [], [], []
         self.cmd_depth = self.depth
 
     # ---- 展開と引用
@@ -791,7 +797,15 @@ PREFIX_VAL = {
     'exec': {'-a'},
     'time': {'-f', '-o', '--format', '--output'},
 }
-SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh'}
+#: 文を -c・標準入力で受けて流す shell（bash 系のほか、 一覧の外だった fish・csh 系・pwsh など。 #614）
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'yash', 'posh', 'oksh', 'loksh', 'lksh', 'pdksh',
+          'ksh93', 'hush', 'fish', 'tcsh', 'csh', 'elvish', 'nu', 'xonsh', 'pwsh', 'powershell', 'osh', 'ysh'}
+#: 引数の文を shell の文として受けて流す命令（ほかの利用者として・繰り返し・端末を開いて・終わるときに流す。 #614）
+CODE_HEADS = {'su', 'runuser', 'script', 'flock', 'watch', 'trap', 'tmux', 'screen', 'parallel', 'entr', 'xterm',
+              'uxterm', 'gnome-terminal', 'konsole', 'x-terminal-emulator', 'kitty', 'alacritty', 'urxvt', 'rxvt',
+              'terminator', 'xfce4-terminal', 'tilix', 'foot', 'wezterm', 'lxterminal', 'mate-terminal'}
+#: 標準入力から shell の文を読んで流す命令（at・batch。 #614）
+STDIN_CODE_HEADS = {'at', 'batch'}
 MOVES = {'cd', 'pushd', 'popd'}
 EXPORTS = {'export', 'declare', 'typeset', 'readonly', 'local'}
 #: 引数に git・gh の語があっても、 それを命令として流さない命令（find -exec・parallel などは流す側）
@@ -829,6 +843,7 @@ def strip_head(words):
             continue
         b = base(v) if w.rd else v
         if w.rd and b in PREFIXES:
+            start = i
             i += 1
             if b == 'xargs':
                 ctl = True                         # 標準入力から足す引数を読めない（包みと同じに扱う）
@@ -862,6 +877,10 @@ def strip_head(words):
             if b == 'timeout' and i < n and re.fullmatch(r'[0-9.]+[smhd]?', words[i].value):
                 i += 1
             if b == 'flock' and i < n:
+                if i + 1 < n and words[i + 1].rd and (words[i + 1].value in ('-c', '--command')
+                                                      or words[i + 1].value.startswith('--command=')):
+                    i = start                      # `flock <ファイル> -c <文>` は文を shell で流す（code_words が読む。 #614）
+                    break
                 i += 1
             continue
         break
@@ -906,6 +925,8 @@ GH_TOP = {'agent-task', 'alias', 'api', 'attestation', 'auth', 'browse', 'cache'
           'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'skill',
           'ssh-key', 'status', 'variable', 'version', 'workflow'}   # gh の組み込みの命令（ほかは別名か拡張）
 GH_BOOL = {'-h', '--help', '--version'}          # gh の値を取らない頭の旗（ほかの旗は、 cobra と同じく値を取ると見る）
+#: 2 つ目の語が命令の語でない gh の命令（api の道・search の種類・browse の道など。 読めない 2 つ目の語を止めない。 #614）
+GH_ARG2 = {'api', 'search', 'browse', 'help', 'status', 'completion', 'version', 'co'}
 _BUILTINS = []
 
 
@@ -1255,37 +1276,523 @@ def msg_cmd(words):
     return MSG_ALLOW.get(tuple(vals[:3]))
 
 
-def shell_code(args):
-    """shell の命令の後ろの語から、 -c の文の語（-lc・-ec などのまとまりも）。 -c が無ければ None と、 流す script の
-    位置（旗の後ろ）"""
-    j = 0
-    while j < len(args):
+
+
+def _join_words(ws):
+    """語の並びを、 空白でつないだ 1 つの文の語にする（watch・pwsh -Command などが引数をつないで流す形。 読めない語が
+    あれば読めない語）"""
+    return Word(' '.join(w.raw for w in ws), ' '.join(w.value for w in ws), rd=all(w.rd for w in ws))
+
+
+def _argv_text(ws):
+    """語の並び（命令と引数。 shell を通さずに流す形）を、 同じ語に読める shell の文にする（読めない語は `"$__x"`。 #614）"""
+    return ' '.join(shlex.quote(w.value) if w.rd else '"$__x"' for w in ws)
+
+
+def shell_code(args, name=''):
+    """shell の命令の後ろの語から、 -c の文の語（-lc・-ec などのまとまりも）と、 流す script の位置（旗の後ろ）。 bash と同じく、
+    -c は旗をすべて読んだ後の最初の旗でない語（`--` の後ろも）を文にとる（`bash -c -- '<文>'`・`bash -c -e '<文>'`。 前は -c の
+    すぐ後ろの語を文と読んだ。 #614）。 -c が無ければ None。 -s（標準入力から読む）か、 script の無いときは、 位置を語の数に
+    する（標準入力から文を読む）。 fish の -C・--command・--init-command、 pwsh の -Command（後ろの語をつないだ文）・
+    -EncodedCommand（読めない文）も文と見る。 旗の所の読めない語は -c の文と同じに扱う"""
+    j, c, s, n = 0, False, False, len(args)
+    pw = name in ('pwsh', 'powershell')
+    while j < n:
         w = args[j]
         v = w.value
         if not w.rd:
             return w, j
-        if v.startswith(('-', '+')) and not v.startswith('--'):
-            if 'c' in v[1:]:
-                return (args[j + 1] if j + 1 < len(args) else Word('', '', rd=False)), j
-            j += 2 if v[-1] in 'oO' else 1
+        if pw and v.startswith('-') and len(v) > 1:
+            lv = v.lstrip('-').lower()
+            if lv in ('c', 'cwa') or (len(lv) >= 2 and ('command'.startswith(lv) or 'commandwithargs'.startswith(lv))):
+                return (_join_words(args[j + 1:]) if j + 1 < n else Word('', '', rd=False)), j
+            if lv in ('e', 'ec') or (len(lv) >= 2 and 'encodedcommand'.startswith(lv)):
+                return Word(v, v, rd=False), j
+            if lv in ('f',) or (len(lv) >= 2 and 'file'.startswith(lv)):
+                return None, j + 1
+            j += 2 if lv in ('configurationname', 'config', 'custompipename', 'executionpolicy', 'ex', 'ep',
+                             'inputformat', 'inp', 'if', 'outputformat', 'o', 'of', 'settingsfile', 'settings',
+                             'windowstyle', 'w', 'workingdirectory', 'wd') else 1
             continue
+        if v in ('--', '-'):
+            j += 1
+            break
         if v.startswith('--'):
+            nm, eq, val = v.partition('=')
+            if nm in ('--command', '--commands', '--init-command'):
+                if eq:
+                    return Word(w.raw, val), j
+                return (args[j + 1] if j + 1 < n else Word('', '', rd=False)), j
             j += 2 if v in ('--rcfile', '--init-file') else 1
             continue
+        if v.startswith(('-', '+')) and len(v) > 1:
+            if v[0] == '-' and 'c' in v[1:]:
+                c = True
+            if v[0] == '-' and 's' in v[1:]:
+                s = True
+            if name == 'fish' and v[0] == '-' and 'C' in v[1:]:
+                return (args[j + 1] if j + 1 < n else Word('', '', rd=False)), j
+            j += 2 if v[-1] in 'oO' else 1
+            continue
         break
+    if c:
+        return (args[j] if j < n else Word('', '', rd=False)), j
+    if s:
+        return None, n
     return None, j
 
 
-def wrapped_code(args):
+def _c_flag(w):
+    """語が、 -c を含む短い旗のまとまり（`-c`・`-lc`・`-ec`）か"""
+    return w.rd and re.fullmatch(r'-[A-Za-z]*c[A-Za-z]*', w.value) is not None
+
+
+def wrapped_code(args, guess=False):
     """知らない命令の引数の中の、 shell の名前（`SHELLS`。 道の最後の部分で見る）の後ろの -c の文の語（`busybox sh -c "<文>"`・
     `docker exec c sh -c "<文>"`・`strace -f sh -c "<文>"` など。 git・gh の語と同じく、 命令が中で流す包みとして中身を照らす。
     #603 の Reviewer B の MAJOR-1）。 shell の名前の後ろに -c の文が無ければ None（読めない語は -c の文と同じに扱う。
-    `shell_code`）"""
+    `shell_code`）。 道の頭だけが展開の語（`"$V/bin/bash"`）は最後の部分の名前で見る。 guess なら、 名前を読めない語
+    （`$SHELL`・`"$(command -v bash)"`）の後ろに -c の旗がある形の、 読める文も返す（#614）"""
     for j, w in enumerate(args):
-        if w.rd and base(w.value) in SHELLS:
-            code, _ = shell_code(args[j + 1:])
+        nm = head_name(w)
+        if nm in SHELLS:
+            code, _ = shell_code(args[j + 1:], nm)
             if code is not None:
                 return code
+        elif guess and nm is None and not w.rd and j + 1 < len(args) and _c_flag(args[j + 1]):
+            code, _ = shell_code(args[j + 1:])
+            if code is not None and code.rd:
+                return code
+    return None
+
+
+def stdin_shell(ws):
+    """命令（頭の飾りを外した語 ws）が、 標準入力から shell の文を読む形か: 頭が shell で、 -c も script も無いか -s がある・
+    知らない命令の引数の shell で同じ形（`strace -f bash`・`docker exec -i c sh`）・at と batch・-c の無い su・runuser・
+    script（#614）"""
+    h = head_of(ws)
+    if h is None:
+        return False
+    args = ws[1:]
+    if h in SHELLS:
+        code, j = shell_code(args, h)
+        return code is None and j >= len(args)
+    if h in STDIN_CODE_HEADS:
+        return True
+    if h in ('su', 'runuser', 'script'):
+        return not code_words(h, args)
+    if h in DATA_HEADS or h in MOVES or h in ('git', 'gh', 'eval') or h in REMOTE_SHELLS or h in CODE_HEADS:
+        return False
+    for j, w in enumerate(args):
+        nm = head_name(w)
+        if w.rd and nm in SHELLS:
+            code, k = shell_code(args[j + 1:], nm)
+            if code is None and k >= len(args) - j - 1:
+                return True
+    return False
+
+
+#: parallel の値を取る旗（命令の語の前）
+PARALLEL_VAL = {'-j', '--jobs', '-S', '--sshlogin', '-a', '--arg-file', '--colsep', '-d', '--delimiter', '-E', '-I',
+                '--replace', '-n', '--max-args', '-N', '--joblog', '--results', '--tmpdir', '--timeout', '--workdir',
+                '--wd', '-L', '--max-lines', '-P', '--max-procs', '--halt', '--memfree', '--load', '--delay', '--retries',
+                '--env', '--basefile', '--return', '--transfer-file', '--ssh', '--sshloginfile', '--tag-string'}
+TERMINALS = CODE_HEADS - {'su', 'runuser', 'script', 'flock', 'watch', 'trap', 'tmux', 'screen', 'parallel', 'entr'}
+
+
+def code_words(h, args):
+    """CODE_HEADS の命令（頭 h・後ろの語 args）が shell の文として流す語の (語, 確かに文か) の並び（#614）: su・runuser・
+    script・flock の -c・--command、 watch の後ろの語（-x の無いとき。 つないだ文）、 trap の最初の語（ほかに signal の語が
+    あるとき）、 端末の -e・-x・--command・--・-- の後ろ（つないだ文）、 parallel の命令の語（::: の前。 つないだ文）、 entr の
+    -s、 tmux・screen の旗でない語（どれが文か読まないので、 確かでない文として、 読めない語を文と見ない）"""
+    out, n = [], len(args)
+    if h in ('su', 'runuser', 'script', 'flock'):
+        k = 0
+        while k < n:
+            w = args[k]
+            v = w.value
+            if w.rd and v in ('-c', '--command', '--session-command'):
+                out.append((args[k + 1] if k + 1 < n else Word('', '', rd=False), True))
+                k += 2
+                continue
+            if w.rd and v.startswith(('--command=', '--session-command=')):
+                out.append((Word(w.raw, v.split('=', 1)[1]), True))
+            elif w.rd and re.fullmatch(r'-[A-Za-z]+', v) and 'c' in v[1:]:
+                i = v.index('c', 1)
+                if i + 1 < len(v):
+                    out.append((Word(v[i + 1:], v[i + 1:]), True))
+                else:
+                    out.append((args[k + 1] if k + 1 < n else Word('', '', rd=False), True))
+                    k += 1
+            k += 1
+        return out
+    if h == 'watch':
+        k = 0
+        while k < n:
+            w = args[k]
+            v = w.value
+            if not w.rd:
+                break
+            if v == '--':
+                k += 1
+                break
+            if v in ('-x', '--exec'):
+                return []                          # 引数の形で流す（git・gh の語の照らしが見る）
+            if v.startswith('-'):
+                k += 2 if v in ('-n', '--interval', '-q', '--equexit') else 1
+                continue
+            break
+        return [(_join_words(args[k:]), True)] if k < n else []
+    if h == 'trap':
+        pos = [w for w in args if not (w.rd and w.value == '--')]
+        if not pos or (pos[0].rd and pos[0].value in ('-p', '-l', '-P', '-')) or len(pos) < 2:
+            return []
+        return [(pos[0], True)]
+    if h == 'entr':
+        return [(args[k + 1] if k + 1 < n else Word('', '', rd=False), True)
+                for k, w in enumerate(args) if w.rd and w.value == '-s']
+    if h == 'parallel':
+        cmd, k = [], 0
+        while k < n:
+            w = args[k]
+            v = w.value
+            if w.rd and v in (':::', '::::', ':::+', '::::+'):
+                break
+            if w.rd and v.startswith('-') and not cmd:
+                k += 2 if v in PARALLEL_VAL else 1
+                continue
+            cmd.append(w)
+            k += 1
+        return [(_join_words(cmd), True)] if cmd else []
+    if h in ('tmux', 'screen'):
+        prev = False
+        for w in args:
+            if w.rd and w.value.startswith('-'):
+                prev = len(w.value) == 2
+                continue
+            if w.rd or not prev:
+                out.append((w, False))
+            prev = False
+        return out
+    if h in TERMINALS:
+        for k, w in enumerate(args):
+            if w.rd and w.value in ('-e', '-x', '--', '--command', '--execute'):
+                return [(_join_words(args[k + 1:]), True)] if k + 1 < n else []
+            if w.rd and w.value.startswith(('--command=', '--execute=')):
+                return [(Word(w.raw, w.value.split('=', 1)[1]), True)]
+        return []
+    return []
+
+
+def gitgh_word(w):
+    """命令の引数の語 w が、 git・gh の命令の名前か（`git`・`gh` と、 道の最後の部分が git・gh の道〔`/usr/bin/git`〕。
+    dir の道は除く。 #614）。 名前（'git'・'gh'）か None"""
+    if not w.rd:
+        return None
+    v = w.value
+    if v in ('git', 'gh'):
+        return v
+    b = base(v)
+    if b in ('git', 'gh') and '/' in v and not os.path.isdir(os.path.expanduser(v)):
+        return b
+    return None
+
+
+#: git が shell の文・命令として流す設定（-c <名前>=<値>。 値を文として照らす。 #614）
+GIT_CODE_KEYS = re.compile(r'core\.(?:pager|editor|sshcommand|fsmonitor|askpass|gitproxy)|sequence\.editor|diff\.external'
+                           r'|credential(?:\..*)?\.helper|gpg(?:\..*)?\.program|interactive\.difffilter'
+                           r'|uploadpack\.packobjectshook|pager\..*|diff\..*\.(?:textconv|command)'
+                           r'|filter\..*\.(?:clean|smudge|process)|merge\..*\.driver|(?:diff|merge)tool\..*\.cmd'
+                           r'|remote\..*\.(?:uploadpack|receivepack)', re.S)
+#: git が shell の文・命令として流す環境変数（命令の前の代入の値を文として照らす。 #614）
+GIT_CODE_ENVS = {'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_EXTERNAL_DIFF',
+                 'GIT_ASKPASS', 'SSH_ASKPASS', 'PAGER', 'EDITOR', 'VISUAL', 'GIT_PROXY_COMMAND'}
+
+
+def _flag_vals(ws, longs=(), shorts=(), attached_only=False):
+    """語の並びの旗の値の語（`--x <値>`・`--x=<値>`・`-x <値>`・`-x<値>`。 attached_only なら `=`・詰めた形だけ）"""
+    out = []
+    for k, w in enumerate(ws):
+        if not w.rd:
+            continue
+        v = w.value
+        if v in longs or v in shorts:
+            if not attached_only:
+                out.append(ws[k + 1] if k + 1 < len(ws) else Word('', '', rd=False))
+            continue
+        for nm in longs:
+            if v.startswith(nm + '='):
+                out.append(Word(w.raw, v[len(nm) + 1:]))
+        for s in shorts:
+            if v.startswith(s) and len(v) > len(s) and not v.startswith('--'):
+                out.append(Word(w.raw, v[len(s):]))
+    return out
+
+
+def git_code(args, pre=()):
+    """git が shell の文・命令として流す語の並び（#614）: 命令を流す設定（GIT_CODE_KEYS）の -c の値・--config-env（読めない）・
+    命令の前の GIT_PAGER などの代入の値・submodule foreach の文・bisect run の命令・difftool の -x・grep の -O<文>・rebase の
+    -x・filter-branch の文・--upload-pack・--receive-pack・--exec の命令"""
+    out = []
+    for w in pre:
+        m = re.match(r'([A-Za-z_][A-Za-z0-9_]*)=', w.raw)
+        if m and m.group(1) in GIT_CODE_ENVS:
+            out.append(Word(w.raw, w.value.split('=', 1)[1] if w.rd else w.raw, rd=w.rd))
+    i, n = 0, len(args)
+    while i < n:
+        w = args[i]
+        v = w.value
+        if w.rd and v == '-c' and i + 1 < n:
+            kv = args[i + 1]
+            key, eq, val = (kv.value if kv.rd else kv.raw).partition('=')
+            if GIT_CODE_KEYS.fullmatch(key.lower()):
+                out.append(Word(kv.raw, val[1:] if val.startswith('!') else val, rd=kv.rd))
+            i += 2
+            continue
+        if w.rd and (v == '--config-env' or v.startswith('--config-env=')):
+            kv = v[len('--config-env='):] if '=' in v else (args[i + 1].value if i + 1 < n else '')
+            if GIT_CODE_KEYS.fullmatch(kv.split('=', 1)[0].lower()):
+                out.append(Word(kv, kv, rd=False))   # 値は環境変数から（読めない）
+            i += 1 if '=' in v else 2
+            continue
+        if w.rd and v in GIT_GLOBAL_ARG:
+            i += 2
+            continue
+        if w.rd and v.startswith('-'):
+            i += 1
+            continue
+        break
+    if i >= n or not args[i].rd:
+        return out
+    sub, rest = args[i].value, args[i + 1:]
+    if sub == 'submodule':
+        k = next((k for k, w in enumerate(rest) if w.rd and w.value == 'foreach'), None)
+        if k is not None:
+            cmd = rest[k + 1:]
+            while cmd and cmd[0].rd and cmd[0].value in ('--recursive', '-q', '--quiet', '--'):
+                cmd = cmd[1:]
+            if cmd:
+                out.append(_join_words(cmd))
+    elif sub == 'bisect':
+        if len(rest) > 1 and rest[0].rd and rest[0].value == 'run':
+            t = _argv_text(rest[1:])
+            out.append(Word(t, t))
+    elif sub == 'difftool':
+        out += _flag_vals(rest, ('--extcmd',), ('-x',))
+    elif sub == 'grep':
+        out += _flag_vals(rest, ('--open-files-in-pager',), ('-O',), attached_only=True)
+    elif sub == 'rebase':
+        out += _flag_vals(rest, ('--exec',), ('-x',))
+    elif sub == 'filter-branch':
+        out += _flag_vals(rest, ('--env-filter', '--tree-filter', '--index-filter', '--parent-filter', '--msg-filter',
+                                 '--commit-filter', '--tag-name-filter'))
+    if sub in ('fetch', 'pull', 'clone', 'ls-remote', 'archive', 'push', 'remote'):
+        out += _flag_vals(rest, ('--upload-pack', '--receive-pack', '--exec'), ('-u',) if sub == 'clone' else ())
+    return out
+
+
+#: 命令の文を引数にとる、 読むだけの命令の旗（rg --pre など。 この旗のある命令は、 読むだけと見ない。 #614）
+READ_EXEC = {'rg': ('--pre',), 'sort': ('--compress-program',), 'zip': ('-TT', '--unzip-command'),
+             'tar': ('--to-command', '--use-compress-program', '-I', '--checkpoint-action', '--info-script', '-F',
+                     '--new-volume-script')}
+READ_EXEC['bsdtar'] = READ_EXEC['gtar'] = READ_EXEC['tar']
+
+
+def read_exec(h, pairs):
+    """読むだけの命令 h の語（(値, 読めたか) の並び）に、 命令を流す旗（READ_EXEC）があるか"""
+    fl = READ_EXEC.get(h)
+    if not fl:
+        return False
+    for v, r in pairs:
+        if not r:
+            continue
+        for f in fl:
+            if v == f or (f.startswith('--') and v.startswith(f + '=')) or (len(f) == 2 and v.startswith(f) and len(v) > 2):
+                return True
+    return False
+
+
+def prefix_dirs(pre):
+    """命令の頭の飾りの語 pre の、 env の -C・--chdir と sudo の -D・--chdir の移る先の語の並び（命令はその dir で流れる。
+    #614）"""
+    out, cur, i, n = [], '', 0, len(pre)
+    while i < n:
+        w = pre[i]
+        v = w.value
+        if w.rd and not v.startswith('-') and base(v) in PREFIXES:
+            cur = base(v)
+        elif w.rd and cur in ('env', 'sudo'):
+            short = '-C' if cur == 'env' else '-D'
+            if v in (short, '--chdir'):
+                out.append(pre[i + 1] if i + 1 < n else Word('', '', rd=False))
+                i += 2
+                continue
+            if v.startswith('--chdir='):
+                out.append(Word(w.raw, v[len('--chdir='):]))
+            elif v.startswith(short) and len(v) > 2:
+                out.append(Word(w.raw, v[2:]))
+        i += 1
+    return out
+
+
+def _stdin_wr(c, depth):
+    """標準入力から文を読む shell（stdin_shell）の命令 c の (読めない形か, 書き込みか): 管とファイルの流し込み（/dev/null の
+    ほか）は読めない文、 here-string はその文を読む（heredoc の本文は、 analyze の本文の照らしが読む。 #614）"""
+    if c.sep in ('|', '|&') or any(not w.rd or w.value != '/dev/null' for w in c.rin):
+        return True, True
+    if c.hs:
+        return True, any((not w.rd) or analyze(w.value, depth + 1).wr for w in c.hs)
+    return False, False
+
+
+def _sed_scan(p):
+    """sed の文 p の (命令を流すか〔e の命令・s の e の旗〕, 書くファイルの並び〔w・W の命令・s の w の旗〕)。 文の形を
+    読み切れない所は、 そこから後を見ない（#614）"""
+    i, n, ex, wf = 0, len(p), False, []
+
+    def to_eol(k):
+        e = p.find('\n', k)
+        return n if e < 0 else e
+
+    while i < n:
+        ch = p[i]
+        if ch in ' \t\n;{}!':
+            i += 1
+            continue
+        if ch.isdigit() or ch in '$,~+':           # 番地
+            i += 1
+            continue
+        if ch == '/' or (ch == '\\' and i + 1 < n):
+            d = '/' if ch == '/' else p[i + 1]
+            j = i + 1 if ch == '/' else i + 2
+            while j < n and p[j] != d:
+                j += 2 if p[j] == '\\' else 1
+            i = j + 1
+            continue
+        if ch in 'sy' and i + 1 < n and p[i + 1] not in '\\\n ' and not p[i + 1].isalnum():
+            d, j, parts = p[i + 1], i + 2, 0
+            while j < n and parts < 2:
+                if p[j] == '\\':
+                    j += 2
+                    continue
+                if p[j] == d:
+                    parts += 1
+                j += 1
+            if ch == 's':
+                m = re.match(r'[gpiImMe0-9]*', p[j:])
+                fl = m.group(0)
+                if 'e' in fl:
+                    ex = True
+                j += m.end()
+                if j < n and p[j] == 'w':
+                    k = to_eol(j)
+                    wf.append(p[j + 1:k].strip())
+                    j = k
+            i = j
+            continue
+        if ch in 'aicrRbtTvq:QlLF#=dDgGhHnNpPxz':
+            i = to_eol(i) if ch in 'aicrR:#' else i + 1
+            if ch in 'btTvqQlL':                   # 名札・数の引数（; か改行まで）
+                while i < n and p[i] not in ';\n}':
+                    i += 1
+            continue
+        if ch in 'wW':
+            k = to_eol(i)
+            wf.append(p[i + 1:k].strip())
+            i = k
+            continue
+        if ch == 'e':
+            ex = True
+            i = to_eol(i)
+            continue
+        break                                      # 読み切れない形（ここから後は見ない）
+    return ex, [f for f in wf if f]
+
+
+def _sed_progs(args):
+    """sed の語（Word の並び）の文の並び（-e・--expression・-f の無いときの最初の旗でない語）"""
+    progs, skip = [], False
+    for k, w in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if w.rd and w.value in ('-e', '--expression'):
+            if k + 1 < len(args):
+                progs.append(args[k + 1])
+            skip = True
+        elif w.rd and w.value.startswith('--expression='):
+            progs.append(Word(w.raw, w.value.split('=', 1)[1]))
+        elif w.rd and w.value.startswith('-e') and len(w.value) > 2:
+            progs.append(Word(w.raw, w.value[2:]))
+    if not progs and not any(w.rd and (w.value in ('-f', '--file') or w.value.startswith(('--file=', '-f')))
+                             for w in args):
+        first = next((w for w in args if not (w.rd and w.value.startswith('-'))), None)
+        if first is not None:
+            progs.append(first)
+    return progs
+
+
+def exec_code(h, args):
+    """読むだけの命令が、 引数の文を shell で流す語の並び（tar の --to-command・--checkpoint-action=exec=・zip の -TT と
+    --unzip-command・sed の e〔流す文を読めないので、 読めない語〕。 #614）"""
+    out = []
+    if h in ('tar', 'bsdtar', 'gtar'):
+        out += _flag_vals(args, ('--to-command',))
+        for w in _flag_vals(args, ('--checkpoint-action',)):
+            if w.value.startswith('exec='):
+                out.append(Word(w.raw, w.value[5:], rd=w.rd))
+            elif not w.rd:
+                out.append(w)
+    elif h == 'zip':
+        out += _flag_vals(args, ('--unzip-command', '-TT'))
+    elif h == 'sed':
+        for w in _sed_progs(args):
+            if _sed_scan(_sed_text(w))[0]:
+                out.append(Word(w.raw, w.value, rd=False))
+    return out
+
+
+def _sed_text(w):
+    """sed の文の語 w の字（読めない語は、 展開の所を数に置き換える。 `sed -n "${n}p"`・`"$((s+1)),$((s+5))p"` の番地。
+    展開の値で命令の字を作る形は、 わざと組む形として見ない〔#481〕。 #614）"""
+    if w.rd:
+        return w.value
+    t = w.raw
+    for _ in range(4):
+        t2 = re.sub(r'\$\(\([^()]*\)\)|\$\([^()]*\)|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]|`[^`]*`', '1', t)
+        if t2 == t:
+            break
+        t = t2
+    return re.sub(r'''['"]''', '', t)
+
+
+#: `--` の後ろの語を命令と見ない命令（`--` は旗の終わりの印。 #614）
+NOT_DD = {'cp', 'mv', 'ln', 'install', 'rsync', 'scp', 'rm', 'unlink', 'shred', 'truncate', 'touch', 'chmod', 'chown',
+          'chgrp', 'chattr', 'setfacl', 'rmdir', 'tee', 'dd', 'find', 'kill', 'pkill', 'pgrep', 'set', 'exec', 'getopt',
+          'getopts', 'trap', 'tmux', 'screen', 'watch', 'su', 'runuser', 'script', 'flock', 'parallel'} | TERMINALS
+
+
+def dd_rest(h, ws):
+    """知らない道具（`python3 <道具> run -- <命令>`・`uv run -- <命令>` など）の `--` の後ろの、 命令として流しうる語の文。 無ければ
+    None（#614）"""
+    if h in DATA_HEADS or h in READ_HEADS or h in NOT_DD or h in SHELLS or h in MOVES or h in ('git', 'gh', 'eval') \
+            or h in REMOTE_SHELLS:
+        return None
+    for k in range(1, len(ws)):
+        w = ws[k]
+        if w.rd and w.value == '--':
+            rest = ws[k + 1:]
+            # 後ろの最初の語が命令の名前（git・gh・shell と、 PATH にある物・実行できるファイル）のときだけ命令と見る（`<道具> --
+            # "$x" a.md` のような、 旗の終わりの印の後ろの引数は命令と見ない）
+            if not rest or not rest[0].rd or rest[0].value.startswith('-'):
+                return None
+            v = rest[0].value
+            if not (v in ('git', 'gh') or base(v) in SHELLS or base(v) in CODE_HEADS or shutil.which(v)):
+                return None
+            ws2 = strip_head(rest)[0]               # 頭の飾り（nice・timeout など）の後ろの命令の名前を読めない形
+            if not ws2 or head_of(ws2) is None:     # （`-- nice -n 15 $PY x.py`）は、 命令として照らさない
+                return None
+            return ' '.join(shlex.quote(x.value) if x.rd else x.raw for x in rest)
     return None
 
 
@@ -1509,21 +2016,22 @@ def analyze(text, depth=0, top=False):
         args = ws[1:]
         if h in MOVES:
             continue
+        pre = c.words[:len(c.words) - len(ws)]
         if h == 'git':
             wr = git_write(args) or wr
+            for code in git_code(args, pre):       # git が流す文（-c core.pager=… など）は中身を照らす（#614）
+                if not code.rd or analyze(code.value, depth + 1).wr:
+                    cx = wr = True
         elif h == 'gh':
             wr = gh_write(args) or wr
         elif h in SHELLS:
-            code, j = shell_code(args)
+            code, j = shell_code(args, h)
             if code is not None:
                 cx = True
                 wr = (not code.rd) or analyze(code.value, depth + 1).wr or wr
-            elif j >= len(args) and c.sep in ('|', '|&'):
-                cx, wr = True, True                # 管から shell に渡す文（読めない）
-            elif j >= len(args) and c.hs:          # here-string で shell に渡す文
-                cx = True
-                for w in c.hs:
-                    wr = (not w.rd) or analyze(w.value, depth + 1).wr or wr
+            elif j >= len(args):                   # 標準入力（管・here-string・ファイルの流し込み）で shell に渡す文
+                scx, swr = _stdin_wr(c, depth)
+                cx, wr = cx or scx, wr or swr
         elif h == 'eval':
             cx = True
             if any(not w.rd for w in args):
@@ -1536,19 +2044,44 @@ def analyze(text, depth=0, top=False):
                 cx = True
                 wr = code is None or analyze(code, depth + 1).wr or wr
         elif h not in DATA_HEADS:
-            for j, w in enumerate(args):           # find -exec・parallel などに渡した git・gh
-                if w.rd and w.value in ('git', 'gh'):
+            for j, w in enumerate(args):           # find -exec・parallel などに渡した git・gh（道の付いた名前も。 #614）
+                g = gitgh_word(w)
+                if g:
                     cx = True                      # 命令が中で流す git・gh（包みと同じに扱う）
                     rest = args[j + 1:]
-                    wr = (git_write(rest) if w.value == 'git' else gh_write(rest)) or wr
+                    wr = (git_write(rest) if g == 'git' else gh_write(rest)) or wr
             code = wrapped_code(args)              # 命令が中で流す shell の文（`<命令> sh -c "<文>"`。 包みと同じに扱う）
             if code is not None:
                 cx = True
                 wr = (not code.rd) or analyze(code.value, depth + 1).wr or wr
+            else:
+                code = wrapped_code(args, guess=True)   # 名前を読めない shell の -c の文（`strace -f $SHELL -c …`。 #614）
+                if code is not None and analyze(code.value, depth + 1).wr:
+                    cx = wr = True
+                if stdin_shell(ws):                # 包みの shell に標準入力で渡す文（`… | strace -f bash`。 #614）
+                    scx, swr = _stdin_wr(c, depth)
+                    cx, wr = cx or scx, wr or swr
+            for code, sure in (code_words(h, args) if h in CODE_HEADS else ()):
+                if not code.rd:                    # 文を受けて流す命令（su -c・watch・trap・tmux など。 #614）
+                    cx, wr = cx or sure, wr or sure
+                    continue
+                sa = analyze(code.value, depth + 1)
+                if sa.lx is None and not sure:
+                    continue                       # 文か確かでない語（tmux の名前など）で、 読めない物は文と見ない
+                if sa.wr:
+                    cx = wr = True
+            if h in STDIN_CODE_HEADS and any(w.rd and w.value.startswith('-f') for w in args):
+                cx = wr = True                     # at -f <ファイル>（読めない文）
+            for code in exec_code(h, args):        # tar --to-command・zip -TT・sed の e の文（#614）
+                if not code.rd or analyze(code.value, depth + 1).wr:
+                    cx = wr = True
+            rest = dd_rest(h, ws)                  # 道具の `--` の後ろの命令（#614）
+            if rest is not None and analyze(rest, depth + 1).wr:
+                cx = wr = True
     for hd in lx.hds:                              # shell に渡す本文は命令の文として読む
         ws = strip_head(hd.cmd.words)[0] if hd.cmd else []
         h = head_of(ws) or ''
-        if h in SHELLS or h == 'eval' or not ws:
+        if h in SHELLS or h == 'eval' or not ws or stdin_shell(ws):
             wr = analyze(hd.body, depth + 1).wr or wr
         elif not hd.quoted:                        # 展開される本文の置換は、 本文を渡す前に流れる
             try:
@@ -1931,6 +2464,8 @@ def _check_git(args, envs, place, switched, exported, resolve, mode='live'):
                 raise Deny('設定で送り先が決まる push (git -c remote.<名前>.push)', '対象: ' + str(target))
             if re.match(r'alias\..*=', kv, re.S):
                 cli.append((kv.split('=', 1)[0], cval(kvw).split('=', 1)[1]))
+            if kv.startswith('core.worktree='):    # 作業ツリーを別の場所にする（--work-tree と同じに扱う。 #614）
+                other = '-c core.worktree'
             i += 2
             continue
         if t in ('--git-dir', '--work-tree'):
@@ -1966,6 +2501,9 @@ def _check_git(args, envs, place, switched, exported, resolve, mode='live'):
         if t.startswith('-'):                      # **読めない全体の旗は止める**（値を子命令と取り違える）
             raise Deny('読めない git 全体の旗 (' + t + ')', '対象: ' + str(target))
         break
+    # **子命令の位置の読めない語は止める**（`S=push; git $S origin main`・`git "$SUB" …`。 中身が書き込みかもしれない。 #614）
+    if i < n and not args[i].rd and mode != 'raw':
+        raise Deny('子命令を読めない git（' + args[i].raw[:60] + '）', SUBW_HINT)
     ARGS = [cval(w) for w in args[i:]]
     sub = ARGS[0] if ARGS else ''
     rest = ARGS[1:]
@@ -2397,6 +2935,10 @@ def check_gh(args, place, mode='live'):
     g1, g2, g3 = (ghc + ['', '', ''])[:3]
     if g1 and not SUB_NAME.fullmatch(g1) and not g1.startswith('$'):
         return                                     # gh の命令・別名・拡張になりえない語（gh は「知らない命令」と止める）
+    # **命令の語の位置の読めない語は止める**（`gh "$C" merge …`・`gh pr "$ACT" …`。 中身が書き込みかもしれない。 api・search
+    # などの 2 つ目の語は道・問いなので除く。 #614）
+    if mode != 'raw' and (g1.startswith('$') or (g2.startswith('$') and g1 not in GH_ARG2)):
+        raise Deny('命令の語を読めない gh（' + (g1 if g1.startswith('$') else g2)[1:61] + '）', SUBW_HINT)
     gr2 = vals[ghx[1]:] if len(ghx) > 1 else []
     if g1 == 'pr' and any(a == '--admin' or a.startswith('--admin=') for a in vals):
         raise Deny('gh pr merge --admin による保護の迂回')
@@ -2522,6 +3064,113 @@ STRLIT = re.compile(r'''("""|\'\'\')(.*?)\1|(["'])((?:\\.|[^\\\n])*?)\3''', re.S
 OLD_SEP = re.compile(r'\s*(?:\|\||&&|[;|]|(?<!(?<!\\)[<>])&(?!>)|\n)\s*')
 
 
+#: 文の中の変数の代入の値の候補（名前 → 字の値の並び。 check_bash が文ごとに作る。 #614）
+ENV = [{}]
+CAND_MAX = 16
+TOKEN = re.compile(r'''(?:[^\s'"`;&|<>()]|'[^']*'|"(?:\\.|[^"\\])*")+''')
+
+
+def _sub_paths(inner, env, depth):
+    """置換の中の文 inner が出しうる道の候補（文の中の道の形の語〔/・~ で始まる物。 変数は env で広げる〕。 #614）"""
+    out = []
+    for m in TOKEN.finditer(inner):
+        for v in _cands(m.group(0), env, depth + 1):
+            if v.startswith(('/', '~')) and v not in out:
+                out.append(v)
+    return out[:CAND_MAX]
+
+
+def _cands(raw, env, depth=0):
+    """語の書いたままの字 raw を、 文の中の変数の代入の候補（env。 家の道の HOME も）と、 置換の中の道の形の値で広げた字の並び。
+    広げられない展開（候補の無い変数・道の形の値の無い置換・`${x:-…}`・`$1` など）が残れば []（#614）"""
+    if depth > 3:
+        return []
+    alts, i, n, q = [''], 0, len(raw), ''
+    while i < n:
+        ch = raw[i]
+        if q == "'":
+            if ch == "'":
+                q = ''
+            else:
+                alts = [a + ch for a in alts]
+            i += 1
+            continue
+        if ch == '\\' and i + 1 < n:
+            alts = [a + raw[i + 1] for a in alts]
+            i += 2
+            continue
+        if ch == '"':
+            q = '' if q == '"' else '"'
+            i += 1
+            continue
+        if ch == "'":
+            q = "'"
+            i += 1
+            continue
+        vals = None
+        if ch == '$':
+            m = re.match(r'\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})', raw[i:])
+            if m:
+                nm = m.group(1) or m.group(2)
+                vals = [HOME] if nm == 'HOME' and HOME else env.get(nm)
+                i += len(m.group(0))
+            elif raw.startswith('$(', i) and not raw.startswith('$((', i):
+                try:
+                    k = close_of(raw, i + 2, ')')
+                except Unreadable:
+                    return []
+                vals = _sub_paths(raw[i + 2:k], env, depth)
+                i = k + 1
+            else:
+                return []
+        elif ch == '`':
+            k = raw.find('`', i + 1)
+            if k < 0:
+                return []
+            vals = _sub_paths(raw[i + 1:k], env, depth)
+            i = k + 1
+        else:
+            alts = [a + ch for a in alts]
+            i += 1
+            continue
+        if not vals:
+            return []
+        alts = [a + v for a in alts for v in vals][:CAND_MAX]
+    return alts
+
+
+def _assigns(lx, env=None):
+    """文の中の変数の代入（`x=…`・命令の前の `x=… <命令>`・`export x=…` などと、 for・select の頭の値）の値の候補（名前 → 字の
+    値の並び）。 値を読めない代入は、 _cands で広げた値を候補にする（#614）"""
+    out = {k: list(v) for k, v in (env or {}).items()}
+    for c in lx.cmds:
+        ws = strip_head(c.words)[0]
+        if ws and ws[0].rd and ws[0].value in ('for', 'select') and len(ws) >= 3 and ws[1].rd and ws[2].rd \
+                and ws[2].value == 'in':
+            got = []
+            for w in ws[3:]:
+                got += [w.value] if w.rd else _cands(w.raw, out)
+            if got:
+                out[ws[1].value] = list(dict.fromkeys(out.get(ws[1].value, []) + got))[:CAND_MAX]
+            continue
+        items = ws[1:] if ws and head_of(ws) in EXPORTS else c.words[:len(c.words) - len(ws)]
+        for w in items:
+            m = re.match(r'([A-Za-z_][A-Za-z0-9_]*)\+?=', w.raw)
+            if not m:
+                continue
+            got = _cands(w.raw[m.end():], out)
+            if got:
+                out[m.group(1)] = list(dict.fromkeys(out.get(m.group(1), []) + got))[:CAND_MAX]
+    return out
+
+
+def _word_cands(w):
+    """読めない語 w の値の候補（for の頭の値で広げた値〔alts〕か、 文の中の代入で広げた値。 #614）"""
+    if w.alts:
+        return list(w.alts)
+    return _cands(w.raw, ENV[0])
+
+
 class St:
     def __init__(self, places):
         self.places = set(places)
@@ -2551,7 +3200,19 @@ def do_move(h, args, st):
     if not a:
         return ({HOME} if HOME else {None}), True
     if not a[0].rd:
-        return {None}, True
+        # 読めない移る先は読めない場所（None）とし、 for の頭の値か文の中の代入で広げた値の dir も場所に足す（for の中の
+        # `cd $d` の後の git も、 値ごとに読み込み元の clone などを照らす。 #614）
+        new = {None}
+        for v in _word_cands(a[0]):
+            if HOME and (v == '~' or v.startswith('~/')):
+                v = HOME + v[1:]
+            for p in st.places:
+                if p is None and not v.startswith('/'):
+                    continue
+                q = os.path.normpath(os.path.join(p or '/', v))
+                if os.path.isdir(q):
+                    new.add(q)
+        return new, True
     v = a[0].value
     if v == '-' and h == 'cd':
         return (set(st.old) if st.old is not None else {None}), True
@@ -2588,7 +3249,12 @@ def sub_walk(text, st, depth, nosubs=False):
         lx = parse(text)
     except Unreadable:
         return False                               # 読めない文は、 読めない形と書き込みの照らしが止める
-    walk(lx, st, False, depth + 1, nosubs)
+    saved = ENV[0]
+    ENV[0] = _assigns(lx, saved)                   # 中の文の変数の代入の値の候補も足す（#614）
+    try:
+        walk(lx, st, False, depth + 1, nosubs)
+    finally:
+        ENV[0] = saved
     return True
 
 
@@ -2674,54 +3340,111 @@ def walk(lx, st, cert, depth=0, nosubs=False):
             for w in args:
                 if w.rd and w.value.split('=', 1)[0] in GIT_ENVS:
                     st.exported.add(w.value.split('=', 1)[0])
-        if h in ('git', 'gh'):
-            record(h, args, envs + [e for e in st.exported], st)
-        elif nosubs:
-            pass
-        elif h in SHELLS:
-            code, j = shell_code(args)
-            if code is not None and code.rd:
-                sub_walk(code.value, st, depth)
-            elif code is None and j >= len(args):
-                for w in c.hs:                     # here-string で shell に渡す文
-                    if w.rd:
-                        sub_walk(w.value, st, depth)
-        elif h == 'eval':
-            if all(w.rd for w in args):
-                sub_walk(' '.join(w.value for w in args), st, depth)
-        elif h in REMOTE_SHELLS:
-            code = remote_code(args)
-            if code:
-                rs = St({None})
-                rs.items = st.items
-                sub_walk(code, rs, depth)
-        elif h not in DATA_HEADS:
-            for j, w in enumerate(args):           # find -exec・parallel などに渡した git・gh（命令の引数なので、
-                if w.rd and w.value in ('git', 'gh'):  # 名指しした書き込みだけを照らす）
-                    st.raw += 1
-                    try:
-                        record(w.value, args[j + 1:], envs, st)
-                    finally:
-                        st.raw -= 1
-                    break
-            code = wrapped_code(args)              # 命令が中で流す shell の文（`<命令> sh -c "<文>"`）は、 頭が shell の命令と
-            if code is not None and code.rd:       # 同じくたどる（読み込み元の clone の照らしも。 #603 の Reviewer B の MAJOR-1）
-                sub_walk(code.value, st, depth)
-        if nosubs:
-            pass
-        elif HD_PYTHON.fullmatch(h) and c.hs and reads_code(args):
-            for w in c.hs:                         # here-string で python に渡すコード
+        pre = c.words[:len(c.words) - len(ws)]
+        dirs = prefix_dirs(pre)
+        saved = None
+        if dirs:                                   # env -C・--chdir、 sudo -D の命令は、 その dir で流れる（#614）
+            saved = st.places
+            st.places = {_chdir_place(p, dirs) for p in st.places}
+        try:
+            walk_cmd(c, k, ws, h, args, envs, pre, lx, st, depth, nosubs)
+        finally:
+            if saved is not None:
+                st.places = saved
+
+
+def _chdir_place(p, dirs):
+    """場所 p から、 移る先の語の並び dirs（prefix_dirs）を順に移った場所（読めなければ None。 文の中の代入の値がちょうど
+    1 つなら、 その値で読む。 #614）"""
+    for w in dirs:
+        if w.rd:
+            v = w.value
+        else:
+            cs = _word_cands(w)
+            if len(cs) != 1:
+                return None
+            v = cs[0]
+        if HOME and (v == '~' or v.startswith('~/')):
+            v = HOME + v[1:]
+        if not v.startswith('/') and p is None:
+            return None
+        p = os.path.normpath(os.path.join(p or '/', v))
+    return p
+
+
+def walk_cmd(c, k, ws, h, args, envs, pre, lx, st, depth, nosubs):
+    """walk の 1 つの命令（移動でない物）の git・gh と、 中で流す文をたどる"""
+    if h in ('git', 'gh'):
+        record(h, args, envs + [e for e in st.exported], st)
+        if h == 'git' and not nosubs:
+            for code in git_code(args, pre):       # git が流す文（-c core.pager=…・submodule foreach など。 #614）
+                if code.rd:
+                    sub_walk(code.value, st, depth)
+    elif nosubs:
+        pass
+    elif h in SHELLS:
+        code, j = shell_code(args, h)
+        if code is not None and code.rd:
+            sub_walk(code.value, st, depth)
+        elif code is None and j >= len(args):
+            for w in c.hs:                         # here-string で shell に渡す文
                 if w.rd:
-                    code_scan(w.value, st, depth)
-        if not nosubs and HD_PYTHON.fullmatch(h):  # python の -c のコードの中の shell の命令
+                    sub_walk(w.value, st, depth)
+    elif h == 'eval':
+        if all(w.rd for w in args):
+            sub_walk(' '.join(w.value for w in args), st, depth)
+    elif h in REMOTE_SHELLS:
+        code = remote_code(args)
+        if code:
+            rs = St({None})
+            rs.items = st.items
+            sub_walk(code, rs, depth)
+    elif h not in DATA_HEADS:
+        for j, w in enumerate(args):               # find -exec・parallel などに渡した git・gh（命令の引数なので、
+            g = gitgh_word(w)                      # 名指しした書き込みだけを照らす。 道の付いた名前も。 #614）
+            if g:
+                st.raw += 1
+                try:
+                    record(g, args[j + 1:], envs, st)
+                finally:
+                    st.raw -= 1
+                break
+        code = wrapped_code(args, guess=True)      # 命令が中で流す shell の文（`<命令> sh -c "<文>"`）は、 頭が shell の命令と
+        if code is not None and code.rd:           # 同じくたどる（読み込み元の clone の照らしも。 #603 の Reviewer B の MAJOR-1）
+            sub_walk(code.value, st, depth)
+        elif code is None and stdin_shell(ws):
+            for w in c.hs:                         # 包みの shell に here-string で渡す文（#614）
+                if w.rd:
+                    sub_walk(w.value, st, depth)
+        for code, sure in (code_words(h, args) if h in CODE_HEADS else ()):
+            if code.rd:                            # 文を受けて流す命令（su -c・watch・trap・tmux など。 #614）
+                sub_walk(code.value, st, depth)
+        for code in exec_code(h, args):
+            if code.rd:
+                sub_walk(code.value, st, depth)
+        rest = dd_rest(h, ws)                      # 道具の `--` の後ろの命令（#614）
+        if rest is not None:
+            sub_walk(rest, st, depth)
+    if nosubs:
+        pass
+    elif HD_PYTHON.fullmatch(h) and c.hs and reads_code(args):
+        for w in c.hs:                             # here-string で python に渡すコード
+            if w.rd:
+                code_scan(w.value, st, depth)
+    if not nosubs and HD_PYTHON.fullmatch(h):      # python の -c のコードの中の shell の命令（`-X utf8 -c` などの旗の
+        pa = _py_args(_pairs(args, False))         # 後ろも。 #614）
+        if pa is not None and pa[0] == 'c' and pa[1][1]:
+            code_scan(pa[1][0], st, depth)
+        elif pa is None:
             for j, w in enumerate(args):
                 if w.rd and w.value == '-c' and j + 1 < len(args) and args[j + 1].rd:
                     code_scan(args[j + 1].value, st, depth)
                     break
-                if w.rd and not w.value.startswith('-'):
-                    break
-        for hd in c.hds:
-            body_walk(hd, c, k, ws, h, lx, st, depth)
+    if not nosubs and (h in ('perl', 'ruby', 'node', 'nodejs') or h in ('awk', 'gawk', 'mawk')):
+        for code in _lang_codes(h, args):          # perl・ruby・node・awk のコードの中の shell の命令（#614）
+            other_scan(code, st, depth, _lang(h))
+    for hd in c.hds:
+        body_walk(hd, c, k, ws, h, lx, st, depth)
 
 
 def body_walk(hd, c, k, ws, h, lx, st, depth):
@@ -2735,11 +3458,13 @@ def body_walk(hd, c, k, ws, h, lx, st, depth):
         shell_lines(hd.body, st, depth, raw=True)
         return
     renamed = 'renamed' in st.root.flags
-    if not ws or h in SHELLS or h == 'eval':
+    if not ws or h in SHELLS or h == 'eval' or stdin_shell(ws):
         sub_walk(hd.body, st, depth)
         return
     if hd.msg and not renamed:
         return
+    if h in ('perl', 'ruby', 'node', 'nodejs') and not any(w.rd and not w.value.startswith('-') for w in ws[1:]):
+        other_scan(hd.body, st, depth, _lang(h))             # 標準入力から読む perl などのコードの中の shell の命令（#614）
     ok = successors_ok(lx.cmds, k)
     expanded = not hd.quoted and ('$' in hd.body or '`' in hd.body)
     if not renamed and ok and not expanded:
@@ -2809,14 +3534,20 @@ def code_scan(code, st, depth):
     """Python のコード（python3 の heredoc の本文・-c の文）の中の shell の命令を調べる: 行の頭の git・gh・cd（文書や
     script に書く命令の例も含む）と、 shell の命令を流す関数（system・subprocess など）を書いたコードの文字列の中身。
     元の順で調べる（後ろの cd を前の git に効かせない）"""
-    events, pos = [], 0
+    events, pos, starts = [], 0, []
     for line in code.split('\n'):
         events.append((pos, 0, line))
+        starts.append(pos)
         pos += len(line) + 1
     if SHELL_CALL.search(code):
         for m in STRLIT.finditer(code):
             g = 2 if m.group(1) else 4
             events.append((m.start(g), 1, m.group(g)))
+        # list の形で命令を流す呼び出し（`subprocess.run(['git', 'push', …])`・`os.execvp('git', [...])` など）と、 字を
+        # つないだ文（`os.system('git push origin ' + b)`）は、 同じ語に読める shell の文にして調べる（読めない語は `"$__x"`。 #614）
+        for line_no, col, text in (_py_cmds(code) or ()):
+            p = (starts[line_no - 1] if 0 < line_no <= len(starts) else 0) + col
+            events.append((p, 1, text))
     for p, kind, text in sorted(events, key=lambda e: (e[0], e[1])):
         if kind == 0:                              # コードの行（命令の例など。 後で流れうる本文と同じに見る）
             st.raw += 1
@@ -2832,6 +3563,367 @@ def code_scan(code, st, depth):
                 shell_lines(text, st, depth)
             finally:
                 st.str -= 1
+
+
+# ---- コードの中から流す命令（#614。 本文 4 の list の形・#635 の Reviewer B の External の python の中の shell の命令）
+PY_RUN = {'run', 'call', 'check_call', 'check_output', 'Popen'}
+PY_SHELL_FN = {'system', 'popen', 'getoutput', 'getstatusoutput', 'create_subprocess_shell'}
+UNREAD = '"$__x"'                                  # 読めない語（引用した 1 語）
+
+
+def _py_consts(tree):
+    """コードの中で 1 回だけ字の値（str・int）を代入した名前と、 字の値の tuple・list を回す for の名前の、 値の並び（#614）"""
+    stores, out = {}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] = stores.get(node.id, 0) + 1
+        elif isinstance(node, ast.arg):
+            stores[node.arg] = stores.get(node.arg, 0) + 2
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, (str, int)) \
+                and not isinstance(node.value.value, bool):
+            out[node.targets[0].id] = [str(node.value.value)]
+        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, (ast.Tuple, ast.List)) \
+                and node.iter.elts and all(isinstance(e, ast.Constant) and isinstance(e.value, (str, int))
+                                           and not isinstance(e.value, bool) for e in node.iter.elts):
+            out[node.target.id] = [str(e.value) for e in node.iter.elts][:CAND_MAX]
+    return {k: v for k, v in out.items() if stores.get(k) == 1}
+
+
+def _py_alts(e, consts, depth=0):
+    """式 e の字の値の候補の並び（字・_py_consts の名前・それを埋めた f-string と + と、 `os.path.expanduser('~/…')` など）。
+    読めなければ None"""
+    if depth > 4:
+        return None
+    if isinstance(e, ast.Constant) and isinstance(e.value, (str, int)) and not isinstance(e.value, bool):
+        return [str(e.value)]
+    if isinstance(e, ast.Name) and e.id in consts:
+        return list(consts[e.id])
+    if isinstance(e, ast.JoinedStr):
+        alts = ['']
+        for v in e.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                got = [v.value]
+            elif isinstance(v, ast.FormattedValue) and v.format_spec is None:
+                got = _py_alts(v.value, consts, depth + 1)
+            else:
+                got = None
+            if got is None:
+                return None
+            alts = [a + g for a in alts for g in got][:CAND_MAX]
+        return alts
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        a, b = _py_alts(e.left, consts, depth + 1), _py_alts(e.right, consts, depth + 1)
+        if a is None or b is None:
+            return None
+        return [x + y for x in a for y in b][:CAND_MAX]
+    s = _py_lit(e)                                 # `os.path.expanduser('~/…')`・`Path('…')` も字の値
+    return [os.path.expanduser(s)] if s is not None else None
+
+
+def _py_text(n, consts=None):
+    """shell の文の式 n（字・f-string・字の + と %・.format）の文（読めない所は `"$__x"`。 _py_consts の名前でちょうど 1 つの
+    値に読める所は、 その値。 字の所が無ければ None）"""
+    consts = consts or {}
+    if isinstance(n, ast.Constant) and isinstance(n.value, str):
+        return n.value
+    if isinstance(n, ast.JoinedStr):
+        out = []
+        for v in n.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                out.append(v.value)
+                continue
+            got = _py_alts(v.value, consts) if isinstance(v, ast.FormattedValue) and v.format_spec is None else None
+            out.append(got[0] if got and len(got) == 1 else UNREAD)
+        return ''.join(out)
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+        a, b = _py_text(n.left, consts), _py_text(n.right, consts)
+        if a is None and b is None:
+            return None
+        if a is None:
+            got = _py_alts(n.left, consts)
+            a = got[0] if got and len(got) == 1 else UNREAD
+        if b is None:
+            got = _py_alts(n.right, consts)
+            b = got[0] if got and len(got) == 1 else UNREAD
+        return a + b
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
+        a = _py_text(n.left, consts)
+        return None if a is None else re.sub(r'%[-#0 +]*[0-9.]*[a-zA-Z]', UNREAD, a)
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'format':
+        a = _py_text(n.func.value, consts)
+        return None if a is None else re.sub(r'\{[^{}]*\}', UNREAD, a)
+    return None
+
+
+def _py_word(e, consts=None):
+    """命令の引数の要素の式 e の語の候補の並び（字は引用した語・読めない式は `"$__x"`。 * の要素は ''〔数の読めない語。
+    `subprocess.run(["git", *a])` の手伝いの関数は、 前のとおり子命令の無い git と読む〕）"""
+    if isinstance(e, ast.Starred):
+        return ['']
+    got = _py_alts(e, consts or {})
+    return [shlex.quote(g) for g in got] if got else [UNREAD]
+
+
+def _py_argv(n, assigns, consts=None, depth=0):
+    """命令と引数の list の式 n の、 語ごとの候補の並び（list・tuple・その + と、 1 回だけ代入した名前。 読めなければ None）"""
+    if isinstance(n, (ast.List, ast.Tuple)):
+        return [_py_word(e, consts) for e in n.elts]
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+        a, b = _py_argv(n.left, assigns, consts, depth + 1), _py_argv(n.right, assigns, consts, depth + 1)
+        if a is None and b is None:
+            return None
+        return (a or []) + (b or [])               # 読めない側（`['git'] + args`）は、 * の要素と同じに語を足さない
+    if isinstance(n, ast.Name) and depth < 4 and len(assigns.get(n.id, ())) == 1:
+        return _py_argv(assigns[n.id][0], assigns, consts, depth + 1)
+    return None
+
+
+def _argv_texts(words):
+    """語ごとの候補の並びの、 組ごとの文（組が CAND_MAX を超えるなら、 候補の多い語から読めない語にする）"""
+    words = [list(w) for w in words]
+    while True:
+        n = 1
+        for w in words:
+            n *= max(1, len(w))
+        if n <= CAND_MAX:
+            break
+        k = max(range(len(words)), key=lambda i: len(words[i]))
+        words[k] = [UNREAD]
+    texts = ['']
+    for w in words:
+        texts = [(t + ' ' + x if t and x else t or x) for t in texts for x in w]
+    return [t for t in texts if t]
+
+
+def _py_cmds(code):
+    """python のコードが流す命令の (行, 列, shell の文) の並び（#614）: subprocess の run・call・check_call・check_output・Popen
+    （list の形は語を引用して並べた文。 shell=True は文。 cwd= は `cd <道> && ` を頭に付ける）・os.system・os.popen・
+    subprocess.getoutput など（字をつないだ文の読めない所は `"$__x"`）・os.exec*・os.spawn*・os.posix_spawn*・pty.spawn・
+    asyncio の create_subprocess_exec と create_subprocess_shell。 コードを読めなければ None"""
+    try:
+        tree = ast.parse(code)
+    except Exception:
+        return None
+    assigns = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            assigns.setdefault(node.targets[0].id, []).append(node.value)
+    consts = _py_consts(tree)
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
+        mod = _py_name(f.value) if isinstance(f, ast.Attribute) else ''
+        a = list(node.args)
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        v, t = None, None                          # v: 語ごとの候補の並び（list の形）、 t: shell の文
+        if name in PY_SHELL_FN and a:
+            t = _py_text(a[0], consts)
+        elif name in PY_RUN and (a or 'args' in kw) and (mod.endswith('subprocess') or mod == '' or name == 'Popen'
+                                                         or isinstance(a[0] if a else kw['args'], (ast.List, ast.Tuple))):
+            x = a[0] if a else kw['args']
+            sh = kw.get('shell')
+            if sh is not None and not (isinstance(sh, ast.Constant) and not sh.value):
+                t = _py_text(x, consts)
+                if t is None:
+                    v = _py_argv(x, assigns, consts)
+                    v = v[:1] if v else None   # shell=True の list は、 1 つ目の要素が文
+            else:
+                v = _py_argv(x, assigns, consts)
+                if v is None and _py_text(x, consts) is not None:
+                    v = [[shlex.quote(_py_text(x, consts))]]   # 字の 1 語は命令の名前だけ
+        elif mod == 'os' and name in ('execv', 'execve', 'execvp', 'execvpe', 'posix_spawn', 'posix_spawnp') and len(a) > 1:
+            v = _py_argv(a[1], assigns, consts)
+        elif mod == 'os' and name in ('execl', 'execle', 'execlp', 'execlpe') and len(a) > 1:
+            v = [_py_word(e, consts) for e in a[1:]]
+        elif mod == 'os' and name in ('spawnv', 'spawnve', 'spawnvp', 'spawnvpe') and len(a) > 2:
+            v = _py_argv(a[2], assigns, consts)
+        elif mod == 'os' and name in ('spawnl', 'spawnle', 'spawnlp', 'spawnlpe') and len(a) > 2:
+            v = [_py_word(e, consts) for e in a[2:]]
+        elif mod == 'pty' and name == 'spawn' and a:
+            v = _py_argv(a[0], assigns, consts)
+        elif name == 'create_subprocess_exec' and a:
+            v = [_py_word(e, consts) for e in a]
+        texts = _argv_texts(v) if v else ([t] if t is not None else [])
+        cw = kw.get('cwd')
+        pre = ''
+        if cw is not None:
+            s = _py_lit(cw)
+            pre = 'cd ' + (shlex.quote(s) if s is not None else UNREAD) + ' && '
+        for t in texts:
+            out.append((getattr(node, 'lineno', 1), getattr(node, 'col_offset', 0), pre + t))
+    return out
+
+
+#: perl・ruby・node・awk の命令を流す呼び出しの名前（括弧の形）
+OTHER_CALL = re.compile(r'(?<![A-Za-z0-9_$])(system|exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|popen|popen2'
+                        r'|popen2e|popen3|capture2|capture2e|capture3|qx)\s*\(')
+NODE_ARGV = {'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork'}
+
+
+def _split_top(s):
+    """s を、 括弧と引用の外の , で割る"""
+    out, depth, q, cur, i = [], 0, '', [], 0
+    while i < len(s):
+        ch = s[i]
+        if q:
+            cur.append(ch)
+            if ch == '\\' and i + 1 < len(s):
+                cur.append(s[i + 1])
+                i += 2
+                continue
+            if ch == q:
+                q = ''
+        elif ch in '\'"`':
+            q = ch
+            cur.append(ch)
+        elif ch in '([{':
+            depth += 1
+            cur.append(ch)
+        elif ch in ')]}':
+            depth -= 1
+            cur.append(ch)
+        elif ch == ',' and depth == 0:
+            out.append(''.join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if ''.join(cur).strip():
+        out.append(''.join(cur))
+    return out
+
+
+LIT = re.compile(r'''"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)\'|`((?:\\.|[^`\\])*)`''', re.S)
+
+
+def _lit_arg(a, lang):
+    """引数の式 a の (字, 字だけか)。 字の無い式は (None, False)。 perl の "…" の中の変数・ruby の #{…} は読めない所"""
+    a = a.strip()
+    ms = list(LIT.finditer(a))
+    if not ms:
+        return None, False
+    only = len(ms) == 1 and ms[0].start() == 0 and ms[0].end() == len(a)
+    parts, last = [], 0
+    for m in ms:
+        if a[last:m.start()].strip(' \t\n.+'):     # 字の間の、 つなぐ印でない物（変数など）
+            parts.append(UNREAD)
+        s = m.group(1) if m.group(1) is not None else m.group(2) if m.group(2) is not None else m.group(3)
+        if m.group(3) is not None:                 # node の逆引用符の文（${…} は読めない所。 ほかの言語は字のまま）
+            if lang != 'node':
+                s = m.group(0)
+            elif '${' in s:
+                s, only = re.sub(r'\$\{[^}]*\}', UNREAD, s), False
+        if m.group(1) is not None and lang == 'perl' and re.search(r'[$@][A-Za-z_{]', s):
+            s, only = re.sub(r'[$@](?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)', UNREAD, s), False
+        if m.group(1) is not None and lang == 'ruby' and '#{' in s:
+            s, only = re.sub(r'#\{[^}]*\}', UNREAD, s), False
+        parts.append(s)
+        last = m.end()
+    if a[last:].strip(' \t\n.+'):
+        parts.append(UNREAD)
+    return ''.join(parts), only
+
+
+def _other_cmds(code, lang):
+    """perl・ruby・node・awk のコードが流す命令の shell の文の並び（#614）: system・exec・spawn・execSync・execFile・Open3 の
+    capture など（引数が 1 つなら文、 いくつかか node の execFile・spawn なら語を引用して並べた文。 読めない所は
+    `"$__x"`）・perl と ruby の括弧の無い system・exec と逆引用符・qx・%x・awk の `| "<文>"` と `"<文>" | getline`"""
+    out = []
+    for m in OTHER_CALL.finditer(code):
+        try:
+            k = close_of(code, m.end(), ')')
+        except Unreadable:
+            out.append(UNREAD)
+            continue
+        args = []
+        for a in _split_top(code[m.end():k]):
+            a = a.strip()
+            if a.startswith('{') or not a:
+                continue                           # 環境・旗の hash
+            if a.startswith('[') and a.endswith(']'):
+                args += [x.strip() for x in _split_top(a[1:-1]) if x.strip()]
+            else:
+                args.append(a)
+        if not args:
+            continue
+        if m.group(1) in NODE_ARGV or len(args) > 1:
+            ws = []
+            for a in args:
+                s, only = _lit_arg(a, lang)
+                ws.append(shlex.quote(s) if s is not None and only else UNREAD)
+            out.append(' '.join(ws))
+        else:
+            s, only = _lit_arg(args[0], lang)
+            out.append(s if s is not None else UNREAD)
+    if lang in ('perl', 'ruby'):
+        for m in re.finditer(r'''(?<![A-Za-z0-9_$])(?:system|exec)\s+(["'][^;\n]*)''', code):
+            args = [a for a in _split_top(m.group(1)) if a.strip()]
+            if len(args) > 1:                      # 括弧の無い list の形（`system "git", "push"`）
+                out.append(' '.join(shlex.quote(s) if s is not None and only else UNREAD
+                                    for s, only in (_lit_arg(a, lang) for a in args)))
+            elif args:
+                out.append(_lit_arg(args[0], lang)[0] or UNREAD)
+        for m in re.finditer(r'`((?:\\.|[^`\\])*)`|\b(?:qx|%x)\s*[({]([^)}]*)[)}]', code):
+            out.append(m.group(1) if m.group(1) is not None else m.group(2))
+    if lang == 'awk':
+        for m in re.finditer(r'\|\s*"((?:\\.|[^"\\])*)"|"((?:\\.|[^"\\])*)"\s*\|\s*getline', code):
+            out.append(m.group(1) if m.group(1) is not None else m.group(2))
+    return out
+
+
+def _lang_codes(h, args):
+    """perl・ruby・node のコードの旗（-e・-ne・--eval など）の値と、 awk の文（-f の無いときの最初の旗でない語・-e・--source）"""
+    out = []
+    if h in ('awk', 'gawk', 'mawk'):
+        if any(w.rd and (w.value in ('-f', '--file') or w.value.startswith(('-f', '--file='))) for w in args):
+            return out
+        out += [w.value for w in _flag_vals(args, ('--source',), ('-e',)) if w.rd]
+        if not out:
+            skip = False
+            for w in args:
+                if skip:
+                    skip = False
+                    continue
+                if w.rd and w.value in ('-F', '-v', '--field-separator', '--assign', '-i', '--include'):
+                    skip = True
+                    continue
+                if w.rd and w.value.startswith('-'):
+                    continue
+                if w.rd:
+                    out.append(w.value)
+                break
+        return out
+    for k, w in enumerate(args):
+        if not w.rd:
+            continue
+        v = w.value
+        if v in ('-e', '-E', '-p', '--eval', '--print') \
+                or (v.startswith('-') and not v.startswith('--') and len(v) > 2 and v[-1] in 'eE'):
+            if k + 1 < len(args) and args[k + 1].rd:
+                out.append(args[k + 1].value)
+        elif v.startswith(('--eval=', '--print=')):
+            out.append(v.split('=', 1)[1])
+    return out
+
+
+def _lang(h):
+    return 'awk' if h in ('awk', 'gawk', 'mawk') else 'node' if h in ('node', 'nodejs') else h
+
+
+def other_scan(code, st, depth, lang='perl'):
+    """perl・ruby・node・awk のコードが流す命令（_other_cmds）を、 python の文字列と同じく調べる（今の場所と切り替えでは
+    止めない。 #614）"""
+    for text in _other_cmds(code, lang):
+        st.str += 1
+        try:
+            shell_lines(text, st, depth)
+        finally:
+            st.str -= 1
 
 
 # ------------------------------------------------------------------ data として読む heredoc の本文（#420）
@@ -2894,7 +3986,8 @@ def data_ok(lx):
 #   - G-5: `Human Verification:`・`Human Adjudication:` で始まる行（頭の空白・引用の > ・箇条の印・太字の印は飛ばす）を、
 #     gh の pr・issue の comment・create・edit、 pr review・merge の本文と題と、 git commit の文に書く形（値・読める
 #     本文のファイル・同じ文の heredoc の本文）
-# 道が読めない（$ のある道・移った先を読めない後の相対の道）ときは、 当てない（誤って止めない側。 決まりの文に任せる）
+# 道が読めない（$ のある道・移った先を読めない後の相対の道）ときは、 同じ文の中の変数の代入の値と、 置換の中の道の形の語で
+# 広げられる道は広げて照らし（#614）、 広げられない道は当てない（誤って止めない側。 決まりの文に任せる）
 CFG_NAMES = re.compile(r'GIT_CONFIG(?:_COUNT|_KEY_\w*|_VALUE_\w*|_PARAMETERS|_GLOBAL|_SYSTEM)?|HOME|XDG_CONFIG_HOME')
 HV = re.compile(r'^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+)?(?:\*\*|__)?human[ \t]+(?:verification|adjudication)[ \t]*'
                 r'(?:\*\*|__)?[ \t]*[:：]', re.I | re.M)
@@ -3229,7 +4322,22 @@ def _write_lits(code, py):
 #: 手元の道を 1 つ目の引数に取る open の類の module（`io.open(道, mode)` など。 ほかの受け手の `.open(mode)` は Path の形）
 PY_OPEN_MODS = {'io', 'codecs', 'gzip', 'bz2', 'lzma', 'tarfile', 'builtins', 'os'}
 PY_OS_W = {'remove', 'unlink', 'rename', 'renames', 'replace', 'symlink', 'link', 'chmod', 'lchmod', 'truncate', 'rmdir',
-           'removedirs'}
+           'removedirs', 'chown', 'lchown', 'utime', 'mkfifo', 'mknod'}
+
+
+class DirPath(str):
+    """中へ広げて書く dir の書く先（`shutil.unpack_archive(…, <dir>)`・`<tar>.extractall(<dir>)` など。 _anc で照らす。 #614）"""
+    __slots__ = ()
+
+
+class AnyBase(str):
+    """移る先を読めない chdir（`os.chdir(os.environ['HOME'])` など）の後の相対の書く先（#614）"""
+    __slots__ = ()
+
+
+def _like(t, s):
+    """書く先 t と同じ種類（DirPath か）の字 s"""
+    return DirPath(s) if isinstance(t, DirPath) else s
 PY_METH_W = {'write_text', 'write_bytes', 'unlink', 'touch', 'chmod', 'lchmod', 'rmdir', 'symlink_to', 'hardlink_to'}
 PY_MODE = re.compile(r'[rbtUwax+]{1,4}')
 
@@ -3324,13 +4432,36 @@ def _py_writes(code):
         elif recv is not None and mod not in ('os', 'shutil') and (name == 'rename' or (
                 name == 'replace' and len(a) == 1 and not node.keywords)):
             tg = [recv, a[0] if a else kw.get('target')]   # Path の rename・replace（str.replace は 2 つの引数）
+        elif name in ('unpack_archive', 'extractall', 'extract') and (name != 'extract' or len(a) > 1 or 'path' in kw):
+            # 書庫を dir の中へ広げる（ast の書く呼び出しの表に無かった。 #635 の Reviewer B の External。 #614）。 dir の
+            # 無い extractall・unpack_archive は今の dir
+            d = (a[1] if len(a) > 1 else kw.get('extract_dir')) if name == 'unpack_archive' else \
+                (a[0] if a else kw.get('path')) if name == 'extractall' else (a[1] if len(a) > 1 else kw.get('path'))
+            if star:
+                out.append(None)
+            elif d is None:
+                out.append(DirPath('.'))
+            else:
+                s = _py_lit(d)
+                out.append(DirPath(s) if s is not None else None)
+            continue
+        elif name == 'urlretrieve' and (len(a) > 1 or 'filename' in kw):
+            tg = [a[1] if len(a) > 1 else kw.get('filename')]
         else:
             continue
         out += [None if (star or t is None) else _py_lit(t) for t in tg]
     if bases:                                      # 場所を変えるコードの相対の書く先は、 shell の場所では読めない
         rel = [t for t in out if t is not None and not t.startswith(('/', '~'))]
-        out = [t for t in out if t not in rel] + [None] * bool(rel) \
-            + [os.path.join(b, t) for b in bases if b is not None for t in rel]
+        keep = [t for t in out if t is None or t.startswith(('/', '~'))]
+        joined = [_like(t, os.path.join(b, t)) for b in bases if b is not None for t in rel]
+        if None in bases:
+            # 移る先を読めない chdir があれば、 相対の書く先（字の値の chdir で広げた相対の道も）は、 どこの道か読めない物
+            # として、 .claude・.git の部分を持つかで照らす（_code_hit。 #614）
+            joined = [AnyBase(x) if not x.startswith(('/', '~')) else x for x in joined]
+            rel_out = [AnyBase(t) for t in rel]
+        else:
+            rel_out = []
+        out = keep + [None] * bool(rel) + rel_out + joined
     return out
 
 
@@ -3342,26 +4473,46 @@ def _home_path(p):
     return p
 
 
-def _code_hit(code, cwd, py):
+def _code_hit(code, cwd, py, lang='perl'):
     """python・perl・ruby・node・awk のコードが、 効いているガードと設定（と読み込み元の clone）へ書くか。 python は、 書く
     呼び出しの書く先の値で見て（_py_writes。 ちょうど 1 つの字の値だけを読めたとする）、 書く先を読めない呼び出しがあるときは、
     コードの中の道の形の値（.claude・.git の部分を持つ物）も書く先と見る（読めない物は止める）。 文章の中の道の字（here-doc の
     本文や -c の文の中の説明など）は書く先と見ない（#631）。 python として読めないコードは、 前の読み方（コードの中の
-    .claude・.git の字をすべて書く先と見る）で見る（#635 の Reviewer B の MAJOR-2）"""
+    .claude・.git の字をすべて書く先と見る）で見る（#635 の Reviewer B の MAJOR-2）。 コードが流す shell の命令（python の
+    subprocess・os.system など〔_py_cmds〕、 perl・ruby・node・awk の system など〔_other_cmds〕）は、 shell の命令の文として
+    照らす（#635 の Reviewer B の External。 #614）"""
+    if py:
+        cmds = _py_cmds(code)
+        texts = [t for _, _, t in cmds] if cmds is not None else \
+            [m.group(2) if m.group(1) else m.group(4) for m in STRLIT.finditer(code)] if SHELL_CALL.search(code) else []
+    else:
+        texts = _other_cmds(code, lang)
+    for t in texts:
+        x = scan(t, cwd, 1)
+        if x:
+            return x[0], x[1] + '（コードが流す shell の命令）'
     targets = _py_writes(code) if py else None
     if targets is not None and not targets and CODE_WRITE.search(code):
         targets = [None]                           # 書く呼び出しの形の字があるのに、 書く呼び出しを読めない（止める側）
     if not targets and not (CODE_WRITE if py else OTHER_WRITE).search(code):
         return None
     if targets is not None:                        # python として読めたとき（読めなければ前の読み方。 #635）
+        unk = any(isinstance(p, AnyBase) for p in targets)
         for p in targets:
+            if isinstance(p, AnyBase):             # 移る先を読めない chdir の後の相対の書く先（#614）
+                if DOT_COMP.search(p):
+                    return 'guard', '移る先を読めない chdir の後の、 .claude・.git の部分を持つ相対の書く先（' + p[:80] + '）'
+                continue
             if p is not None:
                 for q in [p] + [x.group(0) for x in PATH_LIT.finditer(p) if x.group(0) != p]:
-                    r = _hit(_home_path(q), cwd)
+                    q = _home_path(q)
+                    r = _anc(q, cwd, True) if isinstance(p, DirPath) else _hit(q, cwd)
                     if r:
                         return r
         if None in targets:
             for s in _lits(code):
+                if unk and PATH_SHAPED.fullmatch(s) and DOT_COMP.search(s) and not s.startswith(('/', '~', '$')):
+                    return 'guard', '移る先を読めない chdir の後の、 .claude・.git の部分を持つ相対の道（' + s[:80] + '）'
                 if PATH_SHAPED.fullmatch(s) and DOT_COMP.search(s):
                     for x in PATH_LIT.finditer(s):
                         r = _hit(_home_path(x.group(0)), cwd)
@@ -3497,6 +4648,43 @@ def _find_roots_hit(args, cwd):
     return None
 
 
+def _git_out_hit(args, cwd):
+    """git が引数のファイルへ書く形（--output〔log・diff・show など〕・format-patch の -o・--output-directory・archive の -o・
+    bundle create・書く形の config -f・--file）の書き先の当たり。 -C の後ろの相対の道は -C の先で読む（#614。 #635 の
+    Reviewer B の External の `git log --output`）"""
+    g, i, n = cwd, 0, len(args)
+    while i < n:
+        v, r = args[i]
+        if r and v == '-C' and i + 1 < n:
+            g = _absp(args[i + 1][0], g) if args[i + 1][1] else None
+            i += 2
+            continue
+        if r and v in GIT_GLOBAL_ARG:
+            i += 2
+            continue
+        if r and v.startswith('-'):
+            i += 1
+            continue
+        break
+    if i >= n or not args[i][1]:
+        return None
+    sub, rest = args[i][0], args[i + 1:]
+    outs = _opt_val(rest, ('--output',))
+    if sub == 'format-patch':
+        outs += [os.path.join(d, '0001.patch') for d in _opt_val(rest, ('-o', '--output-directory'))]
+    elif sub == 'archive':
+        outs += _opt_val(rest, ('-o',))
+    elif sub == 'bundle':
+        pos = _pos(rest)
+        if len(pos) > 1 and pos[0] == 'create':
+            outs.append(pos[1])
+    elif sub == 'config':
+        fs = _opt_val(rest, ('-f', '--file'))
+        if fs and rs_change('config', [v for v, r in rest]):
+            outs += fs
+    return _first(_hit(p, g) for p in outs)
+
+
 def _g3_cmd(h, head, args, cwd, loose=False):
     """1 つの命令の書き込みが、 効いているガードと設定（と読み込み元の clone の .git）に当たるか。 loose は _gen へ渡す"""
     vals = [v for v, r in args]
@@ -3509,8 +4697,14 @@ def _g3_cmd(h, head, args, cwd, loose=False):
             if st and not any(_hit(p, cwd) for p in st):
                 return None
             return 'guard', '個人の設定のフックを入れる・外す道具（install-user-hooks.py）'
-    if h in ('git', 'gh') or h in MOVES:
+    if h == 'git':
+        return _git_out_hit(args, cwd)
+    if h == 'gh' or h in MOVES:
         return None
+    if read_exec(h, args):                         # 命令を流す旗のある読む命令（rg --pre・tar --to-command など）は、
+        r = _gen([v for v, r in args if r], cwd)   # 中で何を書くか読めない道具と同じに、 引数の道を見る（#614）
+        if r:
+            return r
     if h == 'tee':
         return _first(_hit(p, cwd) for p in _pos(args, ('--output-error',)))
     if h in ('cp', 'mv', 'ln', 'install', 'rsync', 'scp'):
@@ -3538,11 +4732,17 @@ def _g3_cmd(h, head, args, cwd, loose=False):
     if h in ('sed', 'perl') and _inplace(h, args):
         return _first(_hit(p, cwd) for p in _pos(args, ('-e', '--expression', '-f', '--file', '-l', '--line-length',
                                                          '-E', '-I', '-M', '-m')))
+    if h == 'sed':                                 # sed の w・W の命令と s の w の旗が書くファイル（#614）
+        for w in _sed_progs([Word(v, v, rd=r) for v, r in args]):
+            for f in (_sed_scan(w.value)[1] if w.rd else ()):
+                r = _hit(_home_path(f), cwd)
+                if r:
+                    return r[0], r[1] + '（sed の w の書き先）'
     if h in ('awk', 'gawk', 'mawk'):
         if 'inplace' in vals:
             return _first(_hit(p, cwd) for p in _pos(args, ('-i', '-f', '-v', '-F')))
         prog = _pos(args, ('-i', '-f', '-v', '-F'))[:1] if not _opt_val(args, ('-f',)) else []
-        return _first(_code_hit(p, cwd, False) for p in prog)
+        return _first(_code_hit(p, cwd, False, 'awk') for p in prog)
     if h == 'sort':
         return _first(_hit(p, cwd) for p in _opt_val(args, ('-o', '--output')))
     if h == 'uniq':
@@ -3566,6 +4766,8 @@ def _g3_cmd(h, head, args, cwd, loose=False):
             if v in ('-exec', '-execdir', '-ok', '-okdir') and k + 1 < len(vals):
                 x = vals[k + 1].rsplit('/', 1)[-1]
                 rest = args[k + 2:]
+                if '/' in vals[k + 1]:                 # 道の付いた命令の名前は、 読むだけの表で引かない（#614）
+                    x = ''
                 if x not in READ_HEADS or (x in ('sed', 'perl') and _inplace(x, rest)) \
                         or (x in ('awk', 'gawk', 'mawk') and 'inplace' in vals):
                     bad = True
@@ -3604,7 +4806,7 @@ def _g3_cmd(h, head, args, cwd, loose=False):
             elif v.startswith(('--eval=', '--print=')):
                 code.append(v.split('=', 1)[1])
         if code:
-            return _first(_code_hit(c, cwd, False) for c in code)   # 後ろのファイルは読むだけ（-i は上で見た）
+            return _first(_code_hit(c, cwd, False, _lang(h)) for c in code)   # 後ろのファイルは読むだけ（-i は上で見た）
         return _gen(_pos(args, ('-I', '-M', '-m', '-r', '--require'))[1:], cwd)
     if h in SHELLS:
         return _gen(_pos(args, ('-o', '-O', '+o', '+O', '--rcfile', '--init-file'))[1:], cwd)
@@ -3988,7 +5190,53 @@ def scan(text, cwd, depth=0, top=False):
         lx = parse(text, top)
     except Unreadable:
         return None
-    old, stack, pipe_find = None, [], None
+    saved = ENV[0]
+    ENV[0] = _assigns(lx, saved)                   # 文の中の変数の代入の値の候補（読めない書き先を広げる。 #614）
+    try:
+        return _scan(lx, cwd, depth)
+    finally:
+        ENV[0] = saved
+
+
+def _expand_args(words, args):
+    """読めない語を値の候補（_word_cands）で広げた語の組の並び（広げる語が無ければ空。 組は CAND_MAX まで。 #614）"""
+    idx = []
+    for k, (w, (v, r)) in enumerate(zip(words, args)):
+        if not r:
+            cs = _word_cands(w)
+            if cs:
+                idx.append((k, cs))
+    if not idx:
+        return []
+    combos = [list(args)]
+    for k, cs in idx:
+        g = glob_word(words[k])                    # 引用しない glob の字が元の語にあるときだけ glob と見る
+        combos = [cb[:k] + [(GlobPath(v) if g and GLOB.search(v) else v, True)] + cb[k + 1:] for cb in combos for v in cs]
+        combos = combos[:CAND_MAX]
+    return combos
+
+
+def _g3_wide(h, head, ws, args, cwd, loose=False):
+    """_g3_cmd を、 道の付いた読む命令（`~/x/cat`。 読むだけと見ない。 #635 の Reviewer B の External）と、 読めない語を文の中の
+    値の候補で広げた語の組（`x=<道>; cp … $x`・`cp … $(echo <道>)`）でも照らす（#614）"""
+    plain = _plain_head(ws)
+    x = _g3_cmd(h, head, args, cwd, loose)
+    if not x and h in READ_HEADS and not plain:
+        x = _gen([v for v, r in args if r], cwd, loose)
+    if x:
+        return x
+    for a2 in _expand_args(ws[1:], args):
+        x = _g3_cmd(h, head, a2, cwd, loose)
+        if not x and h in READ_HEADS and not plain:
+            x = _gen([v for v, r in a2 if r], cwd, loose)
+        if x:
+            return x[0], x[1] + '（変数・置換を文の中の値で広げた書き先）'
+    return None
+
+
+def _scan(lx, cwd, depth):
+    old, stack, pipe_find, cw_of = None, [], None, {}
+    vcwd = False                                   # 今の場所を、 変数の値から読んだか（find の相対の根は読めない場所のまま。 #614）
     for c in lx.cmds:
         if c.sep not in ('|', '|&'):
             pipe_find = None
@@ -3997,11 +5245,25 @@ def scan(text, cwd, depth=0, top=False):
                 x = _hit(GlobPath(w.value) if glob_word(w) else w.value, cwd)
                 if x:
                     return x[0], x[1] + 'への向け先'
+            else:                                  # 読めない向け先は、 文の中の値の候補で広げて見る（#614）
+                for v in _word_cands(w):
+                    x = _hit(GlobPath(v) if glob_word(w) and GLOB.search(v) else v, cwd)
+                    if x:
+                        return x[0], x[1] + 'への向け先（変数・置換を文の中の値で広げた道）'
         for st in c.subs:
             x = scan(st, cwd, depth + 1)
             if x:
                 return x
         ws, envs, ctl = strip_head(c.words)
+        pre = c.words[:len(c.words) - len(ws)]
+        ccwd = cwd                                 # env -C・--chdir、 sudo -D の命令は、 その dir で流れる（#614）
+        for w in prefix_dirs(pre):
+            if w.rd:
+                ccwd = _absp(w.value, ccwd)
+            else:
+                cs = _word_cands(w)
+                ccwd = _absp(cs[0], ccwd) if len(cs) == 1 else None
+        cw_of[id(c)] = ccwd
         for e in envs:
             if CFG_NAMES.fullmatch(e):
                 CFG_EXT[0] = CFG_EXT[0] or e
@@ -4018,46 +5280,69 @@ def scan(text, cwd, depth=0, top=False):
         head = ws[0].value
         args = _pairs(ws[1:], h not in CONTROL)     # for の頭の語の並びなどは書き先でない
         if h == 'find':
-            pipe_find = (args, cwd)
+            pipe_find = (args, None if vcwd else ccwd)
         # 置換の中の find の出力を、 消す・書く命令の引数にする形（`rm -rf $(find …)`。 #614）
         if c.subs and h not in DATA_HEADS and h not in CONTROL and _runs_write(h, args):
             for t in c.subs:
                 for fargs in _finds_in(t):
-                    x = _find_roots_hit(fargs, cwd)
+                    x = _find_roots_hit(fargs, None if vcwd else cwd)
                     if x:
                         return x[0], x[1] + '（置換の中の find の出力を渡す命令）'
         if h in MOVES:
-            new, ok = _move1(h, args, cwd, old, stack)
+            # 移る先の読めない語は、 頂の段（括弧・制御の語の外）で、 文の中の値がちょうど 1 つの、 今ある dir なら、 その値で
+            # 読む（#614。 括弧の中の cd は外の命令の場所を変えない・まだ無い dir は前のとおり読めない場所）
+            a2 = []
+            for w, (v, r) in zip(ws[1:], args):
+                cs = [] if r or c.depth else _word_cands(w)
+                if len(cs) == 1 and HOME and (cs[0] == '~' or cs[0].startswith('~/')):
+                    cs = [HOME + cs[0][1:]]
+                if len(cs) == 1 and not (cwd is not None or cs[0].startswith('/')):
+                    cs = []
+                if len(cs) == 1 and not os.path.isdir(os.path.join(cwd or '/', cs[0])):
+                    cs = []
+                a2.append((cs[0], True) if len(cs) == 1 else (v, r))
+            new, ok = _move1(h, a2, cwd, old, stack)
             if ok:
                 old, cwd = cwd, new
+                vcwd = a2 != args or (vcwd and new is not None and not any(r and v.startswith('/') for v, r in args))
             continue
         if h in EXPORTS:
             for v, r in args:
                 if r and CFG_NAMES.fullmatch(v.split('=', 1)[0]):
                     CFG_EXT[0] = CFG_EXT[0] or v.split('=', 1)[0]
+        codes = []                                 # この命令が中で流す文（照らす場所は ccwd）
         if h == 'git':
             cg = _cfg_git(args)
             if cg:
                 CFG_EXT[0] = CFG_EXT[0] or cg
+            codes += git_code(ws[1:], pre)         # -c core.pager=…・submodule foreach などの文（#614）
         if h in SHELLS:                          # 包みの中身（-c の文。 -lc・-ec などのまとまりも）と here-string の文
-            code, j = shell_code(ws[1:])
-            for t in ([code.value] if code is not None and code.rd else []) + [w.value for w in c.hs if w.rd]:
-                x = scan(t, cwd, depth + 1)
-                if x:
-                    return x
+            code, j = shell_code(ws[1:], h)
+            codes += ([code] if code is not None else []) + list(c.hs)
         elif h not in DATA_HEADS:                # 知らない命令が中で流す shell の文（`<命令> sh -c "<文>"`。 #603 の
-            code = wrapped_code(ws[1:])          # Reviewer B の MAJOR-1）
-            if code is not None and code.rd:
-                x = scan(code.value, cwd, depth + 1)
-                if x:
-                    return x
+            code = wrapped_code(ws[1:], guess=True)   # Reviewer B の MAJOR-1。 名前を読めない shell も。 #614）
+            if code is not None:
+                codes.append(code)
+            elif stdin_shell(ws):
+                codes += c.hs                      # 包みの shell に here-string で渡す文（#614）
+            if h in CODE_HEADS:
+                codes += [w for w, sure in code_words(h, ws[1:])]
+            codes += exec_code(h, ws[1:])
+            rest = dd_rest(h, ws)                  # 道具の `--` の後ろの命令（#614）
+            if rest is not None:
+                codes.append(Word(rest, rest))
             if h not in ('find', 'git', 'gh'):   # 知らない包みの引数として渡した find（`busybox find …`。 #614）
                 for j, (v, r) in enumerate(args):
                     if r and base(v) == 'find':
-                        x = _g3_cmd('find', v, args[j + 1:], cwd)
+                        x = _g3_cmd('find', v, args[j + 1:], None if vcwd else ccwd)
                         if x:
                             return x
                         break
+        for code in codes:
+            if code.rd:
+                x = scan(code.value, ccwd, depth + 1)
+                if x:
+                    return x
         if h == 'eval' and all(r for v, r in args):
             x = scan(' '.join(v for v, r in args), cwd, depth + 1)
             if x:
@@ -4066,32 +5351,35 @@ def scan(text, cwd, depth=0, top=False):
             # 見ない（#631）。 言い切れなければ、 前のとおり .claude・.git の字の語を書き先と見る（#635 の Reviewer B の MAJOR-1）。
             # 置換（`$( )`・逆引用符・`<( )`）・包み・eval・shell に渡す本文の中の for（depth が 1 から）は、 出力が書く命令の
             # 引数・向け先・代入・標準入力になりうるので、 いつも前のとおり照らす（#614 の find と同じ考え。 MAJOR-4）
-            x = None if depth == 0 and _for_reads_only(lx, ws) else _g3_cmd(h, head, args, cwd, loose=True)
+            x = None if depth == 0 and _for_reads_only(lx, ws) else _g3_wide(h, head, ws, args, cwd, loose=True)
         elif h in CONTROL:                       # ほかの制御の語の頭（case・[[ など）は、 書く命令でない
             x = None
         else:
-            x = _g3_cmd(h, head, args, cwd) or _hv_cmd(h, args, cwd)
+            x = _g3_wide(h, head, ws, args, None if vcwd and h == 'find' else ccwd) or _hv_cmd(h, args, ccwd)
         if x:
             return x
     for hd in lx.hds:                              # shell に渡す本文は命令の文として、 python などに渡す本文はコードとして
         ws = strip_head(hd.cmd.words)[0] if hd.cmd else []
         h = head_of(ws) or ''
-        if h in SHELLS or h == 'eval' or not ws:
-            x = scan(hd.body, cwd, depth + 1)
-        elif HD_PYTHON.fullmatch(h):
-            x = _code_hit(hd.body, cwd, True)
-        elif h in ('perl', 'ruby', 'node', 'nodejs'):
-            x = _code_hit(hd.body, cwd, False)
-        else:
-            x = None
-        if x:
-            return x
+        # 本文は、 その命令の時の場所（env -C の先も。 #614）と、 前のとおりの文の終わりの場所の両方で照らす
+        for hcwd in dict.fromkeys(([cw_of.get(id(hd.cmd), cwd)] if hd.cmd else []) + [cwd]):
+            if h in SHELLS or h == 'eval' or not ws or stdin_shell(ws):
+                x = scan(hd.body, hcwd, depth + 1)
+            elif HD_PYTHON.fullmatch(h):
+                x = _code_hit(hd.body, hcwd, True)
+            elif h in ('perl', 'ruby', 'node', 'nodejs'):
+                x = _code_hit(hd.body, hcwd, False, _lang(h))
+            else:
+                x = None
+            if x:
+                return x
     return None
 
 
 # ------------------------------------------------------------------ 命令の文を照らす
 def check_bash(cmd):
     A = analyze(cmd, top=True)
+    ENV[0] = _assigns(A.lx) if A.lx is not None else {}   # 文の中の変数の代入の値の候補（#614）
     if A.lx is None:                               # 読めない文は、 書き込みのある読めない形として扱う
         raise Deny('読めない形の命令の中の git・gh の書き込み（包み・括弧・置換・管・複数の行などを含む）', CX_HINT)
     # 効いているガードと設定・読み込み元の clone の .git・門の印の行・外から渡す git の設定（#594）

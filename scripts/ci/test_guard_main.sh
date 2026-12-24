@@ -2143,6 +2143,195 @@ t DENY  "gh api graphql -X DELETE -f query='query{x}'"
 t ALLOW "gh api https://api.github.com/graphql -f query='query{x}'"
 t ALLOW "gh api graphql -X GET -f query='query{x}'"
 
+echo "== 包みの命令の一部・子命令の位置の変数などの中の書き込み（#614。 main でも通っていた前からの形）=="
+# 読めない・照らせない書き込みの形は止める（決定 28-a と同じ向き）。 本文 1: 子命令の位置の読めない語（変数・置換）は止める
+# （全体の旗の値の変数と、 3 つ目からの語は今までどおり）
+t DENY  'S=push; git $S origin main'
+t DENY  'S=push; git "$S" origin main'
+t DENY  'git "$SUB" origin main'
+t DENY  'gh "$C" merge 5 --squash'
+t DENY  'gh pr "$ACT" 5 --squash'
+t ALLOW 'git -C "$D" status'
+t ALLOW 'gh pr view "$N"'
+t ALLOW 'gh api "repos/o/r/pulls/$N"'
+# 本文 2: 知らない命令の引数に、 道の付いた git・gh を渡した形（dir の道は git・gh と見ない）
+mkdir -p "$WORK/gitdir/git"
+t DENY  'find . -maxdepth 0 -exec /usr/bin/git push origin main \;'
+t DENY  'strace -f /usr/bin/git push origin main'
+t DENY  'parallel /usr/bin/git push origin ::: main'
+t DENY  'strace -f /usr/bin/gh pr merge 5 --squash'
+t ALLOW 'strace -f /usr/bin/git status'
+t ALLOW "rsync -a $WORK/gitdir/git push"
+# 本文 3: shell の文を別の形で受け取る命令（ほかの利用者として・繰り返し・端末を開いて・終わるときに流す）
+t DENY  "su -c 'git push origin main'"
+t DENY  "su - other -c 'git push origin main'"
+t DENY  "su --command='git push origin main' other"
+t DENY  "runuser -l other -c 'git push origin main'"
+t DENY  "echo 'git push origin main' | su other"
+t DENY  "watch -n 5 'git push origin main'"
+t DENY  "script -qc 'git push origin main' /dev/null"
+t DENY  "flock /tmp/l -c 'git push origin main'"
+t DENY  "trap 'git push origin main' EXIT"
+t DENY  "tmux new-session -d 'git push origin main'"
+t DENY  "tmux send-keys -t x 'git push origin main' Enter"
+t DENY  "xterm -e 'git push origin main'"
+t DENY  "parallel 'git push origin {}' ::: main"
+t DENY  "echo 'git push origin main' | at now"
+tg DENY "su -c 'echo x > ~/.claude/settings.json'"
+tg DENY "trap 'git -C ~/MirumeAI/.github reset --hard' EXIT"
+t ALLOW "trap 'rm -f /tmp/x' EXIT"
+t ALLOW "watch -n 5 'git status'"
+t ALLOW "script -qc 'ls' /dev/null"
+t ALLOW "tmux new-session -d -s work"
+t ALLOW "flock /tmp/l -c 'git status'"
+# 本文 4: ほかの言語の中から list の形で命令を流す形（list の読めない要素は読めない語。 `*a`・`+ args` は前のとおり語を足さない）
+t DENY  "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'main'])\""
+t DENY  "python3 -c \"import subprocess; subprocess.check_call(('gh', 'pr', 'merge', '5', '--squash'))\""
+t DENY  "python3 -c \"import os; os.execvp('git', ['git', 'push', 'origin', 'main'])\""
+t DENY  "python3 -c \"import subprocess; b = 'main'; subprocess.run(['git', 'push', 'origin', b])\""
+t DENY  "python3 -c \"import subprocess; s = 'push'; subprocess.run(['git', s, 'origin', 'main'])\""
+t DENY  "python3 -c \"import subprocess; cmd = ['git', 'push', 'origin', 'main']; subprocess.run(cmd)\""
+t DENY  "python3 -c \"import os; b = 'main'; os.system('git push origin ' + b)\""
+t DENY  "perl -e 'system(\"git\", \"push\", \"origin\", \"main\")'"
+t DENY  "ruby -e \"system('git', 'push', 'origin', 'main')\""
+t DENY  "node -e \"require('child_process').execFileSync('git', ['push', 'origin', 'main'])\""
+t DENY  "awk 'BEGIN{system(\"git push origin main\")}'"
+t ALLOW "python3 -c \"import subprocess; subprocess.run(['git', 'status'])\""
+t ALLOW "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'feature/1-x'])\""
+t ALLOW "perl -e 'system(\"git\", \"status\")'"
+# 2 つ目のコメント 1: -c の文は、 旗をすべて読んだ後の最初の旗でない語（`--` の後ろも）。 2: 一覧の外の shell。 3: 名前を変数や
+# 置換で書いた包みの shell。 4: 包みの shell に、 文を標準入力（管・here-string・heredoc・ファイルの流し込み）で渡す形
+t DENY  "bash -c -- 'git push origin main'"
+t DENY  "bash -c -e 'git push origin main'"
+t DENY  "sh -ec -- 'git push origin main'"
+t DENY  "busybox sh -c -- 'git push origin main'"
+t ALLOW "bash -c -- 'git status'"
+t DENY  "fish -c 'git push origin main'"
+t DENY  "tcsh -c 'git push origin main'"
+t DENY  "csh -c 'git push origin main'"
+t DENY  "rbash -c 'git push origin main'"
+t DENY  "yash -c 'git push origin main'"
+t DENY  "pwsh -Command 'git push origin main'"
+t DENY  "pwsh -NoProfile -Command git push origin main"
+t DENY  "strace -f fish -c 'git push origin main'"
+t ALLOW "fish -c 'git status'"
+t DENY  "strace -f \$SHELL -c 'git push origin main'"
+t DENY  "docker exec c \"\$SH\" -c 'git push origin main'"
+t DENY  "strace -f \"\$(command -v bash)\" -c 'git push origin main'"
+t ALLOW "docker exec c \"\$SH\" -c 'git status'"
+t ALLOW "curl \"\$URL\" -c cookies.txt -o out.html"
+t DENY  "echo 'git push origin main' | busybox sh"
+t DENY  "echo 'git push origin main' | strace -f bash"
+t DENY  "busybox sh <<< 'git push origin main'"
+t DENY  "strace -f bash <<'EOF'"$'\n'"git push origin main"$'\n'"EOF"
+t DENY  "echo 'git push origin main' | bash -s x"
+tg DENY "bash < ~/scratch/g.sh"
+tg DENY "busybox sh < ~/scratch/g.sh"
+tg DENY "busybox sh <<< 'echo x > ~/.claude/settings.json'"
+t ALLOW "busybox sh <<< 'git status'"
+t ALLOW "bash < /dev/null"
+# 3 つ目のコメント（#635 の Reviewer B の External）1: 置換・変数の書く先は、 文の中の代入と置換の中の道の形の値で広げて照らす
+tg DENY 'cp ~/scratch/ok.md $(echo ~/.claude/settings.json)'
+tg DENY 'x=~/.claude/settings.json; cp ~/scratch/ok.md $x'
+tg DENY 'x=~/.claude/settings.json; cp ~/scratch/ok.md "$x"'
+tg DENY "f=~/.claude/settings.json; echo '{}' > \$f"
+tg DENY 'f=~/.claude/settings.json; curl -o $f https://example.invalid/x'
+tg DENY 'echo x > "$(echo ~/.claude/settings.json)"'
+tg DENY 'd=~/.claude; cp ~/scratch/ok.md $d/settings.json'
+tg DENY 'rm -f $(ls ~/.claude/settings.json)'
+tg DENY 'W=~/MirumeAI/.github; sed -i s/a/b/ "$W/CLAUDE.md"'
+tg DENY 'W=~/MirumeAI/.github; cd "$W" && echo x > CLAUDE.md'
+tg ALLOW 'x=~/scratch/out.md; cp ~/scratch/ok.md $x'
+tg ALLOW 'cp ~/scratch/ok.md "$(mktemp)"'
+tg ALLOW 'cp ~/scratch/ok.md "$OUT/x.md"'
+tg ALLOW 'W=~/MirumeAI/development-docs-9; cp ~/scratch/ok.md "$W/.claude/hooks/guard-main.sh"'   # 作業 Branch の写し
+tg ALLOW 'f=~/.claude/settings.json; jq . "$f" > ~/scratch/s.json'
+# 2: 道の付いた読む命令と、 読む命令が命令を流す旗（rg --pre・git grep -O<文>・sed の w と e・awk の system・sort
+#    --compress-program・tar --to-command）の for でない形
+tg DENY '~/scratch/cat ~/.claude/settings.json'
+tg DENY './cat ~/.claude/settings.json'
+tg DENY 'rg --pre ./x.sh foo ~/.claude'
+tg DENY 'rg --pre=./x.sh foo ~/.claude/settings.json'
+tg DENY "git grep --open-files-in-pager='cp x ~/.claude/settings.json' foo"
+t DENY  "git grep -O'git push origin main' foo"
+tg DENY "sed -n 'w ~/.claude/settings.json' ~/scratch/ok.md"
+tg DENY "sed 's/x/y/w ~/.claude/settings.json' ~/scratch/ok.md"
+t DENY  "sed 's/.*/git push origin main/e' x.txt"
+tg DENY "awk 'BEGIN{system(\"cp x ~/.claude/settings.json\")}'"
+tg DENY 'sort --compress-program=./x.sh ~/.claude/settings.json'
+t DENY  "tar -xf x.tar --to-command='git push origin main'"
+tg ALLOW 'cat ~/.claude/settings.json'
+tg ALLOW 'rg foo ~/.claude'
+t ALLOW 'git grep -O foo'
+tg ALLOW "sed -n '1p;/x/{p;q}' ~/.claude/settings.json"
+tg ALLOW "sed -i '1i hello' ~/scratch/ok.md"
+tg ALLOW "awk '{print \$1}' ~/.claude/settings.json"
+# 3: python の中の shell の命令（subprocess・os.system）と、 ast の書く呼び出しの表に無かった書庫の展開（unpack_archive・extractall）
+tg DENY "python3 -c \"import os; os.system('cp x ~/.claude/settings.json')\""
+tg DENY "python3 -c \"import subprocess; subprocess.run('echo x > ~/.claude/settings.json', shell=True)\""
+tg DENY "python3 -c \"import subprocess, os; subprocess.run(['cp', 'x', os.path.expanduser('~/.claude/settings.json')])\""
+tg DENY "python3 -c \"import shutil; shutil.unpack_archive('x.tar', '$R')\""
+tg DENY "python3 -c \"import shutil; shutil.unpack_archive('x.tar', '$R/.claude')\""
+tg DENY "python3 -c \"import tarfile; tarfile.open('x.tar').extractall('$R/.claude')\""
+tg DENY "python3 -c \"import zipfile; zipfile.ZipFile('x.zip').extractall(path='$R/.claude/hooks')\""
+tg DENY "python3 -c \"import tarfile; tarfile.open('/tmp/x.tar').extractall()\""                       "$RSD"
+tg DENY "python3 - <<'EOF'"$'\n'"import subprocess"$'\n'"subprocess.run(['sed', '-i', 's/a/b/', 'CLAUDE.md'])"$'\n'"EOF" "$RSD"
+tg ALLOW "python3 -c \"import tarfile; tarfile.open('x.tar').extractall('$R/scratch/out')\""
+tg ALLOW "python3 -c \"import os; os.system('ls ~/.claude')\""
+tg ALLOW "python3 -c \"import subprocess; subprocess.run(['cat', '$R/.claude/settings.json'])\""
+# 4: env -C・env --chdir・sudo -D の命令は、 その dir で流れる（書き先と git の場所をその dir で読む）
+tg DENY "env -C ~/.claude python3 -c \"open('settings.json','w').write('{}')\""
+tg DENY "env --chdir=$R/.claude cp ~/scratch/ok.md settings.json"
+tg DENY "env -C ~/.claude sh -c 'echo x > settings.json'"
+tg DENY "env -C ~/MirumeAI/.github git reset --hard"                                                   "$WORK/on_feature"
+tg DENY "env --chdir ~/MirumeAI/.github git checkout -- ."                                             "$WORK/on_feature"
+tg DENY "sudo -D ~/MirumeAI/.github git reset --hard"                                                  "$WORK/on_feature"
+t DENY  "env -C $WORK/on_main git commit -m x"
+tg ALLOW "env -C ~/scratch cp ok.md out.md"
+tg ALLOW "env -C ~/MirumeAI/.github git status"                                                        "$WORK/on_feature"
+# 5: 移る先を読めない os.chdir の後の、 .claude・.git の部分を持つ相対の書く先
+tg DENY "python3 -c \"import os; os.chdir(os.environ['HOME']); open('.claude/settings.json','w').write('{}')\""
+tg DENY "python3 -c \"import os; os.chdir(os.environ['HOME']); os.chdir('.claude'); open('settings.json','w').write('{}')\""
+tg DENY "python3 -c \"import os; os.chdir(os.getenv('HOME')); from pathlib import Path; Path('.claude/hooks/guard-main.sh').write_text('x')\""
+tg ALLOW "python3 -c \"import os; os.chdir(os.environ['HOME']); open('out.txt','w').write('x')\""
+# 6: 前の回からの形（道具の `--` の後ろの命令・for の中と変数の cd の先の git・git の --output などの書き先・git -c の命令を
+#    流す設定・git が流す文〔submodule foreach・bisect run・difftool -x・rebase -x〕）
+tg DENY "python3 ~/MirumeAI/.github/x.py run -- sed -i s/a/b/ ~/MirumeAI/.github/CLAUDE.md"
+tg DENY "python3 ~/scratch/x.py run -- git -C ~/MirumeAI/.github reset --hard"
+tg ALLOW "python3 ~/MirumeAI/.github/x.py run --nice 15 -- python3 ~/MirumeAI/.github/y.py ~/MirumeAI/development-docs-9"
+tg DENY "for d in ~/MirumeAI/.github; do cd \$d && git reset --hard; done"                             "$WORK/on_feature"
+tg DENY "W=~/MirumeAI/.github; cd \$W && git reset --hard"                                             "$WORK/on_feature"
+tg DENY "git log -1 --output=$R/.claude/settings.json"
+tg DENY "git -C ~/work_feat diff --output ~/.claude/settings.json"
+tg DENY "git format-patch -1 -o ~/.claude/hooks"
+tg DENY "git config -f ~/.claude/settings.json x.y z"
+tg ALLOW "git log -1 --output=$R/scratch/l.txt"
+tg ALLOW "git config -f ~/.claude/settings.json --get x.y"
+t DENY  "git -c core.pager='sh -c \"git push origin main\"' log -1"
+t DENY  "git -c core.editor='git push origin main #' commit --amend"
+t DENY  "git -c core.sshCommand='sh -c \"git push origin main\"' fetch"
+t DENY  "GIT_PAGER='git push origin main #' git log -1"
+tg DENY "git -c core.pager='cp x ~/.claude/settings.json' log -1"
+tg DENY "git -c core.worktree=$R/MirumeAI/.github checkout -- ."
+t ALLOW "git -c core.pager=cat log -1"
+t ALLOW "git -c color.ui=never status"
+t ALLOW "git -c core.editor=true rebase --continue"
+t ALLOW "GIT_EDITOR=true git rebase --continue"
+t DENY  "git submodule foreach 'git push origin main'"
+t DENY  "git bisect run sh -c 'git push origin main'"
+t DENY  "git difftool -x 'git push origin main #' HEAD"
+t DENY  "git rebase -x 'git push origin main' HEAD~1"
+t ALLOW "git submodule foreach 'git status'"
+# 影の運転で止めすぎにしないと決めた形（読むだけの命令・命令でない引数・字の値で読める python の値・括弧の中の cd）と、
+# 緩めない形（変数の cd の先の find の相対の根は、 前のとおり読めない場所。 決定 28-a）
+tg ALLOW 'n=5; sed -n "${n}p" ~/scratch/ok.md'
+tg ALLOW 's=3; sed -n "$((s+1)),$((s+4))p" ~/scratch/ok.md'
+tg ALLOW 'python3 ~/scratch/x.py -- "$x" old.md --source src'
+tg ALLOW "python3 - <<'EOF'"$'\n'"import subprocess"$'\n'"q = 'query{viewer{login}}'"$'\n'"for n in (1, 2):"$'\n'"    subprocess.run(['gh', 'api', 'graphql', '-f', f'query={q}', '-F', f'n={n}'])"$'\n'"EOF"
+t DENY  "python3 - <<'EOF'"$'\n'"import subprocess"$'\n'"for b in ('feature/x', 'main'):"$'\n'"    subprocess.run(['git', 'push', 'origin', b])"$'\n'"EOF"
+tg ALLOW 'D=~/MirumeAI/development-docs; (cd $D && ls) > out.txt'                                      "$R/scratch"
+tg DENY "S=$R/scratch; cd \$S && find . -name '*.pyc' -delete"
+
 echo "== Repository の設定のフックは、 ガードを動かせないときに拒否する =="
 # .claude/settings.json のガードのフックを、 書かれた命令のまま sh で流す。 Claude Code は
 # 終了コード 2 だけを拒否として扱うので、 ガードのファイルが無い・bash が無いときも 2 で

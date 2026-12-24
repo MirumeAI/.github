@@ -26,7 +26,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
-import yaml
+try:
+    import yaml
+except ImportError:          # 無ければ、 versions.yaml を読む所で止まる（飛ばさない。 製品のパッケージの依存）
+    yaml = None
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -56,7 +59,9 @@ class ContractMissing(ImportError):
 
 def contract_cores(text: str) -> "tuple[str, ...]":
     """`versions.yaml` の中身で、 約束の配布物のある版を選んだ Core の節の鍵（`CONTRACTS` の順）。 未選択（tag が null）と前の
-    版は入れない。 tag の形が違えば ValueError（読み違えて偽物に戻さない）。"""
+    版は入れない。 tag の形が違えば ValueError（読み違えて偽物に戻さない）。 PyYAML が無ければ ImportError。"""
+    if yaml is None:
+        raise ImportError("PyYAML がありません（製品のパッケージの依存。 versions.yaml を読んで偽物を選ぶ）")
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise ValueError("versions.yaml を読めません")

@@ -34,8 +34,9 @@ A・D）。 **案件の Repository へ写さず、 正本の clone から `--rep
   パッケージも、 その木から editable で入れる）。
 
 venv の Python（MirumeAI/.github#632。 MirumeAI/development-docs#1073 の段 1。 2026-12-24 の利用者の決定 31-a）: 外観検査の組
-（作業ツリーの組・--try・--release）の 2 つの venv は、 使う PDM（判定側）の Product Release の束（試しの束なら祖先の束）の記録から
-決めた版の Python で作る。 版は束の release.json の build.python（X.Y.Z）で、 束の wheelhouse の PDM の配布物の wheel の札
+（作業ツリーの組・--try・--release）の 2 つの venv は、 使う PDM（判定側）の Product Release の束（試しの束なら祖先の束。 依存を
+載せた PDM の試しの束〔#642〕なら、 その束の依存の版〔try.json の deps.python〕）の記録から決めた版の Python で作る。 版は束の
+release.json の build.python（X.Y.Z）で、 束の wheelhouse の PDM の配布物の wheel の札
 （cpXY-cpXY）と同じでなければ止める（build.python の無い前の束は wheel の札で決める）。 PDM の束を使わない Web の venv だけ
 （--only web）のときは、 撮像側の束の release.json の build.python で決める（無ければ止める）。 受ける版は 3.10 と 3.12
 （PYTHONS。 前の 3.10 の Release も入れられる。 3.10 は全部の案件が移った後の段 6 で外す）。 撮像側の束の build.python があれば
@@ -99,13 +100,21 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     中身が SHA256SUMS と合う (5) 組合せ（判定の venv）: 使う PDM の束が、 撮像側の lock（試しの束は束の lock、 Product Release
     の束は release.json の GDM の節。 新しい名前 gdm_inspection を先に、 無ければ前の名前 pdm。 両方あって中身が違えば止まる）が
     選ぶ束（tag・SHA256SUMS の sha256・commit）と同じ。 置いた後と、 各 venv を作る直前にも、 置いた所から全部を照らし直し、
-    計画の時と違えば止まる
+    計画の時と違えば止まる (6) 依存を載せた試しの束（#642。 判定側の試す commit の lock の Python の版が祖先の Release と違うとき、
+    試しの束を作る道具が commit の lock から取った依存を載せた物）: PDM の束だけ・try.json の形の版が整数の 2 で deps（lock
+    `requirements-lock.txt`・64 桁の lock_sha256・受ける版の python X.Y・整数の wheels）を持ち（deps の無い束は形の版 1）、 lock の
+    写しが SHA256SUMS に載って sha256 が lock_sha256 と同じで、 lock の道具の書く形（試しの束を作る道具の read_deps_lock と
+    同じ決まり）で、 組の数が wheels・`deps/` の wheel が lock の組と 1 対 1 で、 SHA256SUMS の sha256 が lock の hash と同じ・
+    abi の札に deps.python のほかの版の物が無い・試しの wheel の札（cpXY-cpXY）が deps.python
   - 入れ方: 依存は使う Product Release の束（試しの束なら祖先の束）から組と同じ形で入れる。 試しの束の Core の wheel は、 venv の
     中に写した lock（`file:` の URL と `--hash=sha256:`）を `--isolated --no-index --only-binary=:all: --require-hashes
     --no-deps` で入れる。 Product Release の束の Core は束の wheel から（撮像側は束の lock の hash で、 PDM は束の wheelhouse から
-    <PDM の配布物>[web]）。 Core を editable で入れず、 名前で index から取らない。 製品のパッケージは流した木から依存なしの
-    editable で
-  - 入れた後の確かめ: 組と同じ確かめ（pip check・lock のまま・依存の宣言〔入れた wheel の METADATA〕・前の名前の配布物・製品の
+    <PDM の配布物>[web]）。 依存を載せた PDM の試しの束（#642）は、 判定の venv の PDM の依存を、 祖先の束でなく、 venv の中に
+    写した lock（`名前==版 --hash=sha256:`。 束の lock の組）を束の `deps/` から同じ形で入れてから、 試しの wheel を入れる（venv の
+    Python は deps.python。 撮像側の束がその版でなければ止まる。 祖先の束は組合せの照らしにだけ使う）。 Core を editable で
+    入れず、 名前で index から取らない。 製品のパッケージは流した木から依存なしの editable で
+  - 入れた後の確かめ: 組と同じ確かめ（pip check・lock のまま〔依存を載せた PDM の試しの束は束の lock の版〕・依存の宣言
+    〔入れた wheel の METADATA〕・前の名前の配布物・製品の
     パッケージの記録・doctor）に加え、 各 Core の記録が 1 つで版が使う束と同じ・venv の中から読まれる・RECORD の中身の sha256 が
     合う・試しの束の Core は direct_url.json が置いた wheel を指し、 editable でない
   - 流す木: 組の venv が製品のパッケージを読む木（組の印の `product`）と別の、 顧客 Repository の作業ツリー（Issue の作業
@@ -932,17 +941,22 @@ def missing_python(version: "tuple[int, int]", why: str) -> str:
             "標準の python3）を入れてから流すか、 入れた Python を --python で渡す")
 
 
-def bundles_python(sides: "dict[str, tuple[Path, dict]]",
-                   wheels: "tuple[Path, ...]" = ()) -> "tuple[tuple[int, int], str]":
+def bundles_python(sides: "dict[str, tuple[Path, dict]]", wheels: "tuple[Path, ...]" = (),
+                   locked: "tuple[tuple[int, int], list[str], str] | None" = None) -> "tuple[tuple[int, int], str]":
     """venv の Python の版と、 それを決めた束の文（頭の説明の「venv の Python」。 #632）。 sides は使う Core の鍵 → （Product
     Release の束の dir, その release.json の中身）。 PDM の束を使うときは、 その記録と束の wheelhouse の PDM の配布物の wheel の
     札（bundle_python）で決め、 撮像側の束の build.python があれば同じでなければ止める。 Web の venv だけのときは撮像側の束の
     build.python で決める（無ければ止める）。 使う束の wheelhouse の wheel と wheels（試しの束の Core の wheel）の、 CPython の
-    版に縛られた abi の札が、 その版でなければ止める。"""
+    版に縛られた abi の札が、 その版でなければ止める。 locked（依存を載せた PDM の試しの束の〔deps.python, 依存の wheel の名前,
+    文に出す名前〕。 #642）を渡すと、 PDM の版はその版で決め、 PDM の祖先の束の wheelhouse の代わりに依存の wheel を照らす（判定の
+    venv の PDM の依存は祖先の束から入れない）。"""
     found: "dict[str, tuple[int, int] | None]" = {}
     names: "dict[str, list[str]]" = {}
     whats: "dict[str, str]" = {}
     for key, (release, data) in sides.items():
+        if key == PDM_KEY and locked is not None:
+            found[key], names[locked[2]], whats[key] = locked[0], sorted(locked[1]), locked[2]
+            continue
         what = whats[key] = f"{SAY[key]}{' ' if SAY[key].isascii() else ''}の配布物 {release.name}"
         names[what] = sorted(p.name for p in (release / "wheelhouse").glob("*.whl"))
         if key == PDM_KEY:
@@ -1952,6 +1966,22 @@ XYZ = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 VERSION_TEXT = re.compile(r"[0-9][0-9A-Za-z.+!_-]*")
 #: venv の中に写す、 試しの束の Core の wheel の lock（`file:` の URL と hash の 1 行）
 TRY_LOCKS = {IA_KEY: ".mirume-try-ia.lock", PDM_KEY: ".mirume-try-pdm.lock"}
+#: 依存を載せた試しの束（#642。 判定側の試す commit の lock の Python の版が祖先の Release と違うとき、 試しの束を作る道具が
+#: commit の lock から取った依存を載せた物。 PDM の束だけ）の形の版・lock の写しの名前・依存の wheel の置き場・try.json の deps の
+#: 鍵（試しの束を作る道具の DEPS_SCHEMA・DEPS_LOCK・DEPS_DIR と同じ）と、 venv の中に写す依存の lock（`名前==版 --hash=sha256:`）
+TRY_DEPS_SCHEMA = 2
+TRY_DEPS_LOCK = "requirements-lock.txt"
+TRY_DEPS_DIR = "deps"
+TRY_DEPS_KEYS = ("lock", "lock_sha256", "python", "wheels")
+TRY_DEPS_LOCKS = {PDM_KEY: ".mirume-try-pdm-deps.lock"}
+#: 判定側の依存の lock の組の 3 行（`# <wheel の名前>`・`<名前>==<版> \`・`    --hash=sha256:<64 桁>`。 判定側の
+#: `scripts/update_requirements_lock.py` が書く形）と、 組の外で受ける取り先の行（https だけ）。 試しの束を作る道具の
+#: DEPS_WHEEL・DEPS_PIN・DEPS_HASH・DEPS_INDEX と同じ（往復の試験が、 2 つの読み方の答えを並べて照らす）
+DEPS_WHEEL = re.compile(r"# ([A-Za-z0-9][A-Za-z0-9_.]*)-([0-9][0-9A-Za-z.+!_]*)(?:-[0-9][0-9A-Za-z_.]*)?"
+                        r"-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl")
+DEPS_PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][0-9A-Za-z.+!_]*) \\")
+DEPS_HASH = re.compile(r"    --hash=sha256:([0-9a-f]{64})")
+DEPS_INDEX = re.compile(r"--(?:extra-)?index-url https://[^\s\\]+")
 #: 入れた Core の記録を venv の中で読む（記録の数・版・direct_url.json・RECORD の中身の sha256 が合わない物・import の居場所）を
 #: JSON で出す。 1 行目は試験の偽物が見分ける印
 CORE_RECORD_MARK = "# make_venvs: core record"
@@ -2027,6 +2057,89 @@ def gdm_lock(data: bytes, what: str) -> dict:
     return pdm
 
 
+def read_deps_lock(data: bytes, what: str) -> "list[tuple[str, str, str, str]]":
+    """依存を載せた試しの束の lock の写しの組（wheel のファイルの名前, 名前, 版, sha256）の並び（#642）。 lock の道具の書く形だけを
+    受ける: 組（DEPS_WHEEL・DEPS_PIN・DEPS_HASH の 3 行）と、 組の外の `#` の注（`.whl` で終わらない物）・空行・https の取り先の
+    行（DEPS_INDEX）。 ほかの行・組の名前と版が wheel の名前と違う・同じ名前か wheel が 2 度・組が無ければ止める（試しの束を作る
+    道具の read_deps_lock と同じ決まり）。"""
+    try:
+        lines = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        raise Stop(f"{what}を読めません") from None
+    if lines and lines[-1] == "":
+        lines.pop()
+    out, names, files, i = [], set(), set(), 0
+    while i < len(lines):
+        line = lines[i]
+        wheel = DEPS_WHEEL.fullmatch(line)
+        if wheel is None:
+            if not (line == "" or (line.startswith("#") and not line.endswith(".whl")) or DEPS_INDEX.fullmatch(line)):
+                raise Stop(f"{what}の {i + 1} 行目が、 lock の道具の書く形でありません")
+            i += 1
+            continue
+        pin = DEPS_PIN.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
+        digest = DEPS_HASH.fullmatch(lines[i + 2]) if i + 2 < len(lines) else None
+        if pin is None or digest is None:
+            raise Stop(f"{what}の {i + 1} 行目からの組が、 `# <wheel>`・`<名前>==<版> \\`・`    --hash=sha256:<64 桁>` でありません")
+        filename, name = line[2:], normalize(pin.group(1))
+        if normalize(wheel.group(1)) != name or wheel.group(2) != pin.group(2):
+            raise Stop(f"{what}の {i + 1} 行目からの組の名前と版が、 wheel の名前と違います: {filename}")
+        if name in names or filename in files:
+            raise Stop(f"{what}に、 同じ名前の組が 2 度あります: {name}")
+        names.add(name)
+        files.add(filename)
+        out.append((filename, pin.group(1), pin.group(2), digest.group(1)))
+        i += 3
+    if not out:
+        raise Stop(f"{what}に組がありません")
+    return out
+
+
+def try_deps(bundle: Path, key: str, rec: dict, listed: "set[str]", what: str) -> "list[tuple[str, str, str, str]]":
+    """依存を載せた試しの束の deps と依存を照らし（上の頭の説明の照らしの (6)。 #642）、 lock の組の並びを返す。 依存の wheel の
+    sha256 は、 照らした SHA256SUMS の行で lock の hash と比べる（中身は bundle_sums が SHA256SUMS と照らしてある）。"""
+    deps = rec["deps"]
+    if key != PDM_KEY:
+        raise Stop(f"{what}の {TRY_RECORD} に deps があります（依存を載せるのは PDM の試しの束だけ）")
+    if (not isinstance(deps, dict) or set(deps) != set(TRY_DEPS_KEYS) or deps["lock"] != TRY_DEPS_LOCK
+            or not isinstance(deps["lock_sha256"], str) or not HEX64.fullmatch(deps["lock_sha256"])
+            or not isinstance(deps["python"], str) or type(deps["wheels"]) is not int):
+        raise Stop(f"{what}の {TRY_RECORD} の deps の形が違います（lock {TRY_DEPS_LOCK}・64 桁の lock_sha256・python X.Y・整数の"
+                   " wheels）")
+    m = re.fullmatch(r"([0-9]+)\.([0-9]+)", deps["python"])
+    version = (int(m.group(1)), int(m.group(2))) if m else None
+    if version not in PYTHONS:
+        raise Stop(f"{what}の {TRY_RECORD} の deps の python（{deps['python']}）が、 受ける版（{'・'.join(map(py_text, PYTHONS))}）"
+                   "でありません")
+    if TRY_DEPS_LOCK not in listed:
+        raise Stop(f"{what}の SHA256SUMS に {TRY_DEPS_LOCK} が載っていません")
+    data = (bundle / TRY_DEPS_LOCK).read_bytes()
+    if hashlib.sha256(data).hexdigest() != deps["lock_sha256"]:
+        raise Stop(f"{what}の {TRY_DEPS_LOCK} の sha256 が、 {TRY_RECORD} の deps の lock_sha256 と違います")
+    entries = read_deps_lock(data, f"{what}の {TRY_DEPS_LOCK} ")
+    if len(entries) != deps["wheels"]:
+        raise Stop(f"{what}の {TRY_DEPS_LOCK} の組の数（{len(entries)}）が、 {TRY_RECORD} の deps の wheels（{deps['wheels']}）と"
+                   "違います")
+    house, names = bundle / TRY_DEPS_DIR, sorted(e[0] for e in entries)
+    if house.is_symlink() or not house.is_dir() or sorted(p.name for p in house.iterdir()) != names:
+        raise Stop(f"{what}の {TRY_DEPS_DIR}/ が、 {TRY_DEPS_LOCK} の組の wheel と 1 対 1 でありません")
+    sums = {}
+    for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        row = SUMS_LINE.fullmatch(line)
+        if row:
+            sums[row.group(2)] = row.group(1)
+    for filename, _, _, digest in entries:
+        if sums.get(f"{TRY_DEPS_DIR}/{filename}") != digest:
+            raise Stop(f"{what}の {TRY_DEPS_DIR}/{filename} の sha256 が、 {TRY_DEPS_LOCK} の hash と違います")
+    odd = other_pythons(names, version)
+    if odd:
+        raise Stop(f"{what}の {TRY_DEPS_DIR}/ に、 Python {py_text(version)} でない wheel があります: {odd[0]}")
+    if wheel_python(rec["wheel"]) != version:
+        raise Stop(f"{what}の wheel の札（{rec['wheel']}）が、 {TRY_RECORD} の deps の python（{py_text(version)}）の"
+                   " cpXY-cpXY でありません")
+    return entries
+
+
 def wheel_metadata(wheel: Path) -> "tuple[str, str]":
     """wheel の `<名前>-<版>.dist-info/METADATA` の Name と Version（読めない・dist-info が 1 つでない・2 度書いたときは空）。"""
     try:
@@ -2063,8 +2176,10 @@ def try_record(bundle: Path, key: str, pin: str, listed: "set[str]", what: str) 
 
     def bad(field: str, why: str) -> Stop:
         return Stop(f"{what}の {TRY_RECORD} の {field} が{why}")
-    if type(rec.get("schema_version")) is not int or rec["schema_version"] != TRY_SCHEMA:
-        raise bad("schema_version", f"整数の {TRY_SCHEMA} でありません")
+    # 形の版: 依存を載せた束（deps がある）は 2、 ほかは 1（#642。 deps を読まない前の道具が、 依存を祖先の束から入れずに断る）
+    schema = TRY_DEPS_SCHEMA if "deps" in rec else TRY_SCHEMA
+    if type(rec.get("schema_version")) is not int or rec["schema_version"] != schema:
+        raise bad("schema_version", f"整数の {schema} でありません" + ("（依存〔deps〕を載せた束の形の版）" if "deps" in rec else ""))
     if rec.get("kind") != TRY_KIND:
         raise bad("kind", f" {TRY_KIND} でありません")
     if rec.get("core") != core or rec.get("repository") != f"MirumeAI/{core}":
@@ -2107,6 +2222,12 @@ def try_record(bundle: Path, key: str, pin: str, listed: "set[str]", what: str) 
             raise bad("gdm_lock", f"、 束の {IA_LOCK_FILE} の GDM の節と違います")
     elif "gdm_lock" in rec:
         raise bad("gdm_lock", "ありますが、 撮像側の束でありません")
+    if "deps" in rec:
+        try_deps(bundle, key, rec, listed, what)
+    else:
+        for name in (TRY_DEPS_LOCK, TRY_DEPS_DIR):
+            if name in listed or os.path.lexists(bundle / name):
+                raise Stop(f"{what}に {name} がありますが、 {TRY_RECORD} に deps がありません（依存を載せた束の形でない）")
     return rec
 
 
@@ -2234,9 +2355,12 @@ def trial_side(case: Path, repo: Path, key: str, pin: str, source: str, anchor: 
     else:
         rec, _ = check_try(bundle, key, pin, anchor)
     rel, data, digest = base_release(case, key, rec, f"試しの束 {bundle.name} ")
+    # 依存を載せた束（#642）: 照らした lock の写しの組（venv の Python と、 判定の venv の PDM の依存の入れ先）
+    deps = read_deps_lock((bundle / TRY_DEPS_LOCK).read_bytes(), f"試しの束 {bundle.name} の {TRY_DEPS_LOCK} ") \
+        if "deps" in rec else None
     return {"key": key, "pin": pin, "mode": "try", "bundle": bundle, "placed": placed, "record": rec, "anchor": anchor,
             "release": rel, "data": data, "digest": digest, "version": rec["version"],
-            "wheel": bundle / "wheelhouse" / rec["wheel"]}
+            "wheel": bundle / "wheelhouse" / rec["wheel"], "deps": deps}
 
 
 def check_combination(ia: dict, pdm: dict) -> dict:
@@ -2287,11 +2411,18 @@ def trial_plan(case: Path, repo: Path, python: "str | None", only: "tuple[str, .
     ia, lock = sides[IA_KEY], None
     if "ai" in only:
         lock = check_combination(ia, sides[PDM_KEY])
-    # venv の Python（使う Product Release の束〔試しの束なら祖先の束〕の記録から。 試しの束の wheel の札も照らす。 #632）
+    # venv の Python（使う Product Release の束〔試しの束なら祖先の束〕の記録から。 試しの束の wheel の札も照らす。 #632）。
+    # 依存を載せた PDM の試しの束は、 その束の依存の版（deps.python）と依存の wheel で決めて照らす（#642）
+    pdm = sides.get(PDM_KEY)
+    locked = None
+    if pdm is not None and pdm.get("deps") is not None:
+        deps_py = tuple(int(x) for x in pdm["record"]["deps"]["python"].split("."))
+        locked = (deps_py, [e[0] for e in pdm["deps"]],
+                  f"PDM の試しの束 {pdm['bundle'].name}（依存を載せた束。 commit の {TRY_DEPS_LOCK}）")
     version, why = bundles_python({k: (s["release"], s["data"]) for k, s in sides.items()},
-                               tuple(s["wheel"] for s in sides.values() if s["mode"] == "try"))
+                               tuple(s["wheel"] for s in sides.values() if s["mode"] == "try"), locked)
     python, pyver = choose_python(python, version, why)
-    pdm_wheels = wheel_versions(sides[PDM_KEY]["release"] / "wheelhouse") if "ai" in only else None
+    pdm_wheels = pdm_versions(sides[PDM_KEY]) if "ai" in only else None
     locks = {name: bundle_lock(ia["release"], name, pdm_wheels if name == "ai" else None) for name in only}
     common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)), "place": TRY,
               "product": str(repo), "product_name": decl["name"]}
@@ -2328,8 +2459,8 @@ def place_try(case: Path, side: dict) -> Path:
         for rel in sorted(listed | {"SHA256SUMS"}):
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target, "xb") as f:
-                f.write((src / rel).read_bytes())
+            with open(src / rel, "rb") as r, open(target, "xb") as f:     # 依存を載せた束の大きい wheel も流して写す（#642）
+                shutil.copyfileobj(r, f, 1 << 20)
         again, _ = check_try(dest, key, side["pin"], side["anchor"])
         if again != rec:
             raise Stop(f"写した試しの束 {dest.name} の記録が、 写す前と違います")
@@ -2351,6 +2482,31 @@ def try_lock(venv: Path, side: dict) -> Path:
     return path
 
 
+def pdm_versions(side: dict) -> "dict[str, str]":
+    """判定の venv に PDM の束から入る配布物の名前（正規化）→ 版: 依存を載せた PDM の試しの束（#642）は束の lock の組、 ほかは
+    使う Product Release の束（試しの束なら祖先の束）の wheelhouse の wheel。"""
+    if side.get("deps") is not None:
+        return {normalize(name): version for _, name, version, _ in side["deps"]}
+    return wheel_versions(side["release"] / "wheelhouse")
+
+
+def deps_lock(venv: Path, side: dict) -> Path:
+    """依存を載せた PDM の試しの束（#642）の依存を入れる lock（束の lock の組の `名前==版 --hash=sha256:<64 桁>`）を venv の中に
+    書く。"""
+    path = venv / TRY_DEPS_LOCKS[side["key"]]
+    path.write_text("".join(f"{name}=={version} --hash=sha256:{digest}\n" for _, name, version, digest in side["deps"]),
+                    encoding="utf-8")
+    return path
+
+
+def _deps_install(py: Path, house: Path, lock: Path) -> "list[str]":
+    """依存を載せた PDM の試しの束（#642）の依存を、 束の `deps/` から、 venv の中に写した lock のとおりに入れる命令（撮像側の
+    配布物の lock から入れる _bundle_install と同じ形: pip の環境変数と利用者の設定を読まず・index を使わず・源から組まず・lock の
+    hash で照らし・依存をたどらない）。"""
+    return _pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links", str(house), "--require-hashes",
+                                     "--no-deps", "-r", str(lock)]
+
+
 def _try_install(py: Path, lock: Path) -> "list[str]":
     """試しの束の Core の wheel を入れる命令（pip の環境変数と利用者の設定を読まず・index を使わず・源から組まず・hash で照らし・
     依存をたどらない。 Core を editable で入れず、 名前で取らない）。"""
@@ -2361,6 +2517,8 @@ def create_try(name: str, venv: Path, python: str, p: dict, repo: Path, run) -> 
     """試しの venv（と、 --release の組の venv。 どちらの Core も Product Release の束の形）を作って入れる（venv の dir と途中の
     印を `python -m venv` より先に置く。 組の create と同じ）。 判定の venv は、
     PDM の束（Product Release の束か、 試しの束の祖先の束）から <PDM の配布物>[web] を入れ、 試しの束なら PDM の wheel を入れ替える。
+    依存を載せた PDM の試しの束（#642）は、 PDM の依存を祖先の束でなく束の deps/ から束の lock の hash で入れてから、 試しの
+    PDM の wheel を入れる。
     撮像側は、 試しの束なら祖先の束の lock（撮像側自身の行を外した物）の後に試しの wheel を、 Product Release の束なら束の lock
     （撮像側自身の行も hash で）を入れる。 最後に製品のパッケージを依存なしの editable で。"""
     ia = p["sides"][IA_KEY]
@@ -2370,8 +2528,11 @@ def create_try(name: str, venv: Path, python: str, p: dict, repo: Path, run) -> 
     py = venv / "bin" / "python"
     if name == "ai":
         pdm = p["sides"][PDM_KEY]
-        run(_pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links", str(pdm["release"] / "wheelhouse"),
-                                      f"{PDM_DIST}[web]=={pdm['data']['version']}"])
+        if pdm.get("deps") is not None:
+            run(_deps_install(py, pdm["bundle"] / TRY_DEPS_DIR, deps_lock(venv, pdm)))
+        else:
+            run(_pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links",
+                                          str(pdm["release"] / "wheelhouse"), f"{PDM_DIST}[web]=={pdm['data']['version']}"])
         if pdm["mode"] == "try":
             run(_try_install(py, try_lock(venv, pdm)))
     if ia["mode"] == "try":
@@ -2436,7 +2597,7 @@ def verify_try(name: str, venv: Path, p: dict, repo: Path, run) -> "list[str]":
     if name == "ai":
         pdm = p["sides"][PDM_KEY]
         sides.append(pdm)
-        for dist, ver in wheel_versions(pdm["release"] / "wheelhouse").items():
+        for dist, ver in pdm_versions(pdm).items():
             if dist != PDM_DIST and dist in have and have[dist] != ver:
                 bad.append(f"配布物の {dist} {ver} が、 入っている版（{have[dist]}）と違います（lock のままでない）")
         for why in unmet(py, PDM_DIST, "web", run):
@@ -2496,8 +2657,14 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
                       "まだ置いていません（--check なので写しません）" if opts.check else "照らしたので wheelhouse/try/ に写します")
             say(f"{CORES[key]}: {s['pin'][:12]}（{p['source'][key]}）→ 試しの束 {s['bundle'].name}（{s['version']}。 SHA256SUMS を"
                 f" --try-sums の値と照らしました。 {where_}）")
-            say(f"  依存は祖先の Product Release の束から: {s['release']}（{s['data']['tag']}。 {s['record']['base']['ahead']} commit"
-                " 前。 SHA256SUMS を try.json の base と照らしました）")
+            if s.get("deps") is not None:
+                say(f"  依存は試しの束の {TRY_DEPS_DIR}/ から（commit の {TRY_DEPS_LOCK} の {len(s['deps'])} 個。 Python"
+                    f" {s['record']['deps']['python']}。 hash を lock と照らしました）。 祖先の Product Release の束 {s['release']}"
+                    f"（{s['data']['tag']}。 {s['record']['base']['ahead']} commit 前。 SHA256SUMS を try.json の base と照らしました）は、"
+                    " 組合せの照らしにだけ使います")
+            else:
+                say(f"  依存は祖先の Product Release の束から: {s['release']}（{s['data']['tag']}。 {s['record']['base']['ahead']}"
+                    " commit 前。 SHA256SUMS を try.json の base と照らしました）")
         else:
             say(f"{CORES[key]}: {s['pin'][:12]}（{p['source'][key]}）→ Product Release の束 {s['release']}（{s['data']['tag']}）")
     if p["lock"] is not None:

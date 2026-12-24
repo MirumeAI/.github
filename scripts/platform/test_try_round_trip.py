@@ -70,10 +70,11 @@ class RoundTrip(tmtb.Base):
                                           encoding="utf-8")
         return rel, TMV.write_sums(rel)
 
-    def engine_release(self, pdm_sums: str) -> "tuple[Path, str]":
-        """撮像側の Product Release の束をまねた物（v0.1.0。 release.json の commit は後で書く）と、 その SHA256SUMS の sha256。"""
+    def engine_release(self, pdm_sums: str, python: str = "3.10.20") -> "tuple[Path, str]":
+        """撮像側の Product Release の束をまねた物（v0.1.0。 release.json の commit は後で書く。 build.python は python）と、 その
+        SHA256SUMS の sha256。"""
         rel = TMV.ia_bundle(self.case / "wheelhouse" / "gdm-inspection-engine" / "v0.1.0", "0" * 40, tag="v0.1.0",
-                            version="0.1.0")
+                            version="0.1.0", python=python)
         return rel, MV.check_sums(rel)
 
     def set_release(self, rel: Path, commit: str, pdm_sums: "str | None" = None) -> None:
@@ -96,9 +97,9 @@ class RoundTrip(tmtb.Base):
             "schema_version: 1\n" + "".join(f"{k}: {v}\n" for k, v in dev.items()), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, capture_output=True, env=tmtb.ENV)
 
-    def fake_python(self) -> str:
-        py = self.base / "python3.10"
-        py.write_text("#!/bin/sh\necho 3 10 20\n", encoding="utf-8")
+    def fake_python(self, version: str = "3 10 20") -> str:
+        py = self.base / "python-venvs"
+        py.write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
         py.chmod(0o755)
         return str(py)
 
@@ -109,7 +110,7 @@ class RoundTrip(tmtb.Base):
         self.assertEqual(lines["commit"], commit)
         return lines["try_bundle"], lines["sha256sums_sha256"]
 
-    def venvs(self, *args: str) -> "tuple[int, str, str, list]":
+    def venvs(self, *args: str, python: str = "3 10 20") -> "tuple[int, str, str, list]":
         made = []
 
         def make(log):
@@ -118,7 +119,7 @@ class RoundTrip(tmtb.Base):
             return r
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
-            rc = MV.main(["--python", self.fake_python(), "--try", "--try-from", str(self.out), *args], repo=self.repo,
+            rc = MV.main(["--python", self.fake_python(python), "--try", "--try-from", str(self.out), *args], repo=self.repo,
                          make_runner=make)
         return rc, o.getvalue(), e.getvalue(), [c for r in made for c in r.calls]
 
@@ -179,6 +180,80 @@ class RoundTrip(tmtb.Base):
         mark = json.loads((self.case / ".venvs" / "try" / "ai" / MV.MARK).read_text(encoding="utf-8"))
         self.assertEqual((mark["gdm_inspection_try"], mark["gdm_inspection_try_version"], mark["gdm_inspection_release"]),
                          (name, tmtb.VERSION, "v0.1.0"))
+
+    def test_a_gdm_bundle_with_deps_is_placed_and_installed(self):
+        """依存を載せた判定側の束（#642。 3.12 の lock の commit と 3.10 の祖先の Release）: 作る側が載せた lock の写しと deps/ を、
+        受ける側が照らして置き、 判定の venv を 3.12 で、 依存を束の deps/ から lock の hash で入れる（祖先の束から入れない）。"""
+        pdm_rel, pdm_sums = self.pdm_release()
+        tree, commit = self.core(mtb.GDM, release={"sha256sums_sha256": pdm_sums},
+                                 try_files={"requirements-lock.txt": tmtb.lock_text(tmtb.DEPS_312)})
+        self.set_release(pdm_rel, self.c1)
+        pdm_sums = TMV.write_sums(pdm_rel)
+        eng_rel, eng_sums = self.engine_release(pdm_sums, python="3.12.20")
+        self.set_release(eng_rel, "e" * 40, pdm_sums)
+        self.py_answer, self.gdm_tags = "3.12.9", "cp312-cp312-linux_x86_64"
+        name, anchor = self.make_bundle(tree, commit)
+        self.product("e" * 40, self.c1, {"gdm_inspection": commit}, eng_sums)
+        rc, out, err, calls = self.venvs("--try-sums", f"gdm_inspection={anchor}", "--only", "ai", python="3 12 9")
+        self.assertEqual(rc, 0, out + err)
+        placed = self.check_placed(name)
+        record = json.loads((placed / "try.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["schema_version"], record["deps"]["python"]), (2, "3.12"))
+        ai = [c for c in calls if c[0].endswith("/try/ai/bin/python") and "install" in c]
+        self.assertEqual(ai[0][ai[0].index("--find-links") + 1], str(placed / "deps"))
+        self.assertEqual(sorted(Path(ai[0][-1]).read_text(encoding="utf-8").splitlines()),
+                         sorted(f"{n}=={v} --hash=sha256:{d}"
+                                for _, n, v, d in mtb.read_deps_lock((placed / "requirements-lock.txt").read_bytes(), "lock")))
+        self.assertTrue(ai[1][-1].endswith(MV.TRY_LOCKS["gdm_inspection"]))
+        self.assertFalse([a for c in ai for a in c if a.startswith("mirumeai-gdm-inspection[web]")])
+        mark = json.loads((self.case / ".venvs" / "try" / "ai" / MV.MARK).read_text(encoding="utf-8"))
+        self.assertEqual((mark["python"], mark["gdm_inspection_try"]), ("3.12.9", name))
+
+
+class TheTwoToolsReadTheLockAlike(unittest.TestCase):
+    """依存の lock の読み方（#642）: 試しの束を作る道具と開発の venv の道具が、 同じ lock に同じ答え（組の並びか、 断るか）を出し、
+    lock の行の形・abi の札の読み方・名前の正規化・束の中の名前と形の版が同じ。"""
+
+    GOOD = tmtb.lock_text(tmtb.DEPS_312)
+
+    def answers(self, data: bytes):
+        out = []
+        for read, error in ((mtb.read_deps_lock, mtb.Refuse), (MV.read_deps_lock, MV.Stop)):
+            try:
+                out.append(read(data, "lock"))
+            except error:
+                out.append("断る")
+        return out
+
+    def test_same_answers(self):
+        torch = "torch-2.10.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl"
+        texts = [self.GOOD, self.GOOD.rstrip("\n"), self.GOOD.replace("\n\n", "\n"), self.GOOD + "\n",
+                 tmtb.lock_text(tmtb.DEPS_312, head="--trusted-host example.invalid"),
+                 tmtb.lock_text(tmtb.DEPS_312, head="--index-url http://example.invalid/simple"),
+                 tmtb.lock_text(tmtb.DEPS_312, head="# note.whl"), tmtb.lock_text(tmtb.DEPS_312, head="-r other.txt"),
+                 tmtb.lock_text(tmtb.DEPS_312, entry=lambda r: r[:2]),
+                 tmtb.lock_text(tmtb.DEPS_312, entry=lambda r: [r[0], r[1].replace("==", "===", 1), r[2]]),
+                 tmtb.lock_text(tmtb.DEPS_312, entry=lambda r: [r[0], r[1], r[2].upper()]),
+                 tmtb.lock_text(tmtb.DEPS_312, entry=lambda r: [r[0], r[1].replace(" \\", ""), r[2]]),
+                 self.GOOD.replace("torch==2.10.0+cu128", "torch==2.10.0"),
+                 self.GOOD.replace(f"# {torch}", "# torch-2.10.0+cu128.whl"),
+                 tmtb.lock_text({**tmtb.DEPS_312, "numpy-2.2.7-cp312-cp312-manylinux_2_17_x86_64.whl": b"n"}),
+                 tmtb.lock_text({}), b"\xff".decode("latin-1")]
+        answers = [self.answers(t.encode("utf-8") if t != "\xff" else b"\xff") for t in texts]
+        for text, (made, read) in zip(texts, answers):
+            with self.subTest(text=text[-120:]):
+                self.assertEqual(made, read)
+        self.assertEqual(answers[0][0], answers[1][0])                     # 最後の改行の有無は組を変えない
+        self.assertEqual(len(answers[0][0]), len(tmtb.DEPS_312))
+        self.assertEqual([a[0] == "断る" for a in answers],
+                         [False] * 4 + [True] * 13)
+
+    def test_same_rules(self):
+        names = ("DEPS_WHEEL", "DEPS_PIN", "DEPS_HASH", "DEPS_INDEX", "abi_pythons", "normalize")
+        self.assertEqual(TMV.top_defs(ROOT / "scripts" / "platform" / "make_try_bundle.py", names),
+                         TMV.top_defs(ROOT / "dev" / "make_venvs.py", names))
+        self.assertEqual((mtb.DEPS_LOCK, mtb.DEPS_DIR, mtb.DEPS_SCHEMA, mtb.SCHEMA),
+                         (MV.TRY_DEPS_LOCK, MV.TRY_DEPS_DIR, MV.TRY_DEPS_SCHEMA, MV.TRY_SCHEMA))
 
 
 if __name__ == "__main__":

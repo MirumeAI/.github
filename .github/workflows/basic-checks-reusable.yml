@@ -63,6 +63,16 @@ on:
         type: boolean
         required: false
         default: false
+      run-product-tests:
+        description: "製品のパッケージの試験（呼び出し側の tests/product/）を、 versions.yaml が選んだ Core の約束の配布物と、 撮像側の束の Web の lock の依存を入れた venv で、 checks の後に流すか。 約束の配布物の在る版（v0.25.0 から）を選んだ顧客 Repository だけで true にする。 入れる物は、 正本の検査の道具が案件のフォルダの wheelhouse/ の Product Release の束を versions.yaml の sha256sums_sha256 から照らして job に渡す（GitHub Actions では渡す物が無いので落ちる）。 #648"
+        type: boolean
+        required: false
+        default: false
+      product-python-version:
+        description: "製品のパッケージの試験の Python。 選んだ Core の束の build.python と同じ版にする（違えば正本の検査の道具が落とす。 v0.26.0 は 3.12）。 既定は python-version の既定と同じ 3.10（製品の job を有効にしない呼び出し側に、 別の版の Python を求めない）。 #648"
+        type: string
+        required: false
+        default: "3.10"
 
 permissions:
   contents: read
@@ -253,3 +263,42 @@ jobs:
           CANONICAL_ROOT: ${{ github.workspace }}/validators
           CALLER_REPOSITORY: ${{ github.repository }}
         run: python validators/scripts/ci/guard_test_scope.py validators/scripts/ci/test_guard_main.sh
+
+  # **製品のパッケージの試験**（呼び出し側の tests/product/。 #648。 MirumeAI/.github#648 の 2026-12-25 の利用者の決定 58-1-a〜58-6-a）。
+  # 前は各顧客 Repository の workflow の job が Python 3.10 で PyYAML だけを入れて流していた（Core の形とは照らしていない）。
+  # ここに移して、 入れ方と照らしの直しを 1 か所にする（58-2-a）。 run-product-tests を true にした呼び出し側だけで、 守りの
+  # 検査（checks）の後に流す（手元の正本の検査は、 待ち合わせの無い job を同時に流すので、 先に流すと PR のコードが守りの
+  # 検査と同じ時に動く）。
+  # 入れる物（選んだ Core の約束の配布物と、 撮像側の束の Web の lock から撮像側自身の行を除いた依存）は、 正本の検査の道具
+  # （scripts/ci/run_required_verification.py）が、 段の前に案件のフォルダの wheelhouse/ の Product Release の束を versions.yaml の
+  # sha256sums_sha256 から照らし、 照らした物だけを job の置き場に写して、 hash つきの lock とともに MIRUME_CONTRACT_HOUSE で
+  # 渡す（案件のフォルダの道は渡さない）。 照らせなければ道具が段の前で落とし、 ここの段は流れない。 index と網を使わず、
+  # wheel だけを、 lock の hash で、 依存を足さずに入れ、 入れた物の依存が揃っていることを pip check で照らす。 Python は選んだ
+  # 束の build.python と同じ版にする（product-python-version。 違えば道具が落とす。 58-5-a）。 GitHub Actions では渡す物が無い
+  # ので落ちる（飛ばして通さない）。
+  product:
+    if: ${{ inputs.run-product-tests }}
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.product-python-version }}
+
+      - name: 約束の配布物と依存を入れる（照らした置き場の hash つきの lock から。 index を使わない）
+        run: |
+          if [ -z "${MIRUME_CONTRACT_HOUSE:-}" ] || [ ! -f "$MIRUME_CONTRACT_HOUSE/lock.txt" ]; then
+            echo "約束の配布物の置き場が渡されていません（正本の検査の道具が束を照らしてから渡す。 GitHub Actions では流せない）"
+            exit 1
+          fi
+          python -m pip install --isolated --no-index --only-binary=:all: --require-hashes --no-deps \
+            --find-links "$MIRUME_CONTRACT_HOUSE" -r "$MIRUME_CONTRACT_HOUSE/lock.txt"
+
+      - name: 入れた物の依存が揃っているか
+        run: python -m pip check
+
+      - name: 製品のパッケージの試験
+        run: python -m unittest discover -s tests/product -v

@@ -39,6 +39,8 @@ schema 4 は、 製品が使う Core の組（`core_set`）を宣言し、 そ�
                       撮像側を選ばずに PDM だけを選んでいる
                       配布物の束の hash（sha256sums_sha256）・本体の wheel の sha256（wheel_sha256）が
                       64 桁の小文字の 16 進でない・未選択の Core に書いてある（#204。どちらも任意）
+                      約束の配布物の在る版（v0.25.0 から）を選んだ外観検査の Core に sha256sums_sha256 が無い
+                      （その版では必須。 正本の検査が製品の job に入れる約束の配布物を、 この値から照らす。 #648）
 
 根の `versions.dev.yaml`（任意。開発中に使う Core の commit）も見る（#153）。
 **System Release は参照しない**ので、 開発の版は配置に流れない。 Core の鍵は versions.yaml の
@@ -274,6 +276,13 @@ HEX64_RE = re.compile(r"[0-9a-f]{64}")
 #: 記録 `releases/vX.Y.Z.json` と撮像側の lock の同じ名前の鍵と同じ値。 そこから写す）。 据え付けの入れ方が、 束と wheel を
 #: この値と照らしてから、 index を使わずに入れる（無い・違うときは入れずに止める）
 VERSIONS_HASHES = ("sha256sums_sha256", "wheel_sha256")
+#: 約束の配布物（Core の公開の面の型だけを持つ小さな wheel）の在る最初の版と、 その版から `sha256sums_sha256` を必須にする
+#: Core の節の鍵（外観検査の組の 2 つ。 両 Core の束に `contract/` が在るのは v0.25.0 から。 #648。 MirumeAI/.github#648 の
+#: 2026-12-25 の利用者の決定 58-4-a）。 正本の検査（run_required_verification.py）が、 製品の job に入れる約束の配布物を、 この
+#: 値 → 束の SHA256SUMS → wheel の順に照らす（錨が無いと照らせない）。 版は正本の検査の道具の CONTRACT_SINCE と同じ（試験が
+#: 照らす）。 これより前の版と、 マシンビジョンの組の Core は今までどおり任意
+CONTRACT_SINCE = (0, 25, 0)
+CONTRACT_KEYS = ("gdm_inspection_engine", "gdm_inspection")
 
 #: 配置の記録 schema 2 の機体の記号（中立。 IP・製造番号・装置名を書かない）と記録の ID。
 MACHINE_RE = re.compile(r"[A-Z][A-Z0-9]{1,7}")
@@ -931,6 +940,13 @@ def _check_versions(p: Path, errors: list, notes: list, yaml) -> None:
         else:
             chosen[key] = (tag, commit)
             chosen_hashes[key] = {h: node[h] for h in hashes if _sha256_ok(node[h])}
+            # 約束の配布物の在る版は、 束の SHA256SUMS の sha256 が要る（照らしの錨。 #648 の決定 58-4-a）
+            if (key in CONTRACT_KEYS and tuple(int(x) for x in tag[1:].split(".")) >= CONTRACT_SINCE
+                    and "sha256sums_sha256" not in node):
+                errors.append(f"versions.yaml: {key} の {tag} は約束の配布物の在る版"
+                              f"（v{'.'.join(map(str, CONTRACT_SINCE))} から）なので、 sha256sums_sha256（Product Release の"
+                              f"束の SHA256SUMS の sha256。 Core の記録 releases/{tag}.json から写す）を書きます（正本の検査が、"
+                              " 製品の試験に入れる約束の配布物をこの値から照らす。 #648）")
     for key, first in NEEDS_CORE.items():
         if key in chosen and first not in chosen:
             errors.append(f"versions.yaml: {first} を選ばずに {key} だけを選べません（{key} は {first} 無しで動きません。 #351）")

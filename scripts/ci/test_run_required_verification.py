@@ -4976,5 +4976,438 @@ class CanonicalPinTest(E2E):
             R._unlock_tree(base)
 
 
+# ------------------------------------------------------------------ 約束の配布物（#648）
+def _sha(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def _wheel(path: Path, name: str, version: str, module: str, requires: tuple = ()) -> bytes:
+    """pip が入れられる小さな純 Python の wheel（作り物。 名前の module 1 つと dist-info だけ）を作り、 中身を返す。"""
+    import base64
+    import hashlib
+    import zipfile
+    info = f"{name.replace('-', '_')}-{version}.dist-info"
+    files = {f"{module}/__init__.py": f"NAME = {name!r}\n".encode(),
+             f"{info}/METADATA": ("Metadata-Version: 2.1\n" f"Name: {name}\n" f"Version: {version}\n"
+                                  + "".join(f"Requires-Dist: {r}\n" for r in requires)).encode(),
+             f"{info}/WHEEL": b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    record = "".join(f"{k},sha256={base64.urlsafe_b64encode(hashlib.sha256(v).digest()).rstrip(b'=').decode()},{len(v)}\n"
+                     for k, v in files.items()) + f"{info}/RECORD,,\n"
+    files[f"{info}/RECORD"] = record.encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return path.read_bytes()
+
+
+#: 作り物の束の名前（Core の名前のほかは一般の名前）
+_ENGINE_CONTRACT = "mirumeai_gdm_inspection_engine_contract-{v}-py3-none-any.whl"
+_GDM_CONTRACT = "mirumeai_gdm_inspection_contract-{v}-py3-none-any.whl"
+_ENGINE_WHEEL = "mirumeai_gdm_inspection_engine-{v}-py3-none-any.whl"
+_DEP_WHEEL = "example_dep-1.0-py3-none-any.whl"
+_EC, _GC = "e1" * 20, "c2" * 20       # 数字だけの 40 桁は YAML が数と読むので、 16 進の字を混ぜる
+
+
+def _seal(bundle: Path) -> str:
+    """束の SHA256SUMS を、 載せる物（SHA256SUMS と release.json のほかの普通のファイル）から書き直し、 release.json の
+    sha256sums_sha256 を合わせる。 SHA256SUMS の sha256 を返す。"""
+    rels = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")
+                  if p.is_file() and not p.is_symlink() and p.name not in ("SHA256SUMS", "release.json"))
+    data = "".join(f"{_sha((bundle / r).read_bytes())}  {r}\n" for r in rels).encode()
+    (bundle / "SHA256SUMS").write_bytes(data)
+    rj = bundle / "release.json"
+    if rj.exists():
+        rec = json.loads(rj.read_text(encoding="utf-8"))
+        rec["sha256sums_sha256"] = _sha(data)
+        rj.write_text(json.dumps(rec), encoding="utf-8")
+    return _sha(data)
+
+
+def _bundles(house: Path, py: str = PYVER, tag: str = "v0.26.0", requires: tuple = ()) -> dict:
+    """作り物の束 2 つ（撮像側と判定側。 `house` は案件のフォルダの wheelhouse/ に当たる）。 撮像側の束は約束の配布物・Web の
+    lock・依存の wheel 1 つ・撮像側自身の wheel、 判定側の束は約束の配布物。 返すのは versions.yaml の値（鍵 → (tag, commit,
+    sha256sums_sha256)）。"""
+    v = tag[1:]
+    eng = house / "gdm-inspection-engine" / tag
+    gdm = house / "gdm-inspection" / tag
+    ec = _wheel(eng / "contract" / _ENGINE_CONTRACT.format(v=v), "mirumeai-gdm-inspection-engine-contract", v,
+                "example_engine_contract", requires)
+    dep = _wheel(eng / "wheelhouse" / _DEP_WHEEL, "example-dep", "1.0", "example_dep")
+    own = _wheel(eng / "wheelhouse" / _ENGINE_WHEEL.format(v=v), "mirumeai-gdm-inspection-engine", v, "example_engine_body")
+    (eng / "requirements-web.lock").write_text(
+        f"# 作り物の Web の lock\nexample-dep==1.0 --hash=sha256:{_sha(dep)}\n"
+        f"mirumeai-gdm-inspection-engine=={v} --hash=sha256:{_sha(own)}\n", encoding="utf-8")
+    gc = _wheel(gdm / "contract" / _GDM_CONTRACT.format(v=v), "mirumeai-gdm-inspection-contract", v, "example_gdm_contract")
+    out = {}
+    for key, b, commit, wheel, data in (("gdm_inspection_engine", eng, _EC, _ENGINE_CONTRACT, ec),
+                                        ("gdm_inspection", gdm, _GC, _GDM_CONTRACT, gc)):
+        (b / "release.json").write_text(json.dumps(
+            {"schema_version": 1, "tag": tag, "commit": commit, "version": v,
+             "contract": {"wheel": wheel.format(v=v), "wheel_sha256": _sha(data)}, "build": {"python": f"{py}.1"}}),
+            encoding="utf-8")
+        out[key] = (tag, commit, _seal(b))
+    return out
+
+
+def _versions_text(chosen: dict) -> str:
+    """versions.yaml（形の版 3）。 chosen は鍵 → (tag, commit, sha256sums_sha256 か None)。"""
+    text = "schema_version: 3\n"
+    for key, repo in (("gdm_inspection_engine", "MirumeAI/GDM-inspection-engine"), ("gdm_inspection", "MirumeAI/GDM-inspection")):
+        tag, commit, sums = chosen.get(key, (None, None, None))
+        text += (f"\n{key}:\n  repository: {repo}\n  tag: {tag or 'null'}\n  commit: {commit or 'null'}\n"
+                 + (f"  sha256sums_sha256: {sums}\n" if sums else ""))
+    return text
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@unittest.skipIf(R.yaml is None, "PyYAML が要る（CI では先の段で入れる）")
+class ContractHouseTest(unittest.TestCase):
+    """**約束の配布物と依存を、 versions.yaml の sha256sums_sha256 から照らし、 照らした物だけを写す**（#648。
+    MirumeAI/.github#648 の 2026-12-25 の利用者の決定 58-1-a〜58-5-a）。 照らせなければ入れずに止め、 文に束の置き場の道を出さない。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        # 束の置き場の道に入る印（案件のフォルダの名前に当たる。 文に出さない）
+        self.house = self.root / "case-folder-marker-x7" / "wheelhouse"
+        self.chosen = _bundles(self.house)
+        self.eng = self.house / "gdm-inspection-engine" / "v0.26.0"
+        self.gdm = self.house / "gdm-inspection" / "v0.26.0"
+        self.n = 0
+
+    def build(self, versions: "str | None" = None, house: "Path | None | str" = "default", python: str = PYVER):
+        self.n += 1
+        dest = self.root / f"job-{self.n:02d}" / R.CONTRACT_DIR
+        dest.parent.mkdir()
+        got = R._contract_house(_versions_text(self.chosen) if versions is None else versions,
+                                self.house if house == "default" else house, python, dest)
+        return got, dest
+
+    def refused(self, words: str, **kw) -> str:
+        with self.assertRaises(R.ContractError) as cm:
+            self.build(**kw)
+        msg = str(cm.exception)
+        self.assertIn(words, msg)
+        self.assertNotIn("case-folder-marker-x7", msg, "束の置き場の道を文に出さない")
+        return msg
+
+    def test_the_checked_files_and_a_hashed_lock_are_written(self):
+        got, dest = self.build()
+        v = "0.26.0"
+        self.assertEqual(sorted(p.name for p in dest.iterdir()),
+                         sorted([R.CONTRACT_LOCK, _ENGINE_CONTRACT.format(v=v), _GDM_CONTRACT.format(v=v), _DEP_WHEEL]),
+                         "撮像側自身の wheel と、 束のほかの物は写さない")
+        lock = (dest / R.CONTRACT_LOCK).read_text(encoding="utf-8")
+        rows = [ln for ln in lock.splitlines() if not ln.startswith("#")]
+        self.assertEqual(sorted(ln.split(" ")[0] for ln in rows),
+                         ["example-dep==1.0", f"mirumeai-gdm-inspection-contract=={v}",
+                          f"mirumeai-gdm-inspection-engine-contract=={v}"])
+        for ln in rows:
+            name = [p.name for p in dest.iterdir() if p.name.startswith(ln.split("==")[0].replace("-", "_") + "-")]
+            self.assertEqual(len(name), 1, ln)
+            self.assertEqual(ln.split("--hash=sha256:")[1], _sha((dest / name[0]).read_bytes()))
+        for p in dest.iterdir():
+            self.assertFalse(p.is_symlink())
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode) & 0o022, 0)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), R.JOB_DIR_MODE)
+        self.assertNotEqual((dest / _DEP_WHEEL).stat().st_ino, (self.eng / "wheelhouse" / _DEP_WHEEL).stat().st_ino,
+                            "新しく写す（job が書き換えても束は変わらない）")
+        self.assertEqual(got["cores"], [("GDM-inspection-engine", "v0.26.0", self.chosen["gdm_inspection_engine"][2][:12]),
+                                        ("GDM-inspection", "v0.26.0", self.chosen["gdm_inspection"][2][:12])])
+        self.assertEqual(got["deps"], 1)
+        note = R._contract_note(got)
+        self.assertEqual(note, f"約束の配布物 GDM-inspection-engine v0.26.0 SHA256SUMS {self.chosen['gdm_inspection_engine'][2][:12]}"
+                               f"／GDM-inspection v0.26.0 SHA256SUMS {self.chosen['gdm_inspection'][2][:12]}")
+
+    def test_only_the_engine_may_be_chosen(self):
+        """判定側を選ばない（未選択）ときは、 撮像側の約束の配布物と依存だけ。"""
+        self.chosen.pop("gdm_inspection")
+        got, dest = self.build()
+        self.assertEqual([c[0] for c in got["cores"]], ["GDM-inspection-engine"])
+        self.assertNotIn(_GDM_CONTRACT.format(v="0.26.0"), [p.name for p in dest.iterdir()])
+
+    def test_the_anchor_and_the_record_must_match(self):
+        """錨（versions.yaml の sha256sums_sha256）と SHA256SUMS、 release.json の食い違いの照らし（tag・commit・
+        contract.wheel_sha256・build.python）のどれに外れても、 入れずに止める。"""
+        eng = self.chosen["gdm_inspection_engine"]
+        self.chosen["gdm_inspection_engine"] = (eng[0], eng[1], "f" * 64)
+        self.refused("SHA256SUMS の sha256")
+        self.chosen["gdm_inspection_engine"] = (eng[0], eng[1], None)
+        self.refused("sha256sums_sha256（64 桁")
+        self.chosen["gdm_inspection_engine"] = eng
+        self.refused("製品の job の Python 3.99 と違います", python="3.99")
+        rj = self.gdm / "release.json"
+        orig = rj.read_text(encoding="utf-8")
+        for label, change, words in (
+                ("tag", {"tag": "v0.26.1"}, "tag・commit が versions.yaml と違います"),
+                ("commit", {"commit": "d3" * 20}, "tag・commit が versions.yaml と違います"),
+                ("contract.wheel_sha256", {"contract": {"wheel": _GDM_CONTRACT.format(v="0.26.0"), "wheel_sha256": "e" * 64}},
+                 "contract.wheel_sha256 が SHA256SUMS と違います"),
+                ("contract が無い", {"contract": None}, "約束の配布物（contract.wheel）がありません"),
+                ("build.python が無い", {"build": {}}, "build.python（X.Y.Z）がありません"),
+                ("sha256sums_sha256", {"sha256sums_sha256": "d" * 64}, "release.json の sha256sums_sha256 が SHA256SUMS と違います")):
+            with self.subTest(label):
+                rj.write_text(json.dumps({**json.loads(orig), **change}), encoding="utf-8")
+                self.refused(words)
+        rj.write_text(orig, encoding="utf-8")
+        self.build()
+
+    def test_files_that_differ_from_the_sums_are_not_given(self):
+        """SHA256SUMS に載った後に変わった約束の配布物・依存の wheel・lock は、 写したバイトの照らしで止める。"""
+        for label, rel, words in (("約束の配布物", f"contract/{_ENGINE_CONTRACT.format(v='0.26.0')}", "の sha256 が SHA256SUMS と違います"),
+                                  ("依存の wheel", f"wheelhouse/{_DEP_WHEEL}", "の sha256 が SHA256SUMS と違います"),
+                                  ("Web の lock", "requirements-web.lock", "requirements-web.lock の sha256 が SHA256SUMS と違います")):
+            with self.subTest(label):
+                p = self.eng / rel
+                orig = p.read_bytes()
+                p.write_bytes(orig + b"\n")
+                self.refused(words)
+                p.write_bytes(orig)
+
+    def test_the_lock_gives_every_dependency_but_the_engine_itself(self):
+        """依存の組は撮像側の束の Web の lock から撮像側自身の行を除いた全部（決定 58-3-a）。 撮像側自身の行が無い・ほかの Core の
+        配布物の行・形の違う行・2 度出る名前・束に無い wheel は止める。"""
+        lock = self.eng / "requirements-web.lock"
+        orig = lock.read_text(encoding="utf-8")
+        own = [ln for ln in orig.splitlines() if ln.startswith("mirumeai-gdm-inspection-engine==")][0]
+        dep = [ln for ln in orig.splitlines() if ln.startswith("example-dep==")][0]
+        for label, text, words in (
+                ("撮像側自身の行が無い", orig.replace(own + "\n", ""), "撮像側自身（mirumeai-gdm-inspection-engine）の行がありません"),
+                ("ほかの Core の配布物", orig + f"mirumeai-gdm-inspection==0.26.0 --hash=sha256:{'a' * 64}\n", "Core の配布物"),
+                ("約束の配布物を lock に", orig + f"mirumeai-gdm-inspection-contract==0.26.0 --hash=sha256:{'a' * 64}\n",
+                 "Core の配布物"),
+                ("形の違う行", orig + "-e ./somewhere\n", "の形が違います"),
+                ("2 度出る名前", orig + dep.replace("example-dep", "Example_Dep") + "\n", "が 2 度あります"),
+                ("束に無い wheel", orig + f"other-dep==2.0 --hash=sha256:{'b' * 64}\n", "の hash の wheel がありません"),
+                ("名前の違う wheel", orig.replace("example-dep==1.0", "another-dep==1.0"), "の名前か版が")):
+            with self.subTest(label):
+                lock.write_text(text, encoding="utf-8")
+                self.chosen["gdm_inspection_engine"] = (*self.chosen["gdm_inspection_engine"][:2], _seal(self.eng))
+                self.refused(words)
+        lock.write_text(orig, encoding="utf-8")
+        self.chosen["gdm_inspection_engine"] = (*self.chosen["gdm_inspection_engine"][:2], _seal(self.eng))
+        self.build()
+
+    def test_places_and_links_outside_the_bundle_are_refused(self):
+        """読むのは `<置き場>/<Core の置き場>/<タグ>/` の下だけ。 リンク・リンクを通る道・SHA256SUMS の道の外への形は断る。"""
+        outside = self.root / "outside.whl"
+        target = self.eng / "contract" / _ENGINE_CONTRACT.format(v="0.26.0")
+        outside.write_bytes(target.read_bytes())
+        target.unlink()
+        target.symlink_to(outside)
+        self.refused("リンク")
+        target.unlink()
+        shutil.copyfile(outside, target)
+        sums = self.eng / "SHA256SUMS"
+        orig = sums.read_text(encoding="utf-8")
+        for label, line in (("..", f"{'a' * 64}  ../x.whl\n"), ("絶対の道", f"{'a' * 64}  /x.whl\n"),
+                            ("2 度", orig.splitlines()[0] + "\n"), ("release.json", f"{'a' * 64}  release.json\n")):
+            with self.subTest(label):
+                sums.write_text(orig + line, encoding="utf-8")
+                self.chosen["gdm_inspection_engine"] = (*self.chosen["gdm_inspection_engine"][:2], _sha(sums.read_bytes()))
+                self.refused("SHA256SUMS の")
+        sums.write_text(orig, encoding="utf-8")
+
+    def test_without_a_bundle_or_a_version_with_the_contract_nothing_is_given(self):
+        """束が無い・置き場が無い・約束の配布物の在る版を選んでいないときは、 入れずに止める（飛ばして通さない）。"""
+        self.refused("Product Release の束の置き場がありません", house=None)
+        shutil.rmtree(self.gdm)
+        self.refused("GDM-inspection v0.26.0 の束が置き場にありません（wheelhouse の gdm-inspection/v0.26.0/）")
+        old = {k: ("v0.24.0", v[1], v[2]) for k, v in self.chosen.items()}
+        self.refused("約束の配布物の在る版（v0.25.0 から）がありません", versions=_versions_text(old))
+        self.refused("撮像側（gdm_inspection_engine）に約束の配布物の在る版を選んでいない",
+                     versions=_versions_text({"gdm_inspection_engine": old["gdm_inspection_engine"],
+                                              "gdm_inspection": self.chosen["gdm_inspection"]}))
+        with self.assertRaises(R.ContractError) as cm:
+            R._contract_house(None, self.house, PYVER, self.root / "unused")
+        self.assertIn("head に versions.yaml がありません", str(cm.exception))
+
+    def test_the_default_place_is_next_to_the_clone(self):
+        """既定の置き場は、 検査する clone の隣の wheelhouse/（案件のフォルダの直下の clone のとき）。 無ければ無し。"""
+        case = self.root / "case"
+        (case / "repo").mkdir(parents=True)
+        a = types.SimpleNamespace(wheelhouse=None, target=case / "repo")
+        self.assertIsNone(R._wheelhouse(a))
+        (case / "wheelhouse").mkdir()
+        self.assertEqual(R._wheelhouse(a), case / "wheelhouse")
+        a.wheelhouse = str(self.house)
+        self.assertEqual(R._wheelhouse(a), self.house)
+
+    def test_the_forms_are_those_of_the_dev_venv_tool_and_the_record_check(self):
+        """lock と SHA256SUMS の行・build.python の形・束の置き場と本体の配布物の名前は、 開発の venv の道具と同じ（写して二重に
+        持つ組なので、 ずれたら落ちる）。 約束の配布物の在る最初の版と Core は、 版の記録の照らしと同じ。"""
+        root = HERE.parents[1]
+        if not (root / "dev" / "make_venvs.py").is_file():
+            self.skipTest("開発の venv の道具の無い置き場（正本の固定の版の取り出し）")
+        mv = _load("make_venvs_for_rv", root / "dev" / "make_venvs.py")
+        rrc = _load("release_record_check_for_rv", HERE / "release_record_check.py")
+        self.assertEqual(R._LOCK_LINE.pattern, mv.LOCK_LINE.pattern)
+        self.assertEqual(R._SUMS_LINE.pattern, mv.SUMS_LINE.pattern)
+        self.assertEqual(R._PY_RECORD.pattern, mv.PY_RECORD.pattern)
+        self.assertEqual(R.CONTRACT_UNLISTED, mv.SUMS_SELF)
+        self.assertEqual(list(R.CONTRACT_CORES), list(mv.CORES))
+        for key, (_repo, place, own, _contract) in R.CONTRACT_CORES.items():
+            self.assertEqual(place, mv.BUNDLE_DIRS[key][0])
+        self.assertEqual(R.CONTRACT_CORES["gdm_inspection_engine"][2], mv.IA_DIST)
+        self.assertEqual(R.CONTRACT_CORES["gdm_inspection"][2], mv.PDM_DIST)
+        self.assertEqual(R.CONTRACT_CORES["gdm_inspection_engine"][0], mv.CORES["gdm_inspection_engine"])
+        self.assertEqual(R.CONTRACT_CORES["gdm_inspection"][0], mv.CORES["gdm_inspection"])
+        self.assertEqual(R.CONTRACT_DEPS_LOCK, mv.IA_LOCKS["web"])
+        for name in ("Mirumeai_GDM.Inspection", "a-b_c.d", "X"):
+            self.assertEqual(R._dist(name), mv.normalize(name))
+        self.assertEqual(R.CONTRACT_SINCE, rrc.CONTRACT_SINCE)
+        self.assertEqual(tuple(R.CONTRACT_CORES), rrc.CONTRACT_KEYS)
+
+    def test_the_reusable_workflow_has_the_product_job(self):
+        """正本の再利用 workflow の製品の job（#648 の決定 58-2-a）: 入力で有効にし（既定は無効。 今の呼び出し側は変わらない）、
+        checks の後に、 選んだ Python で、 照らした置き場から index を使わずに hash で入れ、 pip check と製品の試験を流す。 Python の
+        入力の既定は checks の既定と同じ（有効にしない呼び出し側に別の版を求めない）。"""
+        root = HERE.parents[1]
+        wf = R._load_yaml((root / R.CONTRACT_WORKFLOW).read_text(encoding="utf-8"), "reusable")
+        inputs = wf["on"]["workflow_call"]["inputs"]
+        self.assertIs(inputs[R.CONTRACT_INPUT]["default"], False)
+        self.assertEqual(inputs["product-python-version"]["default"], inputs["python-version"]["default"])
+        job = wf["jobs"][R.CONTRACT_JOB]
+        self.assertEqual(job["if"], "${{ inputs.%s }}" % R.CONTRACT_INPUT)
+        self.assertEqual(job["needs"], "checks")
+        self.assertEqual(job["steps"][1]["with"]["python-version"], "${{ inputs.product-python-version }}")
+        runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
+        self.assertIn("--isolated --no-index --only-binary=:all: --require-hashes --no-deps", runs)
+        self.assertIn(f'--find-links "${R.CONTRACT_ENV}" -r "${R.CONTRACT_ENV}/{R.CONTRACT_LOCK}"', runs)
+        self.assertIn("python -m pip check", runs)
+        self.assertIn("python -m unittest discover -s tests/product -v", runs)
+        self.assertIn(f'if [ -z "${{{R.CONTRACT_ENV}:-}}" ]', runs, "渡されていなければ落ちる（GitHub Actions でも）")
+
+
+@unittest.skipIf(R.yaml is None, "PyYAML が要る（CI では先の段で入れる）")
+class ContractJobTest(E2E):
+    """**正本の再利用 workflow の製品の job にだけ、 照らした置き場の道 1 つを渡し、 照らせなければ PASS にしない**（#648）。
+    正本の製品の job は、 この Repository の再利用 workflow の物をそのまま使う（checks の job は、 置き場の道が渡らないことだけを
+    照らす小さな物に替える）。 束の置き場の道（案件のフォルダの名前に当たる印）は、 出力にも記録にも段の記録にも出さない。"""
+
+    MARK = "case-folder-marker-q3"
+
+    def setUp(self):
+        super().setUp()
+        self.house = self.root / self.MARK / "wheelhouse"
+
+    def canonical(self) -> Path:
+        if getattr(self, "_canon", None) is not None:
+            return self._canon
+        real = R._load_yaml((HERE.parents[1] / R.CONTRACT_WORKFLOW).read_text(encoding="utf-8"), "reusable")
+        inputs = real["on"]["workflow_call"]["inputs"]
+        wf = {"on": {"workflow_call": {"inputs": {k: inputs[k] for k in (R.CONTRACT_INPUT, "product-python-version")}}},
+              "jobs": {"checks": {"runs-on": "ubuntu-latest",
+                                  "steps": [{"run": f'test -z "${{{R.CONTRACT_ENV}:-}}"'}]},
+                       R.CONTRACT_JOB: real["jobs"][R.CONTRACT_JOB]}}
+        self._canon = _repo(self.root, {".github/workflows/basic-checks-reusable.yml": R.yaml.safe_dump(
+            wf, allow_unicode=True, sort_keys=False)}, {}, name="canonical")
+        return self._canon
+
+    def caller(self, versions: str, on: bool = True, name: str = "target") -> Path:
+        test = f'''\
+            import os
+            import unittest
+            from pathlib import Path
+
+
+            class InstalledTest(unittest.TestCase):
+                def test_the_contracts_and_the_dependency_are_installed(self):
+                    import example_dep, example_engine_contract, example_gdm_contract  # noqa: F401
+                    house = Path(os.environ["{R.CONTRACT_ENV}"])
+                    self.assertEqual(house.name, "{R.CONTRACT_DIR}")
+                    self.assertTrue(house.parent.name.startswith("job-"))
+                    self.assertNotIn("{self.MARK}", str(house))
+                    with self.assertRaises(ImportError):
+                        import example_engine_body  # noqa: F401
+            '''
+        return _repo(self.root, self.wf(f"""\
+            on: pull_request
+            jobs:
+              checks:
+                uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main
+                with:
+                  {R.CONTRACT_INPUT}: {'true' if on else 'false'}
+                  product-python-version: "{PYVER}"
+            """), {"versions.yaml": versions, "tests/product/test_installed.py": test}, name=name)
+
+    def hidden(self, p) -> None:
+        """束の置き場の道を、 出力・段ごとの記録・summary.json に出していない。"""
+        self.assertNotIn(self.MARK, p.stdout + p.stderr)
+        for f in (self.work / "logs").rglob("*"):
+            if f.is_file():
+                self.assertNotIn(self.MARK, f.read_text(encoding="utf-8", errors="replace"), f.name)
+
+    def test_the_checked_house_is_given_only_to_the_product_job(self):
+        chosen = _bundles(self.house)
+        p = self.run_it(self.caller(_versions_text(chosen)), "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"00 ok\s+約束の配布物と依存を照らして job の置き場に写す")
+        e, g = chosen["gdm_inspection_engine"][2][:12], chosen["gdm_inspection"][2][:12]
+        note = f"約束の配布物 GDM-inspection-engine v0.26.0 SHA256SUMS {e}／GDM-inspection v0.26.0 SHA256SUMS {g}"
+        record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, p.stdout)
+        self.assertIn(f"・umask 022・{note}・workflow 1・", record[0])
+        self.assertIn("・試験 1 件・", record[0])
+        self.assertIn("束の置き場: --wheelhouse で渡した物。 道は出しません", p.stdout)
+        summary = json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual([c["tag"] for c in summary["contract"]], ["v0.26.0", "v0.26.0"])
+        self.hidden(p)
+
+    def test_a_house_that_cannot_be_checked_is_never_a_pass(self):
+        chosen = _bundles(self.house)
+        eng = chosen["gdm_inspection_engine"]
+        chosen["gdm_inspection_engine"] = (eng[0], eng[1], "f" * 64)
+        p = self.run_it(self.caller(_versions_text(chosen)), "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"00 failed\s+約束の配布物と依存を照らして job の置き場に写す")
+        self.assertIn("照らせないので入れません: GDM-inspection-engine v0.26.0 の束の SHA256SUMS の sha256", p.stdout)
+        self.assertRegex(p.stdout, r"03 skipped\s+約束の配布物と依存を入れる")
+        self.assertNotIn(R.RECORD_PASS, p.stdout)
+        self.hidden(p)
+
+    def test_a_version_without_the_contract_or_without_a_place_fails(self):
+        """約束の配布物の無い版（v0.24.0 まで）を選んで製品の job を有効にした・束の置き場が無いときは落ちる（飛ばして通さない）。"""
+        old = _bundles(self.house, tag="v0.24.0")
+        p = self.run_it(self.caller(_versions_text(old)), "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("約束の配布物の在る版（v0.25.0 から）がありません", p.stdout)
+        chosen = _bundles(self.house)
+        p = self.run_it(self.caller(_versions_text(chosen), name="target2"), canonical=self.canonical())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("束の置き場: 無し（製品の job は落ちます）", p.stdout)
+        self.assertIn("Product Release の束の置き場がありません", p.stdout)
+
+    def test_pip_check_stops_a_missing_dependency(self):
+        """入れた約束の配布物が、 lock に無い依存を求めるときは pip check で落ちる。"""
+        chosen = _bundles(self.house, requires=("missing-example-dep",))
+        p = self.run_it(self.caller(_versions_text(chosen)), "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"03 ok\s+約束の配布物と依存を入れる")
+        self.assertRegex(p.stdout, r"04 failed\s+入れた物の依存が揃っているか")
+
+    def test_a_caller_that_does_not_turn_it_on_is_unchanged(self):
+        """製品の job を有効にしない呼び出し側は、 束の置き場が無くても今までどおり（何も照らさず、 何も渡さず、 何も出さない）。"""
+        p = self.run_it(self.caller(_versions_text({}), on=False), canonical=self.canonical())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("約束の配布物", p.stdout)
+        self.assertIn(f"checks/{R.CONTRACT_JOB}: 条件で流さない", p.stdout)
+
+    def test_a_wheelhouse_that_is_not_a_dir_stops_without_the_path(self):
+        p = self.run_it(self.caller(_versions_text({})), "--wheelhouse", str(self.root / self.MARK / "none"),
+                        canonical=self.canonical())
+        self.assertRefused(p, "--wheelhouse に渡した置き場が dir ではありません")
+        self.assertNotIn(self.MARK, p.stdout + p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

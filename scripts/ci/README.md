@@ -56,6 +56,13 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
   - 写すときは、作った時の一覧（道・種類・mode・大きさ・sha256・リンクの先）と全部を照らし、違えば捨てて作り直します。`__pycache__` は写さず、作った時の道は job の道に替えます。ファイルは新しく写すので、job が venv を変えても cache は変わりません
   - 作った時から 24 時間を過ぎた物は使わずに作り直し（版を書かない依存の古びを 1 日までにします）、作った後に、24 時間を過ぎた物と、使った時の新しい順に 16 を超えた物を消します（使っている物は消しません）。同じ鍵は 1 つの job だけが作り、ほかの job は作り終えるのを待って写します。写す・作る・待つ時間も段と job の時間の上限の中で数えます（上限は段と同じく、機械が混んでいる間は延ばします。#598）
   - どう使ったかは段の記録と終わりの 1 行（`venv の cache（#600）: …`）に出します。記録の行と `summary.json` は変えません
+- **製品の job（再利用 workflow の `product`。入力 `run-product-tests`）には、段の前に、選んだ Core の約束の配布物と依存を照らして渡します**（#648。MirumeAI/.github#648 の 2026-12-25 の利用者の決定 58-1-a〜58-6-a）
+  - 取り出し元は案件のフォルダの `wheelhouse/` の Product Release の束です（読むだけ）。`--wheelhouse <道>` で渡し、渡さなければ、検査する clone が案件のフォルダの直下に在るときの `<案件のフォルダ>/wheelhouse`（clone の隣の `wheelhouse/` が dir のとき）を使います。プラットフォームのセッションが顧客 Repository の検査を流すときは、利用者の承認を受けた正本の置き場（案件のフォルダの `wheelhouse/`）を読むだけで渡します（58-6-a）
+  - 道具（PR のコードの外）は、head の `versions.yaml` が約束の配布物の在る版（v0.25.0 から）を選んだ各 Core の `<wheelhouse>/<Core の置き場>/<タグ>/` を、`versions.yaml` の `sha256sums_sha256` = `SHA256SUMS` の sha256 → 約束の配布物の wheel・撮像側の Web の lock（`requirements-web.lock`）・依存の wheel の sha256 = `SHA256SUMS` の順に照らします。`release.json` の tag・commit（`versions.yaml` と同じ）・`sha256sums_sha256`・`contract.wheel_sha256`（`SHA256SUMS` と同じ）・`build.python`（製品の job の Python〔入力 `product-python-version`〕と同じ。58-5-a）は食い違いの照らしに使います。依存は撮像側の束の Web の lock から撮像側自身の行を除いた全部です（58-3-a。名前を手で並べない）。読むのは `<Core の置き場>/<タグ>/` の下だけで、リンクとリンクを通る道は断ります
+  - 照らした物だけを job の置き場（`job-NN/contract/`）に新しく写し（写したバイトを `SHA256SUMS` と照らす）、hash つきの lock（`lock.txt`）を書いて、job には置き場の道 1 つ（環境変数 `MIRUME_CONTRACT_HOUSE`）だけを渡します。job は `pip install --isolated --no-index --only-binary=:all: --require-hashes --no-deps` で入れ、`pip check` と `tests/product` の試験を流します
+  - 照らせない・束が無い・値が無い・約束の配布物の在る版を選んでいない（v0.24.0 まで）ときは、道具が流す段（番号 0）を落とし、入れずに FAIL にします（飛ばして PASS にしない）。製品の job を有効にしない呼び出し側（今の案件の workflow）と、呼び手の workflow の job には、何も照らさず、何も渡さず、出力も変えません
+  - 出力・記録の行・段ごとの記録に、束の置き場の道（案件のフォルダの名前が入る）を出しません。記録の行には、渡した約束の配布物の Core・タグ・`SHA256SUMS` の sha256 の頭だけを入れます（`・umask 022・約束の配布物 GDM-inspection-engine v0.26.0 SHA256SUMS <12 桁>／GDM-inspection v0.26.0 SHA256SUMS <12 桁>・`）
+  - GitHub Actions では渡す物が無いので、製品の job は落ちます。照らしの形（lock と `SHA256SUMS` の行・`build.python`・束の置き場と配布物の名前）は開発の venv の道具（`dev/make_venvs.py`）と同じで、試験が照らします
 - **PR のコードを手元で動かします。** 中身を読んでから流してください。仮の HOME と環境変数の取り除きは、悪意のあるコードを閉じ込める箱ではありません
 
 ### 正本の検査の道具の版の固定（`canonical_pin.py`。#605）
@@ -353,7 +360,7 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 - **`basic_checks.py`**: Pull Request の機械チェック（壊れているかどうかだけを見る）
 - **`import_check.py`**: import しているのに宣言していない依存を見つける
 - **`customer_data_check.py`**: 追跡しているファイルに、現場の値が混ざっていないかを見る（見る Repository は `CI_ROOT`。Core は再利用 workflow の入力 `run-customer-data-check` で正本を流す。#406）
-- **`release_record_check.py`**: Release と Deployment の記録が形式どおりか確かめる。顧客 Repository の `versions.yaml` は形の版 3（Core の節の鍵 `gdm_inspection_engine`〔撮像側〕・`gdm_inspection`〔GDM〕）と形の版 4（製品が使う Core の組を `core_set` で宣言し、マシンビジョンの組 `machine_vision` は `gdm_machine_vision`・`gdm_machine_vision_engine` の節を Core の記録 `releases/vX.Y.Z.json` と照らす。#317）を受け、両 Core の改名の前の名前・鍵・変数と形の版 2 は断る（#281）。細部は道具の頭の説明（開発の venv の道具と据え付けの道具の受け方も、それぞれの頭の説明）
+- **`release_record_check.py`**: Release と Deployment の記録が形式どおりか確かめる。顧客 Repository の `versions.yaml` は形の版 3（Core の節の鍵 `gdm_inspection_engine`〔撮像側〕・`gdm_inspection`〔GDM〕）と形の版 4（製品が使う Core の組を `core_set` で宣言し、マシンビジョンの組 `machine_vision` は `gdm_machine_vision`・`gdm_machine_vision_engine` の節を Core の記録 `releases/vX.Y.Z.json` と照らす。#317）を受け、両 Core の改名の前の名前・鍵・変数と形の版 2 は断る（#281）。約束の配布物の在る版（v0.25.0 から）を選んだ外観検査の Core では `sha256sums_sha256` を求める（正本の検査が製品の job に入れる約束の配布物を照らす錨。#648 の決定 58-4-a）。細部は道具の頭の説明（開発の venv の道具と据え付けの道具の受け方も、それぞれの頭の説明）
 - **`evaluation_record_check.py`**: 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true〕。#457）。照らしは `/experiment` の道具（`.claude/scripts/work-setup.py` の `check`）と同じ 1 つの実装を道で読むので、`work-setup.py` も正本の検査が読む物（`CANON_NOT_READ` に入れない）
 - **`new_customer_repo.py`**: 顧客案件の Repository を作る（Organization の Owner が流す）
 - **`org_audit.py`**: Organization の設定差分（Governance Drift）を読み取りで監査する

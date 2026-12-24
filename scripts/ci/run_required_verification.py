@@ -3347,6 +3347,8 @@ def _contract_step(job: dict, a: argparse.Namespace, jobdir: Path, logdir: Path,
         r["detail"] = f"{_contract_note(got)}・依存 {got['deps']} 個（撮像側の束の {CONTRACT_DEPS_LOCK}）・Python {got['python']}"
     except ContractError as e:
         r["detail"] = f"照らせないので入れません: {e}"
+    except OSError as e:                # 読み書きの思わぬ誤り。 文に道を入れない（束の置き場の道が入りうる）
+        r["detail"] = f"照らせないので入れません: 読み書きできません（{_show(e.strerror or type(e).__name__)}）"
     r["secs"] = round(time.monotonic() - t0, 1)
     (logdir / "00.log").write_text(r["detail"] + "\n", encoding="utf-8")
     return r, got

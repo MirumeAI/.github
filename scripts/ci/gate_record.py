@@ -34,8 +34,9 @@ A・B の読みを書かない。 立てた Pull Request は `"requested"` に�
      "question": [{"title": "<決めることの題>", "options": [{"id": "1-a", "text": "<出した文のまま>", "recommended": true}]}]}
 
 選びの番号（`id`）は、 問いの中で重ならない、 数字を含む形（`1`・`1-a`・`6-1-a`・`A1`）か 1 字の英字。 おすすめは
-決めることごとに 1 つまで。 当たる形の決め方と断る形は、 開発の手順の「報告の形」。 人の判断と決定の記録の `at` の中の
-日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DD`）は、 あり得る日時で、 今（日本時間）より 5 分を超えて先でないこと（`at_problem`）。
+決めることごとに 1 つまで。 言葉の「推奨」は「おすすめ」と同じに読む（#651）。 当たる形の決め方と断る形は、 開発の手順の
+「報告の形」。 人の判断と決定の記録の `at` の中の日時の形（`YYYY-MM-DD HH:MM`・`YYYY-MM-DD`）は、 あり得る日時で、 今
+（日本時間）より 5 分を超えて先でないこと（`at_problem`）。
 
 終了コード: 0 文を作った ／ 1 門の条件を満たさない（止まる）／ 2 流せない（引数・ファイル・git・gh）。
 
@@ -2235,8 +2236,14 @@ DECISION_CUSTOMER = re.compile(r"(?<![0-9A-Za-z_.-])customer-[0-9A-Za-z_]+-[0-9A
 DECISION_URL = re.compile(r"github\.com\s*/\s*([0-9A-Za-z_.-]+)\s*/\s*([0-9A-Za-z_.-]+)", re.ASCII | re.I)
 #: 決めることの数の上限
 DECISION_MAX = 20
-#: おすすめの言葉
-RECOMMENDED = "おすすめ"
+#: おすすめの言葉（「推奨」も同じに読む。 #651）
+RECOMMENDED = ("おすすめ", "推奨")
+
+
+def _says_recommended(words: str) -> bool:
+    """言葉がおすすめを指すか（「おすすめ」か「推奨」がある）。"""
+    t = _bare(words, "NFKC")
+    return any(w in t for w in RECOMMENDED)
 
 
 def _choice_like(token: str) -> bool:
@@ -2329,13 +2336,13 @@ def cmd_decision(a) -> "tuple[None, str]":
                    "言葉を書き直さず、人に選びの番号で答え直してもらう）")
     by_recommendation = False
     if tokens:
-        if RECOMMENDED in _bare(words, "NFKC"):
+        if _says_recommended(words):
             raise Stop("言葉に選びの番号と「おすすめ」の両方があります（どの決めることをおすすめで答えたか読めない。人に聞き直す）")
         picked: "dict[int, list]" = {}
         for t in dict.fromkeys(t.casefold() for t in tokens):
             i, o = where[t]
             picked.setdefault(i, []).append(o)
-    elif RECOMMENDED in _bare(words, "NFKC"):
+    elif _says_recommended(words):
         by_recommendation = True
         picked = {}
         for i, d in enumerate(q):

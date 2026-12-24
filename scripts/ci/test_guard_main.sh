@@ -2199,7 +2199,7 @@ t DENY  "awk 'BEGIN{system(\"git push origin main\")}'"
 t ALLOW "python3 -c \"import subprocess; subprocess.run(['git', 'status'])\""
 t ALLOW "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'feature/1-x'])\""
 t ALLOW "perl -e 'system(\"git\", \"status\")'"
-# 2 つ目のコメント 1: -c の文は、 旗をすべて読んだ後の最初の旗でない語（`--` の後ろも）。 2: 一覧の外の shell。 3: 名前を変数や
+# 1 つ目のコメント 1: -c の文は、 旗をすべて読んだ後の最初の旗でない語（`--` の後ろも）。 2: 一覧の外の shell。 3: 名前を変数や
 # 置換で書いた包みの shell。 4: 包みの shell に、 文を標準入力（管・here-string・heredoc・ファイルの流し込み）で渡す形
 t DENY  "bash -c -- 'git push origin main'"
 t DENY  "bash -c -e 'git push origin main'"

@@ -30,6 +30,9 @@
   ・依存を載せた試しの束（#642）の守りを壊す行: 試しの束を作る道具が、 判定側の commit の lock の版が祖先の Release と違う
     ときに lock の版で組み、 依存を lock の hash で取って載せ、 lock の形と取った物を照らすこと・開発の venv の道具の --try が、
     依存を載せた束を照らし、 判定の venv の依存を束の deps/ から hash で入れ、 venv の Python を束の依存の版で決めること
+  ・開発の venv の道具の venv の Python の置き場（#652）の守りを壊す行: venv をリンクの Python でなく辿った本体から作る
+    こと・印のある venv の Python を辿った本体が pyvenv.cfg の home に無ければ（撮像側の起動の土台が断る形）、 作り直しが
+    要る物にすること（--check が合わないと言い、 --rebuild が作り直し、 マシンビジョンの組は --rebuild なしでは止まる）
   ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
     見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
@@ -889,6 +892,72 @@ MUTATIONS = [
      '    if False:\n        return {normalize(name)',
      "dev.test_make_venvs.TrialDeps.test_the_gate_lock_is_checked_against_the_deps"
      " dev.test_make_venvs.TrialDeps.test_the_installed_deps_are_the_lock_versions"),
+
+    # ---- 開発の venv の道具の、 venv の Python の置き場（#652）: venv をリンクの Python でなく辿った本体から作り、 印のある
+    # venv の Python を辿った本体が pyvenv.cfg の home に無ければ（撮像側の起動の土台が断る形）、 作り直しが要る物にする守り ----
+    ("venv の道具（#652）: venv を作る Python のリンクを辿らない（リンクの置き場が venv の home になる）",
+     "dev/make_venvs.py",
+     "    python = os.path.realpath(found)\n",
+     "    python = found\n",
+     "dev.test_make_venvs.VenvHome.test_the_venv_python_is_the_file_behind_the_links"
+     " dev.test_make_venvs.MainParts.test_a_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.TrialMain.test_a_trial_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.ReleaseGroup.test_a_group_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.MachineVisionMain.test_an_mv_venv_made_from_a_linked_python_is_made_again"),
+    ("venv の道具（#652）: 名前だけの --python を PATH から探さずに辿る（今の dir の物にする）",
+     "dev/make_venvs.py",
+     "    found = python if os.sep in python else shutil.which(python)\n",
+     "    found = python\n",
+     "dev.test_make_venvs.VenvHome.test_the_venv_python_is_the_file_behind_the_links"),
+    ("venv の道具（#652）: 印のある venv の、 Python を辿った本体が pyvenv.cfg の home に無い形を見ない",
+     "dev/make_venvs.py",
+     '    if home_problem(venv) is not None:\n        return "home"\n',
+     '    if False:\n        return "home"\n',
+     "dev.test_make_venvs.VenvHome.test_a_venv_made_from_a_link_needs_a_rebuild"
+     " dev.test_make_venvs.MainParts.test_a_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.TrialMain.test_a_trial_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.ReleaseGroup.test_a_group_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.MachineVisionMain.test_an_mv_venv_made_from_a_linked_python_is_made_again"),
+    ("venv の道具（#652）: venv の Python を辿った本体を pyvenv.cfg の home と比べない",
+     "dev/make_venvs.py",
+     "        if os.path.dirname(final) != homes[0]:\n",
+     "        if False:\n",
+     "dev.test_make_venvs.VenvHome.test_a_venv_made_from_a_link_needs_a_rebuild"
+     " dev.test_make_venvs.VenvHome.test_every_python_of_the_venv_and_the_cfg_are_checked"),
+    ("venv の道具（#652）: home の venv を作り直しの要る物に数えない（--check が合うと言い、 --rebuild が作り直さない）",
+     "dev/make_venvs.py",
+     'REBUILD_STATES = ("other", "partial", "former", "home")\n',
+     'REBUILD_STATES = ("other", "partial", "former")\n',
+     "dev.test_make_venvs.MainParts.test_a_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.TrialMain.test_a_trial_venv_made_from_a_linked_python_is_made_again"
+     " dev.test_make_venvs.ReleaseGroup.test_a_group_venv_made_from_a_linked_python_is_made_again"),
+    ("venv の道具（#652）: bin/ の python で始まるリンクを照らさない（bin/python だけを照らす）",
+     "dev/make_venvs.py",
+     '        if name != "python" and not exe.is_symlink():\n',
+     '        if name != "python":\n',
+     "dev.test_make_venvs.VenvHome.test_every_python_of_the_venv_and_the_cfg_are_checked"),
+    ("venv の道具（#652）: pyvenv.cfg が無い venv を合うと見る",
+     "dev/make_venvs.py",
+     '        return f"{PYVENV_CFG} がありません（か読めません）"\n',
+     "        return None\n",
+     "dev.test_make_venvs.VenvHome.test_every_python_of_the_venv_and_the_cfg_are_checked"),
+    ("venv の道具（#652）: pyvenv.cfg の home の行が 2 つあっても、 1 つめで照らす",
+     "dev/make_venvs.py",
+     "    if len(homes) != 1:\n",
+     "    if not homes:\n",
+     "dev.test_make_venvs.VenvHome.test_every_python_of_the_venv_and_the_cfg_are_checked"),
+    ("venv の道具（#652）: bin/python が無い venv も作り直しの物にする（印があるのに python が無い venv を、 人が確かめずに"
+     " --rebuild が消す）",
+     "dev/make_venvs.py",
+     '    if not os.path.lexists(bindir / "python"):\n        return None\n',
+     '    if False:\n        return None\n',
+     "dev.test_make_venvs.VenvHome.test_every_python_of_the_venv_and_the_cfg_are_checked"
+     " dev.test_make_venvs.MainParts.test_a_missing_or_broken_python_stops_without_a_traceback"),
+    ("venv の道具（#652）: マシンビジョンの組の home の venv を、 --rebuild なしで消さずに入れ直す（直らないまま完了の印を書く）",
+     "dev/make_venvs.py",
+     '    if st == "home" and not (opts.rebuild or opts.check):\n',
+     "    if False:\n",
+     "dev.test_make_venvs.MachineVisionMain.test_an_mv_venv_made_from_a_linked_python_is_made_again"),
 
     # ---- 門の記録の道具（`gate_record.py`）の、 写しの同期の照らしの決まった 3 つの形（#611。 決定 27-a） ----
     ("門の道具: 写しの同期で、 一覧の最後の要素の許可の行を外すとき、 前と後のほかの行を比べない",

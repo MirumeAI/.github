@@ -46,6 +46,16 @@ python<版>-venv の package）を出して止める（この道具は Python �
 でも。 印の python は venv を作った Python の版）。 束の記録と札の読み方は据え付けの道具と同じ形（試験が並べて照らす）。
 マシンビジョンの組の venv は Python 3.10 のまま（MV_PYTHON。 移りの外）。
 
+venv の Python の置き場（MirumeAI/.github#652）: どの組の venv も（作業ツリーの組・--try・--release・マシンビジョンの組）、
+渡した・PATH の Python のリンクを辿った本体から作る（choose_python。 `python -m venv` は起こした道の置き場を pyvenv.cfg の
+home に書くので、 PATH のリンクが別の置き場の本体を指す Python から作ると、 home がリンクの置き場になる。 撮像側の起動の
+土台〔`mirumeai_gdm_inspection_engine/launch_base/code_places.py` の `base_python`〕は、 venv の bin/python と、 bin/ の python で
+始まるリンクを辿った本体の置き場が home でなければ断る）。 印のある venv は、 印が完了でも、 同じ照らしに外れれば（pyvenv.cfg
+が無い・home の行が 1 つでないときも）作り直しが要る物と見る（home_problem。 --check は合わないと言って理由を出し、
+--rebuild が、 この道具が作った venv だけを消して作り直す。 マシンビジョンの組は、 venv を消さずに入れ直す形では直らないので、
+--rebuild を付けずに流すと止まる）。 bin/python が無い venv は照らさない（今のとおり、 印があるのに python が無いと止まる）。
+印の無い venv には触れない。
+
 版の選び方: 開発の版は `versions.dev.yaml`（任意）の commit、 無ければ `versions.yaml` の commit。 どちらも、 字のままの
 書き方だけを受ける読み方で読む（strict_line。 据え付けの道具と同じ形。 versions.dev.yaml は MirumeAI/.github#283 から）。 versions.yaml は形の版 3 で、 Core の節の鍵は
 `gdm_inspection_engine`（撮像側）・`gdm_inspection`（PDM）。 versions.dev.yaml の鍵も同じ（CORES の鍵。 記録の検査の
@@ -238,8 +248,9 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
                                                                 部品の登録が clone と合わなければ、 製品のパッケージだけを、
                                                                 流す venv のすべてで一緒に入れ直す）
   python3 dev/make_venvs.py [--python <Python>] --check        何も作らずに、 計画と、 今ある venv の確かめだけを出す
-  python3 dev/make_venvs.py [--python <Python>] --rebuild      版の違う venv・途中で止まった venv（この道具の印のある物
-                                                                だけ）を消して作り直す（マシンビジョンの組では、 今の計画と同じ
+  python3 dev/make_venvs.py [--python <Python>] --rebuild      版の違う venv・途中で止まった venv・Python の置き場が
+                                                                pyvenv.cfg の home と合わない venv（この道具の印のある物
+                                                                だけ。 #652）を消して作り直す（マシンビジョンの組では、 今の計画と同じ
                                                                 venv は消さないが、 別の版・途中の venv は人が入れた torch ごと
                                                                 消す。 --rebuild を付けなければ、 別の版の venv は消さずに
                                                                 入れ直す）
@@ -987,11 +998,18 @@ def bundles_python(sides: "dict[str, tuple[Path, dict]]", wheels: "tuple[Path, .
 
 
 def choose_python(given: "str | None", version: "tuple[int, int]", why: str) -> "tuple[str, tuple[int, int, int]]":
-    """venv を作る Python（given〔--python〕か、 無ければ PATH の python<版>）と、 その版。 無い・版が違えば止める（この道具は
-    Python を入れない）。"""
+    """venv を作る Python（given〔--python〕か、 無ければ PATH の python<版>）の、 リンクを辿った本体の道と、 その版。 無い・版が
+    違えば止める（この道具は Python を入れない）。 venv はリンクでなく本体から作る（`python -m venv` は、 起こした道の置き場を
+    venv の pyvenv.cfg の home に書くので、 リンクから作ると home がリンクの置き場になり、 venv の bin/python を辿った本体が
+    home に無い形になる。 撮像側の起動の土台はその venv を断る。 home_problem。 MirumeAI/.github#652）。 名前だけ（例:
+    --python python3.12）は、 PATH から探してから辿る。"""
     python = given or shutil.which(f"python{py_text(version)}")
     if not python:
         raise Stop(missing_python(version, why))
+    found = python if os.sep in python else shutil.which(python)
+    if not found:
+        raise Stop(f"Python を流せません: {python}")
+    python = os.path.realpath(found)
     pyver = python_version(python)
     if tuple(pyver[:2]) != version:
         raise Stop(f"Python {py_text(version)} で流してください（今は {py_text(pyver)}。 {why}）")
@@ -1499,7 +1517,9 @@ def check_case(case: Path, repo: Path) -> None:
 def venv_state(venv: Path, want: dict) -> str:
     """venv の今: 'none'・'same'（印が今の計画と同じ）・'other'（この道具が別の計画で作った）・'partial'（途中で止まった）・
     'former'（Core の鍵を段 6 で替える前の印〔形の版が SCHEMA でない〕。 この道具は前の鍵を読めないので、 作り直しが要る。
-    MirumeAI/.github#281）。 印の無い物（人や別の道具が作った物）は止める（消さない）。 印の製品のパッケージの名前
+    MirumeAI/.github#281）・'home'（完了の印でも、 venv の Python を辿った本体が pyvenv.cfg の home に無い〔リンクの Python
+    から作った物など〕。 撮像側の起動の土台が断るので、 作り直しが要る。 印が今の計画と違っても、 こちらを返す。 home_problem。
+    MirumeAI/.github#652）。 印の無い物（人や別の道具が作った物）は止める（消さない）。 印の製品のパッケージの名前
     （`product_name`）が今の物と違う venv（同じ案件のフォルダに置いた別の製品の物）も止める（--rebuild でも消さない）。 名前の
     無い前の形の印は、 ほかが今の計画と同じときだけ受け（流せば finish が名前を書き足す）、 違えば、 どの製品の物かを確かめ
     られないので止める。"""
@@ -1527,7 +1547,46 @@ def venv_state(venv: Path, want: dict) -> str:
         return "partial"
     if have.get("schema") != want.get("schema"):
         return "former"
+    if home_problem(venv) is not None:
+        return "home"
     return "same" if rest == want else "other"
+
+
+#: venv の設定のファイル（`python -m venv` が書く。 `home` は venv を作った基の Python の置き場）
+PYVENV_CFG = "pyvenv.cfg"
+
+
+def home_problem(venv: Path) -> "str | None":
+    """venv の Python が、 撮像側の起動の土台（`mirumeai_gdm_inspection_engine/launch_base/code_places.py` の `base_python`）の
+    照らしに外れる形か。 土台は、 venv の `bin/python` と、 `bin/` の `python` で始まるリンクを辿った本体の置き場が
+    `pyvenv.cfg` の `home` でなければ断る（Python は本体の置き場から標準のライブラリを探す）。 PATH のリンクの Python から
+    venv を作ると、 `home` がリンクの置き場になって外れる（MirumeAI/.github#652。 今は choose_python が本体から作る）。
+    `pyvenv.cfg` が無い・読めない・`home` の行が 1 つでないときも外れる（土台が断る）。 外れる理由の文を返す（合えば
+    None）。 `bin/python` が無い venv は照らさない（印があるのに python が無い venv は、 今のとおり venv_python が理由を
+    言って止め、 人が確かめて消す）。"""
+    bindir = venv / "bin"
+    if not os.path.lexists(bindir / "python"):
+        return None
+    try:
+        text = (venv / PYVENV_CFG).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return f"{PYVENV_CFG} がありません（か読めません）"
+    homes = [value.strip() for key, sep, value in (line.partition("=") for line in text.splitlines())
+             if sep and key.strip().lower() == "home"]
+    if len(homes) != 1:
+        return f"{PYVENV_CFG} の home の行が 1 つでありません（{len(homes)} 行）"
+    try:
+        names = sorted(n for n in os.listdir(bindir) if n.startswith("python"))
+    except OSError:
+        return "bin/ を読めません"
+    for name in names:
+        exe = bindir / name
+        if name != "python" and not exe.is_symlink():
+            continue
+        final = os.path.realpath(exe)
+        if os.path.dirname(final) != homes[0]:
+            return f"bin/{name} を辿った本体 {final} が、 {PYVENV_CFG} の home（{homes[0]}）にありません"
+    return None
 
 
 def write_mark(venv: Path, want: dict, complete: bool) -> None:
@@ -1909,9 +1968,16 @@ def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
 
 STATE_TEXT = {"none": "まだ無い", "same": "今の計画と同じ", "other": "別の版で作った", "partial": "途中で止まった",
               "torch": "torch を入れるのを待っている（マシンビジョンの組）",
-              "former": "Core の鍵を替える前の印で作った（この道具は前の印を読めないので、 作り直しが要る）"}
+              "former": "Core の鍵を替える前の印で作った（この道具は前の印を読めないので、 作り直しが要る）",
+              "home": "リンクの Python などから作った（venv の Python を辿った本体が pyvenv.cfg の home に無い。 撮像側の起動の"
+                      "土台が断るので、 作り直しが要る。 MirumeAI/.github#652）"}
 #: 作り直しが要る venv の今（--rebuild で、 この道具が作った venv だけを消して作り直す）
-REBUILD_STATES = ("other", "partial", "former")
+REBUILD_STATES = ("other", "partial", "former", "home")
+
+
+def state_text(venv: Path, st: str) -> str:
+    """venv の今の知らせの文（venv の Python の置き場が合わないときは、 どの python を辿った本体が home に無いかも出す。 #652）。"""
+    return f"{STATE_TEXT[st]}: {home_problem(venv)}" if st == "home" else STATE_TEXT[st]
 
 
 def product_stale(venvs: Path, venv_states: "dict[str, str]", only: "tuple[str, ...]", repo: Path, run,
@@ -2671,7 +2737,7 @@ def main_try(opts, case: Path, repo: Path, make_runner, say, only: "tuple[str, .
         say(f"組合せ: 使う PDM の束は、 撮像側の lock が選ぶ束（{p['lock']['tag']}）と同じです")
     venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
     for name, st in venv_states.items():
-        say(f"{label}/{name}: {STATE_TEXT[st]}")
+        say(f"{label}/{name}: {state_text(p['venvs'] / name, st)}")
         if st in REBUILD_STATES and not (opts.rebuild or opts.check):
             raise Stop(f"{label}/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
     if opts.check:
@@ -2905,7 +2971,8 @@ def main_release(opts, case: Path, repo: Path, make_runner, say, only: "tuple[st
     venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
     moving = [name for name, st in venv_states.items() if st in REBUILD_STATES and release_marked(p["venvs"] / name) is False]
     for name, st in venv_states.items():
-        say(f"{label}/{name}: " + ("Core を .venvs/src/ の作業ツリーから入れた今の組" if name in moving else STATE_TEXT[st]))
+        say(f"{label}/{name}: " + ("Core を .venvs/src/ の作業ツリーから入れた今の組" if name in moving
+                                   else state_text(p["venvs"] / name, st)))
         if st in REBUILD_STATES and not (opts.rebuild or opts.check):
             if name in moving:
                 raise Stop(f"{label}/{name} は、 配布物から入れる形に移っていません。 {MOVE_TO_RELEASE}")
@@ -3061,7 +3128,11 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
     st = venv_state(venv, want)
     if st == "partial" and _read_mark(venv).get("waiting") == "torch":
         st = "torch"
-    say(f"{label}/{MV_VENV}: {STATE_TEXT[st]}")
+    say(f"{label}/{MV_VENV}: {state_text(venv, st)}")
+    if st == "home" and not (opts.rebuild or opts.check):
+        # venv を消さずに入れ直す形（別の版の venv の直し方）では、 venv の Python の置き場は直らない（#652）
+        raise Stop(f"{label}/{MV_VENV} は{STATE_TEXT[st]}物です（venv を消さずに入れ直しても直りません。 --rebuild で、 この"
+                   "道具が作った venv だけを作り直します。 人が入れた torch も入れ直しが要ります）")
     if opts.check:
         bad = mv_checked(venv, clones, make_runner(None)) if st == "same" else []
         say(f"{label}/{MV_VENV} の確かめ: {'合う' if st == 'same' and not bad else '合わない'}")
@@ -3078,7 +3149,8 @@ def main_mv(opts, case: Path, repo: Path, make_runner, say) -> int:
             " 人が消してから流す）")
     elif opts.rebuild and st != "none":
         remove_venv(venv, venvs)
-        say(f"{label}/{MV_VENV} を消しました（この道具が作った、 途中・別の版の物。 torch も入れ直しが要ります）")
+        say(f"{label}/{MV_VENV} を消しました（この道具が作った、 途中・別の版・Python の置き場の合わない物。 torch も入れ直しが"
+            "要ります）")
         st = "none"
     if st == "none":
         venvs.mkdir(parents=True, exist_ok=True)
@@ -3127,7 +3199,9 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
     ap.add_argument("--only", choices=VENVS, help="片方だけ")
     ap.add_argument("--check", action="store_true",
                     help="何も作らずに、 計画と今ある venv の確かめだけを出す（合わない・作り直しが要るときは終了コード 1）")
-    ap.add_argument("--rebuild", action="store_true", help="版の違う・途中で止まった venv（この道具の印のある物）を作り直す")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="版の違う・途中で止まった・Python の置き場が pyvenv.cfg の home と合わない venv（この道具の印のある物）を"
+                    "作り直す")
     ap.add_argument("--try", dest="trial", action="store_true",
                     help="プラットフォームの試しの venv（.venvs/try/）を、 Product Release の束と試しの束から作る（Core を editable で入れない。"
                     " #470）。 マシンビジョンの組の --try は今のまま作る")
@@ -3209,7 +3283,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             raise Stop(f"Core の作業ツリーがありません: {'・'.join(map(str, missing))}。 {NEW_TREE_STOP}")
         venv_states = {name: venv_state(p["venvs"] / name, p["want"][name]) for name in only}
         for name, st in venv_states.items():
-            say(f"{label}/{name}: {STATE_TEXT[st]}")
+            say(f"{label}/{name}: {state_text(p['venvs'] / name, st)}")
             if st in REBUILD_STATES and not (opts.rebuild or opts.check):
                 raise Stop(f"{label}/{name} は{STATE_TEXT[st]}物です（--rebuild で、 この道具が作った venv だけを作り直します）")
         if opts.check:

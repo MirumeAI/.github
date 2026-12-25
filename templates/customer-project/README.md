@@ -33,7 +33,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `customer-profile.yaml` | 顧客の間の混入の検査の宣言 |
 | `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
 | `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕と、作業ルートの製品の設定のずれを直す命令 `draft`・`overwrite`〔`drift.py`〕、組める Core の版の範囲 `cores.py`） |
-| `tests/product/`・`tests/mutation_table.py` | Core を使わない試験（Core の起動の土台と組み立ての部品は、同じ口の小さな偽物に置き換える）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
+| `tests/product/`・`tests/mutation_table.py` | Core の本体を使わない試験（Core の起動の土台と組み立ての部品は偽物に置き換える。約束の配布物のある版を選んだら、その版の両 Core の約束の配布物の偽物と照らしで流し、選ぶまでは雛形の偽物で流す）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
 | `config/` | 機体へ配る案件の設定（外観検査では撮像側の `setup_customer.sh` で配る） |
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
 | `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（新しい形を当てると人が決めるまで、説明のほかは置かない） |
@@ -46,7 +46,7 @@ Core の Source とその写しと、出所か版の分からない Core の Bin
 
 ## 始め方
 
-1. 使う Core を決めたら、`versions.yaml` に Product Release のタグと commit を書き、同じ Pull Request で `src/case_package/cores.py` の範囲を書く（撮像側は、起動の土台と組み立ての部品の口と守りがそろった版〔`cores.py` の `BASE_SINCE`〕から）
+1. 使う Core を決めたら、`versions.yaml` に Product Release のタグと commit を書き、同じ Pull Request で `src/case_package/cores.py` の範囲を書く（撮像側は、起動の土台と組み立ての部品の口と守りがそろった版〔`cores.py` の `BASE_SINCE`〕から）。約束の配布物のある版（両 Core の `v0.25.0` から）を選ぶときは、同じ Pull Request で、各 Core の節に `sha256sums_sha256` を書き、製品の試験を約束の配布物で流す形に移す（`.github/workflows/basic-checks.yml` の `product` の job を外し、`checks` に入力 `run-product-tests` と `product-python-version` を足す。人の判断が要る変更。手順は `tests/README.md` の「製品の試験を約束の配布物で流す」）
 2. 製品のパッケージを、Web と判定の venv の依存を変えない形で入れ（正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」）、`<案件の名前> doctor` で確かめる。起動の命令 `serve`・`stop`・`status` と組み立て器は、撮像側の Core の起動の土台と組み立ての部品を呼ぶ骨組みです（`src/case_package/launch.py`・`assembly.py` の頭の説明。形と守りの正本は撮像側の `docs/public_api.md`）。新しい形のレシピ（`recipes/case.yaml`）と機体の設定を当てると人が決めて置くまで、`serve` は組み立て器が止まり、起動しません。作業ルートの製品の設定がレシピとずれたときは、`draft`（作業ルートの値からレシピの下書きを出す。読むだけ）で書き戻すか、`overwrite`（人が名指しした製品だけをレシピの値で上書きし、控えを残す。開発の機体だけ。`--check` は見るだけ）で直します（`src/case_package/drift.py` の頭の説明。手順の正本は development-docs の `04_environment/inspection_system_operation.md` の「組を進めて起こし直す」）
 3. 下の「顧客の間の混入の検査を始める」
 

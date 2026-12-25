@@ -10,6 +10,9 @@ Core の試験に任せ、 本物の Core と組んだ確かめは、 組を進�
 - 口の形は、 撮像側の `docs/public_api.md` の「製品の起動の土台」「組み立ての部品」の表と例に合わせる（`versions.yaml` で
   選んだ版の公開の面）。 Core の版を上げて口が変わったら、 同じ Pull Request でここも直す
 - 案件が土台と部品のほかの口（`precheck`・`ui_app`・`Plan`・`profile_of` など）を使うときは、 ここに同じ形で足す
+- 使うのは、 `versions.yaml` で約束の配布物のある版（v0.25.0 から）を選ぶまで（試験は選び手 `core_testing.py` から使う。
+  選んだ後は撮像側の約束の配布物の偽物。 MirumeAI/.github#648）。 全部の案件が移るまで残す（MirumeAI/development-docs#1242
+  の A3 の決まり: 2 つ先の MINOR 以上で外す）
 """
 from __future__ import annotations
 

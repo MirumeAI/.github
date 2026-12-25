@@ -78,6 +78,14 @@ from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
 
+# 流す人の環境の Repository の場所の git の変数を外す（hook や `git rebase -x` から流すと、 案件のフォルダの照らしと
+# 確かめの道具が、 受け継いだ GIT_DIR の Repository を読む。 #292。 認証と名前の変数は残す）
+for _name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+              "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+              "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+              "GIT_COMMON_DIR"):
+    os.environ.pop(_name, None)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 for _path in (str(HERE), str(ROOT)):

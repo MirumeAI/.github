@@ -7,11 +7,13 @@ commit が 1 対 1 に対応する。** 決まりの正本は development-docs �
 
     python3 release_identity_check.py check --tag vX.Y.Z --version-source {pyproject,VERSION} \\
         --first-version X.Y.Z [--repo-root .] [--main-ref origin/main] [--product NAME] \\
-        [--releases-json FILE] [--ci-run-url URL] [--notes-out FILE] [--github-output FILE]
-    python3 release_identity_check.py drift --first-version X.Y.Z --releases-json FILE [--repo-root .]
+        [--records-dir DIR] [--record FILE] [--releases-json FILE] [--ci-run-url URL] \\
+        [--notes-out FILE] [--github-output FILE]
+    python3 release_identity_check.py drift --first-version X.Y.Z [--records-dir DIR] \\
+        [--releases-json FILE] [--repo-root .]
     python3 release_identity_check.py preflight --tag vX.Y.Z --commit SHA \\
         --version-source {pyproject,VERSION} --first-version X.Y.Z [--repo-root .] \\
-        [--main-ref origin/main] [--releases-json FILE]
+        [--main-ref origin/main] [--records-dir DIR] [--releases-json FILE]
 
 check（タグの push を受けた CI。 落ちたら Release を作らない）:
   1. タグの形が `vX.Y.Z`（rc・接頭辞・`.devN` を付けない）
@@ -23,15 +25,28 @@ check（タグの push を受けた CI。 落ちたら Release を作らない�
      `[tool.setuptools.dynamic]` の `{attr = "<モジュール>.__version__"}` で読む形の、
      そのモジュールの一番上の `__version__ = "<文字列>"`。 製品のパッケージの形。 #329。
      置き場の宣言を読めない・ずれる形と、 tomllib の無い Python では止める。 #332）
-  6. `--releases-json` があれば、 下の drift も行う
+  6. `--records-dir` か `--releases-json` があれば、 下の drift も行う
+  7. `--record`（この版の記録 `releases/vX.Y.Z.json`。 `--records-dir` と一緒に渡す）があれば、 記録の
+     タグ・tag object・commit が確かめたタグと同じかを照らし、 `--notes-out` のノートの配布物の行に、 記録の
+     束の `SHA256SUMS` の sha256 とファイルの数を書く（置き場の道と依存の一覧は書かない。 MirumeAI/.github#680）
   前の Product Release は、 1〜4 を満たす前のタグのうち、 この commit の祖先で版がいちばん
-  大きいもの（`--releases-json` があれば、 GitHub Release のあるタグだけ）。 LEGACY は使わない。
+  大きいもの（`--records-dir` があれば記録のあるタグだけ。 無くて `--releases-json` があれば、
+  GitHub Release のあるタグだけ）。 LEGACY は使わない。
 
 drift（次の Release の前）:
-  新しい形の Release ごとに、 ノートに書いた `tag object` と `commit` が今のタグと同じかを照らす。
+  `--records-dir`（各 Core の照らし合わせの記録 `releases/`。 照らしの正本。 development-docs#621 の
+  621-1-a）があれば、 最初の版以上の記録ごとに、 取り直したタグが記録の `tag_object` と `commit` を
+  指したままかを照らす（記録があるのにタグが無い・違う・記録の `tag` か `version` とファイルの名前の版が
+  合わない・形の崩れた記録は落とす）。 `--releases-json` があれば、 新しい形の Release ごとに、 ノートに
+  書いた `tag object` と `commit` が今のタグと同じかを照らす。 両方あれば、 新しい形の Release のノートが
+  記録と同じかも照らす（記録の無い新しい形の Release は落とす。 Release の無い版は照らさない）。
 
 preflight（人がタグを打つ前。 Agent が確かめてよい。 タグは打たない）:
   タグがまだ無いこと・commit が main の上にあること・その commit の版が一致すること・drift。
+
+`--records-dir` を渡したときは、 照らした記録の数（`records_checked`）と、 記録の無い新しい形の注釈つきの
+タグ（`unrecorded_tags`。 確かめに落ちたタグ・記録を作る前のタグ・配布物を作らなかった版）も出す。
+渡さないときの出力と振る舞いは前のまま。
 
 **顧客の値と名前を扱わない。** 出すのは版・`vX.Y.Z` の形のタグ・SHA・誤りの種類だけ。
 形の違うタグ（案件の接頭辞つきなど）の名前は出さない。
@@ -55,6 +70,13 @@ RELEASE_RE = re.compile(rf"{_N}\.{_N}\.{_N}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 NOTE_TAG_OBJECT = re.compile(r"^- tag object: ([0-9a-f]{40})\s*$", re.M)
 NOTE_COMMIT = re.compile(r"^- commit: ([0-9a-f]{40})\s*$", re.M)
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+#: 照らし合わせの記録のファイルの名前（各 Core の `releases/vX.Y.Z.json`）
+RECORD_NAME_RE = re.compile(rf"(v{_N}\.{_N}\.{_N})\.json")
+#: 読む記録の形の版（両 Core の今の記録はどれも 1。 知らない版は形の崩れとして落とす）
+RECORD_SCHEMAS = (1,)
+#: 記録の配布物の鍵（束の `SHA256SUMS` の sha256 と、 `SHA256SUMS` に載ったファイルの数。 前の版の記録には無い）
+RECORD_BUNDLE_KEYS = ("sha256sums_sha256", "files")
 
 
 class Fail(Exception):
@@ -361,16 +383,155 @@ def check_drift(root: Path, floor: "tuple[int, int, int]", releases: "list[dict]
     return n
 
 
+def _unique_keys(pairs: "list[tuple[str, object]]") -> dict:
+    """JSON の同じ表に同じ鍵が 2 つある記録を読まない（後の値で前の値を黙って隠せるため）。"""
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("同じ鍵が 2 つある")
+        out[k] = v
+    return out
+
+
+def parse_record(tag: str, raw: bytes) -> dict:
+    """照らし合わせの記録 1 つ（`releases/<tag>.json`）を読み、 形を照らす。 崩れていれば Fail（値は出さない）。
+
+    `schema_version` が知っている版・`tag` と `version` がファイルの名前の版と同じ・`tag_object` と `commit` が
+    40 桁の SHA・配布物の鍵（`sha256sums_sha256` が 64 桁・`files` が 1 以上の数）は両方あるか両方無いか
+    （前の版の記録には配布物が無い）。
+    """
+    try:
+        rec = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+    except (UnicodeDecodeError, ValueError):
+        raise Fail(f"{tag}: 記録が JSON として読めない（形が崩れている）") from None
+    if not isinstance(rec, dict):
+        raise Fail(f"{tag}: 記録が JSON の表ではない（形が崩れている）")
+    schema = rec.get("schema_version")
+    if type(schema) is not int or schema not in RECORD_SCHEMAS:
+        raise Fail(f"{tag}: 記録の形の版（schema_version）が、 知っている版ではない")
+    if rec.get("tag") != tag or rec.get("version") != tag[1:]:
+        raise Fail(f"{tag}: 記録の tag か version が、 ファイルの名前の版と合わない")
+    for key in ("tag_object", "commit"):
+        if not isinstance(rec.get(key), str) or not SHA_RE.fullmatch(rec[key]):
+            raise Fail(f"{tag}: 記録の {key} が 40 桁の SHA ではない")
+    has = [key in rec for key in RECORD_BUNDLE_KEYS]
+    if any(has):
+        sums, files = rec.get("sha256sums_sha256"), rec.get("files")
+        if not all(has) or not isinstance(sums, str) or not SHA256_RE.fullmatch(sums) \
+                or type(files) is not int or files < 1:
+            raise Fail(f"{tag}: 記録の配布物（sha256sums_sha256 と files）の形が崩れている")
+    return rec
+
+
+def read_record(path: Path) -> "tuple[str, dict]":
+    """名前が `vX.Y.Z.json` の普通のファイル（リンクでない）の記録を読む。 (タグ, 記録)。"""
+    m = RECORD_NAME_RE.fullmatch(path.name)
+    if not m:
+        raise Fail("記録のファイルの名前が vX.Y.Z.json の形ではない")
+    tag = m.group(1)
+    if path.is_symlink() or not path.is_file():
+        raise Fail(f"{tag}: 記録が普通のファイルではない（リンクか dir か、 無い）")
+    return tag, parse_record(tag, path.read_bytes())
+
+
+def load_records(path: "str | None", floor: "tuple[int, int, int]") -> "dict[str, dict] | None":
+    """各 Core の記録の dir（`releases/`）の、 最初の版以上の記録。 {タグ: 記録}。 渡さなければ None。
+
+    dir の中の名前が `.json` で終わる物（大文字と小文字を区別しない）は、 どれも `vX.Y.Z.json` の普通の
+    ファイルでなければ落とす。 `.json` で終わらない物は読まない。 最初の版より前の番号の記録（LEGACY）は読まない。
+    """
+    if path is None:
+        return None
+    d = Path(path)
+    if not path or d.is_symlink() or not d.is_dir():
+        raise Fail("記録の dir が無い（空の道・dir でない・リンク）")
+    found: "dict[str, dict]" = {}
+    for name in sorted(os.listdir(d)):
+        if not name.lower().endswith(".json"):
+            continue
+        m = RECORD_NAME_RE.fullmatch(name)
+        if not m:
+            raise Fail("記録の dir に、 名前が vX.Y.Z.json の形でない記録がある")
+        if parse_tag(m.group(1)) < floor:
+            continue  # LEGACY の番号の記録は照らさない
+        tag, rec = read_record(d / name)
+        found[tag] = rec
+    return found
+
+
+def check_records(root: Path, records: "dict[str, dict]") -> int:
+    """記録ごとに、 取り直したタグが記録の tag object と commit を指したままかを照らす。 照らした数を返す。"""
+    n = 0
+    for tag in sorted(records, key=parse_tag):
+        rec = records[tag]
+        info = tag_info(root, tag)
+        if info is None:
+            raise Fail(f"{tag}: 記録はあるが、 タグが無い（消された）")
+        typ, obj, commit = info
+        if typ != "tag" or obj != rec["tag_object"] or commit != rec["commit"]:
+            raise Fail(f"{tag}: タグが、 記録の tag object か commit と違う（動いた）")
+        n += 1
+    return n
+
+
+def check_notes_against_records(floor: "tuple[int, int, int]", releases: "list[dict]",
+                                records: "dict[str, dict]") -> int:
+    """新しい形の Release ごとに、 ノートの tag object と commit が記録と同じかを照らす。 照らした数を返す。
+
+    ノートは記録の写し（621-1-a）。 記録の無い新しい形の Release は落とす。 Release の無い版は照らさない。
+    """
+    n = 0
+    for rel in releases:
+        tag = str(rel.get("tag_name") or rel.get("tagName") or "")
+        ver = parse_tag(tag)
+        if ver is None or ver < floor:
+            continue  # LEGACY（形の違うタグ・前の番号）は照らさない
+        rec = records.get(tag)
+        if rec is None:
+            raise Fail(f"{tag}: Release はあるが、 照らし合わせの記録（releases/{tag}.json）が無い")
+        body = str(rel.get("body") or "")
+        obj_m, com_m = NOTE_TAG_OBJECT.search(body), NOTE_COMMIT.search(body)
+        if not obj_m or not com_m:
+            raise Fail(f"{tag}: Release のノートに tag object か commit の記録が無い")
+        if obj_m.group(1) != rec["tag_object"] or com_m.group(1) != rec["commit"]:
+            raise Fail(f"{tag}: Release のノートの tag object か commit が、 照らし合わせの記録と違う")
+        n += 1
+    return n
+
+
+def run_drift(root: Path, floor: "tuple[int, int, int]", releases: "list[dict] | None",
+              records: "dict[str, dict] | None") -> "tuple[int, int | None]":
+    """渡した照らす元で drift を行う。 (照らした Release の数, 照らした記録の数〔記録を渡さなければ None〕)。
+
+    記録を先に照らし（タグが記録のまま）、 次にノートを記録と、 最後にノートを今のタグと照らす。
+    """
+    rec_n = None if records is None else check_records(root, records)
+    if releases is not None and records is not None:
+        check_notes_against_records(floor, releases, records)
+    rel_n = 0 if releases is None else check_drift(root, floor, releases)
+    return rel_n, rec_n
+
+
+def unrecorded_tags(root: Path, floor: "tuple[int, int, int]", records: "dict[str, dict]") -> "list[str]":
+    """記録の無い新しい形の注釈つきのタグ（版の順。 照らさない物を見えるように出す）。"""
+    tags = new_style_tags(root, floor)
+    return [t for t in sorted(tags, key=lambda t: tags[t][0]) if t not in records]
+
+
 def previous_release(root: Path, floor, commit: str, tag: str,
-                     releases: "list[dict] | None", main_ref: str) -> "tuple[str, str] | None":
-    with_release = None
-    if releases is not None:
-        with_release = {str(r.get("tag_name") or r.get("tagName") or "") for r in releases}
+                     releases: "list[dict] | None", main_ref: str,
+                     records: "dict[str, dict] | None" = None) -> "tuple[str, str] | None":
+    """前の Product Release。 記録を渡せば記録のあるタグから決める（Release の有無で決めない。 621-1-a）。"""
+    allowed = None
+    if records is not None:
+        allowed = set(records)
+    elif releases is not None:
+        allowed = {str(r.get("tag_name") or r.get("tagName") or "") for r in releases}
     best = None
     for name, (ver, _obj, c) in new_style_tags(root, floor).items():
         if name == tag or c == commit:
             continue
-        if with_release is not None and name not in with_release:
+        if allowed is not None and name not in allowed:
             continue
         if not is_ancestor(root, c, main_ref) or not is_ancestor(root, c, commit):
             continue
@@ -398,8 +559,19 @@ def safe_version(v: str) -> str:
     return v if re.fullmatch(r"[0-9A-Za-z.+-]{1,40}", v) else "<形の崩れた版>"
 
 
+def artifact_line(record: "dict | None") -> str:
+    """ノートの配布物の行。 記録があれば、 束の `SHA256SUMS` の sha256 とファイルの数だけを書く。
+
+    置き場の道（記録の `storage`）と依存の一覧は書かない（621-5-a）。
+    """
+    if record is None:
+        return "- artifact: なし（成果物の形と置き場は P1-03 で決める）"
+    return (f"- artifact: SHA256SUMS の sha256 {record['sha256sums_sha256']}"
+            f"・ファイルの数 {record['files']}")
+
+
 def notes(product: str, version: str, tag: str, obj: str, commit: str,
-          prev: "tuple[str, str] | None", ci_run_url: str) -> str:
+          prev: "tuple[str, str] | None", ci_run_url: str, record: "dict | None" = None) -> str:
     """識別だけのノート（commit の件名は載せない）。"""
     lines = [
         "## Product Release",
@@ -412,7 +584,7 @@ def notes(product: str, version: str, tag: str, obj: str, commit: str,
         f"- previous Product Release: {prev[0]}（commit {prev[1]}）" if prev
         else "- previous Product Release: なし（最初の新しい形の Product Release）",
         f"- CI run: {ci_run_url or '（記録なし）'}",
-        "- artifact: なし（成果物の形と置き場は P1-03 で決める）",
+        artifact_line(record),
         "- production: Deployment Gate v2 ができるまで、本番へ配置しない",
         "",
     ]
@@ -440,12 +612,25 @@ def cmd_check(a) -> int:
         raise Fail(f"{a.tag}: タグの commit が main の祖先ではない")
     version = verify_source(root, commit, a.version_source, want)
     releases = load_releases(a.releases_json)
-    drifted = 0 if releases is None else check_drift(root, floor, releases)
-    prev = previous_release(root, floor, commit, a.tag, releases, main)
+    records = load_records(a.records_dir, floor)
+    drifted, rec_n = run_drift(root, floor, releases, records)
+    record = None
+    if a.record is not None:
+        rtag, record = read_record(Path(a.record))
+        if rtag != a.tag or record["tag_object"] != obj or record["commit"] != commit:
+            raise Fail(f"{a.tag}: --record の記録のタグ・tag object・commit が、 確かめたタグと違う")
+        if records is not None and a.tag in records and records[a.tag] != record:
+            raise Fail(f"{a.tag}: --record の記録が、 記録の dir の同じ版の記録と違う")
+        if not all(key in record for key in RECORD_BUNDLE_KEYS):
+            raise Fail(f"{a.tag}: --record の記録に配布物（sha256sums_sha256 と files）が無い")
+    prev = previous_release(root, floor, commit, a.tag, releases, main, records)
     product = a.product or root.resolve().name
     out = {"product": product, "version": version, "tag": a.tag, "tag_object": obj,
            "commit": commit, "previous_tag": prev[0] if prev else "",
            "previous_commit": prev[1] if prev else "", "drift_checked": str(drifted)}
+    if records is not None:
+        out["records_checked"] = str(rec_n)
+        out["unrecorded_tags"] = ",".join(unrecorded_tags(root, floor, records))
     for k, v in out.items():
         print(f"{k}={v}")
     if a.github_output:
@@ -454,15 +639,25 @@ def cmd_check(a) -> int:
                 f.write(f"{k}={v}\n")
     if a.notes_out:
         Path(a.notes_out).write_text(notes(product, version, a.tag, obj, commit, prev,
-                                           a.ci_run_url or ""), encoding="utf-8")
+                                           a.ci_run_url or "", record), encoding="utf-8")
     print("OK: Product Release の識別を満たす")
     return 0
 
 
 def cmd_drift(a) -> int:
     root = Path(a.repo_root)
-    n = check_drift(root, parse_release(a.first_version), load_releases(a.releases_json) or [])
-    print(f"OK: 新しい形の Release {n} 件のタグは、記録したとおり")
+    floor = parse_release(a.first_version)
+    releases = load_releases(a.releases_json)
+    records = load_records(a.records_dir, floor)
+    if records is None:
+        n = check_drift(root, floor, releases or [])
+        print(f"OK: 新しい形の Release {n} 件のタグは、記録したとおり")
+        return 0
+    rel_n, rec_n = run_drift(root, floor, releases, records)
+    print(f"records_checked={rec_n}")
+    print(f"unrecorded_tags={','.join(unrecorded_tags(root, floor, records))}")
+    tail = "" if releases is None else f"（新しい形の Release {rel_n} 件のノートも記録と同じ）"
+    print(f"OK: 新しい形の記録 {rec_n} 件のタグは、記録したとおり{tail}")
     return 0
 
 
@@ -493,13 +688,17 @@ def cmd_preflight(a) -> int:
         raise Fail("commit が main の上に無い")
     version = verify_source(root, commit, a.version_source, want)
     releases = load_releases(a.releases_json)
-    drifted = 0 if releases is None else check_drift(root, floor, releases)
-    prev = previous_release(root, floor, commit, a.tag, releases, main)
+    records = load_records(a.records_dir, floor)
+    drifted, rec_n = run_drift(root, floor, releases, records)
+    prev = previous_release(root, floor, commit, a.tag, releases, main, records)
     print(f"version={version}")
     print(f"tag={a.tag}")
     print(f"commit={commit}")
     print(f"previous_tag={prev[0] if prev else ''}")
     print(f"drift_checked={drifted}")
+    if records is not None:
+        print(f"records_checked={rec_n}")
+        print(f"unrecorded_tags={','.join(unrecorded_tags(root, floor, records))}")
     print("OK: タグを打つ前の確かめを満たす（タグは Core の maintainer（人）が打つ）")
     return 0
 
@@ -512,6 +711,7 @@ def main(argv: "list[str] | None" = None) -> int:
         sp.add_argument("--repo-root", default=".")
         sp.add_argument("--first-version", required=True)
         sp.add_argument("--releases-json")
+        sp.add_argument("--records-dir", help="各 Core の照らし合わせの記録の dir（releases/）")
         if need_tag:
             sp.add_argument("--tag", required=True)
             sp.add_argument("--version-source", required=True, choices=("pyproject", "VERSION"))
@@ -522,6 +722,7 @@ def main(argv: "list[str] | None" = None) -> int:
     c.add_argument("--product")
     c.add_argument("--ci-run-url")
     c.add_argument("--notes-out")
+    c.add_argument("--record", help="この版の記録（releases/vX.Y.Z.json）。 ノートの配布物の行を書く")
     c.add_argument("--github-output")
     d = sub.add_parser("drift")
     common(d, need_tag=False)
@@ -532,6 +733,10 @@ def main(argv: "list[str] | None" = None) -> int:
     a = p.parse_args(argv)
     if parse_release(a.first_version) is None:
         print("使い方の誤り: --first-version は X.Y.Z で渡す", file=sys.stderr)
+        return 2
+    if getattr(a, "record", None) is not None and not a.records_dir:
+        # 配布物の行のあるノートの前の Product Release は、 記録のあるタグから決める（621-1-a）
+        print("使い方の誤り: --record は --records-dir と一緒に渡す", file=sys.stderr)
         return 2
     try:
         return {"check": cmd_check, "drift": cmd_drift, "preflight": cmd_preflight}[a.cmd](a)

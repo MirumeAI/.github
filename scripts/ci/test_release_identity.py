@@ -8,6 +8,8 @@ Repository に、 次の形を作って確かめる（どれも捨てる Reposit
     軽量のタグ・main に無いタグ・版の出どころとの食い違い・開発の版・形の違うタグ
     前の Product Release に LEGACY を使わない・記録したタグと今のタグの食い違い（動いた）
     版を属性から読む形（製品のパッケージ。 #329）で、 読めない形を読まない
+    各 Core の照らし合わせの記録（`releases/vX.Y.Z.json`）から照らす形（#680）: 記録ごとのタグの照らし・
+    崩れた記録・記録から決める前の Product Release・ノートと記録の照らし・記録から書く配布物の行
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 
 # 流す人の環境の GIT_ で始まる変数（GIT_DIR・GIT_WORK_TREE など）を外す（MirumeAI/.github#289）。 hook や
@@ -245,6 +248,320 @@ class PyprojectTest(unittest.TestCase):
         self.assertIn("もうある", out)
         code, out = run(*base, "--tag", "v0.4.2", "--commit", c3)
         self.assertEqual(code, 1, out)                         # 版が違う
+
+
+#: 記録から鍵を外す印
+DROP = object()
+
+
+class RecordsTest(unittest.TestCase):
+    """各 Core の照らし合わせの記録（`releases/vX.Y.Z.json`）から照らす形（#680。 development-docs#621 の
+    621-1-a・621-5-a）。 記録は照らしの正本で、 Release のノートはその写し。
+
+    一時の Repository に LEGACY の番号のタグ v0.3.0 と、 新しい形のタグ v0.4.0・v0.4.1・v0.4.2 を打ち、
+    記録は v0.4.0 と v0.4.1 にだけ置く（v0.4.2 は配布物を作らなかった版の形）。 記録の置き場の道には
+    案件の識別子の代わり（`FAKE_ID`）を入れ、 出力とノートに出ないことを照らす。
+    """
+
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        r = self.r = Repo(Path(self.td.name) / "repo")
+        r.commit("legacy", {"pyproject.toml": pyproject("0.3.0")})
+        r.tag("v0.3.0")                                        # LEGACY の番号
+        self.c, self.obj = {}, {}
+        for v in ("0.4.0", "0.4.1", "0.4.2"):
+            self.c[v] = r.commit(f"release {v}", {"pyproject.toml": pyproject(v)})
+            r.tag(f"v{v}")
+            self.obj[v] = r.git("rev-parse", f"refs/tags/v{v}")
+        self.dir = Path(self.td.name) / "releases"
+        self.dir.mkdir()
+        self.reset()
+
+    def tearDown(self) -> None:
+        self.td.cleanup()
+
+    def reset(self) -> None:
+        """記録の dir を、 v0.4.0 と v0.4.1 の正しい記録だけにする。"""
+        for p in self.dir.iterdir():
+            if p.is_dir() and not p.is_symlink():
+                p.rmdir()
+            else:
+                p.unlink()
+        self.write("0.4.0")
+        self.write("0.4.1")
+
+    def record(self, v: str, **over) -> dict:
+        rec = {"schema_version": 1, "product": "x", "version": v, "tag": f"v{v}",
+               "tag_object": self.obj.get(v, "1" * 40), "commit": self.c.get(v, "2" * 40),
+               "wheel": f"x-{v}-py3-none-any.whl", "wheel_sha256": "a" * 64, "wheel_size": 10,
+               "sha256sums_sha256": "b" * 64, "files": 88, "total_size": 100,
+               "storage": f"wheelhouse/{FAKE_ID}/v{v}/", "deps": [f"{FAKE_ID}_dep-1.0-py3-none-any.whl"]}
+        rec.update(over)
+        for k in [k for k, val in over.items() if val is DROP]:
+            del rec[k]
+        return rec
+
+    def write(self, v: str, name: "str | None" = None, raw: "str | bytes | None" = None,
+              where: "Path | None" = None, **over) -> Path:
+        p = (where or self.dir) / (name or f"v{v}.json")
+        body = raw if raw is not None else json.dumps(self.record(v, **over))
+        if isinstance(body, bytes):
+            p.write_bytes(body)
+        else:
+            p.write_text(body, encoding="utf-8")
+        return p
+
+    def release_json(self, rows: list) -> str:
+        p = Path(self.td.name) / "releases-list.json"
+        p.write_text(json.dumps(rows), encoding="utf-8")
+        return str(p)
+
+    def body(self, v: str, **over) -> str:
+        rec = {"tag_object": self.obj[v], "commit": self.c[v], **over}
+        return f"## Product Release\n\n- tag object: {rec['tag_object']}\n- commit: {rec['commit']}\n"
+
+    def drift(self, *extra: str) -> "tuple[int, str]":
+        return run("drift", "--repo-root", str(self.r.root), "--first-version", "0.4.0",
+                   "--records-dir", str(self.dir), *extra)
+
+    def check(self, tag: str, *extra: str) -> "tuple[int, str]":
+        return run("check", "--repo-root", str(self.r.root), "--tag", tag, "--version-source", "pyproject",
+                   "--first-version", "0.4.0", "--main-ref", "main", *extra)
+
+    def preflight(self, tag: str, commit: str, *extra: str) -> "tuple[int, str]":
+        return run("preflight", "--repo-root", str(self.r.root), "--tag", tag, "--commit", commit,
+                   "--version-source", "pyproject", "--first-version", "0.4.0", "--main-ref", "main", *extra)
+
+    def test_drift_checks_every_record_and_names_the_unrecorded_tags(self) -> None:
+        self.write("0.3.0", raw="{not json")                  # LEGACY の番号の記録は読まない
+        (self.dir / "README.md").write_text("記録の説明\n", encoding="utf-8")   # .json でない物は読まない
+        code, out = self.drift()
+        self.assertEqual(code, 0, out)
+        self.assertIn("records_checked=2\n", out)
+        self.assertIn("unrecorded_tags=v0.4.2\n", out)          # 記録の無い新しい形のタグを見えるように出す
+        self.assertIn("新しい形の記録 2 件", out)
+        self.assertNotIn(FAKE_ID, out)
+        # 記録を渡さないときは前のまま（照らす元が無いので 0 件）
+        code, out = run("drift", "--repo-root", str(self.r.root), "--first-version", "0.4.0")
+        self.assertEqual((code, out.strip()), (0, "OK: 新しい形の Release 0 件のタグは、記録したとおり"))
+
+    def test_drift_finds_a_moved_or_missing_tag(self) -> None:
+        c3 = self.r.commit("light", {"pyproject.toml": pyproject("0.4.3")})
+        self.r.tag("v0.4.3", annotated=False)
+        cases = {
+            "commit が違う": (lambda: self.write("0.4.1", commit=self.c["0.4.0"]), "動いた"),
+            "tag object が違う": (lambda: self.write("0.4.1", tag_object=self.obj["0.4.0"]), "動いた"),
+            "注釈つきでないタグ": (lambda: self.write("0.4.3", tag_object=c3, commit=c3), "動いた"),
+            "タグが無い": (lambda: self.write("0.4.5"), "タグが無い"),
+        }
+        for name, (make, want) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                make()
+                code, out = self.drift()
+                self.assertEqual(code, 1, out)
+                self.assertIn(want, out)
+                self.assertNotIn(FAKE_ID, out)
+
+    def test_drift_refuses_broken_records(self) -> None:
+        good = self.record("0.4.1")
+        dup = json.dumps({**good, "commit": self.c["0.4.0"]})[:-1] + f', "commit": "{self.c["0.4.1"]}"}}'
+        outside = Path(self.td.name) / "outside"
+        outside.mkdir()
+
+        def link() -> None:
+            (self.dir / "v0.4.1.json").unlink()
+            os.symlink(self.write("0.4.1", where=outside), self.dir / "v0.4.1.json")
+
+        cases = {
+            "JSON でない": (lambda: self.write("0.4.1", raw="{not json"), "JSON として読めない"),
+            "UTF-8 でない": (lambda: self.write("0.4.1", raw=b"\xff\xfe"), "JSON として読めない"),
+            "表でない": (lambda: self.write("0.4.1", raw="[]"), "表ではない"),
+            "同じ鍵が 2 つ": (lambda: self.write("0.4.1", raw=dup), "JSON として読めない"),
+            "形の版が 2": (lambda: self.write("0.4.1", schema_version=2), "形の版"),
+            "形の版が文字": (lambda: self.write("0.4.1", schema_version="1"), "形の版"),
+            "形の版が無い": (lambda: self.write("0.4.1", schema_version=DROP), "形の版"),
+            "tag が名前と違う": (lambda: self.write("0.4.1", tag="v0.4.0"), "ファイルの名前の版と合わない"),
+            "tag に識別子": (lambda: self.write("0.4.1", tag=f"{FAKE_ID}/v0.4.1"), "ファイルの名前の版と合わない"),
+            "version が名前と違う": (lambda: self.write("0.4.1", version="0.4.0"), "ファイルの名前の版と合わない"),
+            "version が無い": (lambda: self.write("0.4.1", version=DROP), "ファイルの名前の版と合わない"),
+            "tag_object が短い": (lambda: self.write("0.4.1", tag_object="abc"), "40 桁"),
+            "commit が大文字": (lambda: self.write("0.4.1", commit=self.c["0.4.1"].upper()), "40 桁"),
+            "commit が無い": (lambda: self.write("0.4.1", commit=DROP), "40 桁"),
+            "配布物の片方だけ": (lambda: self.write("0.4.1", files=DROP), "配布物"),
+            "ファイルの数が 0": (lambda: self.write("0.4.1", files=0), "配布物"),
+            "ファイルの数が真偽": (lambda: self.write("0.4.1", files=True), "配布物"),
+            "ファイルの数が文字": (lambda: self.write("0.4.1", files="88"), "配布物"),
+            "sha256 の形": (lambda: self.write("0.4.1", sha256sums_sha256="b" * 63), "配布物"),
+            "名前に rc": (lambda: self.write("0.4.1", name="v0.4.1rc1.json"), "vX.Y.Z.json の形でない"),
+            "名前に識別子": (lambda: self.write("0.4.1", name=f"{FAKE_ID}-v0.4.1.json"), "vX.Y.Z.json の形でない"),
+            "名前の先頭の 0": (lambda: self.write("0.4.1", name="v0.04.1.json"), "vX.Y.Z.json の形でない"),
+            "大文字の拡張子": (lambda: self.write("0.4.1", name="v0.4.1.JSON"), "vX.Y.Z.json の形でない"),
+            "リンク": (link, "普通のファイルではない"),
+            "dir": (lambda: (self.dir / "v0.4.9.json").mkdir(), "普通のファイルではない"),
+        }
+        for name, (make, want) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                make()
+                code, out = self.drift()
+                self.assertEqual(code, 1, out)
+                self.assertIn(want, out)
+                self.assertNotIn(FAKE_ID, out)
+                self.assertNotIn(str(self.dir), out)               # 記録の置き場の道を出さない
+
+    def test_the_records_dir_must_be_a_dir(self) -> None:
+        for name, path in {"無い": str(Path(self.td.name) / "none"),
+                           "ファイル": str(self.write("0.4.0", where=Path(self.td.name))),
+                           "空の道（今の dir を読まない）": ""}.items():
+            with self.subTest(case=name):
+                code, out = run("drift", "--repo-root", str(self.r.root), "--first-version", "0.4.0",
+                                "--records-dir", path)
+                self.assertEqual(code, 1, out)
+                self.assertIn("記録の dir が無い", out)
+        target = Path(self.td.name) / "linked"
+        os.symlink(self.dir, target)
+        code, out = run("drift", "--repo-root", str(self.r.root), "--first-version", "0.4.0",
+                        "--records-dir", str(target))
+        self.assertEqual(code, 1, out)
+        self.assertIn("記録の dir が無い", out)
+
+    def test_check_and_preflight_check_the_records(self) -> None:
+        c3 = self.r.commit("next", {"pyproject.toml": pyproject("0.4.3")})
+        self.write("0.4.0", commit=self.c["0.4.1"])               # 前の版のタグが記録から動いた形
+        for name, (code, out) in {
+                "check": self.check("v0.4.2", "--records-dir", str(self.dir)),
+                "preflight": self.preflight("v0.4.3", c3, "--records-dir", str(self.dir))}.items():
+            with self.subTest(cmd=name):
+                self.assertEqual(code, 1, out)
+                self.assertIn("v0.4.0: タグが、 記録の tag object か commit と違う（動いた）", out)
+        self.reset()
+        code, out = self.check("v0.4.2", "--records-dir", str(self.dir))
+        self.assertEqual(code, 0, out)
+        self.assertIn("records_checked=2\n", out)
+        self.assertIn("unrecorded_tags=v0.4.2\n", out)            # タグの後・記録を作る前の版
+        code, out = self.preflight("v0.4.3", c3, "--records-dir", str(self.dir))
+        self.assertEqual(code, 0, out)
+        self.assertIn("records_checked=2\n", out)
+
+    def test_previous_release_comes_from_the_records(self) -> None:
+        c3 = self.r.commit("next", {"pyproject.toml": pyproject("0.4.3")})
+        # 記録を渡さなければ、 前のまま（注釈つきの新しい形のタグ・Release の一覧を渡せば Release のあるタグ）
+        self.assertIn("previous_tag=v0.4.1\n", self.check("v0.4.2")[1])
+        self.assertIn("previous_tag=v0.4.2\n", self.preflight("v0.4.3", c3)[1])
+        self.assertIn("previous_tag=\n", self.check("v0.4.2", "--releases-json", self.release_json([]))[1])
+        # 記録を渡せば、 記録のあるタグから決める（Release の有無では決めない）
+        for extra in ((), ("--releases-json", self.release_json([]))):
+            with self.subTest(releases=bool(extra)):
+                code, out = self.check("v0.4.2", "--records-dir", str(self.dir), *extra)
+                self.assertEqual(code, 0, out)
+                self.assertIn("previous_tag=v0.4.1\n", out)
+                code, out = self.preflight("v0.4.3", c3, "--records-dir", str(self.dir), *extra)
+                self.assertEqual(code, 0, out)
+                self.assertIn("previous_tag=v0.4.1\n", out)       # 記録の無い v0.4.2 は前の Release にしない
+        (self.dir / "v0.4.1.json").unlink()
+        code, out = self.check("v0.4.2", "--records-dir", str(self.dir))
+        self.assertEqual(code, 0, out)
+        self.assertIn("previous_tag=v0.4.0\n", out)
+
+    def test_release_notes_are_checked_against_the_records(self) -> None:
+        legacy = [{"tag_name": "v0.3.0", "body": "old notes"}, {"tag_name": f"{FAKE_ID}/v1.0.0", "body": ""}]
+        rows = legacy + [{"tag_name": "v0.4.0", "body": self.body("0.4.0")}]
+        code, out = self.drift("--releases-json", self.release_json(rows))
+        self.assertEqual(code, 0, out)
+        self.assertIn("新しい形の記録 2 件", out)
+        self.assertIn("新しい形の Release 1 件のノートも記録と同じ", out)    # Release の無い v0.4.1 は照らさない
+        # 記録の無い新しい形の Release は落とす（記録を渡さなければ、 ノートとタグが同じなので通る）
+        rows = legacy + [{"tag_name": "v0.4.2", "body": self.body("0.4.2")}]
+        code, out = run("drift", "--repo-root", str(self.r.root), "--first-version", "0.4.0",
+                        "--releases-json", self.release_json(rows))
+        self.assertEqual(code, 0, out)
+        code, out = self.drift("--releases-json", self.release_json(rows))
+        self.assertEqual(code, 1, out)
+        self.assertIn("v0.4.2: Release はあるが、 照らし合わせの記録（releases/v0.4.2.json）が無い", out)
+        # ノートが記録と違う・ノートに記録が無い
+        for name, body, want in (("commit が違う", self.body("0.4.0", commit=self.c["0.4.1"]), "照らし合わせの記録と違う"),
+                                 ("tag object が違う", self.body("0.4.0", tag_object=self.obj["0.4.1"]),
+                                  "照らし合わせの記録と違う"),
+                                 ("記録が無い", "commit subjects only", "tag object か commit の記録が無い")):
+            with self.subTest(case=name):
+                code, out = self.drift("--releases-json", self.release_json([{"tag_name": "v0.4.0", "body": body}]))
+                self.assertEqual(code, 1, out)
+                self.assertIn(want, out)
+                self.assertNotIn(FAKE_ID, out)
+
+    def test_check_writes_the_artifact_line_from_the_record(self) -> None:
+        notes = Path(self.td.name) / "notes.md"
+        rec = str(self.dir / "v0.4.1.json")
+        code, out = self.check("v0.4.1", "--records-dir", str(self.dir), "--record", rec, "--notes-out", str(notes))
+        self.assertEqual(code, 0, out)
+        text = notes.read_text(encoding="utf-8")
+        self.assertIn(f"- artifact: SHA256SUMS の sha256 {'b' * 64}・ファイルの数 88\n", text)
+        self.assertIn("- previous Product Release: v0.4.0", text)
+        for leak in (FAKE_ID, "wheelhouse", "_dep-", "storage", "deps"):  # 置き場の道と依存の一覧は書かない
+            self.assertNotIn(leak, text)
+            self.assertNotIn(leak, out)
+        # 次の Release の drift が、 このノートを記録と照らして読めること
+        code, out = self.drift("--releases-json", self.release_json([{"tag_name": "v0.4.1", "body": text}]))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Release 1 件", out)
+        # 記録を渡さないノートの配布物の行は前のまま
+        code, out = self.check("v0.4.1", "--notes-out", str(notes))
+        self.assertEqual(code, 0, out)
+        self.assertIn("- artifact: なし（成果物の形と置き場は P1-03 で決める）\n", notes.read_text(encoding="utf-8"))
+
+    def test_the_record_must_be_the_checked_tag(self) -> None:
+        other = Path(self.td.name) / "other"
+        other.mkdir()
+
+        def apart(**kw) -> "Callable[[], Path]":
+            """記録の dir の外に、 案ごとの dir を作って記録を書く。"""
+            def make() -> Path:
+                where = Path(tempfile.mkdtemp(dir=other))
+                return self.write("0.4.1", where=where, **kw)
+            return make
+
+        cases = {
+            "別の版の記録": (lambda: self.dir / "v0.4.0.json", "確かめたタグと違う"),
+            "commit が違う": (apart(commit=self.c["0.4.0"]), "確かめたタグと違う"),
+            "tag object が違う": (apart(tag_object=self.obj["0.4.0"]), "確かめたタグと違う"),
+            "dir の記録と違う": (apart(files=89), "記録の dir の同じ版の記録と違う"),
+            "名前の形": (apart(name="record.json"), "vX.Y.Z.json の形ではない"),
+            "崩れた記録": (apart(raw="{"), "JSON として読めない"),
+            "空の道（渡さないのと同じにしない）": (lambda: "", "vX.Y.Z.json の形ではない"),
+        }
+        for name, (make, want) in cases.items():
+            with self.subTest(case=name):
+                code, out = self.check("v0.4.1", "--records-dir", str(self.dir), "--record", str(make()))
+                self.assertEqual(code, 1, out)
+                self.assertIn(want, out)
+                self.assertNotIn(FAKE_ID, out)
+        link = other / "linked" / "v0.4.1.json"
+        link.parent.mkdir()
+        os.symlink(self.dir / "v0.4.1.json", link)
+        code, out = self.check("v0.4.1", "--records-dir", str(self.dir), "--record", str(link))
+        self.assertEqual(code, 1, out)
+        self.assertIn("普通のファイルではない", out)
+        # 配布物の無い記録（前の版の記録の形）からは、 配布物の行を書かない
+        self.write("0.4.1", sha256sums_sha256=DROP, files=DROP)
+        code, out = self.check("v0.4.1", "--records-dir", str(self.dir), "--record", str(self.dir / "v0.4.1.json"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("配布物（sha256sums_sha256 と files）が無い", out)
+
+    def test_the_record_needs_the_records_dir(self) -> None:
+        for extra in ((), ("--records-dir", "")):
+            with self.subTest(records_dir=extra):
+                code, out = self.check("v0.4.1", "--record", str(self.dir / "v0.4.1.json"), *extra)
+                self.assertEqual(code, 2, out)
+                self.assertIn("--record は --records-dir と一緒に渡す", out)
+
+    def test_without_the_new_arguments_the_output_is_unchanged(self) -> None:
+        gh_out = Path(self.td.name) / "github-output"
+        c3 = self.r.commit("next", {"pyproject.toml": pyproject("0.4.3")})
+        for out in (self.check("v0.4.2", "--github-output", str(gh_out))[1], self.preflight("v0.4.3", c3)[1],
+                    gh_out.read_text(encoding="utf-8")):
+            self.assertNotIn("records_checked", out)
+            self.assertNotIn("unrecorded_tags", out)
 
 
 def attr_pyproject(attr: str = "pkg.__version__", package_dir: "str | None" = None,

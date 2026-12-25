@@ -25,7 +25,7 @@ MirumeAI の Repository が共通に使う検査と門の道具と、その試�
 | `standard_layout_check.py` | 顧客 Repository の置き場と Git に入れる物の、標準からの外れを止めて数える | 標準の置き場と生成物の検査 |
 | `customer_isolation_check.py` | 顧客 Repository の設定に、別の案件の値が混ざっていないかを、その案件の宣言と照らす | 顧客の間の混入の検査 |
 | `case_cache.py`・`case_cleanup.py` | 案件のフォルダの cache と作業の跡を片付ける | 案件のフォルダの片付け |
-| `release_identity_check.py` | Product Release の識別（版・タグ・commit）を確かめる | Product Release の識別の確かめ |
+| `release_identity_check.py` | Product Release の識別（版・タグ・commit）を確かめ、各 Core の照らし合わせの記録からタグを照らし、Release のノートを書く | Product Release の識別の確かめ |
 | `basic_checks.py`・`import_check.py`・`customer_data_check.py`・`release_record_check.py`・`evaluation_record_check.py`・`new_customer_repo.py`・`org_audit.py` | 機械チェック・依存の宣言・現場の値の混入・Release と Deployment の記録・評価の記録・顧客案件の Repository を作る・Organization の監査 | そのほかの道具 |
 
 ## merge の前の検査（`run_required_verification.py`）
@@ -386,6 +386,8 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 ## Product Release の識別の確かめ（`release_identity_check.py`）
 
 各 Core の Product Release で、版の文字・注釈つきの動かさないタグ・そのタグが指す commit が 1 対 1 に対応するかを確かめます（`preflight` は人がタグを打つ前、`check` はタグの後）。タグを打つのは Core の maintainer（人）だけです。決まりの正本は development-docs の `03_customer_development/release_and_deployment.md` の「Product Release の識別」です。
+
+タグが動いていないかの照らし合わせ（R6 の 3）の正本は、各 Core の照らし合わせの記録 `releases/vX.Y.Z.json` です（GitHub の Release のノートはその写し。MirumeAI/development-docs#621 の 621-1-a）。`--records-dir <Core の releases/>` を渡すと、`drift`・`preflight`・`check` は、最初の版以上の記録ごとに、取り直したタグが記録の `tag_object` と `commit` を指したままか（注釈つきのタグのままか）を照らし、照らした数（`records_checked`）と、記録の無い新しい形の注釈つきのタグ（`unrecorded_tags`。確かめに落ちたタグ・記録を作る前のタグ・配布物を作らなかった版。照らさない）を出します（#680）。記録があるのにタグが無い・違う、記録の `tag` か `version` とファイルの名前の版が合わない、形の崩れた記録（JSON でない・同じ鍵が 2 つ・知らない `schema_version`・40 桁でない SHA・配布物の鍵〔`sha256sums_sha256` と `files`〕の片方だけか形の違い・リンクか dir）、`.json` で終わるのに `vX.Y.Z.json` の名前でない物、dir でない（リンクの）記録の dir は落とします（`.json` で終わらない物と、最初の版より前の番号の記録は読みません）。前の Product Release は、記録を渡すと記録のあるタグから決めます（Release の有無で決めない）。`--releases-json` も渡すと、新しい形の Release のノートの `tag object`・`commit` が記録と同じかも照らし、記録の無い新しい形の Release は落とします（Release の無い版は照らしません）。`check` に `--record <releases/vX.Y.Z.json>`（`--records-dir` と一緒に渡す）を渡すと、記録のタグ・tag object・commit が確かめたタグと同じか（記録の dir の同じ版の記録とも同じか）を照らし、`--notes-out` のノートの配布物の行に、記録の束の `SHA256SUMS` の sha256 とファイルの数を書きます（621-5-a。配布物の無い記録は断ります。置き場の道〔記録の `storage`〕と依存の一覧は書きません）。新しい引数を渡さないときの出力と振る舞いは前のままです。各 Core の手順の命令は、各 Core の Issue で直します。
 
 版の出どころ（`--version-source`）は、`pyproject` なら `pyproject.toml` の `[project].version` です。それが無く、`[project].dynamic` に `version` があり、`[tool.setuptools.dynamic]` が `version = {attr = "<モジュール>.__version__"}` の形（製品のパッケージの形）なら、そのモジュールのファイル（`[tool.setuptools]` の `package-dir = {"" = "<dir>"}` か `[tool.setuptools.packages.find]` の `where` が 1 つの dir ならその下〔両方あれば同じときだけ〕、どちらも無ければ `src/` か根のどちらか 1 つ）の一番上の `__version__ = "<文字列>"` を読みます。`__version__` に結びつく所（代入・`del`・`import`・`global`・`def`・`class`・`except … as`・`match` の `as`）がそれ 1 つでないとき・`globals()` などで名前から書き換えうるとき・式のとき・ファイルが決まらないときは、版の出どころが読めないとして止まります（#329）。置き場の宣言を読めない・ずれる形（`where` が 2 つ以上・`package-dir` と `where` が違う・`setup.py` か `setup.cfg` がある）も、既定に戻らずに止まります。属性から読む形は TOML を読む道具（tomllib）で読むので、Python 3.11 以上で流します。tomllib の無い Python（3.10）では、置き場の宣言を色々な書き方で書けて見落としを塞ぎきれないので、読めないとして止まります（#332）。
 

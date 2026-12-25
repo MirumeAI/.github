@@ -989,6 +989,22 @@ class StageTest(Base):
         self.assert_made_nothing(code, out)
         self.assertIn("照らす間に替わった", out)
 
+    def test_relative_paths_are_used_as_absolute_paths(self) -> None:
+        """相対の道で渡しても、 命令の案の名前を崩さず、 落ちたときの文に道を出さない。"""
+        old = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, old)
+        rel = lambda p: os.path.relpath(p, self.root)            # noqa: E731
+        code, out = self.stage(bundle=Path(rel(self.bundle)), out=Path(rel(self.out)), record=Path(rel(self.record)))
+        self.assertEqual(code, 0, out)
+        names = sorted(p.name for p in (self.out / "assets").iterdir())
+        self.assertEqual(sorted(x[len("assets/"):] for x in self.plan_of(out)[11:]), names)
+        rb.remove(self.out)
+        top = self.copy_bundle("rel")
+        (top / "extra.txt").write_bytes(b"not listed")
+        code, out = self.stage(bundle=Path(rel(top)), out=Path(rel(self.out)))
+        self.assert_made_nothing(code, out)
+
     def test_it_runs_no_gh(self) -> None:
         real = subprocess.run
         calls = []

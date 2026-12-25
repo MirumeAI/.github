@@ -367,7 +367,8 @@ def open_source(a: argparse.Namespace, key: str, tag: str) -> "GhRelease | DirRe
 # ---------------------------------------------------------------- 手元の道を出さない・置き場の権限
 
 class Redact:
-    """出す文の中の手元の道を、 記号に替える（長い道から）。"""
+    """出す文の中の手元の道を、 記号に替える（長い道から）。 替えるのは絶対の道の形だけ（短い相対の道の字で、 ほかの語を
+    替えないため。 道具は渡された道を絶対の道にしてから使う）。"""
 
     def __init__(self) -> None:
         self.pairs: "list[tuple[str, str]]" = []
@@ -375,7 +376,7 @@ class Redact:
     def add(self, path: "str | Path | None", label: str) -> None:
         if not path:
             return
-        for text in {str(path), os.path.abspath(path), str(Path(path).resolve())}:
+        for text in {os.path.abspath(path), str(Path(path).resolve())}:
             if text and text not in ("/", "."):
                 self.pairs.append((text, label))
         self.pairs.sort(key=lambda x: -len(x[0]))
@@ -585,7 +586,7 @@ def cmd_verify(a: argparse.Namespace, say, red: Redact) -> int:
     red.add(a.from_dir, "<手元の dir>")
     if ric.parse_tag(a.tag) is None:
         raise Usage("--tag は vX.Y.Z の形で渡す")
-    rec, wheel, wsha = read_bundle_record(Path(a.record), a.tag)
+    rec, wheel, wsha = read_bundle_record(Path(os.path.abspath(a.record)), a.tag)
     src = open_source(a, a.core, a.tag)
     assets = check_meta(src.meta(), a.tag)
     if len(assets) != rec["files"] + 2:
@@ -701,13 +702,13 @@ def check_limits(bundle: Path, rows: "list[tuple[str, str, str]]", tag: str) -> 
     return sum(sizes)
 
 
-def identity_notes(a: argparse.Namespace, key: str, notes: Path) -> None:
+def identity_notes(a: argparse.Namespace, key: str, core: Path, records: Path, record: Path, notes: Path) -> None:
     """確かめの道具（`release_identity_check.py check`）を記録つきで流し、 ノートを書かせる（#684 の 6。 621-5-a）。 `OK:` の
     行が出なければ Fail（道具の NG の行だけを出す。 道は呼ぶ側が記号に替える）。"""
-    argv = [sys.executable, "-B", str(HERE / "release_identity_check.py"), "check", "--repo-root", str(a.core_repo),
+    argv = [sys.executable, "-B", str(HERE / "release_identity_check.py"), "check", "--repo-root", str(core),
             "--tag", a.tag, "--version-source", a.version_source, "--first-version", a.first_version,
-            "--main-ref", a.main_ref, "--product", mv.CORES[key], "--records-dir", str(a.records_dir),
-            "--record", str(a.record), "--notes-out", str(notes)]
+            "--main-ref", a.main_ref, "--product", mv.CORES[key], "--records-dir", str(records),
+            "--record", str(record), "--notes-out", str(notes)]
     r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     ok = r.returncode == 0 and any(line.startswith("OK: ") for line in r.stdout.splitlines())
     if not ok or not notes.is_file() or notes.is_symlink():
@@ -724,14 +725,14 @@ def command_plan(key: str, tag: str, names: "list[str]") -> str:
     return shlex.join(argv)
 
 
-def cmd_stage(a: argparse.Namespace, say, red: Redact) -> int:
+def cmd_stage(a: argparse.Namespace, say, red: Redact, plan=print) -> int:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         raise Fail("root で流さない")
     key, tag = a.core, a.tag
     if ric.parse_tag(tag) is None:
         raise Usage("--tag は vX.Y.Z の形で渡す")
-    bundle, out = Path(a.bundle), Path(a.out)
-    core, records, record = Path(a.core_repo), Path(a.records_dir), Path(a.record)
+    bundle, out, core, records, record = (Path(os.path.abspath(x)) for x in (a.bundle, a.out, a.core_repo, a.records_dir,
+                                                                              a.record))
     for path, label in ((bundle, "<束>"), (out, "<出力の dir>"), (core, "<Core の clone>"), (records, "<記録の dir>"),
                         (record, "<記録>")):
         red.add(path, label)
@@ -752,7 +753,7 @@ def cmd_stage(a: argparse.Namespace, say, red: Redact) -> int:
         raise Fail("--out が束の中にある（正本の束には書かない）")
     out.mkdir(mode=0o700)                     # 本人だけが読み書きできる形（umask は権限を減らすだけ）
     try:
-        identity_notes(a, key, out / OUT_NOTES)
+        identity_notes(a, key, core, records, record, out / OUT_NOTES)
         os.chmod(out / OUT_NOTES, 0o600)
         house = out / OUT_ASSETS
         house.mkdir(mode=0o700)
@@ -781,7 +782,7 @@ def cmd_stage(a: argparse.Namespace, say, red: Redact) -> int:
     say(f"OK: {tag} の束を照らし、 載せる写し {len(rows)} 個（合計 {total} バイト）と {OUT_NOTES} を出力の dir に作った"
         "（正本の束は変えていない。 Release は作っていない）")
     say("命令の案（Core の maintainer〔人〕が、 出力の dir の中で 1 回だけ流す。 道具は流さない。 載せた後に verify で照らす）:")
-    say(command_plan(key, tag, names))
+    plan(command_plan(key, tag, names), flush=True)    # 道の記号に替えない（命令の案は道を持たない。 名前を崩さない）
     return 0
 
 

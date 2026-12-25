@@ -15,11 +15,15 @@
 # - 開発中に Core の commit を固定するときは、 このファイルでなく versions.dev.yaml
 #   （任意）に書く。 System Release はこのファイルだけを参照するので、 そこに書いた版は
 #   機体に配置できない
-# - 選んだ Core の節には、 配布物の hash を任意で書ける（64 桁の小文字の 16 進。 MirumeAI/.github#204）:
+# - 選んだ Core の節には、 配布物の hash を書ける（64 桁の小文字の 16 進。 MirumeAI/.github#204）:
 #   sha256sums_sha256（その Product Release の配布物の束の SHA256SUMS の sha256）と、
 #   wheel_sha256（本体の wheel の sha256）。 どちらも Core の記録（releases/vX.Y.Z.json）の
 #   同じ名前の鍵から写す。 据え付けの入れ方は、 束と wheel をこの値と照らしてから、
 #   index を使わずに入れる（無い・違うときは入れずに止める）。 未選択の Core には書かない
+# - 約束の配布物のある版（両 Core の v0.25.0 から）を選んだ Core には、 sha256sums_sha256 が要る（無いと版の記録の照らしが
+#   落ちる。 MirumeAI/.github#648 の決定 58-4-a。 前の版と wheel_sha256 は任意）。 製品の試験に入れる約束の配布物と依存を
+#   束から照らす錨で、 正本の検査の道具が、 この値と束の SHA256SUMS を照らしてから入れる（製品の試験の流し方は
+#   .github/workflows/basic-checks.yml の注と tests/README.md の「製品の試験を約束の配布物で流す」）
 # - 値は引用符で囲まずに字のまま書き、 `:` の後の空白は 1 つにする（撮像側の Core の起動の土台は、 引用符の値・2 つ以上の
 #   空白・行の終わりの空白を読まずに止まる。 記録の検査も同じ形を求める。 MirumeAI/.github#538）
 # - マシンビジョンの案件は形の版 4（core_set: machine_vision）で、 Core の節は gdm_machine_vision と

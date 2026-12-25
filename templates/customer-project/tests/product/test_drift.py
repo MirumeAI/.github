@@ -1,6 +1,6 @@
 """作業ルートの製品の設定のずれを直す命令（`drift.py` の `draft`・`overwrite`）の骨組みの試験。
 
-撮像側の Core の組み立ての部品は、 同じ口の小さな偽物（`core_fakes.py`）に置き換え、 案件の分（命令の形・呼ぶ順・名指しした
+撮像側の Core の組み立ての部品は、 偽物（`core_testing.py` が選ぶ、 約束の配布物か雛形の `core_fakes.py`）に置き換え、 案件の分（命令の形・呼ぶ順・名指しした
 製品だけを渡すこと・開発の機体だけで上書きすること・`--check` で書かないこと・終了コード）だけを照らす（MirumeAI/development-docs
 #1032 の 2026-12-18 の利用者の決定 3）。 比べ方・控え・上書きの形そのものは撮像側の Core の試験に任せる。
 """
@@ -25,7 +25,7 @@ for _p in (SRC, HERE):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import core_fakes                           # noqa: E402
+import core_testing                         # noqa: E402
 from case_package import cli                # noqa: E402
 
 RECIPES = "/fake/repo/recipes"
@@ -34,8 +34,8 @@ CONFIG = "/fake/config"
 CHECK_ARGS = ["overwrite", "--recipes", RECIPES, "--machine", MACHINE, "--config-root", CONFIG]
 
 
-def product(name: str) -> core_fakes.ProductRecipe:
-    return core_fakes.ProductRecipe(name=name, capture={}, extract=None, judge=None)
+def product(name: str) -> core_testing.ProductRecipe:
+    return core_testing.ProductRecipe(name=name, capture={}, extract=None, judge=None)
 
 
 def run(argv: "list[str]") -> "tuple[int, str, str]":
@@ -45,7 +45,7 @@ def run(argv: "list[str]") -> "tuple[int, str, str]":
     return code, out.getvalue(), err.getvalue()
 
 
-def writes(fake: core_fakes.Fakes) -> "list[tuple]":
+def writes(fake: core_testing.Fakes) -> "list[tuple]":
     """部品に書かせた呼び出し（`product_files` の `dry` が偽の物）。"""
     return [c for c in fake.calls if c[0] == "product_files" and c[3] is False]
 
@@ -57,9 +57,9 @@ class DraftTest(unittest.TestCase):
         self.assertIsNotNone(yaml, "PyYAML が要ります（製品のパッケージの依存）")
 
     def test_it_prints_the_draft(self) -> None:
-        with core_fakes.installed() as fake:
+        with core_testing.installed() as fake:
             doc = {"schema_version": 1, "product": "p1", "capture": {"note": "日本語", "gain": 1.5, "flag": "yes"}}
-            fake.drafted = core_fakes.Draft(doc=doc, left_out=("odd_key",))
+            fake.drafted = core_testing.Draft(doc=doc, left_out=("odd_key",))
             code, out, err = run(["draft", "--machine", MACHINE, "--product", "p1"])
         self.assertEqual(code, 0, err)
         self.assertEqual(yaml.safe_load(out), doc)
@@ -72,8 +72,8 @@ class DraftTest(unittest.TestCase):
     def test_the_draft_has_no_alias(self) -> None:
         """同じ物を 2 か所に持つ下書きでも、 錨と別名を書かない（部品の YAML の読み方は錨と別名を断る）。"""
         shared = {"x": 1, "y": 2}
-        with core_fakes.installed() as fake:
-            fake.drafted = core_fakes.Draft(doc={"capture": {"crop": shared}, "extract": {"crop": shared}})
+        with core_testing.installed() as fake:
+            fake.drafted = core_testing.Draft(doc={"capture": {"crop": shared}, "extract": {"crop": shared}})
             code, out, _ = run(["draft", "--machine", MACHINE, "--product", "p1"])
         self.assertEqual(code, 0)
         self.assertNotIn("&", out)
@@ -81,9 +81,9 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(yaml.safe_load(out), {"capture": {"crop": shared}, "extract": {"crop": shared}})
 
     def test_refusals(self) -> None:
-        for exc, code in ((core_fakes.RecipeError("試験"), 78), (core_fakes.AssemblyError("試験"), 1),
+        for exc, code in ((core_testing.RecipeError("試験"), 78), (core_testing.AssemblyError("試験"), 1),
                           (OSError("試験"), 1)):
-            with self.subTest(exc=type(exc).__name__), core_fakes.installed() as fake:
+            with self.subTest(exc=type(exc).__name__), core_testing.installed() as fake:
                 fake.recipe_assembly.draft = mock.Mock(side_effect=exc)
                 got, out, err = run(["draft", "--machine", MACHINE, "--product", "p1"])
                 self.assertEqual(got, code)
@@ -91,7 +91,7 @@ class DraftTest(unittest.TestCase):
                 self.assertIn("止めます", err)
 
     def test_the_shape_of_the_command(self) -> None:
-        with core_fakes.installed() as fake:
+        with core_testing.installed() as fake:
             for argv in (["draft"], ["draft", "--machine", MACHINE], ["draft", "--product", "p1"]):
                 with self.subTest(argv=argv):
                     self.assertEqual(run(argv)[0], 2)
@@ -102,7 +102,7 @@ class OverwriteTest(unittest.TestCase):
     """上書きは、 開発の機体で、 案件の組み立て器を何も書かずに流して照らした後に、 名指しした製品だけを部品に上書きさせる。"""
 
     def setUp(self) -> None:
-        self.ctx = core_fakes.installed()
+        self.ctx = core_testing.installed()
         self.fake = self.ctx.__enter__()
         self.addCleanup(self.ctx.__exit__, None, None, None)
         self.fake.products = (product("p1"), product("p2"))
@@ -112,9 +112,9 @@ class OverwriteTest(unittest.TestCase):
 
         def files(names, dry, overwrite):
             if dry:
-                return core_fakes.ProductFiles(overwritten=["configs/fewshot/p1.json"])
-            return core_fakes.ProductFiles(overwritten=["configs/fewshot/p1.json"],
-                                           backups=[Path("/fake/config/backups/t/configs/fewshot/p1.json")])
+                return core_testing.ProductFiles(overwritten=["configs/fewshot/p1.json"])
+            return core_testing.ProductFiles(overwritten=["configs/fewshot/p1.json"],
+                                             backups=[Path("/fake/config/backups/t/configs/fewshot/p1.json")])
         fake.files = files
         code, out, err = run([*CHECK_ARGS, "--product", "p1", "--product", "p1"])
         self.assertEqual(code, 0, err)
@@ -123,9 +123,9 @@ class OverwriteTest(unittest.TestCase):
         self.assertEqual(fake.names()[:6], ["load_machine", "load_case", "load_machine", "load_products", "assemble",
                                             "load_products"])
         req = fake.calls[4][1]
-        self.assertEqual(req, core_fakes.AssembleRequest(repo=Path("/fake/repo"), recipes=Path(RECIPES),
-                                                         machine_path=Path(MACHINE), config_root=Path(CONFIG),
-                                                         machine=fake.machine.for_launch(), dry=True))
+        self.assertEqual(req, core_testing.AssembleRequest(repo=Path("/fake/repo"), recipes=Path(RECIPES),
+                                                           machine_path=Path(MACHINE), config_root=Path(CONFIG),
+                                                           machine=fake.machine.for_launch(), dry=True))
         self.assertEqual(fake.calls[1], ("load_case", Path(RECIPES), assembly.PARTS))
         # その後に部品を呼ぶ: 全部の製品で見るだけ → 名指しの製品で見るだけ → 名指しの製品だけを書かせる
         work = fake.machine.work_root
@@ -144,9 +144,9 @@ class OverwriteTest(unittest.TestCase):
                                      ({}, ("configs/machine.json",), 78)):
             with self.subTest(drift=drift, foreign=foreign):
                 fake.calls.clear()
-                fake.assembled = core_fakes.Assembled(profile=Path(CONFIG, "configs/profiles/case-a.json"),
-                                                      foreign=foreign)
-                fake.files = lambda names, dry, overwrite, d=drift: core_fakes.ProductFiles(drift=dict(d))
+                fake.assembled = core_testing.Assembled(profile=Path(CONFIG, "configs/profiles/case-a.json"),
+                                                        foreign=foreign)
+                fake.files = lambda names, dry, overwrite, d=drift: core_testing.ProductFiles(drift=dict(d))
                 got, out, err = run([*CHECK_ARGS, "--check"])
                 self.assertEqual(got, code, err)
                 self.assertEqual(writes(fake), [])
@@ -159,7 +159,7 @@ class OverwriteTest(unittest.TestCase):
 
     def test_check_shows_what_it_would_overwrite(self) -> None:
         fake = self.fake
-        fake.files = lambda names, dry, overwrite: core_fakes.ProductFiles(overwritten=["configs/capture/p1.json"])
+        fake.files = lambda names, dry, overwrite: core_testing.ProductFiles(overwritten=["configs/capture/p1.json"])
         code, out, _ = run([*CHECK_ARGS, "--check", "--product", "p1"])
         self.assertEqual(code, 0)
         self.assertIn("上書きする: configs/capture/p1.json", out)
@@ -178,7 +178,7 @@ class OverwriteTest(unittest.TestCase):
             for extra in (["--product", "p1"], ["--check"]):
                 with self.subTest(kind=kind, extra=extra):
                     fake.calls.clear()
-                    fake.machine = core_fakes.MachineConfig(
+                    fake.machine = core_testing.MachineConfig(
                         path=Path(MACHINE), symbol="m1", kind=kind, work_root=Path("/fake/work"), weights_root=None,
                         ui_port=18080, gdm_port=18081, extra_origins=(), profile={})
                     code, _, err = run([*CHECK_ARGS, *extra])
@@ -189,7 +189,7 @@ class OverwriteTest(unittest.TestCase):
     def test_case_checks_stop_before_the_parts(self) -> None:
         """案件の組み立て器が断ったら、 部品に作業ルートを見させず、 書かせない。"""
         from case_package import assembly
-        with mock.patch.object(assembly, "check_case", side_effect=core_fakes.RecipeError("試験")):
+        with mock.patch.object(assembly, "check_case", side_effect=core_testing.RecipeError("試験")):
             code, _, err = run([*CHECK_ARGS, "--product", "p1"])
         self.assertEqual(code, 78)
         self.assertIn("試験", err)
@@ -198,7 +198,7 @@ class OverwriteTest(unittest.TestCase):
     def test_a_named_file_it_cannot_overwrite(self) -> None:
         """名指しした製品のファイルが上書きできない形（リンクなど）なら、 何も書かずに断る。"""
         fake = self.fake
-        fake.files = lambda names, dry, overwrite: core_fakes.ProductFiles(
+        fake.files = lambda names, dry, overwrite: core_testing.ProductFiles(
             drift={"configs/capture/p1.json": ["（リンクになっています）"]})
         code, _, err = run([*CHECK_ARGS, "--product", "p1"])
         self.assertEqual(code, 78)
@@ -211,9 +211,9 @@ class OverwriteTest(unittest.TestCase):
 
         def files(names, dry, overwrite):
             if names == ("p1", "p2"):
-                return core_fakes.ProductFiles(drift={"configs/capture/p2.json": ["gain"]},
-                                               overwritten=["configs/capture/p1.json"])
-            return core_fakes.ProductFiles(overwritten=["configs/capture/p1.json"])
+                return core_testing.ProductFiles(drift={"configs/capture/p2.json": ["gain"]},
+                                                 overwritten=["configs/capture/p1.json"])
+            return core_testing.ProductFiles(overwritten=["configs/capture/p1.json"])
         fake.files = files
         code, out, _ = run([*CHECK_ARGS, "--product", "p1"])
         self.assertEqual(code, 0)
@@ -221,7 +221,7 @@ class OverwriteTest(unittest.TestCase):
         self.assertEqual([c[2] for c in writes(fake)], [("p1",)])
 
     def test_refusals_from_the_parts(self) -> None:
-        for exc, code in ((core_fakes.RecipeError("試験"), 78), (core_fakes.AssemblyError("試験"), 1),
+        for exc, code in ((core_testing.RecipeError("試験"), 78), (core_testing.AssemblyError("試験"), 1),
                           (OSError("試験"), 1)):
             with self.subTest(exc=type(exc).__name__):
                 self.fake.recipe_assembly.product_files = mock.Mock(side_effect=exc)
@@ -250,7 +250,7 @@ class CommandTest(unittest.TestCase):
 
     def test_they_go_to_drift_not_to_the_base(self) -> None:
         for argv in (["draft", "--machine", MACHINE, "--product", "p1"], [*CHECK_ARGS, "--check"]):
-            with self.subTest(argv=argv[0]), core_fakes.installed() as fake:
+            with self.subTest(argv=argv[0]), core_testing.installed() as fake:
                 from case_package import drift
                 with mock.patch.object(drift, "main", return_value=78) as m:
                     self.assertEqual(cli.main(list(argv)), 78)

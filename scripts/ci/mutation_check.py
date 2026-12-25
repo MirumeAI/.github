@@ -18,7 +18,8 @@
   ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
     数の配列も止める守りを壊す行（#586）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
-    見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）
+    見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）と、 ほかのモジュールの NamedTuple・dataclass の見分け
+    （2026-12-25 の利用者の決定 62-1-a）を壊す行（#659）
   ・版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守りを
     壊す行（#589）
   ・据え付けの道具（`deploy/bundle/install_venvs.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具
@@ -35,6 +36,10 @@
     要る物にすること（--check が合わないと言い、 --rebuild が作り直し、 マシンビジョンの組は --rebuild なしでは止まる）
   ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
     見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
+  ・門の記録の道具と merge の列の道具の、 利用者の既定の承認（#661。 2026-12-25 の利用者の決定 64-1-a・64-2-a）の守りを
+    壊す行: 固定と同じ値だけを受けること・名指しの人の言葉との両方を断ること・Pull Request の正味の差の守りの網のファイル
+    （`.claude/` の下・名前の一覧・development-docs の決まりの文書。 名前の変更の前の道も）で断ること・今の正本と違う門の
+    記録の道具では受けないこと
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
@@ -594,6 +599,48 @@ MUTATIONS = [
      "        return isinstance(n, ast.Call) and dotted(n.func, self.al) in WEB_DECLARATIONS\n",
      "        return isinstance(n, ast.Call)\n",
      "scripts.ci.test_hardcode_check.WebRouteTest.test_route_declarations_are_not_counted_and_app_additions_are"),
+    # ほかのモジュールの型（2026-12-25 の利用者の決定 62-1-a。 #659）: 照らすパッケージの中の型に辿れる物だけを数えない
+    ("決め打ちの検査: import したほかのモジュールの名前の呼び出しを、 型かを辿らずに全部数えない（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        return self.types.is_record(self.here, self.links[f.id] + "".join(f".{a}" for a in reversed(attrs)))\n',
+     "        return True\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_records_of_other_modules_are_not_counted "
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: ほかのモジュールの関数とふつうのクラスも型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.records = set() if "*" in counts else {n for n in self.data if counts.get(n) == 1}\n',
+     '        self.records = set() if "*" in counts else {n for n in counts if counts.get(n) == 1}\n',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_records_of_other_modules_are_not_counted"),
+    ("決め打ちの検査: 縛り直した名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.links = {} if "*" in counts else {n: t for n, t in links.items() if counts.get(n) == 1}\n',
+     '        self.links = {} if "*" in counts else links\n',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: 関数の global 文で縛り直す名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "                if isinstance(g, ast.Global):\n",
+     "                if False:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: * の import のあるモジュールの名前も、 import の先の型と読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '        self.links = {} if "*" in counts else {',
+     '        self.links = {} if False else {',
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: ほかのモジュールの型の上のメソッドの呼び出し（Row.make()）も作る呼び出しと読む（決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "            if not rest and head in records:\n",
+     "            if head in records:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: import の受け渡しの輪で辿る段の上限を見ない（止まらない。 決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     "        if full is None or depth > RESOLVE_DEPTH:\n",
+     "        if full is None:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
+    ("決め打ちの検査: __init__.py の無い dir もパッケージと読む（モジュールの名前を取り違える。 決定 62-1-a）",
+     "scripts/ci/hardcode_check.py",
+     '    while top > 0 and (d / "__init__.py").is_file() and not (d / "__init__.py").is_symlink():\n',
+     "    while top > 0:\n",
+     "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_the_module_names_follow_the_init_files"),
     ("決め打ちの検査: Python として読めないファイルを飛ばして照らす",
      "scripts/ci/hardcode_check.py",
      "        raise CannotCount(f\"{rel} の {e.lineno or '?'} 行を Python として読めません\") from None\n",
@@ -1073,6 +1120,50 @@ MUTATIONS = [
      "        return 0\n",
      "scripts.ci.test_gate_record.ReviewerReportTest.test_comments_must_be_readable"),
 
+    # ---- 門の記録の道具（`gate_record.py`）の、 利用者の既定の承認の守り（#661。 2026-12-25 の利用者の決定 64-1-a・64-2-a） ----
+    # 壊すのは「固定と同じ値だけを受ける」「名指しの人の言葉との両方を断る」「正味の差の守りの網のファイルで断る」
+    # 「今の正本と違う門の記録の道具では受けない」の守り
+    ("門の道具: 既定の承認の値を、 道具が固定して持つ物と比べない（違う言葉・日時・決まりの番号を受ける）",
+     "scripts/ci/gate_record.py",
+     "        diff = [k for k in STANDING if st[k] != STANDING[k]]\n",
+     "        diff = []\n",
+     "scripts.ci.test_gate_record.StandingTest.test_values_other_than_the_fixed_ones_are_refused"),
+    ("門の道具: 名指しの人の言葉と既定の承認の両方がある記録を、 両方として断らない",
+     "scripts/ci/gate_record.py",
+     '    if hr["applies"] and {"adjudication", "standing"} <= set(hr):\n',
+     "    if False:\n",
+     "scripts.ci.test_gate_record.StandingTest.test_the_named_judgment_and_the_standing_approval_are_not_mixed"),
+    ("門の道具: 既定の承認で、 Pull Request の正味の差に守りの網のファイルがあっても通す",
+     "scripts/ci/gate_record.py",
+     "        if held:\n            raise Stop(f\"Pull Request の正味の差（基準の main から head）に、既定の承認を断る",
+     "        if False:\n            raise Stop(f\"Pull Request の正味の差（基準の main から head）に、既定の承認を断る",
+     "scripts.ci.test_gate_record.StandingTest.test_guard_net_pull_requests_refuse_the_standing_approval"),
+    ("門の道具: 既定の承認を断る守りの網のファイルに、 `.claude/` の下を入れない",
+     "scripts/ci/gate_record.py",
+     'STANDING_DIRS = (".claude/",)\n',
+     "STANDING_DIRS = ()\n",
+     "scripts.ci.test_gate_record.StandingTest.test_guard_net_pull_requests_refuse_the_standing_approval"),
+    ("門の道具: 既定の承認を断る守りの網のファイルに、 名前の一覧（設定・この道具とその試験・案件の宣言）を当てない",
+     "scripts/ci/gate_record.py",
+     "    names = STANDING_NAMES + next(",
+     "    names = () + next(",
+     "scripts.ci.test_gate_record.StandingTest.test_guard_net_pull_requests_refuse_the_standing_approval"),
+    ("門の道具: 既定の承認を断る守りの網のファイルに、 development-docs の決まりの文書を入れない",
+     "scripts/ci/gate_record.py",
+     "    names = STANDING_NAMES + next((v for k, v in STANDING_RULES.items() if k.casefold() == slug.casefold()), ())\n",
+     "    names = STANDING_NAMES\n",
+     "scripts.ci.test_gate_record.StandingTest.test_the_rules_of_development_docs_are_only_for_that_repository"),
+    ("門の道具: 既定の承認を断る守りの網のファイルを、 名前の変更の前の道で見ない",
+     "scripts/ci/gate_record.py",
+     "    return sorted({e[0] for e in _diff_entries(wt, base, head) if _under(e[0], STANDING_DIRS, names)})\n",
+     "    return sorted({e[0] for e in _diff_entries(wt, base, head) if e[5] != \"D\" and _under(e[0], STANDING_DIRS, names)})\n",
+     "scripts.ci.test_gate_record.StandingTest.test_removed_and_renamed_guard_net_files_count_too"),
+    ("門の道具: 既定の承認を、 今の正本と違う門の記録の道具でも受ける",
+     "scripts/ci/gate_record.py",
+     '        check_gate_tool(canon, "既定の承認（standing）を引きます（#661）")\n',
+     "        pass\n",
+     "scripts.ci.test_gate_record.StandingTest.test_a_gate_tool_other_than_the_canonical_main_refuses_the_standing_approval"),
+
     # ---- 門の記録の道具（`gate_record.py`）の段 2 の残り（#640。 development-docs#1253） ----
     # 壊すのは「道の一部の形を狭く取り、 本当の名指しを今までどおり断る」「人の判断と決定の記録の日時を、 あり得る日時で今より
     # 先でないことまで照らす」「正本の検査が読む `.claude/commands/` を読まない物の一覧に入れない」の守り
@@ -1312,6 +1403,11 @@ MUTATIONS = [
      "adj[\"words\"], prev)\n",
      "            named = head\n",
      "scripts.ci.test_merge_queue.PlanTest.test_prs_that_cannot_enter_are_left_out_with_the_reason"),
+    ("merge の列: 利用者の既定の承認の Pull Request で、 正味の差の守りの網のファイルを見ない（#661）",
+     "scripts/ci/merge_queue.py",
+     "        if G.standing_held(wt, pr[\"slug\"], _git(wt, \"merge-base\", main, head), head):\n",
+     "        if False:\n",
+     "scripts.ci.test_merge_queue.PlanTest.test_standing_approval_enters_and_guard_net_pull_requests_are_left_out"),
     ("merge の列: 同じ Repository の列の錠を、 ほかの process と分け合う",
      "scripts/ci/merge_queue.py",
      "            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n",

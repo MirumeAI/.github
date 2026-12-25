@@ -67,6 +67,9 @@
     Core の行を断ること・束の外とリンクを読まないこと・照らせないときは入れずに落とすこと・正本の製品の job にだけ置き場の道
     1 つを渡すこと・束の置き場の道を出さないこと・記録の行に入れること。 版の選びの照らし（`release_record_check.py`）が約束の
     配布物の在る版に sha256sums_sha256 を求めること。 再利用 workflow の製品の job が hash で入れ、 既定で無効なこと
+  ・固定の印を上げる前の確かめ（`pin_precheck.py`。 #671）の守りを壊す行: Core の clone の作業ツリー・HEAD でなく `origin/main`
+    の木を読み、 fetch しないこと・印の commit の道具で照らすこと・Core の木のリンクを取り出さないこと・workflow で決め打ちの
+    検査を有効にしていない Core を流さないこと・落ちる Core と照らせない Core を終了コードに出すこと
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -1801,6 +1804,45 @@ MUTATIONS = [
      "            kill_guard.place(d)                     # kill(-1) にあたる合図（流した利用者の全部の処理に届く）を断る\n",
      "            pass\n",
      "scripts.ci.test_kill_guard.ToolsPlaceTest.test_the_scoped_check_places_in_its_venv"),
+    # ---- 固定の印を上げる前の確かめ（#671）。 壊すのは「Core の origin/main の木を読み、 fetch せず clone を変えない」「印の
+    # commit の道具で照らす」「リンクを取り出さない」「workflow で無効の Core は流さない」「落ちる・照らせない Core を終了コードに
+    # 出す」の守り ----
+    ("印を上げる前の確かめ（#671）: Core の origin/main でなく、 手元の HEAD の木を読む",
+     "scripts/ci/pin_precheck.py",
+     "CORE_REF = \"origin/main\"\n",
+     "CORE_REF = \"HEAD\"\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_it_reads_origin_main_without_fetching_and_changes_nothing"),
+    ("印を上げる前の確かめ（#671）: Core の clone を fetch してから読む（clone の ref を動かす）",
+     "scripts/ci/pin_precheck.py",
+     "        commit = commit_of(core, CORE_REF)\n",
+     "        _git(core, \"fetch\", \"-q\", \"origin\")\n        commit = commit_of(core, CORE_REF)\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_it_reads_origin_main_without_fetching_and_changes_nothing"),
+    ("印を上げる前の確かめ（#671）: 印の commit の道具でなく、 この道具の置き場の道具で照らす",
+     "scripts/ci/pin_precheck.py",
+     "                    results[label] = run_check(tools[label] / tool_rel, tree, work)\n",
+     "                    results[label] = run_check(HERE / Path(tool_rel).name, tree, work)\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_a_core_that_fails_with_the_new_pin_is_named_with_the_fix"),
+    ("印を上げる前の確かめ（#671）: Core の木のリンクも取り出す（照らす木の外を読む）",
+     "scripts/ci/pin_precheck.py",
+     "                # リンク（symlink・hard link）・特別なファイルは取り出さない（照らす木の外を読まない）\n",
+     "                elif m.issym():\n                    target.parent.mkdir(parents=True, exist_ok=True)\n"
+     "                    os.symlink(m.linkname, target)\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_links_in_the_core_tree_are_not_taken_out"),
+    ("印を上げる前の確かめ（#671）: workflow で決め打ちの検査を有効にしていない Core も流す",
+     "scripts/ci/pin_precheck.py",
+     "            if not enabled(tree, flag):\n",
+     "            if False:\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_a_core_that_fails_with_the_new_pin_is_named_with_the_fix"),
+    ("印を上げる前の確かめ（#671）: 新しい印で落ちる Core があっても終了コード 0",
+     "scripts/ci/pin_precheck.py",
+     "    code = FATAL if errors else NG if fails else OK\n",
+     "    code = FATAL if errors else OK\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_a_core_that_fails_with_the_new_pin_is_named_with_the_fix"),
+    ("印を上げる前の確かめ（#671）: 照らせない Core を、 照らせないと数えない",
+     "scripts/ci/pin_precheck.py",
+     "    code = FATAL if errors else NG if fails else OK\n",
+     "    code = NG if fails else OK\n",
+     "scripts.ci.test_pin_precheck.PrecheckTest.test_cores_that_cannot_be_checked_are_two"),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

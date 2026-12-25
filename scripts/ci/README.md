@@ -11,6 +11,7 @@ MirumeAI の Repository が共通に使う検査と門の道具と、その試�
 |---|---|---|
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す | merge の前の検査 |
 | `canonical_pin.py` | 正本の検査の道具の版の固定の印（`scripts/ci/CANONICAL_PIN`）の形を決めて読む小さな部品 | 正本の検査の道具の版の固定 |
+| `pin_precheck.py` | 固定の印を上げる前に、両 Core の `origin/main` を、新しい印の commit の決め打ちの検査で照らして合否を並べる | 固定の印を上げる前の確かめ |
 | `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、正本の検査の前に手元で先に流す（Required Verification ではない） | 先に流す検査 |
 | `rv_slot.py` | 手元の試験を正本の検査と同じ枠を取って流し、流れている正本の検査を数える | 手元の試験の枠 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・PR の本文の記録の行・決定の記録を作る | 門の記録と頼みの文 |
@@ -77,6 +78,23 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py \
 - この Repository 自身の検査は、今までどおり `origin/main` の道具で流れます（固定は、ほかの Repository の検査の物）
 - 写しの照合（`copy_sync_check.py`）は、固定の commit の写しと比べます（検査が固定の commit の木を正本として渡すため）。写しの同期の道具（`sync_copies.py`）も、写しを固定の commit の中身に合わせます。写しの中身を入れた正本の Pull Request が固定に入るまでは、印を上げてから同期します
 - 印を上げるのは、印のファイルだけを変える Pull Request です。本文の節と印は `gate_record.py pin-bump <作業ツリー> [--to <commit>] --out <ファイル>` が作ります（下の「門の記録と頼みの文」）。上げる時機（週 1 回と、守りの直しはすぐ）は development-docs の決まりの文書にあります
+
+### 固定の印を上げる前の確かめ（`pin_precheck.py`。#671）
+
+印を上げる Pull Request の検査はこの Repository の検査だけで、印を読む Repository への効きは見ません。決め打ちの検査（`hardcode_check.py`）は基準の表と食い違えば減る向きでも止まるので、数え方を変えた道具が印の範囲に入ると、印を読む Repository の main のままで落ち、どの Pull Request の検査も止まります（2026-12-25 に印を 0eae577e2157 から 4e0d15667a11 に上げたとき、範囲の #659 で両 Core の main が落ちた）。印を上げる前にこの道具を流し、落ちる Core の表の直しを先に入れます。
+
+```bash
+python3 <この Repository の clone>/scripts/ci/pin_precheck.py                         # 新しい印は clone の origin/main、比べる印は今の印
+python3 <この Repository の clone>/scripts/ci/pin_precheck.py --to <commit> --from <commit>
+python3 <この Repository の clone>/scripts/ci/pin_precheck.py --core <Core の clone> --core <Core の clone>
+```
+
+- 読むだけです（GitHub と、clone の checkout・index・Branch・ref・設定に書かない。fetch・pull をしない）。新しい印と比べる印（既定は clone の `origin/main` の今の印。`--from` で渡せる。`--no-current` なら比べない）の `scripts/ci/` と、各 Core の clone の `origin/main`（clone が最後に fetch した時の物。commit と日時を出す）の木を、一時の置き場に `git archive` で取り出します。リンクと置き場の外を指す名前は取り出しません
+- 既定の Core は、この Repository の clone の隣の `GDM-inspection`・`GDM-inspection-engine` です（作業ツリーから流しても、本の clone の隣）。顧客 Repository の main は照らしません（プラットフォームのセッションは顧客 Repository の中身を取らない）
+- Core の workflow が再利用 workflow の入力 `run-hardcode-check: true` を書いていなければ流しません（CI の段と同じ）。流すときは、再利用 workflow の段と同じく `CI_ROOT` に木を渡して引数なしで流します
+- 新しい印で落ちた Core は、落ちた当たりの見出しの数と止まった文を出し、その Repository の表の直し（消えた・減った当たりは `hardcode_check.py --shrink`、増えた当たりは理由を書いて足す）を印を上げる前に merge するよう知らせます。比べる印でも落ちる物は「印を上げる前から落ちる」と書き分けます。新しい印が `origin/main` の祖先でない（merge の前の Pull Request の head）ときは、そう出して照らします
+- 終了コードは 0（新しい印で全部の Core が通る）・1（落ちる Core がある）・2（照らせない Core か段がある・引数・commit が無い）です
+- 印を上げる手順（`gate_record.py pin-bump` の本文の節と決まりの文書）にこの確かめを入れるかは、守りの網のファイルの変更なので、別の Pull Request で人が決めます。main だけで決まるほかの段を足すときは、道具の `CHECKS` に行を足します
 
 ### 変異の確かめを絞る（PR）と、main の全部の検査（#514）
 

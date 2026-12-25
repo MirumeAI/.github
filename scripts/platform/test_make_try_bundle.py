@@ -356,6 +356,75 @@ class MakesBundleTest(Base):
         self.assertEqual(code, 0, stderr)
 
 
+#: 判定側の約束の配布物の作り物（#692。 版は撮像側の lock の GDM の版 PDM_LOCK["version"]）
+CONTRACT_WHEEL = b"gdm-contract-wheel"
+
+
+def contract_files(data: bytes = CONTRACT_WHEEL, version: str = "0.1.0", listed: "str | None" = None) -> dict:
+    """撮像側の commit の約束の配布物の置き場（道 → 中身）: 一覧（listed を渡せばその文）と版 version の wheel。"""
+    name = f"mirumeai_gdm_inspection_contract-{version}-py3-none-any.whl"
+    text = listed if listed is not None else (f"# 一覧\n./{mtb.CONTRACT_HOUSE}/{name} "
+                                              f"--hash=sha256:{hashlib.sha256(data).hexdigest()}\n")
+    return {mtb.CONTRACT_LIST: text, f"{mtb.CONTRACT_HOUSE}/{name}": data}
+
+
+class GdmContractTest(Base):
+    """撮像側の commit に判定側の約束の配布物の置き場があれば（MirumeAI/GDM-inspection-engine#1308 の後。 #692）、 照らして束に
+    写し、 try.json に gdm_contract を書いて形の版を 3 にする。 置き場の無い commit は今のまま。"""
+
+    def test_the_contract_of_the_commit_is_carried(self):
+        tree, commit = self.core(mtb.ENGINE, try_files=contract_files())
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        bundle, record = MakesBundleTest.check_common(self, tree, commit, mtb.ENGINE, stdout, schema=3)
+        name = "mirumeai_gdm_inspection_contract-0.1.0-py3-none-any.whl"
+        files = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file())
+        self.assertIn(mtb.CONTRACT_LIST, files)
+        self.assertIn(f"{mtb.CONTRACT_HOUSE}/{name}", files)
+        self.assertEqual((bundle / mtb.CONTRACT_LIST).read_bytes(), (tree / mtb.CONTRACT_LIST).read_bytes())
+        self.assertEqual((bundle / mtb.CONTRACT_HOUSE / name).read_bytes(), CONTRACT_WHEEL)
+        self.assertEqual(record["gdm_contract"], {"wheel": name, "version": "0.1.0",
+                                                  "wheel_sha256": hashlib.sha256(CONTRACT_WHEEL).hexdigest()})
+        self.assertIn("判定側の約束の配布物を載せた束です", (bundle / "README.md").read_text(encoding="utf-8"))
+
+    def test_a_commit_without_the_house_is_as_before(self):
+        tree, commit = self.core(mtb.ENGINE)
+        code, stdout, stderr = self.run_tool(tree, commit)
+        self.assertEqual(code, 0, stderr)
+        bundle, record = MakesBundleTest.check_common(self, tree, commit, mtb.ENGINE, stdout, schema=1)
+        self.assertNotIn("gdm_contract", record)
+        self.assertFalse((bundle / mtb.CONTRACT_HOUSE).exists())
+
+    def test_a_house_that_does_not_check_is_refused(self):
+        sha = hashlib.sha256(CONTRACT_WHEEL).hexdigest()
+        good = contract_files()
+        wheel = f"{mtb.CONTRACT_HOUSE}/mirumeai_gdm_inspection_contract-0.1.0-py3-none-any.whl"
+        cases = (
+            ("wheel の sha256", {**good, wheel: b"other"}, "の sha256 が、 gdm_inspection_contract/requirements.txt と違います"),
+            ("版", contract_files(version="0.0.9"), "の版 0.0.9 が、 gdm_inspection.lock.json の GDM の版 0.1.0 と違います"),
+            ("一覧の形", contract_files(listed=f"./{wheel} --hash=sha256:{sha.upper()}\n"), "の 1 行だけを持つ形でありません"),
+            ("一覧が 2 行", contract_files(listed=f"./{wheel} --hash=sha256:{sha}\n" * 2), "の 1 行だけを持つ形でありません"),
+            ("余分なファイル", {**good, f"{mtb.CONTRACT_HOUSE}/extra.txt": "x\n"}, "1 つだけの普通のファイル"),
+            ("一覧が無い", {wheel: CONTRACT_WHEEL}, "gdm_inspection_contract/requirements.txt がありません"),
+            ("置き場がファイル", {mtb.CONTRACT_HOUSE: "x\n"}, "gdm_inspection_contract が dir でありません"))
+        for n, (label, files, words) in enumerate(cases):
+            with self.subTest(label):
+                tree, commit = self.core(mtb.ENGINE, name=f"e-{n}", try_files=files)
+                self.refused(tree, commit, words, out=self.base / f"out-{n}")
+
+    def test_a_wheel_link_is_refused(self):
+        tree, _ = self.core(mtb.ENGINE)
+        files = contract_files()
+        (tree / mtb.CONTRACT_HOUSE).mkdir()
+        (tree / mtb.CONTRACT_LIST).write_text(files[mtb.CONTRACT_LIST], encoding="utf-8")
+        wheel = next(k for k in files if k.endswith(".whl"))
+        (tree / "elsewhere.whl").write_bytes(CONTRACT_WHEEL)
+        (tree / wheel).symlink_to("../elsewhere.whl")
+        new = put(tree, {"x.txt": "x\n"}, "c3")
+        g(tree, "update-ref", "refs/remotes/origin/main", new)
+        self.refused(tree, new, "1 つだけの普通のファイル（リンクでない）でありません")
+
+
 class RefusesBeforeMakingTest(Base):
     """作る前の照らしを 1 つずつ外すと、 何も作らずに止める。"""
 

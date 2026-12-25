@@ -384,6 +384,11 @@ CONTRACT_CORES = {
     "gdm_inspection": ("GDM-inspection", "gdm-inspection", "mirumeai-gdm-inspection",
                        "mirumeai-gdm-inspection-contract"),
 }
+#: 撮像側の束の Web の venv の lock に依存として載る、 判定側の約束の配布物（撮像側はどの venv でも両 Core の共有の層を読む。
+#: MirumeAI/GDM-inspection-engine#1308・MirumeAI/development-docs#1253 の決定 19-2-a）。 ほかの Core の配布物の行は今どおり断り、
+#: この名前の行だけを、 判定側の約束の配布物の在る版を選んでいて、 選んだ判定側の束の約束の配布物と同じ版・sha256 のときに
+#: 受ける（違う・判定側を選んでいなければ止める。 写すのは 1 つ。 #692）
+CONTRACT_SHARED = CONTRACT_CORES["gdm_inspection"][3]
 #: 依存の組を取る Core と lock（撮像側の束の Web の venv の lock から、 撮像側自身の行を除いた全部。 決定 58-3-a。 名前を手で
 #: 並べない）と、 束の中の依存の wheel の置き場
 CONTRACT_DEPS_CORE = "gdm_inspection_engine"
@@ -3171,7 +3176,8 @@ def _contract_sums(data: bytes, what: str) -> dict:
 def _contract_deps(root: str, sums: dict, own: str, what: str) -> list:
     """撮像側の束の Web の venv の lock（CONTRACT_DEPS_LOCK。 SHA256SUMS で照らす）から、 撮像側自身の行（own）を除いた全部の
     依存の [(名前, 版, 束の中の wheel の道)]（決定 58-3-a）。 どの行も `名前==版 --hash=sha256:…` の形で、 撮像側自身の行が
-    1 つだけあること。 形の違う行・2 度出る名前・ほかの Core の配布物の行は止める。 wheel は、 行の hash と同じ sha256 で
+    1 つだけあること。 形の違う行・2 度出る名前・ほかの Core の配布物の行（判定側の約束の配布物 CONTRACT_SHARED のほか。
+    その行は _contract_house が判定側の束の物と照らす。 #692）は止める。 wheel は、 行の hash と同じ sha256 で
     SHA256SUMS に載った束の `wheelhouse/` の物がちょうど 1 つで、 名前と版が行と同じこと。"""
     if CONTRACT_DEPS_LOCK not in sums:
         raise ContractError(f"{what}の SHA256SUMS に {CONTRACT_DEPS_LOCK} が載っていません")
@@ -3202,7 +3208,7 @@ def _contract_deps(root: str, sums: dict, own: str, what: str) -> list:
         if dist == own:
             owns += 1
             continue
-        if dist in cores:
+        if dist in cores and dist != CONTRACT_SHARED:
             raise ContractError(f"{what}の {CONTRACT_DEPS_LOCK} の {n} 行目は Core の配布物 {dist} です")
         hits = sorted({rel for h in re.findall(r"sha256:([0-9a-f]{64})", m.group(3)) for rel in by_sha.get(h, ())})
         if len(hits) != 1:
@@ -3245,6 +3251,8 @@ def _contract_house(text: "str | None", wheelhouse: "Path | None", python: "str 
     書く（#648）。 錨は head の versions.yaml の sha256sums_sha256 で、 束の SHA256SUMS → 約束の配布物の wheel・撮像側の
     Web の lock・依存の wheel の順にたどる。 release.json の tag・commit（versions.yaml と同じ）・sha256sums_sha256・
     contract.wheel_sha256（SHA256SUMS と同じ）・build.python（job の Python と同じ。 決定 58-5-a）は食い違いの照らしに使う。
+    撮像側の束の Web の lock の判定側の約束の配布物（CONTRACT_SHARED）の行は、 選んだ判定側の束の約束の配布物と同じ版・sha256 の
+    ときだけ受け、 1 つだけ写す（#692）。
     読むのは `<wheelhouse>/<Core の置き場>/<タグ>/` の下だけ。 照らせない・束が無い・値が無いときは ContractError（入れずに
     落とす）。 返すのは出力と記録に出す物（Core・タグ・SHA256SUMS の sha256 の頭・依存の数・Python）。"""
     chosen = _contract_choice(text)
@@ -3261,6 +3269,7 @@ def _contract_house(text: "str | None", wheelhouse: "Path | None", python: "str 
         raise ContractError("製品の job の Python の版（setup-python）が分かりません")
     files: dict = {}            # 写す先の名前 → (束, 束の中の道, sha256, 文に出す名前)
     lines, shown = [], []
+    shared: dict = {}           # 判定側の約束の配布物（CONTRACT_SHARED）: どこの物か → (版, sha256)。 #692
     for key, tag, commit, want in chosen:
         repo, place, own, contract = CONTRACT_CORES[key]
         what = f"{repo} {tag} の束"
@@ -3309,11 +3318,19 @@ def _contract_house(text: "str | None", wheelhouse: "Path | None", python: "str 
             picked += _contract_deps(root, sums, own, what)
         for dist, ver, path in picked:
             name = path.rsplit("/", 1)[1]
-            if name in files and files[name][:3] != (root, path, sums[path]):
+            if dist == CONTRACT_SHARED:
+                shared["own" if path == rel else "deps"] = (ver, sums[path])
+            if name in files and files[name][2] != sums[path]:
                 raise ContractError(f"写す wheel の名前 {_show(name)} が 2 つの物に当たります")
-            files[name] = (root, path, sums[path], what)
+            files.setdefault(name, (root, path, sums[path], what))
             lines.append(f"{dist}=={ver} --hash=sha256:{sums[path]}")
         shown.append((repo, tag, digest[:12]))
+    # 撮像側の束の Web の lock の判定側の約束の配布物は、 選んだ判定側の束の約束の配布物と同じ物だけを受ける（#692）
+    if "deps" in shared and shared["deps"] != shared.get("own"):
+        raise ContractError(f"撮像側の束の {CONTRACT_DEPS_LOCK} の {CONTRACT_SHARED}=={shared['deps'][0]} が、 "
+                            + ("選んだ判定側の束の約束の配布物と版か sha256 が違います" if "own" in shared else
+                               "判定側の約束の配布物の在る版を選んでいないので照らせません")
+                            + "（撮像側と判定側の組合せを確かめる）")
     _job_dir(dest)
     for name, (root, path, sha, what) in sorted(files.items()):
         _contract_copy(root, path, dest / name, sha, what)

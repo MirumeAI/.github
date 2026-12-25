@@ -160,6 +160,31 @@ class RoundTrip(tmtb.Base):
         self.assertEqual(rc, 1, out + err)                                    # 違う錨では、 置いた束も受けない
         self.assertIn("--try-sums の gdm_inspection_engine の値", err)
 
+    def test_an_engine_bundle_with_the_contract_is_placed_and_installed(self):
+        """約束の配布物を載せた撮像側の束（#692）: 作る側が写した置き場と gdm_contract を、 受ける側が照らして置き、 2 つの venv に
+        置いた束の置き場から一覧の hash で入れる。"""
+        pdm_rel, pdm_sums = self.pdm_release()
+        lock = dict(tmtb.PDM_LOCK, commit=PDM_COMMIT, wheel=PDM_WHEEL, sha256sums_sha256=pdm_sums)
+        eng_rel, eng_sums = self.engine_release(pdm_sums)
+        tree, commit = self.core(mtb.ENGINE, extra={"gdm_inspection.lock.json": json.dumps({"schema_version": 1, "pdm": lock})},
+                                 release={"sha256sums_sha256": eng_sums}, try_files=tmtb.contract_files())
+        self.set_release(eng_rel, self.c1, pdm_sums)
+        name, anchor = self.make_bundle(tree, commit)
+        self.product(self.c1, PDM_COMMIT, {"gdm_inspection_engine": commit}, eng_sums)
+        rc, out, err, calls = self.venvs("--try-sums", f"gdm_inspection_engine={anchor}")
+        self.assertEqual(rc, 0, out + err)
+        placed = self.check_placed(name)
+        record = json.loads((placed / "try.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["schema_version"], MV.TRY_CONTRACT_SCHEMA)
+        sha = hashlib.sha256(tmtb.CONTRACT_WHEEL).hexdigest()
+        for name_ in MV.VENVS:
+            venv = self.case / ".venvs" / "try" / name_
+            lockfile = venv / MV.GDM_CONTRACT_LOCK
+            self.assertEqual(lockfile.read_text(encoding="utf-8"), f"{MV.GDM_CONTRACT_DIST}==0.1.0 --hash=sha256:{sha}\n")
+            mine = [c for c in calls if c[0] == str(venv / "bin" / "python") and c[-1] == str(lockfile)]
+            self.assertEqual(len(mine), 1)
+            self.assertEqual(mine[0][mine[0].index("--find-links") + 1], str(placed / MV.GDM_CONTRACT_HOUSE))
+
     def test_a_gdm_bundle_is_placed_and_installed(self):
         pdm_rel, pdm_sums = self.pdm_release()
         tree, commit = self.core(mtb.GDM, release={"sha256sums_sha256": pdm_sums})
@@ -254,6 +279,39 @@ class TheTwoToolsReadTheLockAlike(unittest.TestCase):
                          TMV.top_defs(ROOT / "dev" / "make_venvs.py", names))
         self.assertEqual((mtb.DEPS_LOCK, mtb.DEPS_DIR, mtb.DEPS_SCHEMA, mtb.SCHEMA),
                          (MV.TRY_DEPS_LOCK, MV.TRY_DEPS_DIR, MV.TRY_DEPS_SCHEMA, MV.TRY_SCHEMA))
+
+
+class TheTwoToolsReadTheContractAlike(unittest.TestCase):
+    """約束の配布物の一覧の読み方（#692）: 試しの束を作る道具と開発の venv の道具が、 同じ一覧に同じ答え（1 行か、 断るか）を出し、
+    置き場・一覧の名前・形の版が同じ。"""
+
+    def answers(self, data: bytes):
+        out = []
+        for read, error in ((mtb.contract_list, mtb.Refuse), (lambda d: MV.gdm_contract_list(d, "束"), MV.Stop)):
+            try:
+                out.append(read(data))
+            except error:
+                out.append("断る")
+        return out
+
+    def test_same_answers(self):
+        good = tmtb.contract_files()[mtb.CONTRACT_LIST]
+        line = good.splitlines()[1]
+        texts = [good, good.rstrip("\n"), "\n" + good + "\n# 後の注釈\n", "  # 字下げの注釈\n" + line + "\n",
+                 line + "\n" + line + "\n", "# 注釈だけ\n", line.replace("./", "", 1), line.replace("sha256:", "sha256:A", 1),
+                 line.replace("0.1.0", "0.1", 1), line + " # 行末の注釈", line.replace("py3-none-any", "cp312-cp312-linux_x86_64"),
+                 " " + line]
+        answers = [self.answers(t.encode("utf-8")) for t in texts] + [self.answers(b"\xff")]
+        for text, (made, read) in zip(texts + ["\xff"], answers):
+            with self.subTest(text=text):
+                self.assertEqual(made, read)
+        self.assertEqual([a[0] == "断る" for a in answers], [False] * 4 + [True] * 9)
+
+    def test_same_rules(self):
+        self.assertEqual((mtb.CONTRACT_HOUSE, mtb.CONTRACT_LIST_NAME, mtb.CONTRACT_LIST, mtb.CONTRACT_LINE.pattern,
+                          mtb.CONTRACT_SCHEMA),
+                         (MV.GDM_CONTRACT_HOUSE, MV.GDM_CONTRACT_LIST_NAME, MV.GDM_CONTRACT_LIST, MV.GDM_CONTRACT_LINE.pattern,
+                          MV.TRY_CONTRACT_SCHEMA))
 
 
 if __name__ == "__main__":

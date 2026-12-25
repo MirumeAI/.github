@@ -33,7 +33,10 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
     `scripts/build_wheel.py`）が commit に在る。 判定側は、 commit の `src/` と組み立てに読むファイルにリンクと submodule が無い
   - 撮像側: commit の `gdm_inspection.lock.json` が、 撮像側の `scripts/check_gdm_lock.py` の `load_lock` と同じ決まりに合い
     （GDM の節は新しい名前 `gdm_inspection` を先に、 無ければ前の名前 `pdm` を読む。 両方あって中身が違えば止める）、 前の名前の
-    `pdm.lock.json` が無く、 `docs/env_names.tsv` が在る
+    `pdm.lock.json` が無く、 `docs/env_names.tsv` が在る。 判定側の約束の配布物の置き場 `gdm_inspection_contract/` が commit に
+    在れば（MirumeAI/GDM-inspection-engine#1308 の後の撮像側。 #692）、 dir で、 hash つきの一覧 `requirements.txt` と、 そこに
+    書いた wheel 1 つだけの普通のファイル（リンクでない）で、 一覧が撮像側の `scripts/gdm_contract.py` と同じ決まりの 1 行・版が
+    lock の GDM の版と同じ・wheel の sha256 が一覧と同じ（無ければ今のまま）
   - 組み立ての Python の版が決まる（MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1）: 判定側は、 祖先の Release の
     記録（`releases/<タグ>.json`）の `build.python` と本体の wheel の札（cpXY-cpXY。 `build.python` の無い前の記録は札だけ）。
     撮像側は、 commit の lock が選ぶ判定側の wheel の札（祖先の撮像側の Release の記録の `build.python` があれば同じでなければ
@@ -72,18 +75,21 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
   try.json                     記録（下）
   gdm_inspection.lock.json     撮像側だけ。 commit の木の物の写し（組合せの正本）
   docs/env_names.tsv           撮像側だけ。 commit の木の物の写し（Release の束と同じ物）
+  gdm_inspection_contract/     約束の配布物を載せた撮像側の束だけ（commit に置き場があるとき）。 commit の木の一覧
+                               `requirements.txt` と wheel 1 つの写し（#692）
   requirements-lock.txt        依存を載せた判定側の束だけ。 commit の木の lock の写し
   deps/<依存の wheel>          依存を載せた判定側の束だけ。 lock の組の wheel（lock と 1 対 1）
   README.md                    束の説明（開発の機体の試しの venv だけで使う）
   SHA256SUMS                   SHA256SUMS のほかの全部（`<sha256>  <道>`。 try.json も載る）
 
-try.json: `schema_version`（1。 依存を載せた束は 2）・`kind`（`try`）・`core`（CORES の値）・`repository`・`commit`・`tree`
+try.json: `schema_version`（1。 依存を載せた束は 2、 約束の配布物を載せた撮像側の束は 3）・`kind`（`try`）・`core`（CORES の値）・`repository`・`commit`・`tree`
 （40 桁）・`version`・`wheel`・`wheel_sha256`・`base`（`tag`・`commit`・`sha256sums_sha256`・`wheel_sha256`・`ahead`〔祖先の
 タグの commit から試す commit までの commit の数。 1 以上〕）・撮像側だけ `gdm_lock`（lock の GDM の節）・依存を載せた束だけ
 `deps`（`lock`〔`requirements-lock.txt`〕・`lock_sha256`・`python`〔lock の版の X.Y〕・`wheels`〔組の数〕。 開発の venv の道具の
 `--try` は、 判定の venv の依存を祖先の束でなくここから入れ、 venv の Python をこの版にする。 祖先の束〔`base`〕は組合せの照らしに
-使う）・`build`（`tool`・`tool_commit`・`core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。 形の版を
-分けるのは、 `deps` を読まない前の道具が、 依存を祖先の束から入れずに断るため。
+使う）・約束の配布物を載せた撮像側の束だけ `gdm_contract`（一覧の `wheel`・`version`・`wheel_sha256`。 開発の venv の道具の
+`--try` は、 2 つの venv にこの wheel を一覧の hash で入れ、 祖先の束の lock の同じ名前の行は使わない。 #692）・`build`（`tool`・`tool_commit`・`core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。 形の版を
+分けるのは、 `deps`・`gdm_contract` を読まない前の道具が、 依存を祖先の束から入れずに・約束の配布物を入れずに断るため。
 
 標準出力は次の 3 行だけ（顧客の名前を含まない。 Core の Issue のコメントに写して残し、 試しの venv を作るときに開発の
 venv の道具の `--try-sums` に渡す）。 進みと大きさは
@@ -158,6 +164,15 @@ ENV_NAMES = "docs/env_names.tsv"
 #: 撮像側の lock が選べる判定側の配布物（撮像側の `gdm_internal.DISTS`）
 LOCK_DISTS = ("mirumeai-gdm-inspection",)
 SCHEMA = 1
+#: 撮像側の、 判定側の約束の配布物（両 Core の共有の層。 MirumeAI/GDM-inspection-engine#1308）の置き場・一覧・一覧の要る 1 行
+#: （撮像側の `scripts/gdm_contract.py` の HOUSE・LIST_NAME・LINE と同じ）と、 約束の配布物を載せた撮像側の束の形の版（開発の
+#: venv の道具の TRY_CONTRACT_SCHEMA と同じ。 gdm_contract を読まない前の道具が、 約束の配布物を入れずに断る）。 #692
+CONTRACT_HOUSE = "gdm_inspection_contract"
+CONTRACT_LIST_NAME = "requirements.txt"
+CONTRACT_LIST = f"{CONTRACT_HOUSE}/{CONTRACT_LIST_NAME}"
+CONTRACT_LINE = re.compile(rf"\./{CONTRACT_HOUSE}/(?P<wheel>mirumeai_gdm_inspection_contract-(?P<version>[0-9]+\.[0-9]+"
+                           r"\.[0-9]+)-py3-none-any\.whl) --hash=sha256:(?P<sha256>[0-9a-f]{64})")
+CONTRACT_SCHEMA = 3
 #: 組み立ての Python として受ける版（開発の venv の道具と据え付けの道具の PYTHONS と同じ。 MirumeAI/.github#632。 3.10 は
 #: 全部の案件が 3.12 へ移った後の段 6 で外す）
 PYTHONS = ((3, 10), (3, 12))
@@ -544,6 +559,49 @@ def read_pins(tree: Path, commit: str, core: str) -> "list[str]":
     return pins
 
 
+def contract_list(data: bytes) -> dict:
+    """撮像側の約束の配布物の一覧（CONTRACT_LIST）の 1 行（wheel・version・wheel_sha256）。 撮像側の `scripts/gdm_contract.py`
+    の load_list と同じ決まり（UTF-8 で、 注釈と空の行のほかは CONTRACT_LINE の 1 行だけ）。 外れたら止める（#692）。"""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refuse(f"commit の {CONTRACT_LIST} を UTF-8 で読めません") from None
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    m = CONTRACT_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+    if m is None:
+        raise Refuse(f"commit の {CONTRACT_LIST} が、 注釈のほかに ./{CONTRACT_HOUSE}/mirumeai_gdm_inspection_contract-X.Y.Z-"
+                     "py3-none-any.whl --hash=sha256:<64 桁の小文字> の 1 行だけを持つ形でありません")
+    return {"wheel": m["wheel"], "version": m["version"], "wheel_sha256": m["sha256"]}
+
+
+def commit_contract(tree: Path, commit: str, version: str) -> "dict[str, bytes]":
+    """撮像側の commit の約束の配布物の置き場（CONTRACT_HOUSE）の、 束に写す物（道 → 中身。 一覧と wheel）。 置き場が無ければ空
+    （一覧の前の撮像側。 今のまま）。 置き場が dir でない・一覧と、 そこに書いた wheel 1 つだけの普通のファイル（リンクでない）で
+    ない・一覧の形が違う・版が commit の lock の GDM の版（version）と違う・wheel の sha256 が一覧と違えば止める（#692）。"""
+    top = [e for e in git(tree, "ls-tree", "-z", commit, "--", CONTRACT_HOUSE).stdout.split("\0") if e]
+    if not top:
+        return {}
+    meta, _, name = top[0].partition("\t")
+    if len(top) != 1 or name != CONTRACT_HOUSE or meta.split()[1:2] != ["tree"]:
+        raise Refuse(f"commit の {CONTRACT_HOUSE} が dir でありません")
+    names = sorted(e.partition("\t")[2] for e in git(tree, "ls-tree", "-z", commit, "--", CONTRACT_HOUSE + "/").stdout.split("\0")
+                   if e)
+    data = blob(tree, commit, CONTRACT_LIST)
+    if data is None:
+        raise Refuse(f"commit に {CONTRACT_LIST} がありません（リンクでない普通のファイルに置く）")
+    rec = contract_list(data)
+    rel = f"{CONTRACT_HOUSE}/{rec['wheel']}"
+    wheel = blob(tree, commit, rel)
+    if names != sorted((CONTRACT_LIST, rel)) or wheel is None:
+        raise Refuse(f"commit の {CONTRACT_HOUSE}/ が、 {CONTRACT_LIST_NAME} と、 そこに書いた wheel {rec['wheel']} 1 つだけの"
+                     "普通のファイル（リンクでない）でありません")
+    if rec["version"] != version:
+        raise Refuse(f"commit の {CONTRACT_LIST} の版 {rec['version']} が、 {LOCK_NAME} の GDM の版 {version} と違います")
+    if hashlib.sha256(wheel).hexdigest() != rec["wheel_sha256"]:
+        raise Refuse(f"commit の {rel} の sha256 が、 {CONTRACT_LIST} と違います")
+    return {CONTRACT_LIST: data, rel: wheel}
+
+
 def check_sources(tree: Path, commit: str, core: str) -> "dict[str, bytes]":
     """Core ごとの、 commit に要る物を照らし、 束に写す物（道 → 中身）を返す。"""
     spec = CORES[core]
@@ -558,7 +616,7 @@ def check_sources(tree: Path, commit: str, core: str) -> "dict[str, bytes]":
             if data is None:
                 raise Refuse(f"commit に {name} がありません")
             copies[name] = data
-        load_lock(copies[LOCK_NAME])
+        copies.update(commit_contract(tree, commit, load_lock(copies[LOCK_NAME])["version"]))
     else:
         r = git(tree, "ls-tree", "-r", "-z", commit, "--", "src", *GDM_READS)
         bad = [e.split("\t", 1)[1] for e in r.stdout.split("\0") if e and e.split()[0] in ("120000", "160000")]
@@ -785,6 +843,13 @@ README_DEPS = """- **依存を載せた束です。** 試す commit の `require
 """
 
 
+#: 約束の配布物を載せた撮像側の束の README に足す行（#692）
+README_CONTRACT = """- **判定側の約束の配布物を載せた束です。** 試す commit の `gdm_inspection_contract/`（hash つきの一覧と判定側
+  {version} の約束の配布物の wheel）を写しました（`try.json` の `gdm_contract`）。開発の venv の道具の `--try` は、2 つの venv に
+  この wheel を一覧の hash で照らして入れ、祖先の束の lock の同じ名前の行は使いません
+"""
+
+
 def write_bundle(bundle: Path, files: "dict[str, bytes]", wheel: Path, deps: "Path | None" = None) -> str:
     """束を作り、 書き込みの権限を外し、 `SHA256SUMS` の sha256 を返す。 deps（取った依存の dir）を渡すと、 その中の物を束の
     `deps/` に写す（#642）。 途中で落ちたら、 作った束を消す。"""
@@ -866,6 +931,9 @@ def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str
         }
         if core == ENGINE:
             record["gdm_lock"] = load_lock(copies[LOCK_NAME])
+        if CONTRACT_LIST in copies:                     # 約束の配布物を載せた撮像側の束（#692。 形の版 3）
+            record["schema_version"] = CONTRACT_SCHEMA
+            record["gdm_contract"] = contract_list(copies[CONTRACT_LIST])
         if with_deps:
             record["deps"] = {"lock": DEPS_LOCK, "lock_sha256": hashlib.sha256(lock[0]).hexdigest(),
                               "python": py_text(want), "wheels": len(entries)}
@@ -880,6 +948,8 @@ def make(tree: Path, commit: str, out: Path, python: "str | None") -> "tuple[str
         if with_deps:
             files[DEPS_LOCK] = lock[0]
             readme += README_DEPS.format(python=py_text(want), base=base["tag"], base_python=py_text(base_python))
+        if CONTRACT_LIST in copies:
+            readme += README_CONTRACT.format(version=record["gdm_contract"]["version"])
         files["README.md"] = readme.encode("utf-8")
         sums = write_bundle(bundle, files, wheel, deps)
     size = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())

@@ -5209,8 +5209,10 @@ class ContractHouseTest(unittest.TestCase):
         for label, text, words in (
                 ("撮像側自身の行が無い", orig.replace(own + "\n", ""), "撮像側自身（mirumeai-gdm-inspection-engine）の行がありません"),
                 ("ほかの Core の配布物", orig + f"mirumeai-gdm-inspection==0.26.0 --hash=sha256:{'a' * 64}\n", "Core の配布物"),
-                ("約束の配布物を lock に", orig + f"mirumeai-gdm-inspection-contract==0.26.0 --hash=sha256:{'a' * 64}\n",
-                 "Core の配布物"),
+                ("撮像側の約束の配布物を lock に",
+                 orig + f"mirumeai-gdm-inspection-engine-contract==0.26.0 --hash=sha256:{'a' * 64}\n", "Core の配布物"),
+                ("判定側の約束の配布物の束に無い wheel",
+                 orig + f"mirumeai-gdm-inspection-contract==0.26.0 --hash=sha256:{'a' * 64}\n", "の hash の wheel がありません"),
                 ("形の違う行", orig + "-e ./somewhere\n", "の形が違います"),
                 ("2 度出る名前", orig + dep.replace("example-dep", "Example_Dep") + "\n", "が 2 度あります"),
                 ("束に無い wheel", orig + f"other-dep==2.0 --hash=sha256:{'b' * 64}\n", "の hash の wheel がありません"),
@@ -5222,6 +5224,51 @@ class ContractHouseTest(unittest.TestCase):
         lock.write_text(orig, encoding="utf-8")
         self.chosen["gdm_inspection_engine"] = (*self.chosen["gdm_inspection_engine"][:2], _seal(self.eng))
         self.build()
+
+    def engine_lock_has_the_gdm_contract(self, data: bytes, version: str = "0.26.0") -> None:
+        """撮像側の束の wheelhouse/ に判定側の約束の配布物（data）を置き、 Web の lock にその行を足して封をし直す（#692。
+        撮像側の束は #1308 の後の版から、 判定側の約束の配布物を Web の lock に載せる）。"""
+        name = _GDM_CONTRACT.format(v=version)
+        (self.eng / "wheelhouse" / name).write_bytes(data)
+        lock = self.eng / "requirements-web.lock"
+        lock.write_text(lock.read_text(encoding="utf-8")
+                        + f"mirumeai-gdm-inspection-contract=={version} --hash=sha256:{_sha(data)}\n", encoding="utf-8")
+        self.chosen["gdm_inspection_engine"] = (*self.chosen["gdm_inspection_engine"][:2], _seal(self.eng))
+
+    def test_the_gdm_contract_in_the_engine_lock_must_be_the_chosen_one(self):
+        """撮像側の束の Web の lock の判定側の約束の配布物は、 選んだ判定側の束の約束の配布物と同じ版・sha256 のときだけ受け、
+        1 つだけ写す（#692）。 違う物・判定側を選んでいないときは入れずに止める。"""
+        gdm_wheel = (self.gdm / "contract" / _GDM_CONTRACT.format(v="0.26.0")).read_bytes()
+        self.engine_lock_has_the_gdm_contract(gdm_wheel)
+        got, dest = self.build()
+        names = sorted(p.name for p in dest.iterdir())
+        self.assertEqual(names, sorted([R.CONTRACT_LOCK, _ENGINE_CONTRACT.format(v="0.26.0"), _GDM_CONTRACT.format(v="0.26.0"),
+                                        _DEP_WHEEL]))
+        rows = [ln for ln in (dest / R.CONTRACT_LOCK).read_text(encoding="utf-8").splitlines() if not ln.startswith("#")]
+        self.assertEqual([ln for ln in rows if ln.startswith("mirumeai-gdm-inspection-contract==")],
+                         [f"mirumeai-gdm-inspection-contract==0.26.0 --hash=sha256:{_sha(gdm_wheel)}"], "1 行だけ")
+        self.assertEqual((dest / _GDM_CONTRACT.format(v="0.26.0")).read_bytes(), gdm_wheel)
+        self.assertEqual(got["deps"], 1, "判定側の約束の配布物は依存に数えない")
+        # 判定側を選ばない: 照らせないので止める
+        chosen = dict(self.chosen)
+        self.chosen.pop("gdm_inspection")
+        self.refused("判定側の約束の配布物の在る版を選んでいないので照らせません")
+        self.chosen = chosen
+
+    def test_a_gdm_contract_in_the_engine_lock_that_differs_is_refused(self):
+        """撮像側の束の判定側の約束の配布物の版か中身が、 選んだ判定側の束の物と違えば止める（#692）。"""
+        other = _wheel(self.root / "other" / _GDM_CONTRACT.format(v="0.25.0"), "mirumeai-gdm-inspection-contract", "0.25.0",
+                       "example_gdm_contract")
+        self.engine_lock_has_the_gdm_contract(other, "0.25.0")
+        self.refused("選んだ判定側の束の約束の配布物と版か sha256 が違います")
+
+    def test_a_gdm_contract_with_the_same_name_but_other_bytes_is_refused(self):
+        """撮像側の束の判定側の約束の配布物が、 選んだ判定側の束の物と名前と版が同じで中身が違えば止める（#692）。"""
+        other = _wheel(self.root / "other" / _GDM_CONTRACT.format(v="0.26.0"), "mirumeai-gdm-inspection-contract", "0.26.0",
+                       "example_other_contract")
+        self.engine_lock_has_the_gdm_contract(other)
+        msg = self.refused("が 2 つの物に当たります")
+        self.assertIn(_GDM_CONTRACT.format(v="0.26.0"), msg)
 
     def test_places_and_links_outside_the_bundle_are_refused(self):
         """読むのは `<置き場>/<Core の置き場>/<タグ>/` の下だけ。 リンク・リンクを通る道・SHA256SUMS の道の外への形は断る。"""

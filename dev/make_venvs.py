@@ -102,7 +102,8 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     合わなければ止まり、 人が確かめる）。 --check は写さず、 --try-from の束を照らして知らせるだけ
   - 照らし（どれか外れたら、 置かず・入れずに止まる）: (1) SHA256SUMS の sha256 が錨と同じ (2) SHA256SUMS の行の形と道
     （絶対の道・`..`・`.`・空の段・重なりを断る）・束の全部のファイルが載り、 余分・リンク・普通でない物が無く、 sha256 が合う・
-    release.json が無い（据え付けの道具が受けない形） (3) try.json: 形の版（整数の 1）・kind・core・repository・commit が開発の版の
+    release.json が無い（据え付けの道具が受けない形） (3) try.json: 形の版（整数の 1。 約束の配布物を載せた撮像側の束は
+    下の「判定側の約束の配布物」）・kind・core・repository・commit が開発の版の
     40 桁（束の名前の 12 桁）・tree・version・wheelhouse/ が wheel 1 つで、 名前と METADATA の Name・Version が記録と同じ・
     wheel_sha256・base（vX.Y.Z・40 桁・64 桁 2 つ・1 以上の ahead）・build.compiled が false・撮像側は gdm_lock が束の lock と
     同じで lock の決まり（撮像側の `scripts/check_gdm_lock.py` の load_lock と同じ）に合う (4) 祖先の束
@@ -240,6 +241,23 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
 部品の登録）が clone の宣言と同じか・製品のパッケージの命令 `doctor`（判定の venv は `--judge-venv`。 Core の版が製品の
 パッケージの組める範囲に入るか）が通るか。
 
+判定側の約束の配布物（MirumeAI/.github#692。 撮像側は両 Core の共有の層 `mirumeai_gdm_inspection_contract.common` をどの venv
+でも読む。 MirumeAI/GDM-inspection-engine#1308・MirumeAI/development-docs#1253 の決定 19-2-a・19-3-a）: 撮像側の Product Release の
+束は、 #1308 の後の版から、 2 つの lock と wheelhouse に約束の配布物（`mirumeai-gdm-inspection-contract`）を載せる（その束から
+入れる形〔--release と、 試しの venv の Product Release の束〕は束の lock のとおりに入る）。 撮像側を木から入れる形は、 撮像側の
+木に置き場 `gdm_inspection_contract/`（hash つきの一覧 `requirements.txt` と wheel 1 つ）があるときだけ、 一覧の版の約束の
+配布物を 2 つの venv に入れる（置き場の無い木は今のまま）。 依存を入れる祖先の束の lock の同じ名前の行は外して使う（一覧の前の
+束と、 版の違う束がある）。 venv の中に写した lock（`.mirume-gdm-contract.lock`。 `名前==版 --hash=sha256:`）を、 撮像側の
+配布物の lock と同じ形（`--isolated --no-index --only-binary=:all: --require-hashes --no-deps`）で置き場から入れ、 入れた後に
+版が一覧と同じかを確かめる。
+  - 作業ツリーの組: 撮像側の開発の版の commit（Git にある値）の置き場を、 何も作る前に照らす（dir で、 一覧と、 そこに書いた
+    wheel 1 つだけの普通のファイル・一覧の形〔撮像側の `scripts/gdm_contract.py` と同じ決まり〕・wheel の sha256・版が commit の
+    lock の GDM の版と同じ）。 入れるのは作業ツリーの置き場から（作業ツリーは commit のままで変更が無いことを照らしてある）
+  - 試しの束: 試しの束を作る道具が、 試す commit の置き場を同じ決まりで照らして束に写し、 try.json に `gdm_contract`
+    （wheel・version・wheel_sha256）を書いて形の版を 3 にした物（試しの束を作る道具の CONTRACT_SCHEMA。 前の道具は断る）。
+    照らし: 撮像側の束だけ・置き場が一覧とその wheel 1 つだけで SHA256SUMS に載る・一覧が gdm_contract と同じ・版が束の lock の
+    GDM の版と同じ・wheel の sha256。 gdm_contract の無い束に置き場があれば止まる。 入れるのは試しの束の置き場から
+
 使い方:
 
   python3 <.github の clone>/dev/make_venvs.py --repo <案件の Repository の clone> ...   正本から流す（下の形の前に
@@ -342,6 +360,21 @@ IA_LOCK_FILE = "gdm_inspection.lock.json"
 IA_LOCK_SECTIONS = ("gdm_inspection", "pdm")
 #: 撮像側の、 PDM の配布物と入った版を lock と照らす道具（作業ツリーの根から）
 IA_LOCK_TOOL = "scripts/check_gdm_lock.py"
+#: 撮像側の、 判定側の約束の配布物（両 Core の共有の層 `common`。 撮像側はどの venv でも読む。 MirumeAI/GDM-inspection-engine#1308・
+#: MirumeAI/development-docs#1253 の決定 19-2-a・19-3-a）の置き場・一覧・配布物の名前・一覧の要る 1 行（撮像側の公開の面。
+#: 撮像側の `scripts/gdm_contract.py` の HOUSE・LIST_NAME・DIST・LINE と同じ）。 撮像側の木（作業ツリーの組は撮像側の開発の版の
+#: commit、 --try は試しの束）に置き場があれば、 撮像側をその木から入れる 2 つの venv に、 一覧の版の約束の配布物を一覧の hash で
+#: 入れ、 使う撮像側の Product Release の束（祖先の束）の lock の同じ名前の行は外す（祖先の束には、 一覧より前の物と、 版の違う
+#: 物がある）。 置き場の無い木は今のまま（#692）
+GDM_CONTRACT_HOUSE = "gdm_inspection_contract"
+GDM_CONTRACT_LIST_NAME = "requirements.txt"
+GDM_CONTRACT_LIST = f"{GDM_CONTRACT_HOUSE}/{GDM_CONTRACT_LIST_NAME}"
+GDM_CONTRACT_DIST = "mirumeai-gdm-inspection-contract"
+GDM_CONTRACT_LINE = re.compile(rf"\./{GDM_CONTRACT_HOUSE}/(?P<wheel>mirumeai_gdm_inspection_contract-(?P<version>[0-9]+\.[0-9]+"
+                               r"\.[0-9]+)-py3-none-any\.whl) --hash=sha256:(?P<sha256>[0-9a-f]{64})")
+GDM_CONTRACT_KEYS = ("wheel", "version", "wheel_sha256")
+#: venv の中に写す、 約束の配布物の lock（`名前==版 --hash=sha256:<64 桁>` の 1 行）
+GDM_CONTRACT_LOCK = ".mirume-gdm-contract.lock"
 #: venv に置く印（この道具が作った物の目印。 中身が今の計画と同じなら作り直さない）
 MARK = ".mirume-dev-venv.json"
 #: 印の形の版。 2 は段 6 で Core の鍵を替えた後の印（MirumeAI/.github#281）。 1 の印（前の鍵）は読めないので、 作り直しが要る
@@ -645,6 +678,106 @@ def lock_commit(ia_clone: Path, ia_commit: str) -> str:
     if not isinstance(commit, str) or not HEX40.fullmatch(commit):
         raise Stop(f"撮像側の開発の版（{ia_commit[:12]}）の {IA_LOCK_FILE} から PDM の commit を読めません")
     return commit
+
+
+def gdm_contract_list(data: bytes, what: str) -> dict:
+    """撮像側の約束の配布物の一覧（GDM_CONTRACT_LIST）の 1 行（GDM_CONTRACT_KEYS）。 撮像側の `scripts/gdm_contract.py` の
+    load_list と同じ決まり（UTF-8 で、 注釈と空の行のほかは GDM_CONTRACT_LINE の 1 行だけ）。 外れたら止める（#692）。"""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop(f"{what}の {GDM_CONTRACT_LIST} を UTF-8 で読めません") from None
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    m = GDM_CONTRACT_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+    if m is None:
+        raise Stop(f"{what}の {GDM_CONTRACT_LIST} が、 注釈のほかに ./{GDM_CONTRACT_HOUSE}/mirumeai_gdm_inspection_contract-X.Y.Z-"
+                   "py3-none-any.whl --hash=sha256:<64 桁の小文字> の 1 行だけを持つ形でありません")
+    return {"wheel": m["wheel"], "version": m["version"], "wheel_sha256": m["sha256"]}
+
+
+def git_tree(cwd: Path, commit: str, path: str) -> "list[tuple[str, str, str, str]]":
+    """commit の木の path（`/` で終われば、 その dir の直下）の [(mode, 種類, object, 道)]。 読めなければ空。"""
+    r = subprocess.run(["git", "-C", str(cwd), "ls-tree", "-z", commit, "--", path], capture_output=True, text=True)
+    out = []
+    for entry in (r.stdout.split("\0") if r.returncode == 0 else []):
+        meta, sep, name = entry.partition("\t")
+        if sep and len(meta.split()) == 3:
+            mode, kind, oid = meta.split()
+            out.append((mode, kind, oid, name))
+    return out
+
+
+def git_blob(cwd: Path, oid: str) -> bytes:
+    """Git の object の中身（バイトのまま）。 読めなければ止める。"""
+    r = subprocess.run(["git", "-C", str(cwd), "cat-file", "blob", oid], capture_output=True)
+    if r.returncode != 0:
+        raise Stop(f"git cat-file blob {oid[:12]} が落ちました（{cwd}）")
+    return r.stdout
+
+
+def tree_contract(clone: Path, commit: str) -> "dict | None":
+    """撮像側の開発の版の commit（Git にある値。 作業ツリーの組）の約束の配布物の一覧（gdm_contract_list）。 commit に置き場
+    （GDM_CONTRACT_HOUSE）が無ければ None（一覧の前の撮像側。 今のまま）。 置き場が dir でない・一覧と、 そこに書いた wheel
+    1 つだけの普通のファイル（リンクでない）でない・wheel の sha256 が一覧と違う・版が commit の lock（IA_LOCK_FILE）の GDM の
+    版と違えば、 何も作る前に止める（#692）。 入れる時は、 作業ツリーの置き場から一覧の hash で入れる（pip が照らす）。"""
+    what = f"撮像側の開発の版（{commit[:12]}）"
+    top = git_tree(clone, commit, GDM_CONTRACT_HOUSE)
+    if not top:
+        return None
+    if len(top) != 1 or top[0][1] != "tree" or top[0][3] != GDM_CONTRACT_HOUSE:
+        raise Stop(f"{what}の {GDM_CONTRACT_HOUSE} が dir でありません")
+    files = {name.rpartition("/")[2]: (mode, kind, oid) for mode, kind, oid, name in
+             git_tree(clone, commit, GDM_CONTRACT_HOUSE + "/")}
+    plain = ("100644", "100755")
+    if GDM_CONTRACT_LIST_NAME not in files or files[GDM_CONTRACT_LIST_NAME][:2] not in {(m, "blob") for m in plain}:
+        raise Stop(f"{what}に {GDM_CONTRACT_LIST} がありません（リンクでない普通のファイルに置く）")
+    rec = gdm_contract_list(git_blob(clone, files[GDM_CONTRACT_LIST_NAME][2]), what)
+    if (sorted(files) != sorted((GDM_CONTRACT_LIST_NAME, rec["wheel"]))
+            or any(files[n][:2] not in {(m, "blob") for m in plain} for n in files)):
+        raise Stop(f"{what}の {GDM_CONTRACT_HOUSE}/ が、 {GDM_CONTRACT_LIST_NAME} と、 そこに書いた wheel {rec['wheel']} 1 つだけの"
+                   "普通のファイル（リンクでない）でありません")
+    if hashlib.sha256(git_blob(clone, files[rec["wheel"]][2])).hexdigest() != rec["wheel_sha256"]:
+        raise Stop(f"{what}の {GDM_CONTRACT_HOUSE}/{rec['wheel']} の sha256 が、 {GDM_CONTRACT_LIST} と違います")
+    try:
+        data = json.loads(git(clone, "show", f"{commit}:{IA_LOCK_FILE}", check=False) or "null")
+    except ValueError:
+        data = None
+    section, _ = gdm_section(data, f"{what}の {IA_LOCK_FILE} ")
+    version = section.get("version") if isinstance(section, dict) else None
+    if rec["version"] != version:
+        raise Stop(f"{what}の {GDM_CONTRACT_LIST} の版 {rec['version']} が、 {IA_LOCK_FILE} の GDM の版（{version or '読めない'}）"
+                   "と違います")
+    return rec
+
+
+def without_contract(lines: "list[tuple[str, str, str]]", contract: "dict | None") -> "list[tuple[str, str, str]]":
+    """撮像側の束の lock の行（bundle_lock）から、 撮像側の木の一覧（contract。 None なら外さない）で入れる約束の配布物の行を
+    外した物（#692）。"""
+    return [e for e in lines if contract is None or e[0] != GDM_CONTRACT_DIST]
+
+
+def gdm_contract_lock(venv: Path, contract: dict) -> Path:
+    """撮像側の木の一覧の約束の配布物を入れる lock（`名前==版 --hash=sha256:<64 桁>` の 1 行）を venv の中に書く（#692）。"""
+    path = venv / GDM_CONTRACT_LOCK
+    path.write_text(f"{GDM_CONTRACT_DIST}=={contract['version']} --hash=sha256:{contract['wheel_sha256']}\n", encoding="utf-8")
+    return path
+
+
+def _contract_install(py: Path, house: Path, lock: Path) -> "list[str]":
+    """撮像側の木の置き場（house。 作業ツリーか試しの束の GDM_CONTRACT_HOUSE）から、 約束の配布物を venv の中に写した lock の
+    とおりに入れる命令（撮像側の配布物の lock から入れる _bundle_install と同じ形: pip の環境変数と利用者の設定を読まず・index を
+    使わず・源から組まず・lock の hash で照らし・依存をたどらない。 #692）。"""
+    return _pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links", str(house),
+                                     "--require-hashes", "--no-deps", "-r", str(lock)]
+
+
+def contract_problems(have: "dict[str, str]", contract: "dict | None", where: str) -> "list[str]":
+    """入れた後の確かめの、 約束の配布物の分（contract が None なら照らさない。 束の lock の行で照らす）: 一覧の版が入っている
+    か（#692）。"""
+    if contract is None or have.get(GDM_CONTRACT_DIST) == contract["version"]:
+        return []
+    return [f"{where}の {GDM_CONTRACT_LIST} の {GDM_CONTRACT_DIST}=={contract['version']} が、 入っている版"
+            f"（{have.get(GDM_CONTRACT_DIST, '無い')}）と違います"]
 
 
 def pdm_wheel(wheelhouse: Path) -> None:
@@ -1679,20 +1812,24 @@ def write_lock(venv: Path, name: str, lines: "list[tuple[str, str, str]]") -> Pa
     return path
 
 
-def build_web(venv: Path, ia: Path, repo: Path, ia_release: Path, lock: Path, run) -> None:
+def build_web(venv: Path, ia: Path, repo: Path, ia_release: Path, lock: Path, run, contract: "Path | None" = None) -> None:
     """作った venv（空）に入れる。 撮像側の依存は撮像側の配布物の lock（撮像側自身の行を外した物）から index なしで、
+    撮像側の開発の版に約束の配布物の一覧があれば（contract は venv の中に写したその lock。 #692）作業ツリーの置き場から hash で、
     撮像側と製品のパッケージは依存なしの editable で。"""
     py = venv / "bin" / "python"
     run(_bundle_install(py, ia_release, lock))
+    if contract is not None:
+        run(_contract_install(py, ia / GDM_CONTRACT_HOUSE, contract))
     run(_pip(py) + ["--no-deps", "-e", str(ia)])
     run(_pip(py) + ["--no-deps", "-e", str(repo)])
 
 
 def build_ai(venv: Path, ia: Path, pdm: Path, repo: Path, release: Path, version: str, ia_release: Path, lock: Path,
-             run) -> None:
+             run, contract: "Path | None" = None) -> None:
     """作った venv（空）に入れる。 配布物は、 venv を作る前に照らしてある（plan と create）。 順: PDM の配布物 → PDM・撮像側を
     依存なしの editable で → 門番の依存（撮像側の配布物の門番の lock。 PDM の配布物と食い違う物は計画の時に止めてある）→
-    製品のパッケージを依存なしの editable で。 PDM の配布物の wheel が在ることは、 計画の時に照らしてある（pdm_wheel）。"""
+    撮像側の開発の版に約束の配布物の一覧があれば、 作業ツリーの置き場から hash で（contract は venv の中に写したその lock。
+    #692）→ 製品のパッケージを依存なしの editable で。 PDM の配布物の wheel が在ることは、 計画の時に照らしてある（pdm_wheel）。"""
     py = venv / "bin" / "python"
     # Core を名前で入れるのはここだけ: 配布物の wheelhouse の wheel だけから入れる（--isolated・--no-index・--only-binary）
     run(_pip(py, "--isolated") + ["--no-index", "--only-binary=:all:", "--find-links", str(release / "wheelhouse"),
@@ -1700,6 +1837,8 @@ def build_ai(venv: Path, ia: Path, pdm: Path, repo: Path, release: Path, version
     run(_pip(py) + ["--no-deps", "-e", str(pdm)])
     run(_pip(py) + ["--no-deps", "-e", str(ia)])
     run(_bundle_install(py, ia_release, lock))
+    if contract is not None:
+        run(_contract_install(py, ia / GDM_CONTRACT_HOUSE, contract))
     run(_pip(py) + ["--no-deps", "-e", str(repo)])
 
 
@@ -1764,11 +1903,12 @@ def core_ranges(name: str, venv: Path, package: str, run) -> "list[str]":
 
 
 def verify(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Path | None", run,
-           exact: bool = True, lock: "dict[str, str] | None" = None) -> "list[str]":
+           exact: bool = True, lock: "dict[str, str] | None" = None, contract: "dict | None" = None) -> "list[str]":
     """入れた後の確かめ。 合わない所の文の一覧（空 = 合う）。 判定の venv の依存は配布物の版のままかを照らす（PDM 自身は
     作業ツリーの editable なので照らさない）。 `exact`（開発の版の PDM が配布物と同じ commit）のときだけ、 PDM の版を
     撮像側の lock と照らす（違う commit のときは開発中の固定で、 版は lock と違ってよい）。 `lock` は撮像側の配布物の lock
-    （撮像側自身の行を外した物）の配布物の名前 → 版。 Core の前の名前の配布物（FORMER_DISTS）が入っていれば合わない。"""
+    （撮像側自身の行と、 `contract` があれば約束の配布物の行を外した物）の配布物の名前 → 版。 `contract` は撮像側の開発の版の
+    約束の配布物の一覧（tree_contract。 #692）。 Core の前の名前の配布物（FORMER_DISTS）が入っていれば合わない。"""
     decl = read_declaration(repo)
     py = venv / "bin" / "python"
     bad = []
@@ -1782,6 +1922,7 @@ def verify(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Pat
     for dist, ver in (lock or {}).items():
         if have.get(dist) != ver:
             bad.append(f"撮像側の配布物の {IA_LOCKS[name]} の {dist}=={ver} が、 入っている版（{have.get(dist, '無い')}）と違います")
+    bad += contract_problems(have, contract, "撮像側の開発の版")
     for why in unmet(py, IA_DIST, kind, run):
         bad.append(f"開発の版の撮像側の依存（[{kind}]）が、 配布物の lock から入れた物で満たされません: {why}")
     if name != "web":
@@ -1816,12 +1957,12 @@ def verify(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Pat
 
 
 def checked(name: str, venv: Path, ia: Path, pdm: Path, repo: Path, release: "Path | None", run,
-            exact: bool = True, lock: "dict[str, str] | None" = None) -> "list[str]":
+            exact: bool = True, lock: "dict[str, str] | None" = None, contract: "dict | None" = None) -> "list[str]":
     """印のある venv で verify を流す。 venv の python が無い・流せない（OSError）ときは、 traceback でなく理由を言って
     止める（--check も同じ）。"""
     venv_python(venv.parent, name)
     try:
-        return verify(name, venv, ia, pdm, repo, release, run, exact=exact, lock=lock)
+        return verify(name, venv, ia, pdm, repo, release, run, exact=exact, lock=lock, contract=contract)
     except OSError as e:
         raise Stop(f"{where(venv.parent)}/{name} の確かめを流せません（{type(e).__name__}: {e}。 印のある {where(venv.parent)}/{name} を人が確かめて"
                    "消してから、 作り直します）") from None
@@ -1924,7 +2065,10 @@ def plan(case: Path, repo: Path, python: "str | None", only: "tuple[str, ...]") 
     used = {IA_KEY: (ia_release, ia_data), **({PDM_KEY: (release, data)} if "ai" in only else {})}
     version, why = bundles_python(used)
     python, pyver = choose_python(python, version, why)
-    locks = {name: bundle_lock(ia_release, name, wheel_versions(release / "wheelhouse") if name == "ai" else None)
+    # 撮像側の開発の版の約束の配布物の一覧（#692。 在れば、 束の lock の同じ名前の行を外し、 作業ツリーの置き場から入れる）
+    contract = tree_contract(clones[IA_KEY], pins[IA_KEY])
+    locks = {name: without_contract(bundle_lock(ia_release, name, wheel_versions(release / "wheelhouse") if name == "ai"
+                                                else None), contract)
              for name in only}
     # 印の鍵は道具の中の Core の名前（段 6 で前の鍵 image_acquisition_pdm・ia_*・pdm・pdm_* から替えた。 SCHEMA 2。 #281）
     common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)),
@@ -1935,8 +2079,8 @@ def plan(case: Path, repo: Path, python: "str | None", only: "tuple[str, ...]") 
                    f"{PDM_KEY}_version": data.get("version", "")}}
     return {"pins": pins, "source": source, "venvs": venvs, "clones": clones, "trees": trees, "release": release,
             "data": data, "ahead": ahead, "ia_release": ia_release, "ia_data": ia_data, "ia_ahead": ia_ahead, "ia_digest": ia_digest,
-            "ia_sums": ia_sums, "locks": locks, "package": decl["package"], "want": {k: want[k] for k in only},
-            "python": python, "why": why}
+            "ia_sums": ia_sums, "locks": locks, "contract": contract, "package": decl["package"],
+            "want": {k: want[k] for k in only}, "python": python, "why": why}
 
 
 def create(name: str, venv: Path, python: str, p: dict, ia: Path, pdm: Path, repo: Path, run) -> None:
@@ -1952,10 +2096,11 @@ def create(name: str, venv: Path, python: str, p: dict, ia: Path, pdm: Path, rep
     write_mark(venv, p["want"][name], complete=False)
     run([python, "-I", "-m", "venv", str(venv)])
     lock = write_lock(venv, name, p["locks"][name])
+    contract = None if p.get("contract") is None else gdm_contract_lock(venv, p["contract"])     # #692
     if name == "web":
-        build_web(venv, ia, repo, p["ia_release"], lock, run)
+        build_web(venv, ia, repo, p["ia_release"], lock, run, contract)
     else:
-        build_ai(venv, ia, pdm, repo, p["release"], p["data"]["version"], p["ia_release"], lock, run)
+        build_ai(venv, ia, pdm, repo, p["release"], p["data"]["version"], p["ia_release"], lock, run, contract)
 
 
 def finish(name: str, venv: Path, want: dict, bad: "list[str]") -> None:
@@ -2040,6 +2185,10 @@ TRY_DEPS_LOCK = "requirements-lock.txt"
 TRY_DEPS_DIR = "deps"
 TRY_DEPS_KEYS = ("lock", "lock_sha256", "python", "wheels")
 TRY_DEPS_LOCKS = {PDM_KEY: ".mirume-try-pdm-deps.lock"}
+#: 約束の配布物を載せた撮像側の試しの束（#692。 試す commit に置き場 GDM_CONTRACT_HOUSE があるとき、 試しの束を作る道具が
+#: 一覧と wheel を写し、 try.json に gdm_contract〔GDM_CONTRACT_KEYS〕を書いた物）の形の版（試しの束を作る道具の
+#: CONTRACT_SCHEMA と同じ。 gdm_contract を読まない前の道具は、 約束の配布物を入れずに断る）
+TRY_CONTRACT_SCHEMA = 3
 #: 判定側の依存の lock の組の 3 行（`# <wheel の名前>`・`<名前>==<版> \`・`    --hash=sha256:<64 桁>`。 判定側の
 #: `scripts/update_requirements_lock.py` が書く形）と、 組の外で受ける取り先の行（https だけ）。 試しの束を作る道具の
 #: DEPS_WHEEL・DEPS_PIN・DEPS_HASH・DEPS_INDEX と同じ（往復の試験が、 2 つの読み方の答えを並べて照らす）
@@ -2244,6 +2393,8 @@ def try_record(bundle: Path, key: str, pin: str, listed: "set[str]", what: str) 
         return Stop(f"{what}の {TRY_RECORD} の {field} が{why}")
     # 形の版: 依存を載せた束（deps がある）は 2、 ほかは 1（#642。 deps を読まない前の道具が、 依存を祖先の束から入れずに断る）
     schema = TRY_DEPS_SCHEMA if "deps" in rec else TRY_SCHEMA
+    if "gdm_contract" in rec:         # 約束の配布物を載せた撮像側の束は 3（#692。 gdm_contract を読まない前の道具が断る）
+        schema = TRY_CONTRACT_SCHEMA
     if type(rec.get("schema_version")) is not int or rec["schema_version"] != schema:
         raise bad("schema_version", f"整数の {schema} でありません" + ("（依存〔deps〕を載せた束の形の版）" if "deps" in rec else ""))
     if rec.get("kind") != TRY_KIND:
@@ -2294,7 +2445,37 @@ def try_record(bundle: Path, key: str, pin: str, listed: "set[str]", what: str) 
         for name in (TRY_DEPS_LOCK, TRY_DEPS_DIR):
             if name in listed or os.path.lexists(bundle / name):
                 raise Stop(f"{what}に {name} がありますが、 {TRY_RECORD} に deps がありません（依存を載せた束の形でない）")
+    if "gdm_contract" in rec:
+        if key != IA_KEY:
+            raise bad("gdm_contract", "ありますが、 撮像側の束でありません")
+        try_contract(bundle, rec["gdm_contract"], rec["gdm_lock"]["version"], listed, what)
+    elif os.path.lexists(bundle / GDM_CONTRACT_HOUSE) or any(r.startswith(GDM_CONTRACT_HOUSE + "/") for r in listed):
+        raise Stop(f"{what}に {GDM_CONTRACT_HOUSE}/ がありますが、 {TRY_RECORD} に gdm_contract がありません（約束の配布物を"
+                   "載せた束の形でない）")
     return rec
+
+
+def try_contract(bundle: Path, contract: object, version: str, listed: "set[str]", what: str) -> None:
+    """約束の配布物を載せた撮像側の試しの束（#692）の gdm_contract と置き場を照らす: gdm_contract が GDM_CONTRACT_KEYS の文字
+    だけを持ち、 置き場（GDM_CONTRACT_HOUSE）が dir で一覧とその wheel 1 つだけ（SHA256SUMS に載っている）・一覧の 1 行
+    （gdm_contract_list）が gdm_contract と同じ・版が束の lock の GDM の版（version）と同じ・wheel の sha256 が同じ。"""
+    if (not isinstance(contract, dict) or set(contract) != set(GDM_CONTRACT_KEYS)
+            or not all(isinstance(contract[k], str) for k in GDM_CONTRACT_KEYS)):
+        raise Stop(f"{what}の {TRY_RECORD} の gdm_contract の形が違います（{'・'.join(GDM_CONTRACT_KEYS)} の文字だけ）")
+    house = bundle / GDM_CONTRACT_HOUSE
+    wheel = f"{GDM_CONTRACT_HOUSE}/{contract['wheel']}"
+    if (house.is_symlink() or not house.is_dir()
+            or sorted(p.name for p in house.iterdir()) != sorted((GDM_CONTRACT_LIST_NAME, contract["wheel"]))
+            or GDM_CONTRACT_LIST not in listed or wheel not in listed):
+        raise Stop(f"{what}の {GDM_CONTRACT_HOUSE}/ が、 {GDM_CONTRACT_LIST_NAME} と {TRY_RECORD} の gdm_contract の wheel 1 つだけで"
+                   "ありません")
+    if gdm_contract_list((bundle / GDM_CONTRACT_LIST).read_bytes(), what) != contract:
+        raise Stop(f"{what}の {TRY_RECORD} の gdm_contract が、 束の {GDM_CONTRACT_LIST} と違います")
+    if contract["version"] != version:
+        raise Stop(f"{what}の {GDM_CONTRACT_LIST} の版 {contract['version']} が、 束の {IA_LOCK_FILE} の GDM の版 {version} と"
+                   "違います")
+    if sha256_file(bundle / wheel) != contract["wheel_sha256"]:
+        raise Stop(f"{what}の {wheel} の sha256 が、 {GDM_CONTRACT_LIST} と違います")
 
 
 def release_record(release: Path, what: str) -> dict:
@@ -2404,7 +2585,7 @@ def trial_side(case: Path, repo: Path, key: str, pin: str, source: str, anchor: 
                 raise Stop(f"撮像側の配布物 {rel.name} の SHA256SUMS の sha256（{digest[:12]}）が、 versions.yaml の"
                            f" sha256sums_sha256（{want[:12]}）と違います（配布物を写し直すか、 版の選び方を確かめる）")
         return {"key": key, "pin": pin, "mode": "release", "release": rel, "data": data, "digest": digest,
-                "version": data["version"]}
+                "version": data["version"], "contract": None}
     if source != "versions.dev.yaml":
         raise Stop(f"{SAY[key]}の版（{pin[:12]}。 versions.yaml）の Product Release の束が {'・'.join(map(str, places))} に"
                    "ありません（試しの束は、 開発中の固定〔versions.dev.yaml〕で選んだ Release していない commit にだけ使う）")
@@ -2426,7 +2607,7 @@ def trial_side(case: Path, repo: Path, key: str, pin: str, source: str, anchor: 
         if "deps" in rec else None
     return {"key": key, "pin": pin, "mode": "try", "bundle": bundle, "placed": placed, "record": rec, "anchor": anchor,
             "release": rel, "data": data, "digest": digest, "version": rec["version"],
-            "wheel": bundle / "wheelhouse" / rec["wheel"], "deps": deps}
+            "wheel": bundle / "wheelhouse" / rec["wheel"], "deps": deps, "contract": rec.get("gdm_contract")}
 
 
 def check_combination(ia: dict, pdm: dict) -> dict:
@@ -2489,7 +2670,9 @@ def trial_plan(case: Path, repo: Path, python: "str | None", only: "tuple[str, .
                                tuple(s["wheel"] for s in sides.values() if s["mode"] == "try"), locked)
     python, pyver = choose_python(python, version, why)
     pdm_wheels = pdm_versions(sides[PDM_KEY]) if "ai" in only else None
-    locks = {name: bundle_lock(ia["release"], name, pdm_wheels if name == "ai" else None) for name in only}
+    # 約束の配布物を載せた撮像側の試しの束（#692）: 祖先の束の lock の同じ名前の行を外し、 試しの束の置き場から入れる
+    locks = {name: without_contract(bundle_lock(ia["release"], name, pdm_wheels if name == "ai" else None), ia["contract"])
+             for name in only}
     common = {"tool": "dev/make_venvs.py", "schema": SCHEMA, "python": ".".join(map(str, pyver)), "place": TRY,
               "product": str(repo), "product_name": decl["name"]}
     want = {"web": {**common, "venv": "web", **_core_mark(ia)}}
@@ -2603,6 +2786,8 @@ def create_try(name: str, venv: Path, python: str, p: dict, repo: Path, run) -> 
             run(_try_install(py, try_lock(venv, pdm)))
     if ia["mode"] == "try":
         run(_bundle_install(py, ia["release"], write_lock(venv, name, p["locks"][name])))
+        if ia.get("contract") is not None:              # 約束の配布物を載せた撮像側の試しの束（#692）
+            run(_contract_install(py, ia["bundle"] / GDM_CONTRACT_HOUSE, gdm_contract_lock(venv, ia["contract"])))
         run(_try_install(py, try_lock(venv, ia)))
     else:
         run(_bundle_install(py, ia["release"], ia["release"] / IA_LOCKS[name]))
@@ -2657,6 +2842,7 @@ def verify_try(name: str, venv: Path, p: dict, repo: Path, run) -> "list[str]":
     for dist, ver, _line in p["locks"][name]:
         if have.get(dist) != ver:
             bad.append(f"撮像側の配布物の {IA_LOCKS[name]} の {dist}=={ver} が、 入っている版（{have.get(dist, '無い')}）と違います")
+    bad += contract_problems(have, p["sides"][IA_KEY].get("contract"), "撮像側の試しの束")
     for why in unmet(py, IA_DIST, kind, run):
         bad.append(f"入れた撮像側の依存（[{kind}]）が、 束から入れた物で満たされません: {why}")
     sides = [p["sides"][IA_KEY]]
@@ -3270,6 +3456,9 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
         if p["ia_ahead"]:
             say(f"注意: 撮像側の開発の版は、 配布物 {p['ia_data'].get('tag')} から {p['ia_ahead']} commit 先です。 依存はこの配布物の"
                 " lock から入れ、 撮像側は作業ツリーから入れます（開発中の固定。 機体へは配らない）")
+        if p["contract"] is not None:
+            say(f"判定側の約束の配布物: 撮像側の開発の版の {GDM_CONTRACT_LIST} の {p['contract']['version']}（作業ツリーの置き場"
+                "から一覧の hash で入れます。 撮像側の配布物の lock の同じ名前の行は使いません。 #692）")
         if p["release"] is not None:
             say(f"PDM の配布物: {p['release']}（{p['data'].get('tag')}）")
             if p["ahead"]:
@@ -3293,7 +3482,8 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
             for name, st in venv_states.items():
                 if st == "same":
                     bad = checked(name, p["venvs"] / name, ia, pdm, repo, p["release"], make_runner(None),
-                                  exact=p["ahead"] == 0, lock={d: v for d, v, _ in p["locks"][name]})
+                                  exact=p["ahead"] == 0, lock={d: v for d, v, _ in p["locks"][name]},
+                                  contract=p["contract"])
                     say(f"{label}/{name} の確かめ: {'合う' if not bad else '合わない'}")
                     for b in bad:
                         say(f"  {b}")
@@ -3323,7 +3513,7 @@ def main(argv: "list[str] | None" = None, repo: Path = REPO, make_runner=None) -
                 say(f"{label}/{name}: {why}。 製品のパッケージを入れ直します（依存なしの editable）")
                 run(_pip(venv / "bin" / "python") + ["--no-deps", "-e", str(repo)])
             bad = checked(name, venv, ia, pdm, repo, p["release"], run, exact=p["ahead"] == 0,
-                          lock={d: v for d, v, _ in p["locks"][name]})
+                          lock={d: v for d, v, _ in p["locks"][name]}, contract=p["contract"])
             for b in bad:
                 say(f"  合わない: {b}")
             finish(name, venv, p["want"][name], bad)

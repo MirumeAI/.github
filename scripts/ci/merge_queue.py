@@ -40,7 +40,9 @@ main へ push しない（作業 Branch へ、 force でない push だけ）。
 
   next（列を進める）
       列の先頭の Pull Request だけを、 次の順で進める。 前の `next` が門の記録の文を用意した Pull Request が merge されて
-      いれば済みにして次へ、 まだ開いていれば待つ（終了コード 3）。
+      いれば、 merge の後の記録の文（`gate_record.py merged` と同じ `cmd_merged`。 固定した head は用意した head）を列の
+      状態の置き場に用意して（名前を伏せる Repository ではその投稿の命令も。 下の「名前を伏せる Repository の命令」。
+      用意できなければ知らせて進む）済みにして次へ、 まだ開いていれば待つ（終了コード 3）。
         1. main が、 確かめた head（人が名指しした head・Reviewer が見た head）の基準から進んでいれば、 作業 Branch に main を
            1 回だけ取り込む merge commit を作って push する。 確かめた head の後に既に main の取り込みがあり、 main がまた
            進んでいれば、 2 回目の取り込みは引き継げないので止める。 衝突したら取り込みをやめて（`git merge --abort`）止める
@@ -52,7 +54,7 @@ main へ push しない（作業 Branch へ、 force でない push だけ）。
            `--notified` が無ければ、 ここで待つ（終了コード 3。 知らせてから `--notified` で流し直すと、 検査を流し直さずに 4 へ）
         4. 門の記録の道具（`gate_record.py gate` の `--record`）で、 門の記録の文と head を固定した merge の命令を列の状態の
            置き場に用意する（道具は照らしを緩めない。 引き継ぎの照らしが外れたら止まり、 人の判断の取り直しと、 立てたときは
-           Reviewer の確かめ直しを求める）
+           Reviewer の確かめ直しを求める）。 名前を伏せる Repository では、 門の記録の投稿の命令も用意する（下）
       止まった Pull Request は、 その Pull Request だけ列から外し（理由を状態に残す）、 次の Pull Request へ進む（22-3-a。 止まった
       Pull Request で main は動いていないので、 次の Pull Request の引き継ぎは崩れない）。 1 回の `next` は、 1 つの Pull Request の
       文を用意したら終わる（投稿と merge は Agent。 merge の後に、 もう一度 `next`）。
@@ -93,6 +95,14 @@ hash>/lock` の flock。 取れなければ止まる）。 列の状態（`state
 
 顧客 Repository の列は、 `plan` と `status` の文を画面に出さず `--out` のファイルに書き、 `next` の出力に Repository の名前と
 git・gh の出力を出さない。
+
+**名前を伏せる Repository の命令**（#693）: 名前を伏せる Repository（`gate_record.KNOWN` に無い物）の列では、 門の記録の
+投稿の命令（`gate-<番号>.post`）と merge の後の記録の投稿の命令（`merged-<番号>.post`）を、 門の記録の道具と同じ関数
+（`gate_record.post_command`。 #690）で、 同じ名前を含まない形（作業ツリーに `cd` し〔作業ツリーの道に名前かその語が
+入るときは `cd` を付けない〕、 `-R` を書かず、 Pull Request の head を照らしてから投稿し、 出力を捨てる）で書く。 merge の
+命令（`gate-<番号>.merge`）は、 門の記録の道具が同じ形で作る。 Agent は、 ファイルの中の命令を出た文字のまま 1 回に 1 つ
+ずつ順に流す（`bash <ファイル>` で流さない。 ガードがファイルの中の書き込みを読めない）。 名前を伏せない Repository の
+投稿は今のまま（命令を用意しない）。
 
 終了コード: 0 文を用意した・列が終わった・読むだけの命令ができた ／ 1 列の Pull Request を 1 つ以上外した（残りは続けた。
 ほかの結果より先）／ 2 流せない（引数・ファイル・錠・git・gh）／ 3 待つ（用意した文の merge・案件のセッションへの知らせ・
@@ -465,7 +475,9 @@ def evaluate(e: dict, wt: Path, pr: dict, main: str) -> dict:
             "checked_head": prev if inherited else head,
             "at": at, "named": named, "standing": standing, "reviews": rec["reviews"], "has_main": contains(wt, main, head),
             "reads_canon": pr["slug"].casefold() == CANONICAL.casefold() and reads_canon(wt, main, head),
-            "status": PENDING, "reason": None, "queue_head": None, "rv_head": None, "gate": None, "merge": None}
+            "status": PENDING, "reason": None, "queue_head": None, "rv_head": None, "gate": None, "merge": None,
+            # 名前を伏せる Repository の投稿の命令のファイル（#693）と、 merge の後の記録の文のファイル
+            "post": None, "merged_record": None, "merged_post": None}
 
 
 def order_key(x: dict) -> tuple:
@@ -538,8 +550,10 @@ def render(st: dict) -> str:
         lines.append("・".join(bits))
         if x.get("reason"):
             lines.append(f"   理由: {x['reason']}")
-        for k, label in (("gate", "門の記録の文"), ("merge", "merge の命令")):
-            if x.get(k) and x["status"] == PREPARED:
+        for k, label, when in (("gate", "門の記録の文", PREPARED), ("post", "門の記録の投稿の命令（名前を含まない）", PREPARED),
+                               ("merge", "merge の命令", PREPARED), ("merged_record", "merge の後の記録の文", MERGED),
+                               ("merged_post", "merge の後の記録の投稿の命令（名前を含まない）", MERGED)):
+            if x.get(k) and x["status"] == when:
                 lines.append(f"   {label}: {x[k]}")
     if not n:
         lines.append("（列に入れた Pull Request はありません）")
@@ -585,15 +599,58 @@ def usable_log(path: "str | None", head: str, main: str) -> bool:
     return head.startswith(m["head"]) and main.startswith(m["base"]) and m["has"] == "はい"
 
 
-def prepare_gate(x: dict, wt: Path, rv_log: str, qdir: Path) -> "tuple[str, str, list]":
-    """門の記録の道具（`gate --record`）で、 門の記録の文と merge の命令を作る（GitHub へは書かない）。"""
+def prepare_gate(x: dict, wt: Path, rv_log: str, qdir: Path) -> SimpleNamespace:
+    """門の記録の道具（`gate --record`）で、 門の記録の文と merge の命令を作る（GitHub へは書かない）。 名前を伏せる
+    Repository では、 門の記録の投稿の命令も、 門の記録の道具と同じ関数（`gate_record.post_command`）で同じ名前を含まない形
+    に作る（#693。 門の head を照らしてから門の記録の文を投稿する。 merge の命令は門の記録の道具が同じ形で作る）。 返すのは
+    文と命令のファイル（`gate`・`merge`・`post`〔名前を伏せない Repository は None〕）・流す所の説明（`where`）・知らせ。"""
     gate_path = qdir / f"gate-{x['pr']}.md"
     ns = argparse.Namespace(worktree=str(wt), pr=x["pr"], rv_log=rv_log, record=x["record"], sync=False,
                             skipped_reason=None, out=str(gate_path))
     ctx, text, cmd = G.cmd_gate(ns)
     write_private(gate_path, text)
-    write_private(qdir / f"gate-{x['pr']}.merge", cmd + "\n")
-    return str(gate_path), str(qdir / f"gate-{x['pr']}.merge"), list(getattr(ctx, "notes", []) or [])
+    merge_path = qdir / f"gate-{x['pr']}.merge"
+    write_private(merge_path, cmd + "\n")
+    post = where = None
+    if ctx.masked:
+        post = qdir / f"gate-{x['pr']}.post"
+        write_private(post, G.post_command(ctx, ctx.head, str(gate_path)) + "\n")
+        where = G.where_to_run(ctx)
+    return SimpleNamespace(gate=str(gate_path), merge=str(merge_path), post=str(post) if post else None, where=where,
+                           notes=list(getattr(ctx, "notes", []) or []))
+
+
+def prepare_merged(x: dict, qdir: Path) -> SimpleNamespace:
+    """merge された Pull Request の merge の後の記録の文を、 門の記録の道具（`gate_record.py merged` と同じ `cmd_merged`。
+    固定した head は用意した head）で列の置き場に作る（GitHub へは書かない）。 名前を伏せる Repository では、 その投稿の
+    命令も、 門の記録の道具と同じ関数（`gate_record.post_command`）で同じ名前を含まない形に作る（#693。 固定した head を照らして
+    から投稿する）。 作れなければ `gate_record` の Stop か Fatal（名前と git・gh の出力を含まない文）。"""
+    path = qdir / f"merged-{x['pr']}.md"
+    ns = argparse.Namespace(worktree=x["worktree"], pr=x["pr"], head=x["queue_head"], note=None, out=str(path))
+    ctx, text = G.cmd_merged(ns)
+    write_private(path, text)
+    if not ctx.masked:
+        return SimpleNamespace(record=str(path), post=None, where=None)
+    post = qdir / f"merged-{x['pr']}.post"
+    write_private(post, G.post_command(ctx, x["queue_head"], str(path)) + "\n")
+    return SimpleNamespace(record=str(path), post=str(post), where=G.where_to_run(ctx))
+
+
+def record_merged(x: dict, qdir: Path, say) -> None:
+    """merge 済みにした Pull Request の merge の後の記録の文（と、 名前を伏せる Repository ではその投稿の命令）を用意して
+    知らせる。 用意できなくても列は止めない（Pull Request は merge 済み。 Agent が門の記録の道具の merged で作る）。"""
+    try:
+        made = prepare_merged(x, qdir)
+    except (G.Stop, G.Fatal) as e:
+        say(f"#{x['pr']}: merge の後の記録の文を用意できませんでした（{e}）。門の記録の道具の merged で作ってください")
+        return
+    x["merged_record"], x["merged_post"] = made.record, made.post
+    if made.post:
+        say(f"#{x['pr']}: merge の後の記録の文（{made.record}）と、名前を含まない投稿の命令（{made.post}。{made.where}。"
+            "-R を書かず、出力を捨てる。Pull Request の head が固定した head と違えば投稿しない）を用意しました。中身を"
+            "確かめてから、ファイルの中の命令を出た文字のまま流してください（bash <ファイル> で流さない）")
+    else:
+        say(f"#{x['pr']}: merge の後の記録の文を用意しました（{made.record}。投稿は道具はしません）")
 
 
 def take_main(x: dict, wt: Path, head: str, main: str) -> str:
@@ -665,16 +722,24 @@ def advance(x: dict, st: dict, qdir: Path, notified: bool, say) -> None:
             "ください（検査は流し直しません）")
         return
     try:
-        gate, merge, notes = prepare_gate(x, wt, str(log), qdir)
+        made = prepare_gate(x, wt, str(log), qdir)
     except G.Stop as e:
         raise EntryStop(f"門の記録の道具: {e}") from None
     except G.Fatal as e:
         raise EntryStop(f"門の記録の道具が流せない: {e}") from None
-    x["gate"], x["merge"], x["status"] = gate, merge, PREPARED
+    x["gate"], x["merge"], x["post"], x["status"] = made.gate, made.merge, made.post, PREPARED
     save_state(qdir, st)
-    for n in notes:
+    for n in made.notes:
         say(n)
-    say(f"#{x['pr']}: 門の記録の文と merge の命令を用意しました（門の記録の文: {gate}・merge の命令: {merge}）。"
+    if made.post:
+        # 名前を伏せる Repository（#693）: 投稿の命令と merge の命令は、 名前を含まない形（門の記録の道具と同じ関数）
+        say(f"#{x['pr']}: 門の記録の文と、名前を含まない投稿の命令と merge の命令を用意しました（門の記録の文: {made.gate}・"
+            f"投稿の命令: {made.post}・merge の命令: {made.merge}。{made.where}。-R を書かず、出力を捨てる）。道具は投稿も"
+            " merge もしません。中身と道具が見ない条件を確かめてから、投稿の命令と merge の命令を、ファイルの中の命令を出た"
+            "文字のまま 1 回に 1 つずつ順に流し（bash <ファイル> で流さない。ガードがファイルの中の書き込みを読めない）、"
+            "merge の後に next で次へ進めてください")
+        return
+    say(f"#{x['pr']}: 門の記録の文と merge の命令を用意しました（門の記録の文: {made.gate}・merge の命令: {made.merge}）。"
         "道具は投稿も merge もしません。中身と道具が見ない条件を確かめてから、門の記録を投稿し、merge の命令を流し、"
         "merge の後に next で次へ進めてください")
 
@@ -726,10 +791,14 @@ def cmd_next(a) -> int:
                 if pr.get("state") == "MERGED" and pr.get("headRefOid") == x.get("queue_head"):
                     x["status"], x["merged_commit"] = MERGED, (pr.get("mergeCommit") or {}).get("oid")
                     save_state(qdir, st)
-                    say(f"#{x['pr']}: merge 済み（用意した head）。次へ進みます")
+                    say(f"#{x['pr']}: merge 済み（用意した head）")
+                    record_merged(x, qdir, say)
+                    save_state(qdir, st)
+                    say(f"#{x['pr']}: 次へ進みます")
                     continue
                 if pr.get("state") == "OPEN" and pr.get("headRefOid") == x.get("queue_head"):
-                    say(f"#{x['pr']}: 用意した門の記録の文と merge の命令が、まだ流れていません（{x['gate']}・{x['merge']}）。"
+                    files = "・".join(p for p in (x["gate"], x.get("post"), x["merge"]) if p)
+                    say(f"#{x['pr']}: 用意した門の記録の文と merge の命令が、まだ流れていません（{files}）。"
                         "投稿と merge の後に next を流すか、merge しないなら drop で外してください")
                     return waiting()
                 x["status"], x["reason"] = STOPPED, "文を用意した後に、head が変わったか、用意した head でない形で閉じた"

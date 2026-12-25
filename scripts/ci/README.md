@@ -213,7 +213,8 @@ cd <作業ツリー> && [ "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sh
 
 - 出た命令は、ガード（`.claude/hooks/guard-main.sh`）が中の gh を読める単純な形です（`test_gate_record.MergeCommandGuardTest` が、作業ツリー・写しの同期の状態の置き場の Core の作業ツリー・共通ルールの clone の隣・家から通すことを照らす）。ファイルに書いて `bash <ファイル>` で流す形は、ガードがファイルの中の書き込みを読めないので使いません
 - 終了コードが 0 でなければ、照らしが外れたか GitHub が断ったので、何も出さずに止まります。確かめるときも、名前の出ない形（作業ツリーで `gh pr view <番号> --json state,headRefOid`）で読みます
-- merge の列の道具（`merge_queue.py`）が列の置き場に書く merge の命令も、名前を伏せる Repository では同じ形です
+- merge の列の道具（`merge_queue.py`）も、名前を伏せる Repository の列の置き場に、門の記録の投稿の命令・merge の命令・merge の後の記録の投稿の命令を、同じ関数で同じ形に書きます（#693。下の「merge の列」）
+- **道の照らしの限り**（#693）: 作業ツリーの道に名前が入るかは、PR の Repository の名前そのものと、英数字のほかの字（`-`・`_`・`.`）で分けたその語（`customer` は除く）が、道のどこか（家などの上の段の dir の名前も）に字の並びとして入るか（大文字と小文字・全角と半角を区別しない）だけで照らします。顧客のほかの呼び名（会社の短い呼び名・日本語の名前・略した名前）と、Repository の名前の語を含まない案件のフォルダの名前は見分けず、その道の作業ツリーでは `cd` の付いた形（道が出る）になります。名前を伏せる Repository の作業ツリーはそうした呼び名の入らない道に置くか、出た命令を流すことだけに使い、報告・引き継ぎ・Issue と PR・commit の文に写しません。短い語が上の段の dir の名前に当たったときは、`cd` の無い形になるだけです（名前は出ない向き）。照らしを広げる（ほかの呼び名を照らす・道をいつも出さない）のは、門の記録の道具（守りの網のファイル）を変える PR で、PR と head を名指しした人の判断が要ります
 
 顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書きます。**道具が止まらないことは、門の条件を満たすことや人の確認が要らないことの根拠になりません。** 道具が見ない条件は決まりの文書の「Merge の門」にあり、人の確認が要る PR・base が main でない PR（LEGACY の長期 Branch など。道具が止まる）・PR のコメントの形の人の判断は、同じ文書の「道具の外で書く門」で書きます。
 
@@ -233,10 +234,11 @@ python3 $Q drop --repo MirumeAI/<名前> --pr 12 --reason "今日は merge し�
 - `wheelhouse`（任意。 #665）は、 製品の job を有効にした顧客 Repository の Pull Request で、 作業ツリーが案件のフォルダの直下に無いときに、 利用者の承認を受けた正本の束の置き場（案件のフォルダの `wheelhouse/`。 #648 の決定 58-1-a・58-6-a）を渡します。 `next` は列の検査に `--wheelhouse` で渡します（読むだけ。 無ければ今までどおり渡さず、 検査の道具が作業ツリーの隣の `wheelhouse/` を探します）。 置き場が dir でなければ、 その Pull Request を列に入れない・外します。 置き場の道は列の状態のファイル（本人だけが読める物）にだけ書き、 出力・知らせ・外す理由・門の記録の文に出しません（案件のフォルダの名前が入るため）
 - `plan` は、 門の記録の道具の照らし（記録の JSON の読み・人の判断の名指し）を使い、 列に入れられない Pull Request（開いていない・作業ツリーが head と違う・commit していない変更・In-PR の残り・名指しの head が今の head でもその 1 つ目の親でもない・日時を読めない・立てた Reviewer の結果が無いか 0 でない・利用者の既定の承認なのに PR の正味の差に守りの網のファイルがある）を理由とともに外します。 順は人の判断の日時の古い順で、 人の判断の要らない Pull Request（利用者の既定の承認の Pull Request も）は後に番号の順、 この Repository の Pull Request で正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）を変える物はどれよりも後です
 - `next` は列の先頭の Pull Request だけを進めます。 main が確かめた head（人が名指しした head・Reviewer が見た head）の基準から進んでいれば、 作業 Branch に main を 1 回だけ取り込む merge commit を作って push し（force しない。 衝突したら取り込みをやめる。 確かめた head の後に取り込みが既にあり main がまた進んでいれば、 2 回目は引き継げないので止める）、 新しい head で正本の検査を流し、 門の記録の道具（`gate --record`）で門の記録の文と merge の命令を列の置き場に用意します。 止まった Pull Request はその Pull Request だけ外し（理由は `status` に出る）、 次へ進みます。 検査の揺らぎの流し直しは道具はしません（3 つの条件を Pull Request に書いてから Agent が流し直し、 列に入れ直す）
-- 用意した文の Pull Request を Agent が merge したら、 もう一度 `next` を流すと済みにして次へ進みます。 まだ開いていれば待ちます（終了コード 3）
+- 用意した文の Pull Request を Agent が merge したら、 もう一度 `next` を流すと、 merge の後の記録の文（`gate_record.py merged` と同じ。 固定した head は用意した head。 `merged-<番号>.md`）を列の置き場に用意して、 済みにして次へ進みます（用意できなければ、 そう知らせて進むので、 `gate_record.py merged` で作ります。 `next` は Pull Request を作業ツリーで読むので、 作業ツリーは merge の後の `next` まで残します）。 まだ開いていれば待ちます（終了コード 3）
+- **名前を伏せる Repository の命令**（#693）: 名前を伏せる Repository（`gate_record.KNOWN` に無い物）の列では、 門の記録の投稿の命令（`gate-<番号>.post`）と merge の後の記録の投稿の命令（`merged-<番号>.post`）も列の置き場に書きます。 形は門の記録の道具が画面に出す物と同じで、 同じ関数（`gate_record.post_command`）で作ります（作業ツリーに `cd` し、 `-R` を書かず、 PR の head が門の head か固定した head と同じときだけ投稿し、 出力を捨てる。 上の「名前を伏せる Repository の投稿と merge の命令」と「道の照らしの限り」）。 merge の命令（`gate-<番号>.merge`）は門の記録の道具が同じ形で作ります。 `next` の出力と `status` に、 命令のファイルの道（置き場の名前は Repository の名前の hash）を出します。 Agent は、 中身を確かめてから、 ファイルの中の命令を出た文字のまま 1 回に 1 つずつ順に流します（`bash <ファイル>` で流さない。 ガードがファイルの中の書き込みを読めない）。 名前を伏せない Repository では投稿の命令を用意しません（今までどおり）
 - 顧客 Repository の列は、 merge の前に案件のセッションへ知らせたことを示す `--notified` が無ければ、 検査の後・門の記録の文の前で待ちます（終了コード 3。 知らせてから `--notified` で流すと検査は流し直さない）。 文と出力に Repository の名前を出さず、 `plan`・`status` は `--out` に書きます
 - この Repository の列で正本の検査が読む物を変える Pull Request は、 同じ利用者のほかの Repository の列に済んでいない Pull Request があれば待ちます
-- 同じ Repository の列は同じ利用者の中で 1 本だけです（利用者の cache の `mirumeai/merge-queue/<Repository の名前の hash>/lock`）。 列の状態・検査の出力・門の記録の文と merge の命令は同じ置き場に本人だけが読める形で置きます
+- 同じ Repository の列は同じ利用者の中で 1 本だけです（利用者の cache の `mirumeai/merge-queue/<Repository の名前の hash>/lock`）。 列の状態・検査の出力・門の記録の文と merge の命令（名前を伏せる Repository の投稿の命令と、 merge の後の記録の文も）は同じ置き場に本人だけが読める形で置きます
 - **列を流す時**は決まった時（1 日 2 回）です（検査の重なりを時で分ける）。 道具は時を強いません
 - 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、 試験（`test_merge_queue.py`）はこの Repository の検査だけが流し、 道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
 

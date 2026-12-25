@@ -68,8 +68,11 @@ TAG_HINT_NEW = ('新しい Product Release のタグは、 Core の maintainer�
                 '確かめだけを出してください。')
 TAG_HINT_KEEP = ('タグは消さない・動かさない（LEGACY を含む）。 Agent は、 タグの push・削除・付け替えの命令も、 その案も'
                  '出しません。')
-RELEASE_HINT = ('GitHub Release は、 人も Agent も手で作らない・変えない・消さない。 今は GitHub Actions を使わないので、 CI も '
-                'Release を作りません（作る仕組みは後で決める）。')
+RELEASE_HINT = ('GitHub Release を作って配布物を載せるのは、 タグと同じく Core の maintainer（人）だけです。 Agent は命令の案と'
+                '確かめまでで、 載せるときは、 載せる写しを作る道具（MirumeAI/.github の scripts/ci/release_bundle.py の stage）が'
+                '出す `gh release create` の命令の案と写し・ノートを人に渡し、 人が自分のターミナルで流します。 載せた物は、 人も'
+                '差し替えない・消さない（決まりは MirumeAI/development-docs の release_and_deployment.md の「Release の配布物」。 '
+                '#621）。 Release を読む・取る命令（list・view・download）は止めません。')
 CORE_HINT = ('Core を変えるのはプラットフォームのセッションだけです（MirumeAI/development-docs#1064）。 Core の不具合は Core の '
              'Issue に、 足りない差し込みの口は development-docs の改善依頼に書き、 プラットフォームのセッションに知らせて'
              'ください。 プラットフォームのセッションは、 共通ルールの clone の隣（家の下の MirumeAI/）で作業してください。')

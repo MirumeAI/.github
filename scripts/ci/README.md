@@ -12,7 +12,7 @@ MirumeAI の Repository が共通に使う検査と門の道具と、その試�
 | `run_required_verification.py` | merge の前提の検査（Required Verification）を、PR で動く workflow と同じ段で手元で流す | merge の前の検査 |
 | `canonical_pin.py` | 正本の検査の道具の版の固定の印（`scripts/ci/CANONICAL_PIN`）の形を決めて読む小さな部品 | 正本の検査の道具の版の固定 |
 | `pin_precheck.py` | 固定の印を上げる前に、両 Core の `origin/main` を、新しい印の commit の決め打ちの検査で照らして合否を並べる | 固定の印を上げる前の確かめ |
-| `scoped_check.py` | 変えた所に関わる試験と変異の行だけを、正本の検査の前に手元で先に流す（Required Verification ではない） | 先に流す検査 |
+| `scoped_check.py` | 変えた所に関わる試験と変異の行だけと、workflow の静的な照らし（ruff と `scripts/ci/` の照らしの行）を、正本の検査の前に手元で先に流す（Required Verification ではない） | 先に流す検査 |
 | `rv_slot.py` | 手元の試験を正本の検査と同じ枠を取って流し、流れている正本の検査を数える | 手元の試験の枠 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・PR の本文の記録の行・決定の記録を作る | 門の記録と頼みの文 |
 | `merge_queue.py` | 承認済みの PR を、Repository ごとの 1 本の列で、取り込み・正本の検査・門の記録の文の用意まで進める | merge の列 |
@@ -131,20 +131,23 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py <C
 
 ## 先に流す検査（`scoped_check.py`）
 
-**Required Verification ではありません。** 正本の検査の代わりにならず、門の記録にも使いません（選び方の関数は、正本の検査が PR の変異の行を絞るのに読みます。上の「変異の確かめを絞る」）。正本の検査の前に、変えた所に関わる試験と変異の行だけを手元で流して、落ちる所を早く見つけるための道具です（MirumeAI/development-docs#1031）。ここで全部が通っても、merge の前には上の正本の検査を流します。出力の終わりにもそう出し、正本の検査の記録の行は出しません。
+**Required Verification ではありません。** 正本の検査の代わりにならず、門の記録にも使いません（選び方の関数は、正本の検査が PR の変異の行を絞るのに読みます。上の「変異の確かめを絞る」）。正本の検査の前に、変えた所に関わる試験と変異の行だけと、workflow の静的な照らしを手元で流して、落ちる所を早く見つけるための道具です（MirumeAI/development-docs#1031）。ここで全部が通っても、merge の前には上の正本の検査を流します。出力の終わりにもそう出し、正本の検査の記録の行は出しません。
 
 ```bash
 python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --list   # 選ぶ物と理由を出すだけ
-python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー>          # 選んだ試験と変異の行を流す
-python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --all-tests   # workflow の試験の全部を、変異なしで
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー>          # 選んだ試験と変異の行と、静的な照らしを流す
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --all-tests   # workflow の試験の全部と静的な照らしを、変異なしで
+python3 <この Repository の clone>/scripts/ci/scoped_check.py <作業ツリー> --no-static   # 静的な照らしを流さない
 ```
 
 - 変えたファイルは、基準（`--base`。既定 origin/main）と HEAD の merge-base から作業ツリーまでの差です（commit していない変更と、追跡していないファイルも入ります）
 - 選ぶのは、Pull Request で動く workflow が流す試験のうち、変えた試験・変えたファイルを（間の module を通して）import する試験・変えたファイルの名前を中に書いている試験と、変異の表の、変えたファイルを壊す行・変えた試験が捉える行・表に足した行です。迷う形は多めに選び、選んだ理由（変えたファイルまでの鎖）を出します
-- 依存の固定・CI の除外の一覧・ガードと Claude Code の設定・変異の仕組み・混入の検査の宣言・Core の版の選びを変えたとき、workflow の試験の行のほかを変えたときは、選べないので何も流さずに止まります（終了コード 3。正本の検査を全部流します）。`pyproject.toml` の差が `[project]` の版の数字の行だけ（行の数もほかの行もバイトまで同じ）なら、選べない変更にしません（正本の検査と門の記録の道具も同じ。#599）
+- **静的な照らし**（#673）は、変えた所によらず、既定で流します（`--no-static` で流しません）。Pull Request で動く workflow の段（再利用 workflow の段は流しません）の試験でない行のうち、ruff の行（`python -m ruff …`・`ruff …`）と、`python <旗> scripts/ci/<名前>.py …` の形の照らしの行（試験と変異の表の行でない物）です。流す行は workflow の行から読み、道具の名前の表を持ちません（workflow が変われば流す物も変わります）。試験と同じ写しと環境で、その job の Python の版の venv で、試験より先に流し、落ちたら NG と数えます（ruff は `python -m ruff` で流すので、`--venv` で渡す venv には ruff が要ります）
+- 次の行は静的な照らしとして流さず、「静的な照らしの形で流さない行」に理由と一緒に出します（見分けは workflow の行と段から。迷う形は流さない側です）: 行の前の環境変数・`$`（変数・式・命令の置き換え）と逆引用符・シェルでつないだ行（`|`・`;`・`&&`・`>` など）、秘密を使う段（段の run と、段・job・workflow の env に `secrets.`・`github.token`・`GITHUB_TOKEN`・`GH_TOKEN`）、網を使う段（段の install でない行に、`git fetch` などの網を使う git の命令・`curl`・`gh` などの網の命令・`pip download`・URL）、env のある段・job・workflow（この道具は env を渡しません）、条件（`if:`）のある段・job、`working-directory` のある段、`continue-on-error` の段、長い段（段の `timeout-minutes`〔段に無ければ job の物、どちらにも無ければ GitHub の既定の 360 分〕が 10 分を超える段）。道具の中で網を使う物は workflow から見分けられません（流す環境は試験と同じで、秘密の環境変数を渡さず、HOME は仮の物です）。ほかの試験でない行（`scripts/ci/` の外の道具・シェルの命令など）は、今までどおり「流さない物」に数えます
+- 依存の固定・CI の除外の一覧・ガードと Claude Code の設定・変異の仕組み・混入の検査の宣言・Core の版の選びを変えたとき、workflow の試験の行のほかを変えたときは、選べないので何も流さずに止まります（静的な照らしも流しません。終了コード 3。正本の検査を全部流します。`--all-tests` なら止まらずに流します）。`pyproject.toml` の差が `[project]` の版の数字の行だけ（行の数もほかの行もバイトまで同じ）なら、選べない変更にしません（正本の検査と門の記録の道具も同じ。#599）
 - venv は、`--venv` で渡した物をそのまま使うか、workflow の Python の版と install の行で作り、利用者の cache の下（`mirumeai/scoped-check/`）に置いて使い回します。試験と変異は作業ツリーの写しの中で流し、作業ツリーでは何も動かしません
 - 同時に流す数は、ほかの正本の検査が使っている枠を除いた数です（正本の検査の枠は取りません）。`--fail-fast` で、落ちた物が出たら残りを始めません
-- 終了コードは 0 が選んだ物の全部が通った、1 が落ちた物がある、2 が流せない、3 が選べない変更です。引数の細部は道具の冒頭と `--help` にあります
+- 終了コードは 0 が選んだ物と静的な照らしの全部が通った、1 が落ちた物がある、2 が流せない、3 が選べない変更です。引数の細部は道具の冒頭と `--help` にあります
 - 写しを持たない Core の変異の表（下の「変異の確かめの仕組みを正本から読む」）は、仕組みをこの道具を置いた clone の物で読み、試験と変異の行を流す環境に、この clone の根を `MIRUMEAI_DOT_GITHUB` で渡します（ほかの段の `env:` は使いません。#509）。仕組みの写しも `MIRUMEAI_DOT_GITHUB` の読み方も無い表（仕組みを分ける前の形の古い版）は、変異の行を選びません
 - **作業ツリーのコードを手元で動かします。** 中身を読んでから流してください
 

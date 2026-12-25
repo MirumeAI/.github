@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Release していない Core の commit から、 管理者の試しの venv に入れる「試しの束」を作る（MirumeAI/.github#470）。
+"""Release していない Core の commit から、 プラットフォームの試しの venv に入れる「試しの束」を作る（MirumeAI/.github#470）。
 
 **プラットフォームのセッションの道具。** 共通ルールの clone の隣（`~/MirumeAI/`）の Core の作業ツリーで、 試す commit から
 Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付けた束を `--out` の下に作る（2026-12-17 の利用者の決定
-1-B・3-A）。 束を案件のフォルダへ写すのは案件のセッションで、 開発の venv の道具（`dev/make_venvs.py --try`）が、 この道具が
-出す `SHA256SUMS` の sha256（錨）と照らしてから写す（決定 2-A・4-A。 写す側は MirumeAI/.github#470 の 2 本目）。 決まりの
-正本は MirumeAI/development-docs の `03_customer_development/customer_repository_structure.md` の「管理者の試しの venv」と、
+1-B・3-A）。 試しの venv は、 プラットフォームのセッションだけが、 案件のフォルダの外の試しの置き場
+（`~/.cache/mirumeai/try/<作業の名前>/`）に作る（MirumeAI/development-docs#1209 の 2026-12-21 の利用者の決定 1-a。 #571）。
+束をその置き場へ写すのもプラットフォームのセッションで、 開発の venv の道具（`dev/make_venvs.py --try`）が、 この道具が
+出す `SHA256SUMS` の sha256（錨）と照らしてから写す（決定 2-A・4-A。 写す側は MirumeAI/.github#470 の 2 本目）。 案件の
+フォルダへは写さない。 決まりの正本は MirumeAI/development-docs の
+`03_customer_development/customer_repository_structure.md` の「プラットフォームの試しの venv」と、
 `01_getting_started/development_standard.md` の 1 章の置き場。
 
     python3 -I -B scripts/platform/make_try_bundle.py --tree ~/MirumeAI/<Core>-<Issue 番号> --commit <40 桁>
@@ -82,7 +85,8 @@ try.json: `schema_version`（1。 依存を載せた束は 2）・`kind`（`try`
 使う）・`build`（`tool`・`tool_commit`・`core_tool`・`core_tool_blob`・`compiled`〔false〕・`python`・`built_at`）。 形の版を
 分けるのは、 `deps` を読まない前の道具が、 依存を祖先の束から入れずに断るため。
 
-標準出力は次の 3 行だけ（顧客の名前を含まない。 Core の Issue のコメントに写して案件のセッションへ渡す）。 進みと大きさは
+標準出力は次の 3 行だけ（顧客の名前を含まない。 Core の Issue のコメントに写して残し、 試しの venv を作るときに開発の
+venv の道具の `--try-sums` に渡す）。 進みと大きさは
 標準エラーに出す。
 
     try_bundle=<Core>-<commit の 12 桁>
@@ -760,13 +764,14 @@ def check_wheel(wheel: Path, made: Path, tree: Path, commit: str, core: str,
 
 README = """# 試しの束 {name}
 
-Release していない Core（{repository}）の commit `{commit}` から作った、管理者の試しの venv に入れる配布物です
+Release していない Core（{repository}）の commit `{commit}` から作った、プラットフォームの試しの venv に入れる配布物です
 （MirumeAI/.github の `scripts/platform/make_try_bundle.py` が作った物。MirumeAI/.github#470）。
 
 - **開発の機体の試しの venv だけで使います。** 据え付けた機体と顧客に見せる機体へ出しません。`release.json` を置かないので、
   据え付けの道具はこの束を受けません
-- 中身は `SHA256SUMS` に載っています（`SHA256SUMS` のほかの全部）。案件のフォルダへ写すときは、開発の venv の道具の `--try` が、
-  `SHA256SUMS` の sha256 を、プラットフォームのセッションが Core の Issue のコメントで渡した値と照らしてから写します
+- 中身は `SHA256SUMS` に載っています（`SHA256SUMS` のほかの全部）。案件のフォルダの外の試しの置き場へ写すときは、開発の venv の
+  道具の `--try` が、`SHA256SUMS` の sha256 を、プラットフォームのセッションが Core の Issue のコメントに残した値と照らしてから
+  写します。案件のフォルダへは写しません（MirumeAI/development-docs#1209）
 - 記録は `try.json` です（試す commit・wheel の sha256・依存を入れる祖先の Product Release の束〔`base`〕）
 - Core の wheel は、試す commit の木から作った純な wheel です（Nuitka で組んでいない。`build.compiled` が false）
 - 置いた後は書き換えません。作り直した物を同じ置き場に置きません

@@ -1,6 +1,6 @@
 """起動の命令（`launch.py`）と組み立て器（`assembly.py`）の骨組みの試験。
 
-撮像側の Core の起動の土台と組み立ての部品は、 同じ口の小さな偽物（`core_fakes.py`）に置き換え、 案件の分（製品の宣言・
+撮像側の Core の起動の土台と組み立ての部品は、 偽物（`core_testing.py` が選ぶ、 約束の配布物か雛形の `core_fakes.py`）に置き換え、 案件の分（製品の宣言・
 部品の名指しの宣言・案件だけの照らし・命令の渡し方・組める版の範囲）だけを照らす（MirumeAI/development-docs#1032 の
 2026-12-18 の利用者の決定 3）。 土台と部品そのものの振る舞いは撮像側の Core の試験に任せ、 本物の Core と組んだ確かめは、
 組を進めて起こし直すときの止める前の照らし（`<案件の名前> serve --check`）で行う。
@@ -23,29 +23,29 @@ for _p in (SRC, HERE):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import core_fakes                           # noqa: E402
+import core_testing                         # noqa: E402
 from case_package import cli, cores         # noqa: E402
 
 #: `pyproject.toml` の `[project] name`（製品の配布物の名前）
 PROJECT_NAME = re.search(r'(?m)^name = "([^"]*)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
 
 
-def request(dry: bool = True) -> core_fakes.AssembleRequest:
+def request(dry: bool = True) -> core_testing.AssembleRequest:
     """土台が組み立て器に渡す物（偽物の値）。"""
-    m = core_fakes.Fakes().machine
-    return core_fakes.AssembleRequest(repo=Path("/fake/repo"), recipes=Path("/fake/repo/recipes"),
-                                      machine_path=m.path, config_root=Path("/fake/config"),
-                                      machine=m.for_launch(), dry=dry)
+    m = core_testing.Fakes().machine
+    return core_testing.AssembleRequest(repo=Path("/fake/repo"), recipes=Path("/fake/repo/recipes"),
+                                        machine_path=m.path, config_root=Path("/fake/config"),
+                                        machine=m.for_launch(), dry=dry)
 
 
 class DeclarationTest(unittest.TestCase):
     """製品の宣言は、 土台に要る 4 つを、 この製品のパッケージの物で渡す。"""
 
     def test_the_product(self) -> None:
-        with core_fakes.installed():
+        with core_testing.installed():
             from case_package import assembly, launch
             product = launch.PRODUCT
-            self.assertIsInstance(product, core_fakes.Product)
+            self.assertIsInstance(product, core_testing.Product)
             # 名前は命令と配布物の名前（土台は命令・記録・unit の見分けに使う）
             self.assertEqual(product.name, cli.PROG)
             self.assertEqual(product.name, PROJECT_NAME)
@@ -59,9 +59,9 @@ class DeclarationTest(unittest.TestCase):
 
     def test_the_parts(self) -> None:
         """部品の名指しの宣言は、 この製品の配布物の名前で書く（ほかの配布物の部品を名指しさせない）。"""
-        with core_fakes.installed():
+        with core_testing.installed():
             from case_package import assembly
-            self.assertIsInstance(assembly.PARTS, core_fakes.Parts)
+            self.assertIsInstance(assembly.PARTS, core_testing.Parts)
             self.assertEqual(assembly.PARTS.dist, PROJECT_NAME)
 
 
@@ -70,7 +70,7 @@ class AssembleTest(unittest.TestCase):
 
     def test_it_reads_checks_and_hands_over(self) -> None:
         for dry in (True, False):
-            with self.subTest(dry=dry), core_fakes.installed() as fake:
+            with self.subTest(dry=dry), core_testing.installed() as fake:
                 from case_package import assembly
                 req = request(dry)
                 with mock.patch.object(assembly, "check_case", wraps=assembly.check_case) as check:
@@ -83,15 +83,15 @@ class AssembleTest(unittest.TestCase):
 
     def test_case_checks_stop_before_the_parts_write(self) -> None:
         """案件だけの照らしが断ったら、 部品に書かせない（断りは土台が受けて起動しない）。"""
-        with core_fakes.installed() as fake:
+        with core_testing.installed() as fake:
             from case_package import assembly
-            with mock.patch.object(assembly, "check_case", side_effect=core_fakes.RecipeError("試験")):
-                with self.assertRaises(core_fakes.RecipeError):
+            with mock.patch.object(assembly, "check_case", side_effect=core_testing.RecipeError("試験")):
+                with self.assertRaises(core_testing.RecipeError):
                     assembly.assemble(request(dry=False))
             self.assertEqual(fake.names(), ["load_case", "load_machine", "load_products"])
 
     def test_it_reads_the_machine_with_the_parts(self) -> None:
-        with core_fakes.installed() as fake:
+        with core_testing.installed() as fake:
             from case_package import assembly
             path = Path("/fake/machine.yaml")
             self.assertEqual(assembly.read_machine(path), fake.machine.for_launch())
@@ -107,7 +107,7 @@ class CommandTest(unittest.TestCase):
                      ["serve", "--help"], ["stop", "--config-root", "/fake/config"],
                      ["status", "--config-root", "/fake/config"]):
             for code in (0, 1, 2, 78):
-                with self.subTest(argv=argv[0], code=code), core_fakes.installed() as fake:
+                with self.subTest(argv=argv[0], code=code), core_testing.installed() as fake:
                     fake.code = code
                     self.assertEqual(cli.main(list(argv)), code)
                     from case_package import launch
@@ -119,7 +119,7 @@ class CommandTest(unittest.TestCase):
                     self.assertIs(env, os.environ)
 
     def test_other_commands_do_not_go_to_the_base(self) -> None:
-        with core_fakes.installed() as fake, mock.patch.object(cli, "doctor", return_value=0):
+        with core_testing.installed() as fake, mock.patch.object(cli, "doctor", return_value=0):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out):
                 self.assertEqual(cli.main(["doctor"]), 0)

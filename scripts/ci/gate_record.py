@@ -56,6 +56,7 @@ A・B の読みを書かない。 立てた Pull Request は `"requested"` に�
 決まり（Merge の門・人の判断が要る変更・名指しの決まり・同期の行・取り込みだけの head の変化の引き継ぎ）の正本は
 development-docs の `02_github_workflow/pull_request_review.md`、 決定の記録の型は同じ Repository の開発の手順の「報告の形」。
 顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書き、 止まったときの文にも名前と git・gh の出力を出さない。
+その投稿と merge の命令は、 名前を含まない形（作業ツリーに `cd` し、 `-R` を書かず、 出力を捨てる）で画面に出す（#690）。
 
 このリポジトリは **Public**。 顧客名・社内 URL・IP アドレスをここに書かない。
 """
@@ -2197,14 +2198,70 @@ def merge_command(ctx: Ctx, main: str, st: dict) -> str:
     道具が状態の置き場に作る Core の作業ツリー（共通ルールの clone の隣の外）でも、 ガード（#471。 そこでの Core の
     fetch を止める）と食い違わず、 どの場所からでもそのまま流せる。 ほかの Repository の Pull Request は、 正本の main の
     先頭の代わりに、 正本の main の固定の印のファイルの blob が門の時と同じことを照らす（印を変えずに main が進んでも
-    merge できる。 #605）。"""
+    merge できる。 #605）。 名前を伏せる Repository の命令は、 名前を含まない形（`masked_merge_command`。 #690）。"""
     repo = shlex.quote(ctx.slug)
     ready = f"gh pr ready {ctx.number} -R {repo} && " if ctx.pr.get("isDraft") else ""
     canon = (f"[ \"$(gh {' '.join(map(shlex.quote, PIN_SHA))})\" = \"{st['blob']}\" ]" if st["pinned"] else
              f"[ \"$(gh {' '.join(map(shlex.quote, CANONICAL_MAIN))})\" = \"{st['main']}\" ]")
+    if ctx.masked:
+        return masked_merge_command(ctx, main, canon)
     return (f"[ \"$(gh {' '.join(map(shlex.quote, repo_main(ctx.slug)))})\" = \"{main}\" ]"
             f" && {canon}"
             f" && {ready}gh pr merge {ctx.number} -R {repo} --squash --match-head-commit {ctx.head}")
+
+
+# ---------------------------------------------------------------- 名前を伏せる Repository の命令（#690）
+#: 名前を伏せる Repository の命令が、 Pull Request の Repository の GitHub の main を読む gh の引数。 owner と repo は、 gh が
+#: 流す場所（作業ツリー）の remote から埋める（命令に Repository の名前を書かない）
+HERE_MAIN = ("api", "repos/{owner}/{repo}/commits/main", "--jq", ".sha")
+#: 名前を伏せる Repository の gh の書き込みの出力を捨てる形（`gh pr comment` の URL・`gh pr merge` の標準エラーは
+#: Repository の名前を含む）
+QUIET = "> /dev/null 2>&1"
+
+
+def _shows_name(path: str, slug: str) -> bool:
+    """道に、 名前を伏せる Repository の名前か、 その名前の語（英数字の続き。 `customer` は除く）が入るか（大文字と小文字・
+    全角と半角を区別しない）。 入る道は画面に出さない（#690）。"""
+    name = slug.split("/", 1)[1].casefold()
+    text = unicodedata.normalize("NFKC", path).casefold()
+    return name in text or any(w in text for w in re.split(r"[^0-9a-z]+", name) if w and w != "customer")
+
+
+def _here(ctx: Ctx) -> str:
+    """名前を伏せる Repository の命令の頭（作業ツリーへの `cd`。 #690）。 作業ツリーの道に Repository の名前かその語が入る
+    ときは、 道を画面に出さないので頭を付けない（作業ツリーに cd してから流す。 `where_to_run`）。"""
+    return "" if _shows_name(str(ctx.wt), ctx.slug) else f"cd {shlex.quote(str(ctx.wt))} && "
+
+
+def where_to_run(ctx: Ctx) -> str:
+    """名前を伏せる Repository の命令を流す所の説明（#690）。"""
+    if _here(ctx):
+        return "作業ツリーに cd して流す"
+    return ("作業ツリーの道に Repository の名前かその語が入るので、道を出しません。道具に渡した作業ツリー（第 1 引数）に cd "
+            "してから流す〔`cd <作業ツリー> && ` を前に付けて 1 つの命令にする〕")
+
+
+def masked_merge_command(ctx: Ctx, main: str, canon: str) -> str:
+    """名前を伏せる Repository の head を固定した merge の命令（#690）。 Repository の名前を書かず、 画面に出せる。
+
+    作業ツリーに `cd` し（`_here`）、 `-R` を書かない。 Pull Request の Repository の GitHub の main は、 gh が作業ツリーの
+    remote から owner と repo を埋める `gh api`（`HERE_MAIN`。 読めないときの標準エラーも捨てる）で照らし、 正本の固定の印の
+    照らし（`canon`）は名前を伏せない Repository と同じ。 `gh pr ready`・`gh pr merge` の出力は捨てる（`QUIET`）。 違う
+    Repository の中で流しても、 その main が門の時の main と違うので merge まで進まず、 進んでも head の固定で GitHub が断る。
+    git を流さないので、 ガード（#471）とも食い違わない。"""
+    ready = f"gh pr ready {ctx.number} {QUIET} && " if ctx.pr.get("isDraft") else ""
+    return (f"{_here(ctx)}[ \"$(gh {' '.join(map(shlex.quote, HERE_MAIN))} 2>/dev/null)\" = \"{main}\" ]"
+            f" && {canon}"
+            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head} {QUIET}")
+
+
+def post_command(ctx: Ctx, head: str, path: str) -> str:
+    """名前を伏せる Repository の Pull Request に、 道具が書いた文（`--out` のファイル）を投稿する命令（#690）。 作業ツリーに
+    `cd` し（`_here`）、 `-R` を書かず、 Pull Request の head が `head` と同じときだけ投稿して（違う Repository の中で流しても、
+    ほかの Pull Request に投稿しない）、 出力を捨てる。 ファイルは絶対の道で書く（`cd` の後も同じファイル）。"""
+    view = ("pr", "view", str(ctx.number), "--json", "headRefOid", "--jq", ".headRefOid")
+    return (f"{_here(ctx)}[ \"$(gh {' '.join(view)} 2>/dev/null)\" = \"{head}\" ]"
+            f" && gh pr comment {ctx.number} --body-file {shlex.quote(os.path.abspath(path))} {QUIET}")
 
 
 # ---------------------------------------------------------------- merged・body
@@ -2637,10 +2694,14 @@ def main(argv: "list | None" = None) -> int:
             for note in ctx.notes:
                 print(note, file=sys.stderr)
             if ctx.masked:
-                # 顧客 Repository では、 merge の命令（Repository の名前を含む）も画面に出さない
-                _write(a.out + ".merge", cmd + "\n")
-                print(f"merge の命令は {a.out}.merge に書きました（門の記録を投稿してから流す。作業ツリーに cd しないので、"
-                      "どの場所からでも流せる。main が進んでいたら止まる）", file=sys.stderr)
+                # 名前を伏せる Repository では、 名前を含まない形（作業ツリーで `-R` を書かず、 出力を捨てる）の投稿と merge の
+                # 命令を画面に出す（#690。 ガードが読める単純な形。 前の `<--out>.merge` のファイルは書かない）
+                print(f"門の記録の投稿の命令（名前を含まない。{where_to_run(ctx)}。-R を書かず、出力を捨てる。Pull Request の "
+                      "head が門の head と違えば投稿しない）:", file=sys.stderr)
+                print(post_command(ctx, ctx.head, a.out), file=sys.stderr)
+                print(f"merge の命令（門の記録を投稿してから流す。名前を含まない。{where_to_run(ctx)}。-R を書かず、出力を"
+                      "捨てる。main か正本の固定の印が進んでいたら止まる）:", file=sys.stderr)
+                print(cmd, file=sys.stderr)
             else:
                 print("merge の命令（門の記録を投稿してから流す。作業ツリーに cd しないので、どの場所からでも流せる。"
                       "main が進んでいたら止まる）:", file=sys.stderr)
@@ -2649,6 +2710,11 @@ def main(argv: "list | None" = None) -> int:
             ctx, text = {"review": cmd_review, "merged": cmd_merged, "body": cmd_body,
                          "decision": cmd_decision, "pin-bump": cmd_pin_bump}[a.cmd](a)
             emit(ctx, text, a.out)
+            if a.cmd == "merged" and ctx.masked:
+                # 名前を伏せる Repository では、 merge の後の記録の投稿の命令も名前を含まない形で出す（#690）
+                print(f"merge の後の記録の投稿の命令（名前を含まない。{where_to_run(ctx)}。-R を書かず、出力を捨てる。"
+                      "Pull Request の head が固定した head と違えば投稿しない）:", file=sys.stderr)
+                print(post_command(ctx, a.head, a.out), file=sys.stderr)
     except Stop as e:
         print(f"止まりました: {e}", file=sys.stderr)
         return 1

@@ -48,7 +48,8 @@
   ・merge の列の道具（`merge_queue.py`）の守りを壊す行（#606）: main の取り込みを確かめた head に 1 回だけにする・衝突で
     取り込みをやめる・止まった Pull Request だけを外して続ける・顧客 Repository の列は知らせの引数を待つ・列の順・人の判断の
     名指しの照らし・同じ Repository の列の錠・.github の正本の検査が読む物の Pull Request はほかの列を待つ・検査の FAIL で
-    止める・道具の外の head の変化で止める
+    止める・道具の外の head の変化で止める。 列の JSON の束の置き場（#665）を検査に `--wheelhouse` で渡すこと・別の欄を
+    渡さないこと・dir でない置き場で列に入れないこと・置き場の道を出力に出さないこと
   ・正本の検査の道具の版の固定（#605）の守りを壊す行: 検査の道具の印の読み方と印の commit の道具での流し直し・門の記録の
     道具の記録の照らしと merge の命令と写しの同期の比べ先と印を上げる Pull Request の照らし・写しの同期の道具の比べ先
   ・写しの同期の道具（`sync_copies.py`）が、 書いた後に止まっても書きかけを作業ツリーに残さない守り（#624）を壊す行: 書く前に
@@ -1420,14 +1421,41 @@ MUTATIONS = [
      "scripts.ci.test_merge_queue.NextTest.test_github_pr_that_changes_what_the_check_reads_waits_for_other_queues"),
     ("merge の列: 正本の検査が FAIL しても門の記録の文を用意する",
      "scripts/ci/merge_queue.py",
-     "        if run_rv(wt, head, log) != 0:\n",
-     "        if run_rv(wt, head, log) is None:\n",
+     "        if run_rv(wt, head, log, house) != 0:\n",
+     "        if run_rv(wt, head, log, house) is None:\n",
      "scripts.ci.test_merge_queue.NextTest.test_a_failed_check_stops_and_is_not_run_again"),
     ("merge の列: 列に入れた後に道具の外で head が変わっても進める",
      "scripts/ci/merge_queue.py",
      "    if head not in {x[\"plan_head\"], x.get(\"queue_head\")}:\n",
      "    if False:\n",
      "scripts.ci.test_merge_queue.NextTest.test_a_head_changed_outside_the_tool_is_left_out"),
+    # ---- merge の列の道具の束の置き場（#665。 #648 の決定 58-1-a・58-6-a）。 壊すのは「列の JSON の置き場を検査に
+    # --wheelhouse で渡す」「別の欄を渡さない」「dir でない置き場で流さない」「置き場の道を出さない」の守り ----
+    ("merge の列の束の置き場（#665）: 列の JSON に置き場があっても、 検査に --wheelhouse を渡さない",
+     "scripts/ci/merge_queue.py",
+     "    if wheelhouse:\n        args += [\"--wheelhouse\", wheelhouse]\n",
+     "    if False:\n        args += [\"--wheelhouse\", wheelhouse]\n",
+     "scripts.ci.test_merge_queue.WheelhouseTest.test_the_check_gets_the_wheelhouse_only_when_given"),
+    ("merge の列の束の置き場（#665）: 検査に、 列の JSON の置き場でなく作業ツリーを渡す",
+     "scripts/ci/merge_queue.py",
+     "        house = house_of(x.get(\"wheelhouse\"))\n",
+     "        house = house_of(x.get(\"worktree\"))\n",
+     "scripts.ci.test_merge_queue.WheelhouseTest.test_the_queue_passes_the_wheelhouse_and_never_shows_it"),
+    ("merge の列の束の置き場（#665）: dir でない置き場でも列に入れる",
+     "scripts/ci/merge_queue.py",
+     "    if not os.path.isdir(house):\n",
+     "    if False:\n",
+     "scripts.ci.test_merge_queue.WheelhouseTest.test_a_wheelhouse_that_is_not_a_dir_leaves_the_pr_out"),
+    ("merge の列の束の置き場（#665）: next の知らせに置き場の道を出す",
+     "scripts/ci/merge_queue.py",
+     "        given = \"。束の置き場を --wheelhouse で渡します（道は出しません）\" if house else \"\"\n",
+     "        given = f\"。束の置き場 {house}\" if house else \"\"\n",
+     "scripts.ci.test_merge_queue.WheelhouseTest.test_the_queue_passes_the_wheelhouse_and_never_shows_it"),
+    ("merge の列の束の置き場（#665）: plan・status の文に置き場の道を出す",
+     "scripts/ci/merge_queue.py",
+     "            bits.append(\"束の置き場を --wheelhouse で渡す（道は出さない）\")\n",
+     "            bits.append(f\"束の置き場 {x['wheelhouse']}\")\n",
+     "scripts.ci.test_merge_queue.WheelhouseTest.test_the_queue_passes_the_wheelhouse_and_never_shows_it"),
     # ---- 正本の検査の道具の版の固定（#605。 development-docs#1253 の決定 21-1-a〜21-4-a） ----
     ("固定の印: ほかの Repository の検査も、 印を読まずに origin/main の道具で流す",
      "scripts/ci/run_required_verification.py",

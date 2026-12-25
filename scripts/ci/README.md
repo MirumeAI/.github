@@ -194,7 +194,8 @@ python3 $Q status --repo MirumeAI/<名前>
 python3 $Q drop --repo MirumeAI/<名前> --pr 12 --reason "今日は merge しない"
 ```
 
-- 列の JSON は `[{"pr": 12, "worktree": "<作業ツリー>", "record": "<門の記録の JSON>", "rv_log": "<任意>"}, ...]` です。`record` は `gate_record.py gate --record` に渡す物と同じ形（人の判断の言葉と日時・Reviewer の結果・follow-up）で、 1 つの列は 1 つの Repository です
+- 列の JSON は `[{"pr": 12, "worktree": "<作業ツリー>", "record": "<門の記録の JSON>", "rv_log": "<任意>", "wheelhouse": "<任意>"}, ...]` です。`record` は `gate_record.py gate --record` に渡す物と同じ形（人の判断の言葉と日時・Reviewer の結果・follow-up）で、 1 つの列は 1 つの Repository です
+- `wheelhouse`（任意。 #665）は、 製品の job を有効にした顧客 Repository の Pull Request で、 作業ツリーが案件のフォルダの直下に無いときに、 利用者の承認を受けた正本の束の置き場（案件のフォルダの `wheelhouse/`。 #648 の決定 58-1-a・58-6-a）を渡します。 `next` は列の検査に `--wheelhouse` で渡します（読むだけ。 無ければ今までどおり渡さず、 検査の道具が作業ツリーの隣の `wheelhouse/` を探します）。 置き場が dir でなければ、 その Pull Request を列に入れない・外します。 置き場の道は列の状態のファイル（本人だけが読める物）にだけ書き、 出力・知らせ・外す理由・門の記録の文に出しません（案件のフォルダの名前が入るため）
 - `plan` は、 門の記録の道具の照らし（記録の JSON の読み・人の判断の名指し）を使い、 列に入れられない Pull Request（開いていない・作業ツリーが head と違う・commit していない変更・In-PR の残り・名指しの head が今の head でもその 1 つ目の親でもない・日時を読めない・立てた Reviewer の結果が無いか 0 でない・利用者の既定の承認なのに PR の正味の差に守りの網のファイルがある）を理由とともに外します。 順は人の判断の日時の古い順で、 人の判断の要らない Pull Request（利用者の既定の承認の Pull Request も）は後に番号の順、 この Repository の Pull Request で正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）を変える物はどれよりも後です
 - `next` は列の先頭の Pull Request だけを進めます。 main が確かめた head（人が名指しした head・Reviewer が見た head）の基準から進んでいれば、 作業 Branch に main を 1 回だけ取り込む merge commit を作って push し（force しない。 衝突したら取り込みをやめる。 確かめた head の後に取り込みが既にあり main がまた進んでいれば、 2 回目は引き継げないので止める）、 新しい head で正本の検査を流し、 門の記録の道具（`gate --record`）で門の記録の文と merge の命令を列の置き場に用意します。 止まった Pull Request はその Pull Request だけ外し（理由は `status` に出る）、 次へ進みます。 検査の揺らぎの流し直しは道具はしません（3 つの条件を Pull Request に書いてから Agent が流し直し、 列に入れ直す）
 - 用意した文の Pull Request を Agent が merge したら、 もう一度 `next` を流すと済みにして次へ進みます。 まだ開いていれば待ちます（終了コード 3）

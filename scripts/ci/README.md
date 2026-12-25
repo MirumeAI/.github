@@ -242,7 +242,7 @@ python3 $Q drop --repo MirumeAI/<名前> --pr 12 --reason "今日は merge し�
 ## 変異の確かめの仕組み（`mutation_engine.py`・`mutation_check.py`）
 
 - **`mutation_engine.py`**: テストが本当に検証しているかを、守りを壊して確かめる仕組みです。行ごとに時間の上限（既定 180 秒。Core は表の `row_timeout` で変える）を置き、過ぎた行は処理の組ごと止めて名指しし、守りの不合格と分けて知らせて残りの行を流します（時間で止めた行だけなら終了コード 3。#475）。仕組み自身を壊す行は、この Repository の CI が `python scripts/ci/mutation_engine.py self` で流します（#406）。Core は写しを持たずに正本から読みます（次の節）
-- **`mutation_check.py`**: この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表です（Core の表と同じ形。現場の値の混入の検査・開発の venv の道具 `dev/make_venvs.py` の管理者の試しの venv と組の作業ツリーと `--release` の守り・顧客 Repository の変異の表を流す道具・Core の決め打ちの検査・門の記録の道具・据え付けと束の道具が Python の版を判定側の束の記録から決める守り・依存を載せた試しの束の守りなど）。この Repository の CI が流します
+- **`mutation_check.py`**: この Repository の道具の守りを 1 つずつ壊して、その道具の試験が落ちることを確かめる変異の表です（Core の表と同じ形。現場の値の混入の検査・開発の venv の道具 `dev/make_venvs.py` のプラットフォームの試しの venv と組の作業ツリーと `--release` の守り・顧客 Repository の変異の表を流す道具・Core の決め打ちの検査・門の記録の道具・据え付けと束の道具が Python の版を判定側の束の記録から決める守り・依存を載せた試しの束の守りなど）。この Repository の CI が流します
 
 ## 変異の確かめの仕組みを正本から読む（`MIRUMEAI_DOT_GITHUB`）
 
@@ -398,7 +398,7 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 
 ## この置き場の外の手元の道具
 
-この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit から管理者の試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。試しの束を案件のフォルダへ照らして写し、試しの venv に入れるのは、案件のセッションが流す開発の venv の道具の `--try`（`dev/make_venvs.py`。`--try-sums <Core の鍵>=<束の SHA256SUMS の sha256>`・`--try-from <束の置き場>`）で、作った束をその道具が受ける往復は `scripts/platform/test_try_round_trip.py` が照らします（`dev/` の試験は `scripts/platform/` を読みません）。使い方は道具の頭の説明にあります。
+この置き場の外にも、この Repository の clone から流す手元の道具があります: 画面の確かめの道具（`scripts/screen_walk/`。#445）と、プラットフォームのセッションの道具（`scripts/platform/`。Release していない Core の commit からプラットフォームの試しの venv に入れる試しの束を作る `make_try_bundle.py`〔#470〕と、開発の標準の 8 章の物差しを GitHub から読むだけで毎月数える `standard_metrics.py`〔#518〕）。どちらも正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、試験はこの Repository の検査（`basic-checks.yml`）だけが流します。試しの束を照らして写し、試しの venv に入れるのは、プラットフォームのセッションが案件のフォルダの外の試しの置き場で流す開発の venv の道具の `--try`（案件のフォルダでは何も作る前に止まる。#571。MirumeAI/development-docs#1209）（`dev/make_venvs.py`。`--try-sums <Core の鍵>=<束の SHA256SUMS の sha256>`・`--try-from <束の置き場>`）で、作った束をその道具が受ける往復は `scripts/platform/test_try_round_trip.py` が照らします（`dev/` の試験は `scripts/platform/` を読みません）。使い方は道具の頭の説明にあります。
 
 据え付けの道具（`deploy/bundle/install_venvs.py`）・製品の束の道具（`deploy/bundle/make_product_bundle.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具（`scripts/platform/make_try_bundle.py`）は、venv と組み立ての Python の版を、選んだ判定側の Release の束の記録（`release.json` の `build.python` と本体の wheel の札 cpXY-cpXY。`build.python` の無い前の束は札）から決め、3.10 と 3.12 の両方を受けます（#632。MirumeAI/development-docs#1073 の段 1。前の 3.10 の Release も入れられます）。撮像側の束の `build.python` が違う・束や `camera/` に別の版の札の wheel がある・受けない版のときは止まります。`--python` を渡さなければ PATH の `python<版>`（例: `python3.12`）を使い、無ければ何を入れればよいか（Ubuntu では `python<版>` と `python<版>-venv`）を出して止まります（道具は Python を入れません）。機体の system の python3 が 3.10（Ubuntu 22.04）の間は tomllib が無いので、据え付けと開発の venv の道具は自前の TOML の読み手のままです。マシンビジョンの組の開発の venv は 3.10 のままです。再利用 workflow の既定・雛形・文書の 3.10 は、全部の案件が移った後の段 6 で外します。
 

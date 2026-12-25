@@ -5,7 +5,7 @@
 案件に依らない共通の試験（正本は MirumeAI/.github の同じ道。MirumeAI/.github#237）。製品のパッケージの宣言は 2 つの形（部品と
 extra を宣言する案件・何も宣言しない案件）で照らす。案件の Repository（`CI_ROOT`）の物を照らす試験は、案件の Repository を渡したときだけ流す（正本では、
 雛形から作った最初の中身を、新しい案件を作る道具の試験が照らす）。据え付けの道具と同じ読み方かを照らす試験は、据え付けの道具を
-持つ Repository でだけ流す。管理者の試しの venv（--try。#470）は、試しの束を作る道具（MirumeAI/.github の
+持つ Repository でだけ流す。プラットフォームの試しの venv（--try。#470・#571）は、試しの束を作る道具（MirumeAI/.github の
 scripts/platform/make_try_bundle.py）と同じ形の偽の束で照らす（この試験はその置き場を読まない。作った束を受ける往復の試験は
 scripts/platform/test_try_round_trip.py）。
 
@@ -3016,7 +3016,7 @@ class TrialCase(CaseTmp):
 
 
 class TrialMain(TrialCase):
-    """管理者の試しの venv（--try。 #470）: 照らしてから試しの束を案件のフォルダの wheelhouse/try/ に写し、 Core を配布物から
+    """プラットフォームの試しの venv（--try。 #470・#571）: 照らしてから試しの束を試しの置き場の wheelhouse/try/ に写し、 Core を配布物から
     入れる（editable でなく、 名前で index から取らない）。 Core の clone と作業ツリーに触れず、 試しの置き場の中で閉じる。"""
 
     def made_calls(self, made):

@@ -164,7 +164,7 @@ LIST_NAME = "case-cleanup.txt"
 HEADER = "# 案件のフォルダの片付けの一覧（MirumeAI/.github の scripts/ci/case_cleanup.py。"
 #: 並べず・開かず・消さない、 案件のフォルダの直下の名前（と、 下の終わりの形の名前）
 SKIP = frozenset({".cache", ".claude", ".secrets", ".state", ".tools", ".venvs", "config", "weights", "wheelhouse"})
-#: 作業ルート（`<名前>_data`・管理者の試しの `<名前>_data_try`）
+#: 作業ルート（`<名前>_data`・試しの `<名前>_data_try`。 試しの venv は今は案件のフォルダの外で作る〔#571〕が、 前の形の物も並べない）
 SKIP_SUFFIXES = ("_data", "_data_try")
 #: 作業 Branch の形（ガード `.claude/hooks/guard-main.sh` の is_work と同じ）。 これだけを消せる
 WORK_BRANCH = re.compile(r"(?:feature|fix|experiment)/.+", re.S)

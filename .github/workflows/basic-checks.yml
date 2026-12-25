@@ -211,8 +211,8 @@ jobs:
         run: python -I -B -m unittest discover -s deploy/bundle -p 'test_*.py' -v
 
       # **開発の機体の venv の道具（案件へ写さず、 この Repository の clone から流す正本。 `dev/`。 #406）。** 開発の機体の案件のフォルダに、
-      # venv を作る（#237。 組は今ある Core の作業ツリーから入れ、 作業ツリーを新しく作らない。 管理者の試しの
-      # venv は、 照らした試しの束と Product Release の束から入れる。 #470）。 案件に依る所は案件の根の `pyproject.toml` から
+      # venv を作る（#237。 組は今ある Core の作業ツリーから入れ、 作業ツリーを新しく作らない。 プラットフォームの試しの
+      # venv は、 案件のフォルダの外の試しの置き場で、 照らした試しの束と Product Release の束から入れる。 #470・#571）。 案件に依る所は案件の根の `pyproject.toml` から
       # 読む。 偽の案件の配布物と Git の Repository で照らし、 pip は流さない。 読み手が据え付けの
       # 道具と同じ形かも照らす。 案件の Repository の物を照らす試験は、 正本では飛ぶ
       - name: 開発の機体の venv の道具
@@ -335,7 +335,7 @@ jobs:
         run: python scripts/ci/test_guard_test_scope.py
 
       # **試しの束を作る道具（`scripts/platform/`。 プラットフォームのセッションが、 Release していない Core の commit から
-      # 管理者の試しの venv に入れる束を作る手元の道具。 #470）。** 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、
+      # プラットフォームの試しの venv に入れる束を作る手元の道具。 #470）。** 正本の検査が読まない物（`gate_record.CANON_NOT_READ`）で、
       # この Repository の検査だけが流す。 作り物の Core の木と注釈つきのタグを一時の git に作り、 作る前の照らしを 1 つずつ
       # 外すと何も作らずに止まること・束の形・SHA256SUMS・try.json・撮像側の lock の写し・書き込みの権限を外すこと・
       # 出す 3 行と、 作った束を開発の venv の道具の --try が照らして置いて入れる往復を照らす（組み立ての venv は作らず、

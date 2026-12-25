@@ -3501,6 +3501,10 @@ def _run_step(step, ex, senv, ws, temp, log, a, pythons, jobdir, env, limits, vs
             if over.left() <= 0:
                 fh.write(f"時間の上限（{over.describe()}）を過ぎました\n".encode())
                 return False
+        if vstate.get("venv") is not None:
+            # 試験の venv に、 kill(-1) にあたる合図（流した利用者の全部の処理に届く）を断る守りを置き直す（#667。 cache から
+            # 写した venv にも段ごとに効かせる）
+            _kill_guard_module().place(vstate["venv"])
         proc = _start(cmd, cwd=str(cwd), env=senv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if proc is None:
             fh.write("止めたので流しません\n".encode())
@@ -3595,6 +3599,14 @@ class MutationScope:
 
     def summary(self) -> dict:
         return {"all": not self.narrowed, "why": self.why, "picked": self.picked, "total": self.total}
+
+
+def _kill_guard_module():
+    """試験の venv に置く `kill(-1)` を断る守り（`kill_guard.py`。 この道具と同じ置き場。 #667）。"""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import kill_guard
+    return kill_guard
 
 
 def _scope_module():

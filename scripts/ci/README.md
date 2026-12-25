@@ -15,6 +15,7 @@ MirumeAI の Repository が共通に使う検査と門の道具と、その試�
 | `rv_slot.py` | 手元の試験を正本の検査と同じ枠を取って流し、流れている正本の検査を数える | 手元の試験の枠 |
 | `gate_record.py` | Reviewer への頼み・Merge の門の記録・merge の後の記録・PR の本文の記録の行・決定の記録を作る | 門の記録と頼みの文 |
 | `merge_queue.py` | 承認済みの PR を、Repository ごとの 1 本の列で、取り込み・正本の検査・門の記録の文の用意まで進める | merge の列 |
+| `kill_guard.py` | 正本の検査と先に流す検査が試験の venv に置く、`kill(-1)` にあたる合図を断る守り | 試験の venv の kill(-1) の守り |
 | `copy_sync_check.py`・`sync_copies.py` | 各 Repository の写しが正本とずれていないかを照らす・写しを正本に合わせる PR をまとめて作る | 写しの照合と同期 |
 | `guard_test_scope.py` | ガードの回帰テストを、呼び手に合わせた広さで流す（再利用 workflow の段） | 再利用 workflow のガードの回帰テストの広さ |
 | `mutation_engine.py`・`mutation_check.py` | 変異の確かめの仕組みと、この Repository の道具の守りを壊す変異の表 | 変異の確かめの仕組み |
@@ -101,6 +102,14 @@ python3 <この Repository の clone>/scripts/ci/run_required_verification.py <C
 - 記録は `~/.cache/mirumeai/rv-logs/` に、1 回ごとに新しいファイルで置きます（PR の検査の記録と同じ置き場。重ねて書きません）
 - PASS なら、記録の行を作業の報告に書きます（PR は無いので、PR には書きません）
 - FAIL なら、その Core に Bug の Issue を作ります（落ちた job と段・通ってしまった行の説明と検査・main の commit。顧客の名前と値・手元の道は書きません）。直す PR は、直したことを確かめるため `--all-mutations` で流します。時間の上限で止まった段も、Bug の Issue にします（同じ head で流し直すかは、PR の揺らぎの決まりに倣って Issue に書きます）
+
+### 試験の venv の kill(-1) の守り（`kill_guard.py`。#667）
+
+試験は流した利用者の権限で動きます。`os.kill(-1, 合図)` と `os.killpg(1, 合図)`（`killpg` は中で `kill(-pgrp)` を呼ぶので、どちらも `kill(-1)`）は、流した利用者の**すべての処理**（tmux の server・ssh の接続・ほかの Claude Code のセッション・検査の道具そのもの）に届きます。試験で `subprocess.Popen` を偽物（`unittest.mock.MagicMock`）に替えると、偽物の `pid` は数に直すと 1 になるので、`os.killpg(os.getpgid(proc.pid), …)` の形のコードは、試験や変異の中で `kill(-1)` になります（2026-12-25 に Core の検査の変異の段で起きた。Core の根の直しは MirumeAI/GDM-inspection#1300）。開発の機体（Docker のコンテナ）では、特権なしの PID の名前空間も使えません。
+
+- 正本の検査は、段の命令を起こす前に、その job の venv（setup-python で作った物。cache から写した物も）の site-packages に、守りの中身を `_mirumeai_kill_guard.py` として、読み込む 1 行を `_mirumeai_kill_guard.pth` として置き直します。先に流す検査も、作った venv に置きます（`--venv` で渡した venv には置きません）。`sitecustomize` は上書きしません
+- その venv の Python は、起動の時に `os.kill`・`os.killpg` を包み、番号を数に直してから（偽物も 1 に直る）照らして、合図 0（届くかを見るだけ）のほかは `PermissionError` で断ります。ほかの番号は今までどおり送ります
+- 守りは Python の中の呼び出しだけを断ります（shell の `kill -1` は断りません）。顧客 Repository の変異の表の道具（`case_mutation.py`）は案件の venv をそのまま使うので、置きません。根の直しは、それぞれの Repository で合図を送る所が番号を照らすことです
 
 ## 先に流す検査（`scoped_check.py`）
 

@@ -1342,6 +1342,8 @@ def _main(a: argparse.Namespace, state: dict) -> int:
         for ver in need:
             lines = wf.installs.get(ver, [])
             d, status, secs = ensure_venv(slug, ver, pythons[ver], lines, first / "repo", base_env, state["held"])
+            import kill_guard                       # 同じ置き場の守り（#667）
+            kill_guard.place(d)                     # kill(-1) にあたる合図（流した利用者の全部の処理に届く）を断る
             venvs[ver] = d
             _say(f"venv（Python {ver}）: {status}（{secs:.1f} 秒。 workflow の install の行 {len(lines)}）")
 

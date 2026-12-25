@@ -202,6 +202,19 @@ python3 $G pin-bump <.github の作業ツリー> [--to <commit>] --out bump.md  
 
 **merge の命令**は作業ツリーに `cd` せず git を流さず、PR の Repository の GitHub の main と正本の main（ほかの Repository の PR は印のファイルの blob）が門の記録の時と同じときだけ、`gh pr merge <番号> -R <owner>/<名前> --squash --match-head-commit <head>` へ進みます（どの場所からでも流せる）。
 
+**名前を伏せる Repository の投稿と merge の命令**（#690）: 顧客 Repository（`KNOWN` に無いもの）の PR では、`gate` は門の記録の投稿の命令と merge の命令を、`merged` は merge の後の記録の投稿の命令を、名前を含まない形で画面に出します（前の `<--out>.merge` のファイルは書きません）。どの命令も作業ツリー（第 1 引数）に `cd` し、`-R` を書かず、名前を含む出力（投稿の URL・`gh pr ready`・`gh pr merge` の標準エラー・照らしの gh の標準エラー）を捨てます。投稿の命令は、PR の head が門の head（`merged` は固定した head）と同じときだけ `gh pr comment <番号> --body-file <--out のファイルの絶対の道>` へ進みます。merge の命令は、PR の Repository の GitHub の main を `gh api 'repos/{owner}/{repo}/commits/main'`（gh が作業ツリーの remote から owner と repo を埋める）で、正本の固定の印を上と同じ形で照らしてから、`gh pr ready <番号>`（Draft のとき）と `gh pr merge <番号> --squash --match-head-commit <head>` へ進みます。違う Repository の中で流しても、main と head の照らしで止まります。作業ツリーの道に Repository の名前かその語（`-` などで分けた語。`customer` は除く）が入るときは、道を出さないので `cd` の無い形を出します（`cd <作業ツリー> && ` を前に付けて 1 つの命令にして流す）。`--out` の道は画面に出るので、名前の入らない道にします。
+
+```bash
+python3 $G gate <作業ツリー> --pr 42 --rv-log <検査の出力> --sync --out <道>/gate.md   # 画面に投稿の命令と merge の命令が出る
+# 門の記録の中身と道具が見ない条件を確かめてから、出た命令を出た文字のまま、1 回に 1 つずつ順に流す（形は次のとおり）
+cd <作業ツリー> && [ "$(gh pr view 42 --json headRefOid --jq .headRefOid 2>/dev/null)" = "<head>" ] && gh pr comment 42 --body-file <道>/gate.md > /dev/null 2>&1
+cd <作業ツリー> && [ "$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha 2>/dev/null)" = "<main>" ] && [ "$(gh api repos/MirumeAI/.github/contents/scripts/ci/CANONICAL_PIN --jq .sha)" = "<印の blob>" ] && gh pr ready 42 > /dev/null 2>&1 && gh pr merge 42 --squash --match-head-commit <head> > /dev/null 2>&1
+```
+
+- 出た命令は、ガード（`.claude/hooks/guard-main.sh`）が中の gh を読める単純な形です（`test_gate_record.MergeCommandGuardTest` が、作業ツリー・写しの同期の状態の置き場の Core の作業ツリー・共通ルールの clone の隣・家から通すことを照らす）。ファイルに書いて `bash <ファイル>` で流す形は、ガードがファイルの中の書き込みを読めないので使いません
+- 終了コードが 0 でなければ、照らしが外れたか GitHub が断ったので、何も出さずに止まります。確かめるときも、名前の出ない形（作業ツリーで `gh pr view <番号> --json state,headRefOid`）で読みます
+- merge の列の道具（`merge_queue.py`）が列の置き場に書く merge の命令も、名前を伏せる Repository では同じ形です
+
 顧客 Repository（`KNOWN` に無いもの）の文は画面に出さず `--out` に書きます。**道具が止まらないことは、門の条件を満たすことや人の確認が要らないことの根拠になりません。** 道具が見ない条件は決まりの文書の「Merge の門」にあり、人の確認が要る PR・base が main でない PR（LEGACY の長期 Branch など。道具が止まる）・PR のコメントの形の人の判断は、同じ文書の「道具の外で書く門」で書きます。
 
 ## merge の列（`merge_queue.py`）
@@ -236,7 +249,7 @@ python3 $Q drop --repo MirumeAI/<名前> --pr 12 --reason "今日は merge し�
   - 写しを持たない Repository に写しを足しません（今ある案件へ新しい写しを足すのは、案件ごとの Pull Request）。ただし組の写し（`copy_sync_check.PAIRS`。ガードの入口と主の script）は、前の物を持つ Repository に後ろの物が無ければ足します（入口は主が無いと全部の命令を拒否する。#604）
   - やめた写し（`RETIRED`。ガードの回帰テスト `test_guard_main.sh`。全部の件は正本の検査が流し、ほかの Repository の再利用 workflow の段は正本の回帰テストを流す。#599）は照合せず、持つ Repository の同期の Pull Request で消し、それを確認なしに流す設定の許可の行も `.claude/settings.json` から外します（#604）。写しを足す・消す差と許可の行を外す差は、`gate --sync` が決まった 3 つの形だけを照らして通します（#611）
   - `apply` は、写しを書く前にその回の変更（写しの中身・消す物・設定の許可の行を外した中身）を全部組み立てて照らし、書く途中か commit までに止まったら、その回に道具が書いた物だけを作業ツリーと index から戻してから止まります（流し直しが書きかけで止まらない。人が書いた変更は書く前に止まり、道具は戻さない。#624）。Ctrl-C で止めたときは、子の検査の道具の後始末を待ちます。`cleanup` は、検査の作業の置き場を使う process が無いことを確かめてから消します（#432）
-  - 名前を伏せる Repository（顧客 Repository）の同期の Pull Request は、`apply` の出力が示す伏せていない記録（状態の置き場の `runs/<…>/logs/<別名>-rv-<head12>.gate.log`。本人だけが読める。そのまま表示しない）を `gate --sync` の `--rv-log` に渡します（伏せた記録は Repository の名前が崩れて読めない）。同期の道具は、検査が門に渡せる形で PASS したときだけこの記録を作り、今の head の物が無ければ `apply` が検査を流し直して作ります。マシンビジョンの 2 つの Core（`GDM-machine-vision`・`GDM-machine-vision-engine`）と開発サーバの入口の Repository（`dev-portal`）は名前を伏せません
+  - 名前を伏せる Repository（顧客 Repository）の同期の Pull Request は、`apply` の出力が示す伏せていない記録（状態の置き場の `runs/<…>/logs/<別名>-rv-<head12>.gate.log`。本人だけが読める。そのまま表示しない）を `gate --sync` の `--rv-log` に渡します（伏せた記録は Repository の名前が崩れて読めない）。同期の道具は、検査が門に渡せる形で PASS したときだけこの記録を作り、今の head の物が無ければ `apply` が検査を流し直して作ります。門の記録の投稿と merge は、`gate --sync` が画面に出す名前を含まない命令（同期の作業ツリー〔状態の置き場の別名の道〕に `cd` する形。上の「門の記録と頼みの文」の節の「名前を伏せる Repository の投稿と merge の命令」。#690）を、出た文字のまま流します。マシンビジョンの 2 つの Core（`GDM-machine-vision`・`GDM-machine-vision-engine`）と開発サーバの入口の Repository（`dev-portal`）は名前を伏せません
   - origin が両 Core の改名の前の名前（`PDM`・`Image-Acquisition-PDM`）の URL の clone は受けません（状態の置き場の clone を消すか、origin を今の URL に直してから流す）
 
 ## 再利用 workflow のガードの回帰テストの広さ（`guard_test_scope.py`）

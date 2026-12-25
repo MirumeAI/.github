@@ -40,6 +40,10 @@
     壊す行: 固定と同じ値だけを受けること・名指しの人の言葉との両方を断ること・Pull Request の正味の差の守りの網のファイル
     （`.claude/` の下・名前の一覧・development-docs の決まりの文書。 名前の変更の前の道も）で断ること・今の正本と違う門の
     記録の道具では受けないこと
+  ・門の記録の道具の、 名前を伏せる Repository の投稿と merge の命令（#690）の守りを壊す行: 名前を含む `-R` を書かないこと・
+    GitHub の main と正本の固定の印と head を照らすこと・作業ツリーに cd すること・名前を含む出力を捨てること・道に名前か
+    その語が入る作業ツリーの道を出さないこと・投稿の命令が Pull Request の head を照らし、 --out のファイルを絶対の道で
+    書くこと・名前を伏せる Repository で前の形の命令を出さないこと・merged も投稿の命令を出すこと
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
@@ -2470,6 +2474,72 @@ MUTATIONS = [
      '    except BaseException:\n        pass\n',
      'scripts.ci.test_release_bundle.StageTest.test_a_failing_identity_check_makes_nothing'
      ' scripts.ci.test_release_bundle.StageTest.test_copies_that_differ_or_a_link_swapped_in_make_nothing'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: merge の命令に、 名前を含む `-R` を戻す',
+     "scripts/ci/gate_record.py",
+     '            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head} {QUIET}")\n',
+     '            f" && {ready}gh pr merge {ctx.number} -R {ctx.slug} --squash --match-head-commit {ctx.head} {QUIET}")\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_name_no_repository_and_pin_main_the_pin_and_the_head'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: merge の命令が、 Pull Request の Repository の GitHub の main を照らさない',
+     "scripts/ci/gate_record.py",
+     '    return (f"{_here(ctx)}[ \\"$(gh {\' \'.join(map(shlex.quote, HERE_MAIN))} 2>/dev/null)\\" = \\"{main}\\" ]"\n'
+     '            f" && {canon}"\n',
+     '    return (f"{_here(ctx)}{canon}"\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_stop_when_main_the_pin_or_the_head_moves'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: merge の命令が、 正本の固定の印を照らさない',
+     "scripts/ci/gate_record.py",
+     '            f" && {canon}"\n            f" && {ready}gh pr merge {ctx.number} --squash',
+     '            f" && {ready}gh pr merge {ctx.number} --squash',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_stop_when_main_the_pin_or_the_head_moves'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: merge の命令から head の固定を外す',
+     "scripts/ci/gate_record.py",
+     '            f" && {ready}gh pr merge {ctx.number} --squash --match-head-commit {ctx.head} {QUIET}")\n',
+     '            f" && {ready}gh pr merge {ctx.number} --squash {QUIET}")\n',
+     'scripts.ci.test_gate_record.MergeCommandGuardTest.test_the_masked_commands_pass_the_guard_anywhere'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 投稿と merge の出力（名前を含む URL と標準エラー）を捨てない',
+     "scripts/ci/gate_record.py",
+     'QUIET = "> /dev/null 2>&1"\n',
+     'QUIET = ""\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_run_from_anywhere_and_show_nothing'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: main を読めないときの gh の標準エラー（名前を含む）を捨てない',
+     "scripts/ci/gate_record.py",
+     ' 2>/dev/null)\\" = \\"{main}\\" ]"',
+     ')\\" = \\"{main}\\" ]"',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_stop_when_main_the_pin_or_the_head_moves'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 命令が作業ツリーに cd しない（流す場所の Repository に効く）',
+     "scripts/ci/gate_record.py",
+     '    return "" if _shows_name(str(ctx.wt), ctx.slug) else f"cd {shlex.quote(str(ctx.wt))} && "\n',
+     '    return ""\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_run_from_anywhere_and_show_nothing'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 作業ツリーの道に名前が入っても、 道（cd）を画面に出す',
+     "scripts/ci/gate_record.py",
+     '    return name in text or any(w in text for w in re.split(r"[^0-9a-z]+", name) if w and w != "customer")\n',
+     '    return False\n',
+     'scripts.ci.test_gate_record.CustomerRepositoryTest.test_text_goes_only_to_the_file'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 道の中の名前の語（名前そのものでない物）を照らさない',
+     "scripts/ci/gate_record.py",
+     '    return name in text or any(w in text for w in re.split(r"[^0-9a-z]+", name) if w and w != "customer")\n',
+     '    return name in text\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_a_path_with_a_word_of_the_name_is_not_shown'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 投稿の命令が、 Pull Request の head を照らさずに投稿する',
+     "scripts/ci/gate_record.py",
+     '    return (f"{_here(ctx)}[ \\"$(gh {\' \'.join(view)} 2>/dev/null)\\" = \\"{head}\\" ]"\n            f" && gh pr comment',
+     '    return (f"{_here(ctx)}true"\n            f" && gh pr comment',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_the_commands_stop_when_main_the_pin_or_the_head_moves'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 投稿の命令の --out のファイルを、 絶対の道にせずに書く',
+     "scripts/ci/gate_record.py",
+     'shlex.quote(os.path.abspath(path))',
+     'shlex.quote(path)',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_a_relative_out_file_is_posted_by_its_absolute_path'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: 名前を伏せる Repository でも、 名前を含む前の形（-R）の merge の命令を出す',
+     "scripts/ci/gate_record.py",
+     '    if ctx.masked:\n        return masked_merge_command(ctx, main, canon)\n',
+     '    if False:\n        return masked_merge_command(ctx, main, canon)\n',
+     'scripts.ci.test_gate_record.CustomerRepositoryTest.test_text_goes_only_to_the_file'),
+    ('名前を伏せる命令（門の記録の道具。 #690）: merged が、 merge の後の記録の投稿の命令を出さない',
+     "scripts/ci/gate_record.py",
+     '            if a.cmd == "merged" and ctx.masked:\n',
+     '            if False:\n',
+     'scripts.ci.test_gate_record.MaskedCommandTest.test_merged_shows_the_post_command'),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

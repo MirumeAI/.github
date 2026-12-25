@@ -26,7 +26,7 @@ MirumeAI の Repository が共通に使う検査と門の道具と、その試�
 | `customer_isolation_check.py` | 顧客 Repository の設定に、別の案件の値が混ざっていないかを、その案件の宣言と照らす | 顧客の間の混入の検査 |
 | `case_cache.py`・`case_cleanup.py` | 案件のフォルダの cache と作業の跡を片付ける | 案件のフォルダの片付け |
 | `release_identity_check.py` | Product Release の識別（版・タグ・commit）を確かめ、各 Core の照らし合わせの記録からタグを照らし、Release のノートを書く | Product Release の識別の確かめ |
-| `release_bundle.py` | Core の GitHub の Release から配布物の束を取り、名前に頼らず sha256 で束に戻して、`versions.yaml` と照らして案件のフォルダに置く・載せた後に記録と照らす | 配布物の束を Release から取る |
+| `release_bundle.py` | 置いた束から Core の GitHub の Release に載せる写し・ノート・命令の案を作る・Release から配布物の束を取り、名前に頼らず sha256 で束に戻して、`versions.yaml` と照らして案件のフォルダに置く・載せた後に記録と照らす | 配布物の束を Release から取る |
 | `basic_checks.py`・`import_check.py`・`customer_data_check.py`・`release_record_check.py`・`evaluation_record_check.py`・`new_customer_repo.py`・`org_audit.py` | 機械チェック・依存の宣言・現場の値の混入・Release と Deployment の記録・評価の記録・顧客案件の Repository を作る・Organization の監査 | そのほかの道具 |
 
 ## merge の前の検査（`run_required_verification.py`）
@@ -392,9 +392,11 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 
 版の出どころ（`--version-source`）は、`pyproject` なら `pyproject.toml` の `[project].version` です。それが無く、`[project].dynamic` に `version` があり、`[tool.setuptools.dynamic]` が `version = {attr = "<モジュール>.__version__"}` の形（製品のパッケージの形）なら、そのモジュールのファイル（`[tool.setuptools]` の `package-dir = {"" = "<dir>"}` か `[tool.setuptools.packages.find]` の `where` が 1 つの dir ならその下〔両方あれば同じときだけ〕、どちらも無ければ `src/` か根のどちらか 1 つ）の一番上の `__version__ = "<文字列>"` を読みます。`__version__` に結びつく所（代入・`del`・`import`・`global`・`def`・`class`・`except … as`・`match` の `as`）がそれ 1 つでないとき・`globals()` などで名前から書き換えうるとき・式のとき・ファイルが決まらないときは、版の出どころが読めないとして止まります（#329）。置き場の宣言を読めない・ずれる形（`where` が 2 つ以上・`package-dir` と `where` が違う・`setup.py` か `setup.cfg` がある）も、既定に戻らずに止まります。属性から読む形は TOML を読む道具（tomllib）で読むので、Python 3.11 以上で流します。tomllib の無い Python（3.10）では、置き場の宣言を色々な書き方で書けて見落としを塞ぎきれないので、読めないとして止まります（#332）。
 
-## 配布物の束を Release から取る（`release_bundle.py`）
+## 配布物の束を Release に載せる・取る（`release_bundle.py`）
 
 各 Core の Product Release の配布物（束）は、Core の maintainer（人）が Core の GitHub の Release に載せます（決まりの正本は development-docs の `03_customer_development/release_and_deployment.md` の「Release の配布物」と「手順」の 8。MirumeAI/development-docs#621 の 621-3-a・621-4-a・621-6-a・621-7-a）。載る物は、束の `SHA256SUMS` に載った各ファイル（束の中の道を、英数字と `.`・`_`・`-` だけで頭と終わりが英数字の名前に写した物。`/` と `+` などは `.` に替える）と、そのままの名前の `SHA256SUMS`・`release.json` だけです。この道具は、取った物を名前に頼らず、取った物の sha256 で `SHA256SUMS` の道に戻します（`SHA256SUMS` と `release.json` だけは名前で取る）。どの行にも無い sha256 の物・足りない物・余る物（同じ sha256 の行は、その数だけの物を求める）があれば、何も置かずに止めます。名前が写し方と違う物も sha256 で戻し、その数を出します。どちらの子の命令も、Release を読む前に、タグの違い・下書きのまま・載せ終えた形（`uploaded`）でない物・空の物・1 ファイル 2 GiB 以上の物・1000 個を超える形で止まります。流す gh は `gh release view` と `gh release download`（読むだけ）で、Release を作る・変える・消すことはしません（#681）。
+
+- **`stage`**（プラットフォームのセッションが、記録の PR の merge の後、Release の日のうちに。手順 8 の 1・2。621-7-a。#684）: 置いた束（正本。読むだけで変えません）から、載せる写し・ノート・命令の案を、まだ無い出力の dir（本人だけが読み書きできる形）に作ります。先に、記録（`--record`。`--records-dir` の中の物で、Core の clone の `--main-ref`〔既定 `origin/main`〕の木の `releases/vX.Y.Z.json` とバイトまで同じ）と束を照らします: `--release` と同じ束の照らし（行の形・道・リンク・余分な物・各ファイルの sha256・撮像側の 2 つの lock・判定側の本体の wheel）・載った物を持たない dir が無い・`SHA256SUMS` の sha256 と行の数が記録と同じ・`release.json` の値が記録と同じ・本体の wheel の行。写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json` と同じになる・頭か終わりが英数字にならない物、1000 個を超える形・2 GiB 以上の物・空の物があれば、何も作りません。照らしが通ったら、確かめの道具（`release_identity_check.py check` に `--records-dir`・`--record`・`--notes-out`）で `notes.md` を書かせ（`OK:` の行が出たときだけ続ける）、`assets/` に名前を替えた写し（コピー）を作って sha256 を照らし直します。途中で落ちたら出力の dir を残しません。出すのは、載せる物の数・合計の大きさ・`SHA256SUMS` の sha256 と、人（Core の maintainer）が出力の dir の中で 1 回だけ流す `gh release create` の 1 行の命令の案（`--repo MirumeAI/<Core>`・`--verify-tag`〔remote にタグが無ければ作らずに止める〕・題 `Product Release vX.Y.Z`・`--notes-file notes.md`・`assets/` の全部）だけです。道具は命令を流さず、gh も流しません（流すのは Core の clone の `git show` と確かめの道具だけ）。`--version-source` と `--first-version` は、その Core の Release の確かめと同じ値を渡します
 
 - **`fetch`**（案件のセッションが、自分の案件のフォルダに。621-3-a）: 顧客 Repository の `versions.yaml` を開発の venv の道具（`dev/make_venvs.py`）の `--release` と同じ読み方で読み、Core の節の `tag`・`commit`・`sha256sums_sha256`・`wheel_sha256` が全部あるときだけ取ります（`versions.dev.yaml` は読みません）。案件のフォルダは `--repo` の親です。置き場（`wheelhouse/<Core の置き場>/<タグ>/`）に既にあれば、取らず・書き換えず、`--release` と同じ照らしを流すだけです（前の名前と新しい名前の両方の置き場にあれば止まる）。無ければ、本人だけが読み書きできる一時の置き場（`wheelhouse/` の下）に全部の物を取り、sha256 で束の中の道に並べ、`--release` と同じ照らし（`release.json` の tag・commit・本体の wheel と `wheel_sha256`・束の全部のファイルと `SHA256SUMS`。余分な物とリンクを断る）を流してから置き場へ名前を替え、置いた所で同じ照らしを流して、書き込みの権限と others の権限を外します（dir 550・ファイル 440）。どこかで落ちたら、置いた物とこの道具が作った dir を消して止まります。v0.10.0 までの版（前の名前の置き場の版。Release に載らない）は置きません。ほかの案件のフォルダに置くときは、今どおり先に人に聞きます
 - **`verify`**（プラットフォームのセッションが、人が `gh release create` で載せた直後に。手順 8 の 4。621-7-a）: Release の全部の物を本人だけの一時の置き場に取り直し、その Core の `main` の記録 `releases/vX.Y.Z.json` と照らします（物の数が `files` + 2・`SHA256SUMS` の sha256・sha256 で 1 対 1・`release.json` の `version`・`tag`・`tag_object`・`commit`・`wheel`・`wheel_sha256`・`sha256sums_sha256`・`files`・本体の wheel の行）。どこにも置かず、取った物は照らした後に消します。出す行（`tag=`・`assets=`・`sha256sums_sha256=`・`renamed=` と `OK:` の行）は、版の PR のコメントにそのまま写せます。落ちたら Release を直さず、落ちた形を版の PR に記録して人に聞きます（手順 8 の 5）
@@ -402,6 +404,11 @@ extensions: []                   # 差し込む部品の名前（今は数えて
 - 試験と網に出ない確かめは、`--from-dir <dir>` で Release の代わりに手元の dir のファイルを読みます（fetch では `--core` を 1 つだけ渡す）
 
 ```bash
+# プラットフォームのセッションが、記録の PR の merge の後に（Core の clone は main を取り込んだ物。出力の dir はまだ無い dir）
+python3 <.github の clone>/scripts/ci/release_bundle.py stage --core <gdm_inspection_engine か gdm_inspection> --tag vX.Y.Z \
+    --bundle <置いた束> --core-repo <Core の clone> --records-dir <Core の clone>/releases \
+    --record <Core の clone>/releases/vX.Y.Z.json --version-source <VERSION か pyproject> --first-version <X.Y.Z> \
+    --out <出力の dir>
 # 案件のセッションが、案件のフォルダの中の顧客 Repository の clone から（--core を渡さなければ両方の Core）
 python3 <.github の clone>/scripts/ci/release_bundle.py fetch --repo <顧客 Repository の clone か作業ツリー>
 # プラットフォームのセッションが、人が載せた直後に（Core の clone は main を取り込んだ物）

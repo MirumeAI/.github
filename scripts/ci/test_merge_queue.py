@@ -9,7 +9,8 @@
 最後）・列に入れない理由・main の取り込みは確かめた head に 1 回だけで、 作業 Branch へ force でなく push する・2 回目の取り込みで
 止まる・衝突で止まりその Pull Request だけ外れて次へ進む・検査の FAIL で止まり流し直さない・投稿と merge をしない（gh は
 `pr view` だけ）・顧客 Repository の列は知らせの引数が無ければ門の記録の文の前で待ち、 名前を出さない・錠・用意した文の後の
-merge で次へ進む・取りやめ・流している列を黙って作り直さない・.github の正本の検査が読む物の Pull Request はほかの列を待つ。
+merge で次へ進む・取りやめ・流している列を黙って作り直さない・.github の正本の検査が読む物の Pull Request はほかの列を待つ・
+列の JSON の束の置き場（#665）を検査に `--wheelhouse` で渡し、 置き場の道を出力・外す理由・門の記録の道具に渡す物に出さない。
 """
 from __future__ import annotations
 
@@ -34,6 +35,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import merge_queue as mq  # noqa: E402
+
+#: 差し替える前の検査の道具の流し方（`Base` は `run_rv` を差し替えるので、 命令の試験はこれを呼ぶ）
+REAL_RUN_RV = mq.run_rv
 
 FAKE_GH = r'''
 import json, os, subprocess, sys
@@ -91,7 +95,7 @@ class Base(unittest.TestCase):
         self.git(self.clone, "push", "-q", "origin", "HEAD:refs/heads/main")
         self.git(self.clone, "fetch", "-q", "origin")
         self.prs = {}
-        self.rv_calls, self.gate_calls = [], []
+        self.rv_calls, self.gate_calls, self.rv_houses = [], [], []
         self.rv_rc = 0
         self.patch(mq, "run_rv", self.fake_rv)
         self.patch(mq.G, "cmd_gate", self.fake_gate)
@@ -164,8 +168,9 @@ class Base(unittest.TestCase):
             rc = mq.main(list(argv))
         return rc, out.getvalue() + err.getvalue()
 
-    def fake_rv(self, wt: Path, head: str, log: Path) -> int:
+    def fake_rv(self, wt: Path, head: str, log: Path, wheelhouse: "str | None" = None) -> int:
         self.rv_calls.append(head)
+        self.rv_houses.append(wheelhouse)
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"fake rv {head}\n")
@@ -546,6 +551,103 @@ class CustomerTest(Base):
         self.assertEqual(len(self.gate_calls), 1)
         self.assertEqual(self.entry(81, CASE)["status"], mq.PREPARED)
         self.assertNotIn("case-x", out)
+
+
+class WheelhouseTest(Base):
+    """列の JSON の束の置き場（#665。 #648 の決定 58-1-a・58-6-a）。 置き場の道には案件のフォルダの名前が入るので、 列の状態の
+    ほか、 出力・外す理由・門の記録の道具に渡す物に出さない（試験の置き場の名前に、 出たら分かる字を入れる）。"""
+
+    SECRET = "case-folder-zz9"
+
+    def house(self) -> str:
+        d = self.tmp / self.SECRET / "wheelhouse"
+        d.mkdir(parents=True)
+        return str(d)
+
+    def test_the_queue_passes_the_wheelhouse_and_never_shows_it(self) -> None:
+        house = self.house()
+        w1, h1 = self.make_pr(91, CASE)
+        w2, h2 = self.make_pr(92, CASE)
+        report = self.tmp / "plan.txt"
+        q = self.queue([
+            {"pr": 91, "worktree": str(w1), "record": self.record(91, h1, "2026-12-22 08:00 JST"),
+             "wheelhouse": str(Path(house).parent / "." / "wheelhouse")},
+            {"pr": 92, "worktree": str(w2), "record": self.record(92, h2, "2026-12-22 09:00 JST")},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q, "--out", str(report))
+        self.assertEqual(rc, 0, out)
+        texts = [out, report.read_text(encoding="utf-8")]
+        self.assertIn("束の置き場を --wheelhouse で渡す", texts[1])
+        self.assertEqual(self.entry(91, CASE)["wheelhouse"], house)           # 状態には絶対の道で書く
+        self.assertIsNone(self.entry(92, CASE)["wheelhouse"])
+        main = self.advance_main()
+        rc, out = self.run_mq("next", "--repo", CASE, "--notified")
+        self.assertEqual(rc, 0, out)
+        texts.append(out)
+        self.assertIn("束の置き場を --wheelhouse で渡します", out)
+        self.assertEqual(self.rv_houses, [house])                            # 列の JSON の置き場を渡した
+        e1 = self.entry(91, CASE)
+        self.assertEqual(e1["status"], mq.PREPARED)
+        for path in (e1["gate"], e1["merge"]):
+            texts.append(Path(path).read_text(encoding="utf-8"))
+        texts.append(repr(vars(self.gate_calls[0])))                      # 門の記録の道具に置き場を渡さない
+        status = self.tmp / "status.txt"
+        rc, out = self.run_mq("status", "--repo", CASE, "--out", str(status))
+        self.assertEqual(rc, 0, out)
+        texts += [out, status.read_text(encoding="utf-8")]
+        # 置き場の無い Pull Request は、 今までどおり --wheelhouse を渡さない
+        self.prs["91"].update(state="MERGED", mergeCommit={"oid": main})
+        self.save_db()
+        rc, out = self.run_mq("next", "--repo", CASE, "--notified")
+        self.assertEqual(rc, 0, out)
+        texts.append(out)
+        self.assertEqual(self.rv_houses, [house, None])
+        self.assertNotIn("束の置き場を --wheelhouse で渡します", out)
+        for text in texts:
+            self.assertNotIn(self.SECRET, text)
+            self.assertNotIn("case-x", text)
+
+    def test_a_wheelhouse_that_is_not_a_dir_leaves_the_pr_out(self) -> None:
+        house = self.house()
+        missing = str(self.tmp / self.SECRET / "none")
+        w1, h1 = self.make_pr(93)
+        w2, h2 = self.make_pr(94)
+        q = self.queue([{"pr": 93, "worktree": str(w1), "record": self.record(93, h1, "2026-12-22 08:00 JST"),
+                         "wheelhouse": missing},
+                        {"pr": 94, "worktree": str(w2), "record": self.record(94, h2, "2026-12-22 09:00 JST"),
+                         "wheelhouse": house}])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        e1 = self.entry(93)
+        self.assertEqual(e1["status"], mq.STOPPED)
+        self.assertIn("dir でない", e1["reason"])
+        self.assertNotIn(self.SECRET, e1["reason"])
+        self.assertNotIn(self.SECRET, out)
+        # 列に入れた後に置き場が無くなったら、 検査を流さずにその Pull Request を外す
+        os.rmdir(house)
+        rc, out = self.run_mq("next", "--repo", DOCS)
+        self.assertEqual(rc, 1, out)
+        e2 = self.entry(94)
+        self.assertEqual(e2["status"], mq.STOPPED)
+        self.assertIn("dir でない", e2["reason"])
+        self.assertNotIn(self.SECRET, e2["reason"] + out)
+        self.assertEqual(self.rv_calls, [])
+
+    def test_the_check_gets_the_wheelhouse_only_when_given(self) -> None:
+        # 本物の run_rv の命令を、 引数を出すだけの偽の検査の道具で見る（本物の検査は流さない）
+        fake = self.tmp / "fake_rv.py"
+        fake.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+        house = self.house()
+        head = "a" * 40
+        for given, want in ((house, [str(self.clone), "--head", head, "--wheelhouse", house]),
+                            (None, [str(self.clone), "--head", head])):
+            with self.subTest(given=given):
+                log = self.tmp / f"rv-{bool(given)}.log"
+                with mock.patch.object(mq, "RV_TOOL", fake):
+                    rc = REAL_RUN_RV(self.clone, head, log, given)
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(log.read_text(encoding="utf-8")), want)
+                self.assertEqual(os.stat(log).st_mode & 0o777, 0o600)
 
 
 class SmallTest(unittest.TestCase):

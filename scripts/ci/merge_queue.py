@@ -44,9 +44,10 @@ main へ push しない（作業 Branch へ、 force でない push だけ）。
         1. main が、 確かめた head（人が名指しした head・Reviewer が見た head）の基準から進んでいれば、 作業 Branch に main を
            1 回だけ取り込む merge commit を作って push する。 確かめた head の後に既に main の取り込みがあり、 main がまた
            進んでいれば、 2 回目の取り込みは引き継げないので止める。 衝突したら取り込みをやめて（`git merge --abort`）止める
-        2. 新しい head で正本の検査（`run_required_verification.py`）を流す。 同じ Repository の列は 1 本だけ（下の錠）なので、
-           同じ列の検査は重ならない。 FAIL なら止める。 **揺らぎの流し直しを道具は自分でしない**（3 つの条件を Pull Request に
-           書いて流し直すのは Agent。 列の JSON の `rv_log` か、 列に入れ直して渡す）
+        2. 新しい head で正本の検査（`run_required_verification.py`）を流す（列の JSON の `wheelhouse` があれば `--wheelhouse` で
+           渡す。 #665）。 同じ Repository の列は 1 本だけ（下の錠）なので、 同じ列の検査は重ならない。 FAIL なら止める。
+           **揺らぎの流し直しを道具は自分でしない**（3 つの条件を Pull Request に書いて流し直すのは Agent。 列の JSON の
+           `rv_log` か、 列に入れ直して渡す）
         3. 顧客 Repository（`gate_record.KNOWN` に無い物）の列は、 案件のセッションへ merge の前に知らせたことを示す
            `--notified` が無ければ、 ここで待つ（終了コード 3。 知らせてから `--notified` で流し直すと、 検査を流し直さずに 4 へ）
         4. 門の記録の道具（`gate_record.py gate` の `--record`）で、 門の記録の文と head を固定した merge の命令を列の状態の
@@ -67,12 +68,20 @@ main へ push しない（作業 Branch へ、 force でない push だけ）。
       {"pr": 12,                        Pull Request の番号
        "worktree": "<作業ツリーの道>",     Pull Request の作業 Branch の作業ツリー（取り込みの merge commit をここで作る）
        "record": "<門の記録の JSON>",     `gate_record.py gate --record` に渡す JSON（同じ形。 人の判断の言葉と日時・Reviewer の結果）
-       "rv_log": "<検査の出力>"},         任意。 取り込みが要らなかったときに使う、 今の head の正本の検査の出力
+       "rv_log": "<検査の出力>",          任意。 取り込みが要らなかったときに使う、 今の head の正本の検査の出力
+       "wheelhouse": "<束の置き場>"},     任意。 列の検査に `--wheelhouse` で渡す、 約束の配布物の束の置き場（下）
       ...
     ]
 
 `rv_log` は、 取り込みが要らず（head が main を含む）、 記録の行の head と基準が今の head と main に合うときだけ使い、 ほかは
 検査を流す（正本の進みなどの照らしは門の記録の道具が行う）。
+
+`wheelhouse`（#665）は、 再利用 workflow の製品の job を有効にした顧客 Repository の Pull Request で、 作業ツリーが案件の
+フォルダの直下に無いときに、 利用者の承認を受けた正本の置き場（案件のフォルダの `wheelhouse/`。 #648 の決定 58-1-a・58-6-a）
+を渡す。 `next` が流す正本の検査に `--wheelhouse <束の置き場>` で渡す（読むだけ。 無ければ今までどおり渡さず、 検査の道具が
+作業ツリーの隣の `wheelhouse/` を探す）。 置き場が dir でなければ、 その Pull Request を列に入れない・外す。 **置き場の道は、
+列の状態のファイル（本人だけが読める物）のほか、 出力・知らせ・外す理由・門の記録の文に出さない**（案件のフォルダの名前が
+入るため）。
 
 **列を流す時**（22-4-a）: 決まった時（1 日 2 回）に、 その時に承認済みの Pull Request を並べて流す（検査の重なりを時で分ける）。
 道具は時を強いない。 決まりの正本は development-docs の `02_github_workflow/pull_request_review.md`。
@@ -138,7 +147,7 @@ AT = re.compile(r"^\s*([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2})(
 #: 取り込みの merge commit の文
 MERGE_MESSAGE = "main を取り込む（merge の列。確かめた head に 1 回だけ）"
 #: 列の JSON の 1 件の欄
-ENTRY_KEYS = {"pr", "worktree", "record", "rv_log"}
+ENTRY_KEYS = {"pr", "worktree", "record", "rv_log", "wheelhouse"}
 
 #: 終了コード
 OK, STOPPED_SOME, FATAL, WAIT = 0, 1, 2, 3
@@ -342,13 +351,13 @@ def read_queue(path: str) -> list:
     except (OSError, UnicodeDecodeError, ValueError):
         raise Fatal("列の JSON（--queue）を読めません") from None
     if not isinstance(data, list) or not data:
-        raise Fatal("列の JSON は、Pull Request の欄（pr・worktree・record と任意の rv_log）の並びで書いてください")
+        raise Fatal("列の JSON は、Pull Request の欄（pr・worktree・record と任意の rv_log・wheelhouse）の並びで書いてください")
     seen = set()
     for i, e in enumerate(data):
         if not isinstance(e, dict) or not {"pr", "worktree", "record"} <= set(e) or not set(e) <= ENTRY_KEYS \
                 or type(e["pr"]) is not int or e["pr"] < 1 \
                 or not all(isinstance(e[k], str) and e[k] for k in set(e) - {"pr"}):
-            raise Fatal(f"列の JSON の {i} 番目は、pr（番号）・worktree・record（と任意の rv_log）で書いてください")
+            raise Fatal(f"列の JSON の {i} 番目は、pr（番号）・worktree・record（と任意の rv_log・wheelhouse）で書いてください")
         if e["pr"] in seen:
             raise Fatal(f"列の JSON に Pull Request #{e['pr']} が 2 つあります")
         seen.add(e["pr"])
@@ -387,11 +396,22 @@ def reads_canon(wt: Path, main: str, head: str) -> bool:
     return any(not any(G._skipped(p, s) for s in G.CANON_NOT_READ) for p in files)
 
 
+def house_of(path: "str | None") -> "str | None":
+    """列の JSON の束の置き場（#665）を絶対の道にする（無ければ None）。 dir でなければ EntryStop（道は出さない）。"""
+    if not path:
+        return None
+    house = os.path.abspath(path)
+    if not os.path.isdir(house):
+        raise EntryStop("束の置き場（列の JSON の wheelhouse）が dir でない（道は出さない。置き場を確かめて列に入れ直す）")
+    return house
+
+
 def evaluate(e: dict, wt: Path, pr: dict, main: str) -> dict:
     """列に入れられるかを照らし、 列の欄を作る。 入れられなければ EntryStop（理由）。"""
     why = pr_problem(pr) or worktree_problem(wt, pr)
     if why:
         raise EntryStop(why)
+    house = house_of(e.get("wheelhouse"))
     try:
         rec = G.load_record(e["record"], wt)
     except G.Fatal as x:
@@ -438,6 +458,8 @@ def evaluate(e: dict, wt: Path, pr: dict, main: str) -> dict:
             raise EntryStop("人の判断の日時を読めない（YYYY-MM-DD HH:MM の形で書く）")
     return {"pr": int(e["pr"]), "worktree": str(wt), "record": str(Path(e["record"]).resolve()),
             "rv_log": str(Path(e["rv_log"]).resolve()) if e.get("rv_log") else None,
+            # 束の置き場（#665）。 列の状態にだけ書き、 出力・知らせ・門の記録の文に出さない
+            "wheelhouse": house,
             "branch": pr["headRefName"], "plan_head": head,
             # 確かめた head: 人の判断と Reviewer の結果を引き継ぐ元の head（取り込みはこの head に 1 回だけ）
             "checked_head": prev if inherited else head,
@@ -509,6 +531,8 @@ def render(st: dict) -> str:
                 ("人の判断 利用者の既定の承認" if x.get("standing") else "人の判断 要らない"),
                 "Reviewer 立てた" if x.get("reviews") == G.REQUESTED else "Reviewer 立てていない",
                 f"main を含む: {'はい' if x.get('has_main') else 'いいえ（取り込む）'}"]
+        if x.get("wheelhouse"):
+            bits.append("束の置き場を --wheelhouse で渡す（道は出さない）")
         if x.get("reads_canon"):
             bits.append("正本の検査が読む物を変える（最後）")
         lines.append("・".join(bits))
@@ -527,7 +551,15 @@ def render(st: dict) -> str:
 
 
 # ---------------------------------------------------------------- next
-def run_rv(wt: Path, head: str, log: Path) -> int:
+def rv_command(wt: Path, head: str, wheelhouse: "str | None") -> list:
+    """正本の検査の道具の命令。 束の置き場（#665）があれば `--wheelhouse` で渡す。"""
+    args = [sys.executable, str(RV_TOOL), str(wt), "--head", head]
+    if wheelhouse:
+        args += ["--wheelhouse", wheelhouse]
+    return args
+
+
+def run_rv(wt: Path, head: str, log: Path, wheelhouse: "str | None" = None) -> int:
     """正本の検査の道具を、 この道具を置いた clone から流し、 出力を本人だけが読めるファイルに書く。"""
     try:
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -535,7 +567,7 @@ def run_rv(wt: Path, head: str, log: Path) -> int:
         raise Fatal("検査の出力のファイルを作れません") from None
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         try:
-            return subprocess.run([sys.executable, str(RV_TOOL), str(wt), "--head", head], cwd=wt,
+            return subprocess.run(rv_command(wt, head, wheelhouse), cwd=wt,
                                   stdout=f, stderr=subprocess.STDOUT).returncode
         except OSError:
             raise Fatal("正本の検査の道具を動かせません") from None
@@ -618,8 +650,10 @@ def advance(x: dict, st: dict, qdir: Path, notified: bool, say) -> None:
         x["rv_head"] = head
         say(f"#{x['pr']}: 列の JSON の検査の出力（今の head と main の物）を使います")
     else:
-        say(f"#{x['pr']}: head `{head[:12]}` で正本の検査を流します（出力: {log}）")
-        if run_rv(wt, head, log) != 0:
+        house = house_of(x.get("wheelhouse"))
+        given = "。束の置き場を --wheelhouse で渡します（道は出しません）" if house else ""
+        say(f"#{x['pr']}: head `{head[:12]}` で正本の検査を流します（出力: {log}{given}）")
+        if run_rv(wt, head, log, house) != 0:
             raise EntryStop(f"正本の検査が PASS しない（出力: {log}。揺らぎの流し直しを道具はしない。Agent が 3 つの条件を"
                             "書いてから流し直し、列に入れ直す）")
         x["rv_head"] = head

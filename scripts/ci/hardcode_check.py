@@ -21,7 +21,7 @@
 
     {
      "schema": 1,
-     "method": 2,
+     "method": 3,
      "packages": ["src/<パッケージ>"],
      "function_lines": 100,
      "module_lines": 1000,
@@ -76,12 +76,22 @@
    呼び出しの結果を小文字の入る名前に置く物（`IMMUTABLE_RESULTS` と `WEB_DECLARATIONS` の呼び出しを除く）。 関数の中の
    `global` 文の名前も
 4. `import_side_effect`: モジュールの段の呼び出しと飾り（`ALLOWED_CALLS` を除く）。 数えない物: 同じモジュールの段の
-   NamedTuple・dataclass を作る呼び出し・モジュールの段で入れ物の字を置いた名前の `READ_METHODS`・pathlib の結果の上の
+   NamedTuple・dataclass を作る呼び出し・ほかのモジュールの NamedTuple・dataclass を作る呼び出し（下の「ほかの
+   モジュールの型」）・モジュールの段で入れ物の字を置いた名前の `READ_METHODS`・pathlib の結果の上の
    `PATH_METHODS`・内包の中で縛った名前の上の呼び出し・数える呼び出しの結果の上の呼び出し（`os.getenv(...).split()` は
    `os.getenv` の 1 つ）。 飾りは飾りの呼び出し 1 つと数え、 引数の中は数えない。 関数の引数の既定値と、 クラスの中身の
    文は数えない。 `sys.path` の書き換え（`site.addsitedir` も）と `os.environ` への書き込み（`os.putenv`・
    `os.unsetenv` も）は、 どこにあっても数え、 名前を `<所>:sys.path`・`<所>:os.environ` にする（`<所>` は関数の
    名前か `<module>`）。
+   **ほかのモジュールの型**（2026-12-25 の利用者の決定 62-1-a。 #659）: 照らすパッケージ（`packages`）の中のほかの
+   モジュールの、 モジュールの段の NamedTuple・dataclass を作る呼び出しも数えない。 コードを読み込まないので、
+   照らすパッケージの中のファイルを読んで決める: モジュールの名前は、 `__init__.py` のある dir をパッケージと読んで
+   上へ辿った物。 呼び出す名前の頭が、 モジュールの段で 1 回だけ import で縛った名前（ほかの代入・定義・`global` で
+   縛り直していない。 `*` の import のあるモジュールは辿らない）で、 import の先（絶対・相対・別名・モジュールの属性。
+   import で受け渡した名前は `RESOLVE_DEPTH` 段まで辿る）が、 そのモジュールの段で 1 回だけ定義した NamedTuple・dataclass
+   のクラスのときだけ。 照らすパッケージの外の物・ほかのモジュールの関数とふつうのクラス・クラスの上のメソッド
+   （`Row.make()`）・辿れない物は今どおり数える。 大域の状態（`global_state`）の、 呼び出しの結果を小文字の名前に置く物は、
+   今どおり同じモジュールの NamedTuple だけを数えない（決定 62-1-a は読み込みの時の呼び出しの扱い）。
    **Web の経路の登録**（2026-12-22 の利用者の決定 3-a。 #585）: 経路の飾り（同じモジュールの段で `ROUTER_CALLS` の
    呼び出しだけを置いた名前〔経路の表〕の上の、 `ROUTE_METHODS` の飾り。 `@router.get(...)` など）・経路の表を作る
    呼び出し（`APIRouter(...)`）・`Depends(...)`（`WEB_DECLARATIONS`。 飾りの引数と同じく、 引数の中の呼び出しも宣言の
@@ -123,8 +133,9 @@ from pathlib import Path
 SCHEMA = 1
 #: 基準の表の形の版（形を変えたら上げる）
 BASELINE_SCHEMA = 1
-#: 数え方の版（規則・許す物の表・当て方を変えたら上げる。 2 は Web の経路の登録の扱い〔決定 3-a。 #585〕）
-METHOD = 2
+#: 数え方の版（規則・許す物の表・当て方を変えたら上げる。 2 は Web の経路の登録の扱い〔決定 3-a。 #585〕、 3 は
+#: ほかのモジュールの NamedTuple・dataclass を作る呼び出しの扱い〔決定 62-1-a。 #659〕）
+METHOD = 3
 #: 各 Core の基準の表（設定と表）の道（Core の根から）
 BASELINE = "scripts/ci/hardcode_baseline.json"
 #: 長さの目安（MirumeAI/development-docs#1242 の決定 6-3 の a）。 各 Core の表はこれより緩められない
@@ -211,6 +222,10 @@ SYS_PATH_METHODS = frozenset({"insert", "append", "extend", "remove", "pop", "cl
                               "__setitem__", "__delitem__", "__iadd__"})
 ENVIRON_METHODS = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
 TRY_STMTS = tuple(t for t in (getattr(ast, "Try", None), getattr(ast, "TryStar", None)) if t)
+#: NamedTuple のクラスの基（名前は別名を直した形）
+NAMED_TUPLE_BASES = frozenset({"typing.NamedTuple", "typing_extensions.NamedTuple"})
+#: ほかのモジュールの型を辿るとき、 import で受け渡した名前を辿る段の上限（受け渡しの輪でも止まる。 決定 62-1-a）
+RESOLVE_DEPTH = 8
 
 #: 止まる文に出す決まり（development-docs の core_extensibility.md の 4 章。 #1242 の 6-2〜6-4）
 RULE_TEXT = (
@@ -388,12 +403,57 @@ def value_kinds(v: ast.AST, al: dict) -> "list[str]":
     return sorted(kinds)
 
 
+def _from_name(mod: str, name: str) -> str:
+    """`from <mod> import <name>` の指す物（`import_aliases` と同じ形。 相対の点は残す）。"""
+    return f"{mod}{name}" if mod.endswith(".") or not mod else f"{mod}.{name}"
+
+
+def module_bindings(tree: ast.Module) -> dict:
+    """モジュールの段で名前を縛る数（名前 → 数）。 代入・削除・import・関数とクラスの定義・`except ... as`・`match` の
+    捉え・内包と `:=` の先を数え、 関数とクラスの中身の `global` 文の名前も数える（関数が縛り直しうる）。 `*` の import は
+    `*` で数える。 迷う形は多めに数える（ほかのモジュールの型を辿らない向き）。"""
+    counts: dict = {}
+
+    def bump(name: str) -> None:
+        counts[name] = counts.get(name, 0) + 1
+
+    todo = list(tree.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bump(n.name)
+            for g in ast.walk(n):
+                if isinstance(g, ast.Global):
+                    for name in g.names:
+                        bump(name)
+            continue
+        if isinstance(n, ast.Lambda):
+            continue
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                bump(a.asname or a.name.split(".")[0])
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                bump(a.asname or a.name)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            bump(n.id)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            bump(n.name)
+        elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+            bump(n.name)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            bump(n.rest)
+        todo.extend(ast.iter_child_nodes(n))
+    return counts
+
+
 class Module:
     """1 つのモジュールの、 名前を読む材料: import の別名・モジュールの段で入れ物の字を置いた名前（import で縛った名前は
     除く）・同じモジュールの段の NamedTuple と dataclass（作る呼び出しは表を作るだけと読む）・経路の表（同じモジュールの
-    段で `ROUTER_CALLS` の呼び出しだけを置いた名前。 import で縛った名前は除く。 決定 3-a）。"""
+    段で `ROUTER_CALLS` の呼び出しだけを置いた名前。 import で縛った名前は除く。 決定 3-a）・モジュールの段で 1 回だけ
+    import で縛った名前とその先（ほかのモジュールの型を辿る。 決定 62-1-a）。"""
 
-    def __init__(self, tree: ast.Module, stmts: list) -> None:
+    def __init__(self, tree: ast.Module, stmts: list, types: "Types | None" = None, here: "str | None" = None) -> None:
         self.al = import_aliases(tree)
         imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
                     if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
@@ -407,10 +467,36 @@ class Module:
             if isinstance(st, ast.ClassDef):
                 bases = {dotted(b, self.al) for b in st.bases}
                 decos = {dotted(d.func if isinstance(d, ast.Call) else d, self.al) for d in st.decorator_list}
-                if bases & {"typing.NamedTuple", "typing_extensions.NamedTuple"}:
+                if bases & NAMED_TUPLE_BASES:
                     self.tuples.add(st.name)
                 if st.name in self.tuples or "dataclasses.dataclass" in decos:
                     self.data.add(st.name)
+        self.types, self.here = types, here
+        counts = module_bindings(tree)
+        links = {}
+        for st in stmts:
+            if isinstance(st, ast.Import):
+                links.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0]
+                              for a in st.names})
+            elif isinstance(st, ast.ImportFrom):
+                mod = "." * st.level + (st.module or "")
+                links.update({a.asname or a.name: _from_name(mod, a.name) for a in st.names if a.name != "*"})
+        # 縛り直した名前と、 `*` の import のあるモジュールの名前は辿らない（何を指すか読めない）
+        self.links = {} if "*" in counts else {n: t for n, t in links.items() if counts.get(n) == 1}
+        self.records = set() if "*" in counts else {n for n in self.data if counts.get(n) == 1}
+
+    def other_record(self, f: ast.AST) -> bool:
+        """ほかのモジュールの NamedTuple・dataclass を作る呼び出しの、 呼び出す物（決定 62-1-a）。 頭の名前がモジュールの
+        段で 1 回だけ import で縛った名前で、 その先が照らすパッケージの中の型のときだけ。"""
+        if self.types is None:
+            return False
+        attrs = []
+        while isinstance(f, ast.Attribute):
+            attrs.append(f.attr)
+            f = f.value
+        if not isinstance(f, ast.Name) or f.id not in self.links:
+            return False
+        return self.types.is_record(self.here, self.links[f.id] + "".join(f".{a}" for a in reversed(attrs)))
 
     def web_declaration(self, n: ast.AST) -> bool:
         """Web の宣言の呼び出し（`APIRouter(...)`・`Depends(...)`。 決定 3-a で、 引数の中も数えない）。"""
@@ -431,6 +517,8 @@ class Module:
         """読み込みの時に流れても副作用の無い呼び出し。"""
         f = call.func
         if dotted(f, self.al) in ALLOWED_CALLS or (isinstance(f, ast.Name) and f.id in self.data):
+            return True
+        if self.other_record(f):
             return True
         if isinstance(f, ast.Attribute) and f.attr in READ_METHODS and isinstance(f.value, ast.Name) \
                 and f.value.id in self.names:
@@ -458,6 +546,63 @@ class Module:
                 continue
             out.append(n)
         return out
+
+
+class Types:
+    """照らすパッケージの中のモジュールの、 モジュールの段の NamedTuple・dataclass と、 import で受け渡す名前（決定
+    62-1-a）。 ほかのモジュールの名前が NamedTuple・dataclass かを、 コードを読み込まずに決める。 モジュールの名前 →
+    (パッケージか, 型の名前, 受け渡す名前 → 先)。"""
+
+    def __init__(self) -> None:
+        self.modules: "dict[str, tuple[bool, set, dict]]" = {}
+
+    def add(self, name: str, package: bool, mod: Module) -> None:
+        if name:
+            self.modules[name] = (package, mod.records, mod.links)
+
+    def absolute(self, here: "str | None", name: str) -> "str | None":
+        """相対の名前（頭の点）を、 `here` のモジュールから絶対の名前にする（パッケージの外へ出るなら None）。"""
+        level = len(name) - len(name.lstrip("."))
+        if not level:
+            return name
+        if here is None or here not in self.modules:
+            return None
+        pkg = here.split(".") if self.modules[here][0] else here.split(".")[:-1]
+        if len(pkg) - (level - 1) < 1:
+            return None
+        rest = name[level:]
+        return ".".join(pkg[:len(pkg) - (level - 1)] + ([rest] if rest else []))
+
+    def is_record(self, here: "str | None", name: str, depth: int = 0) -> bool:
+        """`here` のモジュールで import の先として書いた名前が、 照らすパッケージの中の NamedTuple・dataclass か。 一番長い
+        モジュールの名前を頭に取り、 残りが型の名前 1 つか、 受け渡した名前の先を辿って決める。"""
+        full = self.absolute(here, name)
+        if full is None or depth > RESOLVE_DEPTH:
+            return False
+        parts = full.split(".")
+        for i in range(len(parts) - 1, 0, -1):
+            mod = ".".join(parts[:i])
+            if mod not in self.modules:
+                continue
+            _, records, links = self.modules[mod]
+            head, rest = parts[i], parts[i + 1:]
+            if not rest and head in records:
+                return True
+            if head in links:
+                return self.is_record(mod, links[head] + "".join(f".{r}" for r in rest), depth + 1)
+            return False
+        return False
+
+
+def module_name(path: Path, rel: str) -> "tuple[str, bool]":
+    """`--root` からの道の .py のモジュールの名前と、 パッケージ（`__init__.py`）か。 `__init__.py` のある dir を
+    パッケージと読んで上へ辿る（`--root` の外へは出ない。 symlink の `__init__.py` は読まない）。"""
+    parts = rel[:-len(".py")].split("/")
+    package = parts[-1] == "__init__"
+    top, d = len(parts) - 1, path.parent
+    while top > 0 and (d / "__init__.py").is_file() and not (d / "__init__.py").is_symlink():
+        top, d = top - 1, d.parent
+    return ".".join(parts[top:-1] if package else parts[top:]), package
 
 
 def _container(v: ast.AST, al: dict) -> bool:
@@ -636,8 +781,8 @@ def _line_count(source: str) -> int:
     return source.count("\n") + (1 if source and not source.endswith("\n") else 0)
 
 
-def scan_file(path: Path, rel: str, function_lines: int, module_lines: int) -> "tuple[list[dict], int]":
-    """1 つのファイルの当たり（値を入れない）と行の数。"""
+def read_file(path: Path, rel: str) -> tuple:
+    """1 つのファイルのソース・構文の木・守りの印の行（読めなければ道と行の番号だけで止める）。"""
     try:
         with tokenize.open(path) as f:
             source = f.read()
@@ -649,9 +794,17 @@ def scan_file(path: Path, rel: str, function_lines: int, module_lines: int) -> "
         raise CannotCount(f"{rel} の {e.lineno or '?'} 行を Python として読めません") from None
     except (OSError, UnicodeDecodeError, tokenize.TokenError):
         raise CannotCount(f"{rel} を読めません") from None
+    return source, tree, marked, alone
+
+
+def scan_file(path: Path, rel: str, function_lines: int, module_lines: int, types: "Types | None" = None,
+              read: "tuple | None" = None) -> "tuple[list[dict], int]":
+    """1 つのファイルの当たり（値を入れない）と行の数。 `types` はほかのモジュールの型（決定 62-1-a）、 `read` は
+    `read_file` の結果（無ければ読む）。"""
+    source, tree, marked, alone = read or read_file(path, rel)
     stmts, exprs = [], []
     module_level(tree.body, stmts, exprs)
-    mod = Module(tree, stmts)
+    mod = Module(tree, stmts, types, module_name(path, rel)[0] if types is not None else None)
     al = mod.al
     scan = Scan(rel, al, function_lines)
     scan.visit(tree)
@@ -744,9 +897,16 @@ def count(root: Path, packages: "list[str]", function_lines: int = FUNCTION_LINE
     files, links = python_files(root, packages)
     if not files:
         raise CannotCount("--package の下に .py がありません")
+    # 先に全部を読み、 照らすパッケージの中のモジュールの型を集める（ほかのモジュールの型。 決定 62-1-a）
+    read, types = {}, Types()
+    for path, rel in files:
+        read[rel] = read_file(path, rel)
+        stmts: list = []
+        module_level(read[rel][1].body, stmts, [])
+        types.add(*module_name(path, rel), Module(read[rel][1], stmts))
     rows, total = {}, 0
     for path, rel in files:
-        hits, n = scan_file(path, rel, function_lines, module_lines)
+        hits, n = scan_file(path, rel, function_lines, module_lines, types, read[rel])
         total += n
         for h in hits:
             r = rows.setdefault((h["file"], h["name"], h["rule"]), {

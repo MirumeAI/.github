@@ -381,6 +381,124 @@ class ImportSideEffectTest(unittest.TestCase):
         self.assertEqual(by_name(res, "import_side_effect"), {})
 
 
+#: ほかのモジュールの型の試験の作り物（決定 62-1-a）: 型と、 型でない物（ふつうのクラス・関数）を置くモジュール
+SHAPES = '''\
+from dataclasses import dataclass
+from typing import NamedTuple
+
+
+class Row(NamedTuple):
+    a: str
+
+    @classmethod
+    def make(cls):
+        return cls("a")
+
+
+@dataclass(frozen=True)
+class Data:
+    x: int = 0
+
+
+class Plain:
+    def __init__(self, a):
+        self.a = a
+
+
+def make_row(a):
+    return Row(a)
+'''
+
+
+class OtherModuleTypesTest(unittest.TestCase):
+    """ほかのモジュールの NamedTuple・dataclass を作る呼び出し（2026-12-25 の利用者の決定 62-1-a。 #659）: 照らす
+    パッケージの中の型に辿れる物だけを数えず、 関数・ふつうのクラス・辿れない物は今どおり数える。"""
+
+    def effects_in(self, res: dict, rel: str) -> dict:
+        return {r["name"]: r["count"] for r in res["rows"] if r["rule"] == "import_side_effect" and r["file"] == rel}
+
+    def test_records_of_other_modules_are_not_counted(self):
+        # 相対・絶対・別名・モジュールの属性・パッケージの __init__ と別のモジュールでの受け渡し
+        res = scan(self, {
+            "__init__.py": "",
+            "shapes.py": SHAPES,
+            "common/__init__.py": "from ..shapes import Row\nfrom . import inner\n",
+            "common/inner.py": "from pkg.shapes import Data as Inner\n",
+            "m.py": '''\
+                import pkg.shapes
+                from . import shapes as s
+                from .common import Row
+                from .common import inner
+                from pkg.common.inner import Inner
+                from .shapes import Data, Plain, make_row
+
+                ROWS = (Row("a"), s.Row("b"), Data(1), pkg.shapes.Data(2), Inner(3), inner.Inner(4),
+                        Row("c", Data(Row("d"))))
+                OTHERS = (Plain("a"), make_row("b"), s.make_row("c"), s.Plain("d"))
+                ''',
+        })
+        self.assertEqual(self.effects_in(res, "pkg/m.py"), {".shapes.Plain": 2, ".shapes.make_row": 2})
+        self.assertEqual({r["file"] for r in res["rows"] if r["rule"] == "import_side_effect"}, {"pkg/m.py"})
+
+    def test_functions_plain_classes_and_what_cannot_be_followed_are_counted(self):
+        res = scan(self, {
+            "__init__.py": "",
+            "shapes.py": SHAPES,
+            "star.py": "from .shapes import *\nfrom .shapes import Row\n\nSTAR = (Row('a'),)\n",
+            "loop_a.py": "from .loop_b import Thing\n",
+            "loop_b.py": "from .loop_a import Thing\n",
+            "redo.py": "from .shapes import Row\n\nRow = wrap(Row)\n",
+            "m.py": '''\
+                from outside.shapes import Row as Far
+                from .shapes import Row
+                from .redo import Row as Redone
+                from .loop_a import Thing
+                from ... import Up
+                from .shapes import Row as Shared
+                try:
+                    from .shapes import Row as Maybe
+                except ImportError:
+                    Maybe = None
+
+
+                def reset():
+                    global Shared
+                    Shared = None
+
+
+                ITEMS = (Far("a"), Row.make(), Redone("b"), Thing(), Up(), Maybe("c"), Shared("d"))
+                ''',
+        })
+        self.assertEqual(self.effects_in(res, "pkg/m.py"), {
+            "outside.shapes.Row": 1, ".shapes.Row.make": 1, ".redo.Row": 1, ".loop_a.Thing": 1, "...Up": 1,
+            ".shapes.Row": 2})
+        self.assertEqual(self.effects_in(res, "pkg/star.py"), {".shapes.Row": 1})
+
+    def test_the_module_names_follow_the_init_files(self):
+        root = make_root(self, {"__init__.py": "", "a/__init__.py": "", "a/t.py": "", "b/t.py": ""})
+        self.assertEqual(H.module_name(root / "pkg" / "a" / "t.py", "pkg/a/t.py"), ("pkg.a.t", False))
+        self.assertEqual(H.module_name(root / "pkg" / "a" / "__init__.py", "pkg/a/__init__.py"), ("pkg.a", True))
+        self.assertEqual(H.module_name(root / "pkg" / "__init__.py", "pkg/__init__.py"), ("pkg", True))
+        # __init__.py の無い dir はパッケージと読まない（その下のモジュールは、 そこから始まる名前）
+        self.assertEqual(H.module_name(root / "pkg" / "b" / "t.py", "pkg/b/t.py"), ("t", False))
+        # 照らすパッケージを下の dir だけにしても、 名前は __init__.py を辿って決める
+        put(root, {"a/m.py": "from pkg.a.t import Row\nfrom .t import Row as Same\n\nX = (Row('a'), Same('b'))\n",
+                   "a/t.py": SHAPES})
+        res = H.count(root, ["pkg/a"])
+        self.assertEqual(self.effects_in(res, "pkg/a/m.py"), {})
+
+    def test_lower_names_from_other_module_tuples_are_still_global_state(self):
+        # 決定 62-1-a は読み込みの時の呼び出しの扱い。 大域の状態は、 今どおり同じモジュールの NamedTuple だけを外す
+        res = scan(self, {
+            "__init__.py": "",
+            "shapes.py": SHAPES,
+            "m.py": "from typing import NamedTuple\nfrom .shapes import Row\n\n\nclass Own(NamedTuple):\n"
+                    "    a: str\n\n\nrow = Row('a')\nown = Own('b')\n",
+        })
+        self.assertEqual(self.effects_in(res, "pkg/m.py"), {})
+        self.assertEqual({n: r["kind"] for n, r in by_name(res, "global_state").items()}, {"row": "call"})
+
+
 class WebRouteTest(unittest.TestCase):
     """Web の経路の登録（2026-12-22 の利用者の決定 3-a）: 経路の飾り・`APIRouter()`・`Depends()` は数えず、 アプリへの
     足し込みは数える。"""
@@ -477,7 +595,7 @@ class CountOutputTest(unittest.TestCase):
         rc, out, err = self.count()
         self.assertEqual(rc, 0, err)
         data = json.loads((self.out / "h.json").read_text(encoding="utf-8"))
-        self.assertEqual((data["schema"], data["method"], data["files"], data["packages"]), (1, 2, 4, ["pkg"]))
+        self.assertEqual((data["schema"], data["method"], data["files"], data["packages"]), (1, 3, 4, ["pkg"]))
         self.assertEqual(data["tool"], "scripts/ci/hardcode_check.py")
         self.assertEqual(set(data["counts"]), set(H.RULES))
         keys = [(r["file"], r["name"], r["rule"]) for r in data["rows"]]
@@ -655,7 +773,7 @@ class BaselineTest(unittest.TestCase):
         ], method=1)
         rc, out, err = check(root, "--shrink")
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("表を減る向きにだけ直した（行 5 → 3。数え方の版 2）", out)
+        self.assertIn("表を減る向きにだけ直した（行 5 → 3。数え方の版 3）", out)
         data = table_of(root)
         self.assertEqual(data["method"], H.METHOD)
         self.assertEqual(data["entries"], [
@@ -681,7 +799,7 @@ class BaselineTest(unittest.TestCase):
         (root / H.BASELINE).write_text(json.dumps(data), encoding="utf-8")
         rc, out, err = check(root)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("表は数え方の版 1 で作った（道具は版 2", out)
+        self.assertIn("表は数え方の版 1 で作った（道具は版 3", out)
 
     def test_the_findings_and_the_table_have_no_values(self):
         root = drafted(self, {"m.py": base()})
@@ -790,7 +908,7 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(keys, sorted(keys))
         self.assertFalse([e for e in data["entries"] if "reason" in e])
         self.assertEqual({k: data[k] for k in ("schema", "method", "packages", "function_lines", "module_lines")},
-                         {"schema": 1, "method": 2, "packages": ["pkg"], "function_lines": 100, "module_lines": 1000})
+                         {"schema": 1, "method": 3, "packages": ["pkg"], "function_lines": 100, "module_lines": 1000})
 
     def test_the_draft_does_not_write_over_a_file(self):
         root = drafted(self, {"m.py": base()})

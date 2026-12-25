@@ -266,7 +266,7 @@ Core の新しいコードで決め打ちを足さない決まり（development-
 ```json
 {
  "schema": 1,
- "method": 2,
+ "method": 3,
  "packages": ["src/<パッケージ>"],
  "function_lines": 100,
  "module_lines": 1000,
@@ -292,6 +292,7 @@ python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core 
 - `--shrink` は、消えた当たりの行を消し、数と長さを今の値まで下げ、`method` を今の版にして表を書き直します（足さない・上げない）。`--draft` は今の当たりで表を作り、既にある道には書きません（今ある表は `--shrink` か手で直します）
 - 閉じた値の表のうち守りの表（`core_extensibility.md` の 2 章の「変えない」）は、行の印 `# 守り: <理由>` で外します（決定 6-4。#583 の形のまま）
 - **Web の経路の登録**（数え方の版 2）: 経路の飾り（同じモジュールで `fastapi.APIRouter(...)` だけを置いた名前〔経路の表〕の上の `get`・`post` などの飾り）・`APIRouter(...)`・`Depends(...)`（引数の中の呼び出しも）は数えず、`APIRouter(...)`・`Depends(...)` を小文字の名前に置いても大域の状態に数えません。FastAPI のアプリ（経路の表でない物）への足し込み（`include_router`・`add_middleware`・`mount` の呼び出しと、`middleware`・`on_event`・`exception_handler` の飾り・アプリの上の経路の飾り）は数えます。見分けは名前によらず、同じモジュールで何を置いたかで行います（import した物・ほかの物も置いた名前は経路の表と読みません）。経路の表の上でも、経路の飾りのほかの呼び出し（`router.include_router(...)`・`router.dependencies.append(...)` など）は数えます
+- **ほかのモジュールの型**（数え方の版 3。2026-12-25 の利用者の決定 62-1-a。#659）: 照らすパッケージの中のほかのモジュールの、モジュールの段の NamedTuple・dataclass を作る呼び出しも、同じモジュールの物と同じく読み込みの時の呼び出しに数えません。コードを読み込まないので、照らすパッケージの中のファイルを読んで決めます（モジュールの名前は `__init__.py` のある dir をパッケージと読んで上へ辿った物）。呼び出す名前の頭がモジュールの段で 1 回だけ import で縛った名前で、import の先（絶対・相対・別名・モジュールの属性。import で受け渡した名前は 8 段まで辿る）が、そのモジュールの段で 1 回だけ定義した NamedTuple・dataclass のクラスのときだけです。照らすパッケージの外の物・ほかのモジュールの関数とふつうのクラス・クラスの上のメソッド（`Row.make()`）・縛り直した名前・`*` の import のあるモジュールの名前は、今どおり数えます。大域の状態（呼び出しの結果を小文字の名前に置く物）は今どおり同じモジュールの NamedTuple だけを外します
 - **正本の検査が読む物**です（`scripts/ci/` に置くので、`gate_record.CANON_NOT_READ` の外）。道具を変えると、ほかの Repository の正本の検査が流し直しになります。数え方を変える（`METHOD` を上げる）と両 Core の表を直す Pull Request が要ります（減った当たりは `--shrink`、増えた当たりは理由をつけて足す）。merge の順を考えます
 - 試験は `test_hardcode_check.py`（この Repository の検査の tools の job）、道具の守りを壊す行はこの Repository の表（`mutation_check.py`）にあります
 

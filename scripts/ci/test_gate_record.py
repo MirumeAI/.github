@@ -31,6 +31,8 @@
   ・Reviewer の最後の結果は、 回の並びでなく見た head で決める（merge する head を見た回を先に使う。 #593 の M-2）
   ・Pull Request のコメントに Reviewer の最後の報告の形（4 行）があれば、 `reviews: "not_requested"` と写しの同期の形を断る
     （#593 の M-3）
+  ・利用者の既定の承認（`standing`）は、 道具が固定して持つ物と同じときだけ受け、 名指しの人の言葉との両方・Pull Request の
+    正味の差の守りの網のファイル・今の正本と違う門の記録の道具では断る。 Reviewer の結果などの照らしは上書きしない（#661）
 
 GitHub は、 手元の bare repository と、 gh の代わりの小さな道具でまねる。
 """
@@ -2174,7 +2176,12 @@ class CurrentGateTextsTest(unittest.TestCase):
                 # 人の判断の言葉の名指し: 道具が見分けて断る形と、 見分けずに Agent が確かめる形
                 ("README", "人の判断の言葉のほかの物の名指しは、道具が見分ける形だけを断ります。"),
                 ("README", "は通るので、Agent が言葉を読んで確かめます"),
-                ("README", "いくつかの PR を名指しした送信から切り出した 1 行でないか")):
+                ("README", "いくつかの PR を名指しした送信から切り出した 1 行でないか"),
+                # 利用者の既定の承認の形と、 断る守りの網のファイル（#661）
+                ("冒頭の説明", "`adjudication`（Pull Request と head を名指しした人の言葉）の代わりに、 利用者の既定の承認"),
+                ("冒頭の説明", json.dumps({"standing": G.STANDING}, ensure_ascii=False)[1:-1]),
+                ("README", "**利用者の既定の承認**（#661。"),
+                ("README", json.dumps(G.STANDING, ensure_ascii=False))):
             with self.subTest(name=name, want=want):
                 self.assertIn(_flat(want), t[name])
 
@@ -4383,6 +4390,230 @@ class GuardBoundaryTest(Base):
         self.assertIn("守りの境のファイル（道具の照らし。#593）: Pull Request の差（基準の main から head）に 1 個。",
                       target.read_text(encoding="utf-8"))
         self.assertNotIn(SECRET, out + err)
+
+
+def standing(author: bool = True, **over) -> dict:
+    """利用者の既定の承認を引いた、 Reviewer を立てていない記録の human_required（#661）。 `over` で standing の項を差し替える。"""
+    return {"applies": True, "reason": "門の道具を変える（守りの境）。", "readings": {"author": author},
+            "standing": {**G.STANDING, **over}}
+
+
+#: 守りの網のファイルのある Pull Request で、 既定の承認を断る文（#661。 決定 64-1-a）
+STANDING_STOP = ("守りの網そのものを変える Pull Request は、利用者の既定の承認で merge できません（決定 64-1-a。#661）。standing を"
+                 "使わず、この Pull Request と merge する head を名指しした人の判断（adjudication）を取ってください")
+
+
+class StandingTest(Base):
+    """利用者の既定の承認（#661。 2026-12-25 の利用者の決定 64-1-a・64-2-a。 決まりは development-docs#1341）。 人の判断が要る
+    変更で、 Pull Request と head を名指しした人の言葉の代わりに、 道具が固定して持つ既定の承認を引いて門の記録を作る。 固定と
+    違う値・名指しの言葉との両方・Pull Request の正味の差に守りの網のファイルがある・門の記録の道具が今の正本と違う、 は断る。
+    Reviewer の結果・In-PR の残りなどの照らしは、 既定の承認でも上書きしない。 名指しの言葉の形は今のまま。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        real_canon(self.w)
+
+    def fresh(self, **kw) -> World:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(Path(td.name), **kw)
+        real_canon(w)
+        return w
+
+    def gate(self, w: "World | None" = None, **kw) -> "tuple[int, str, str]":
+        return (w or self.w).gate(**{**NOT_ASKED, "human_required": standing(), **kw})
+
+    def test_the_fixed_standing_approval(self) -> None:
+        # 受ける既定の承認は、 道具の中に固定して持つ（利用者の言葉・日時・決まりの番号と、 決定の記録の置き場）
+        self.assertEqual(G.STANDING, {"words": "64-1-a 64-2-a", "at": "2026-12-25 02:54 JST ごろ",
+                                      "rule": "MirumeAI/development-docs#1341"})
+        self.assertEqual(G.STANDING_RECORD, "MirumeAI/.github#661")
+
+    def test_a_guard_change_merges_with_the_standing_approval(self) -> None:
+        w = self.w
+        guard_change(w, {"scripts/ci/basic_checks.py": "x\n", "docs/guide.md": "x\n"})
+        rc, out, err = self.gate()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("### 人の判断が要る変更か\n\n当たる（作成者の読み。Reviewer は立てていない）。門の道具を変える（守りの境）。\n\n"
+                      + G.standing_line() + "\n", out)
+        self.assertIn("既定の承認（利用者の言葉のまま）: 「64-1-a 64-2-a」（2026-12-25 02:54 JST ごろ）。決まり "
+                      "MirumeAI/development-docs#1341・決定の記録 MirumeAI/.github#661。", out)
+        self.assertIn("Pull Request と head を名指しした人の判断の代わりに、**この既定の承認で merge する**。merge したことは"
+                      "区切りの報告で知らせ、人は後から戻す Pull Request をいつでも頼める。", out)
+        self.assertNotIn("人の判断（人の言葉のまま）", out)
+        # 守りの境のファイルの照らしは今どおりで、 門の記録に書く
+        self.assertIn("守りの境のファイル（道具の照らし。#593）: Pull Request の差（基準の main から head）に 1 個"
+                      "（`scripts/ci/basic_checks.py`）。", out)
+        self.assertIn("・守りの境のファイル・既定の承認〔固定と同じ・守りの網のファイルが無い・門の記録の道具が今の正本と同じ〕）"
+                      "は満たす。", out)
+        self.assertTrue(err.strip().splitlines()[-1].endswith(f"--match-head-commit {w.head}"), err)
+        # 作成者が当たらないと読んで人の判断に回したときも、 既定の承認を引ける
+        rc, out, err = self.gate(human_required=standing(author=False))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("当たるものとして扱う（作成者は当たらないと読んだが、人の判断に回した。Reviewer は立てていない）。", out)
+        self.assertIn(G.standing_line(), out)
+
+    def test_the_standing_approval_does_not_override_the_other_conditions(self) -> None:
+        w = self.w
+        h = w.head
+        hr = {"applies": True, "reason": "x", "readings": {"author": True, "a": True, "b": True},
+              "standing": dict(G.STANDING)}
+        rc, out, err = w.gate(rounds=seen(h), human_required=hr)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(G.standing_line(), out)
+        # Reviewer を立てた Pull Request の FAIL・BLOCKER・見ていない head は、 既定の承認でも止まる
+        fail = {"result": "FAIL", "blocker": 1, "major": 0, "in_pr": 1}
+        self.assertStops(w.gate(rounds=[{"name": "1 回目", "head": h, "a": ok(), "b": fail}], human_required=hr),
+                         "Reviewer B の BLOCKER・MAJOR・IN-PR が 0 ではありません")
+        self.assertStops(w.gate(rounds=seen(w.first), human_required=hr),
+                         "Reviewer A の最後の結果が、merge する head を見ていません")
+        # In-PR の残り・飛ばした試験の理由・人の確認の場面も今どおり
+        self.assertStops(self.gate(follow_up={"in_pr": ["直す"]}), "In-PR の直しが残っています")
+        self.assertStops(self.gate(rv=w.rv(skipped=1)), "飛ばした試験が 1 件")
+        self.assertStops(self.gate(rv=w.rv(steps=EXPANSION_STEP)), "人の確認（Human Verification）が要る")
+        # コメントに Reviewer の最後の報告があれば、 立てていない記録は既定の承認でも止まる
+        w.pr()["comments"] = [report()]
+        self.assertStops(self.gate(), "Reviewer の最後の報告の形")
+
+    def test_guard_net_pull_requests_refuse_the_standing_approval(self) -> None:
+        for name, files, shown in (
+                ("ガード", {".claude/hooks/guard-main.sh": "x\n"}, ".claude/hooks/guard-main.sh"),
+                ("設定", {".claude/settings.json": "{}\n"}, ".claude/settings.json"),
+                ("Reviewer の定義", {".claude/agents/mirumeai-reviewer-a.md": "x\n"}, ".claude/agents/mirumeai-reviewer-a.md"),
+                ("共通の command", {".claude/commands/pr.md": "x\n"}, ".claude/commands/pr.md"),
+                ("雛形の中の設定", {"templates/x/.claude/settings.local.json": "{}\n"},
+                 "templates/x/.claude/settings.local.json"),
+                ("根の設定", {"settings.json": "{}\n"}, "settings.json"),
+                ("門の記録の道具", {"scripts/ci/gate_record.py": "x\n"}, "scripts/ci/gate_record.py"),
+                ("門の記録の道具の試験", {"scripts/ci/test_gate_record.py": "x\n"}, "scripts/ci/test_gate_record.py"),
+                ("決まりの文書の入口", {"CLAUDE.md": "x\n"}, "CLAUDE.md"),
+                ("Merge の門の決まり", {"02_github_workflow/pull_request_review.md": "x\n"},
+                 "02_github_workflow/pull_request_review.md"),
+                ("大文字の違い", {".Claude/Hooks/guard-main.sh": "x\n"}, ".Claude/Hooks/guard-main.sh"),
+                ("ほかの変更と一緒", {"docs/guide.md": "x\n", "scripts/ci/gate_record.py": "x\n"}, "scripts/ci/gate_record.py")):
+            with self.subTest(name=name):
+                w = self.fresh()
+                guard_change(w, files)
+                rc, out, err = self.gate(w)
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn("Pull Request の正味の差（基準の main から head）に、既定の承認を断る守りの網のファイル"
+                              "（`gate_record.STANDING_DIRS`・`STANDING_NAMES`・`STANDING_RULES`）が 1 個あります"
+                              f"（`{shown}`）。" + STANDING_STOP, err)
+                self.assertNotIn("gh pr merge", err)
+                # この Pull Request と今の head を名指しした人の言葉なら、 今どおり通る
+                rc, out, err = self.gate(w, human_required=author_only(True, True, names_head(w)))
+                self.assertEqual(rc, 0, err)
+                self.assertIn(f"人の判断（人の言葉のまま）: 「{names_head(w)}」", out)
+                self.assertNotIn("既定の承認", out)
+
+    def test_removed_and_renamed_guard_net_files_count_too(self) -> None:
+        # 消す・名前を変える（消すと足すに分けて、 前の道で見る）・`.claude` の dir の名前の symlink も当たる
+        for name, files, shown in (("消す", {"scripts/ci/gate_record.py": None}, "`scripts/ci/gate_record.py`"),
+                                   ("外へ移す", {"scripts/ci/gate_record.py": None, "notes/gate.py": "g\n"},
+                                    "`scripts/ci/gate_record.py`"),
+                                   ("dir の名前の symlink", {"x/.claude": Link("../elsewhere")}, "`x/.claude`")):
+            with self.subTest(name=name):
+                w = self.fresh()
+                put(w.wt, {"scripts/ci/gate_record.py": "g\n"}, "main の道具")
+                git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=w.wt)
+                git("fetch", "-q", "origin", cwd=w.wt)
+                w.base_sha = git("rev-parse", "origin/main", cwd=w.wt)
+                guard_change(w, files)
+                rc, out, err = self.gate(w)
+                self.assertEqual((rc, out), (1, ""), err)
+                self.assertIn(STANDING_STOP, err)
+                self.assertIn(shown, err)
+                self.assertNotIn("notes/gate.py", err)
+
+    def test_the_rules_of_development_docs_are_only_for_that_repository(self) -> None:
+        files = {"CLAUDE.md": "x\n", "02_github_workflow/pull_request_review.md": "x\n",
+                 "templates/customer-project/customer-profile.yaml": "x\n", "README.md": "x\n"}
+        for repo, want in (("development-docs", ["02_github_workflow/pull_request_review.md", "CLAUDE.md",
+                                                 "templates/customer-project/customer-profile.yaml"]),
+                           (".github", ["templates/customer-project/customer-profile.yaml"]),
+                           ("GDM-inspection", ["templates/customer-project/customer-profile.yaml"])):
+            with self.subTest(repo=repo):
+                w = self.fresh(repo=repo)
+                guard_change(w, files)
+                self.assertEqual(G.standing_held(w.wt, w.slug, w.base_sha, w.head), want)
+        # 案件の宣言を変える Pull Request は、 人の確認の場面として門の手前で止まる（既定の承認でも）
+        w = self.fresh()
+        guard_change(w, {"customer-profile.yaml": "x\n"})
+        self.assertStops(self.gate(w), "人の確認（Human Verification）が要るので、この道具の外です")
+
+    def test_values_other_than_the_fixed_ones_are_refused(self) -> None:
+        fixed = ("（言葉「64-1-a 64-2-a」・日時「2026-12-25 02:54 JST ごろ」・決まり MirumeAI/development-docs#1341。"
+                 "決定の記録 MirumeAI/.github#661）と違います。")
+        for key, value in (("words", "64-1-a"), ("words", "64-1-a 64-2-a "), ("words", "64-1-ａ 64-2-a"),
+                           ("words", "64-1-b 64-2-a"), ("at", "2026-12-25 02:55 JST ごろ"), ("at", "2026-12-25 02:54 JST"),
+                           ("rule", "MirumeAI/development-docs#1340"), ("rule", "#1341")):
+            with self.subTest(key=key, value=value):
+                rc, out, err = self.gate(human_required=standing(**{key: value}))
+                self.assertEqual((rc, out), (2, ""), err)
+                self.assertIn(f"standing の {key} が、道具が固定して持つ既定の承認{fixed}", err)
+                self.assertIn("既定の承認は固定の物と同じときだけ受けます（固定を変えるのは、この道具を変える Pull Request だけ）", err)
+        for value in (None, "64-1-a 64-2-a", [], {}, {"words": G.STANDING["words"], "at": G.STANDING["at"]},
+                      {**G.STANDING, "record": "MirumeAI/.github#661"}, {**G.STANDING, "at": None},
+                      {**G.STANDING, "words": ["64-1-a", "64-2-a"]}):
+            with self.subTest(value=value):
+                hr = standing()
+                hr["standing"] = value
+                self.assertStops(self.gate(human_required=hr), "standing は words（利用者の言葉）・at（日時）・rule"
+                                 "（決まりの番号）の 3 つを文で書いてください", 2)
+
+    def test_the_named_judgment_and_the_standing_approval_are_not_mixed(self) -> None:
+        w = self.w
+        both = standing()
+        both["adjudication"] = {"words": names_head(w), "at": "2026-12-15 13:00（チャット）"}
+        self.assertStops(self.gate(human_required=both), "human_required に adjudication（Pull Request と head を名指しした"
+                         "人の言葉）と standing（利用者の既定の承認）の両方があります。どちらか 1 つだけを書いてください（#661）", 2)
+        # 当たらない記録の既定の承認・当たる記録でどちらも無い形は止まる
+        off = standing()
+        off["applies"] = False
+        none = standing()
+        del none["standing"]
+        for hr in (off, none):
+            with self.subTest(hr=hr):
+                self.assertStops(self.gate(human_required=hr), "human_required は applies・reason・readings（当たるときは "
+                                 "adjudication か standing のどちらか 1 つも）で書いてください", 2)
+        # 名指しの人の言葉の形は今のまま通り、 門の記録も今のまま
+        rc, out, err = self.gate(human_required=author_only(True, True, names_head(w)))
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"人の判断（人の言葉のまま）: 「{names_head(w)}」（2026-12-15 13:00（チャット））。言葉が名指しした "
+                      f"Pull Request #7 と head `{w.head[:12]}` は、merge する head と同じ（判断の後に head は変わっていない）。\n",
+                      out)
+        self.assertNotIn("既定の承認", out)
+        # 既定の承認の言葉を名指しの言葉の欄に書いても、 名指しの照らしで止まる（取り違えない）
+        self.assertStops(self.gate(human_required=author_only(True, True, G.STANDING["words"])), "#番号")
+
+    def test_a_gate_tool_other_than_the_canonical_main_refuses_the_standing_approval(self) -> None:
+        # 固定を戻した・狭めた後の古い clone の道具で、 前の固定を受けない
+        real_canon(self.w, b"# old\n")
+        self.assertStops(self.gate(), "既定の承認（standing）を引きます（#661）。そのときは、門の記録の道具"
+                         "（`scripts/ci/gate_record.py`）が今の正本（MirumeAI/.github の main）と同じことを求めますが、")
+        # 名指しの人の言葉は今どおり（引き継ぎの無いときは、 道具の照らしを求めない）
+        rc, out, err = self.gate(human_required=author_only(True, True, names_head(self.w)))
+        self.assertEqual(rc, 0, err)
+
+    def test_the_standing_approval_does_not_name_a_head(self) -> None:
+        # 既定の承認は head を名指ししないので、 main を取り込んだ head でも、 人の判断の引き継ぎなしに通る
+        w = self.w
+        take_main(w, {"m.txt": "m\n"}, "main1")
+        rc, out, err = self.gate()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(G.standing_line(), out)
+        self.assertNotIn("取り込みだけの head の変化の引き継ぎ", out)
+
+    def test_customer_paths_are_not_shown(self) -> None:
+        w = self.fresh(repo=SECRET, wt_name=f"{SECRET}-wt")
+        guard_change(w, {f".claude/hooks/{SECRET}.sh": "x\n"})
+        rc, out, err = w.run("gate", w.wt, "--pr", 7, "--rv-log", w.rv(), "--record",
+                             w.record(**NOT_ASKED, human_required=standing()), "--out", w.base / "gate.md")
+        self.assertEqual((rc, out), (1, ""), err)
+        self.assertIn("（`gate_record.STANDING_DIRS`・`STANDING_NAMES`・`STANDING_RULES`）が 1 個あります。"
+                      "守りの網そのものを変える Pull Request は", err)
+        self.assertNotIn(SECRET, err)
+        self.assertNotIn("alpha", err)
 
 
 class GuardCopyTest(unittest.TestCase):

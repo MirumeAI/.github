@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""変えた所に関わる試験と変異の行だけを、 正本の検査（Required Verification）の前に手元で先に流す（MirumeAI/development-docs#1031）。
+"""変えた所に関わる試験と変異の行だけと、 workflow の静的な照らし（ruff と scripts/ci の照らしの行。 #673）を、 正本の検査
+（Required Verification）の前に手元で先に流す（MirumeAI/development-docs#1031）。
 
 **これは Required Verification ではない。** 正本の検査（`run_required_verification.py`）の代わりにならず、 門の記録にも
 使わない（merge の門は、 正本の検査の結果で見る）。 Core の正本の検査は 1 回に長くかかる（大半は変異の
@@ -12,7 +13,8 @@ merge の前には正本の検査を流す。 出力の終わりにも、 そう
 file を変えると正本の検査の結果が変わる（正本の検査が読む物。 `gate_record.CANON_NOT_READ` に入れない。 検査の道具の記録の行の「正本と同じ」にも入る）。
 
     python3 <.github の clone>/scripts/ci/scoped_check.py <作業ツリー> [--base origin/main] [--venv <道>]
-        [--python 版=道] [--all-tests] [--no-mutations] [--fail-fast] [--jobs N] [--timeout 秒] [--nice N] [--list] [--keep]
+        [--python 版=道] [--all-tests] [--no-mutations] [--no-static] [--fail-fast] [--jobs N] [--timeout 秒] [--nice N]
+        [--list] [--keep]
 
 選ぶ物（既定）:
 
@@ -36,6 +38,19 @@ file を変えると正本の検査の結果が変わる（正本の検査が読
     `MIRUMEAI_DOT_GITHUB` を書く。 #509）は、 仕組みをこの道具の clone の物で読み、 試験と変異の行を流す環境に、 この道具の
     clone の根を `MIRUMEAI_DOT_GITHUB` で渡す（決まりは scripts/ci/README.md）。 仕組みを分ける前の形の表（`mutation_engine.py`
     も `MIRUMEAI_DOT_GITHUB` の読み方も無い Core の古い版）は選ばない
+  ・静的な照らし（#673）は、 変えた所によらず流す（既定で流す。 `--no-static` で流さない）。 Pull Request で動く workflow の
+    段（再利用 workflow の段は流さない）の試験でない行のうち、 ruff の行（`python -m ruff …`・`ruff …`）と、
+    `python <旗> scripts/ci/<名前>.py …` の形の照らしの行（試験と変異の表の行でない物）。 流す行は workflow の行から読み、
+    道具の名前の表を持たない（workflow が変われば流す物も変わる）。 次の行は流さず、 理由を付けて出す（見分けは workflow の
+    行と段から。 迷う形は流さない側に倒す。 `static_line`・`static_step_problem`）:
+      ・行の前の環境変数・`$`（変数・式・命令の置き換え）と逆引用符・シェルでつないだ行（`|`・`;`・`&&`・`>` など）
+      ・秘密を使う段（段の run と、 段・job・workflow の env に `SECRET_MARKS` の字）
+      ・網を使う段（段の install でない行に、 網の命令〔`NET_COMMANDS`〕・網を使う git の命令〔`NET_GIT`〕・URL の字）
+      ・env のある段・job・workflow（この道具は env を渡さない）・条件（`if:`）のある段・job・`working-directory` のある段・
+        `continue-on-error` の段
+      ・長い段（段の `timeout-minutes`。 段に無ければ job の物、 どちらにも無ければ GitHub の既定の 360 分。 それが
+        `STATIC_MINUTES` 分を超える段）。 変異の表を流す行は、 もとから変異の行として扱い、 静的な照らしにしない
+    道具の中で網を使う物は workflow から見分けられない。 流す環境は試験と同じ（秘密の環境変数を渡さず、 仮の HOME）
 
 **選べない変更**（`UNSELECTABLE_DIRS`・`UNSELECTABLE_NAMES`。 依存の固定・CI の除外と許しの一覧・ガードと Claude Code の
 設定・変異の仕組み・混入の検査の宣言・Core の版の選び・workflow の部品）があれば、 何も流さずに、 正本の検査を全部流す
@@ -47,7 +62,8 @@ file を変えると正本の検査の結果が変わる（正本の検査が読
 行・変異の表を流す行。 `skeleton`）が同じなら、 試験を足した・流し方を変えただけとして選ぶ（Core では、 試験を足すと
 workflow に流す行を書く決まりなので、 workflow を選べない変更にすると多くの変更で止まる）。 ほかを変えた・commit して
 いない・Pull Request で動かない workflow（再利用 workflow・Release など）を変えたときは選べない。 `--all-tests` は、 変えた
-所によらず、 workflow が名指しする試験の全部を、 変異なしで流す（選べない変更でも止まらないが、 そのことを出す）。
+所によらず、 workflow が名指しする試験の全部を、 変異なしで流す（選べない変更でも止まらないが、 そのことを出す）。 選べない
+変更で止まるときは、 静的な照らしも流さない（`--all-tests` なら流す）。
 
 流し方:
 
@@ -63,6 +79,9 @@ workflow に流す行を書く決まりなので、 workflow を選べない変�
     試験は `python -m unittest <名前>`）。 行の前の環境変数・段と job の `env:`・`working-directory`・段の条件は使わない
     （写しを持たない Core の表の `MIRUMEAI_DOT_GITHUB` だけは、 上のとおりこの道具が渡す）。
     変えたファイルに近い試験（変えた試験・直に import する試験）から流す
+  ・静的な照らしは、 試験と同じ写し・環境で、 その job の Python の版の venv で、 試験より先に流す（数秒で分かる物の結果を
+    先に出す）。 行の頭の python は venv の物に替え、 ruff は `python -m ruff` で流す（`--venv` で渡した venv に ruff が
+    無ければ、 ruff の行は落ちる）。 同じ版の同じ行は 1 回だけ流す
   ・変異の行は、 表の `TABLE` の行を選んだ物に替えて（`Table._replace`）、 写しの中の変異の仕組みの `main` で流す。 同じ
     試験の行をまとめ、 いくつかの組に分けて同時に流す（試験の後に始める）
   ・同時に流す数（`--jobs`）は、 渡さなければ、 正本の検査の既定（使える CPU の数 − 2 と、 空きメモリ ÷ 2 GiB の小さい方）
@@ -71,10 +90,11 @@ workflow に流す行を書く決まりなので、 workflow を選べない変�
   ・1 つの試験・変異の組は `--timeout`（既定 1800 秒）で止める。 止めたとき（Ctrl-C・SIGTERM）は、 流している処理の組を
     止め、 写しを消して止まる
 
-出す物: 選んだ物と選んだ理由（変えたファイルまでの鎖）・流した物・合否・かかった秒。 落ちた物は出力の終わりの行を出す。
+出す物: 選んだ物と選んだ理由（変えたファイルまでの鎖）・流す静的な照らしと、 静的な照らしの形で流さない行と理由・流した物・
+合否・かかった秒。 落ちた物は出力の終わりの行を出す。
 終わりに、 これは Required Verification ではないと出す。 正本の検査の記録の行（`GitHub Actions unavailable — …`）は出さない。
 
-終了コード: 0 選んだ物が全部通った（選んだ物が無いときも） ／ 1 落ちた物がある ／ 2 流せない（引数・Python・workflow・
+終了コード: 0 選んだ物と静的な照らしが全部通った（流す物が無いときも） ／ 1 落ちた物がある ／ 2 流せない（引数・Python・workflow・
 変異の表を読めない・venv を作れない） ／ 3 選べない変更（全部を流す）。 止めたときは 130。
 
 **作業ツリーのコードを手元で動かす。** 中身を読んでから流す（正本の検査と同じく、 仮の HOME と環境変数の取り除きは
@@ -498,6 +518,11 @@ class Workflow:
         self.all_marker: list = []
         self.skipped_jobs: list = []
         self.other_steps = 0
+        #: 流す静的な照らし（#673）: [{argv, what, where, ver}]（同じ版の同じ行は 1 つ）と、 それに当たる試験でない行の数
+        self.static: list = []
+        self.static_hits = 0
+        #: 静的な照らしの形で流さない行: [(行, どこの段か, 理由)]
+        self.static_skipped: list = []
 
 
 def read_workflow(plan, files: set, default_version: str) -> Workflow:
@@ -535,6 +560,7 @@ def read_workflow(plan, files: set, default_version: str) -> Workflow:
                     _add_discover(w, got, files, where, ver)
                 else:
                     w.other_steps += 1
+                    _add_static(w, j, s, line, where, ver)
     return w
 
 
@@ -585,6 +611,124 @@ def add_all_tests(w: Workflow, files: set) -> int:
             _add(w, f, ["python", "-m", "unittest", name], where, False, ver)
             n += 1
     return n
+
+
+# ------------------------------------------------------------------ 静的な照らし（#673）
+#: 静的な照らしの道具（workflow の `python scripts/ci/<名前>.py` の形の行の、 根からの道。 試験と変異の表の行は除く）
+STATIC_TOOL = re.compile(r"scripts/ci/[A-Za-z0-9_][A-Za-z0-9_.\-]*\.py")
+#: 長い段と見る時間の上限（分）。 段の `timeout-minutes`（段に無ければ job の物。 どちらにも無ければ GitHub の既定）が超えれば流さない
+STATIC_MINUTES = 10
+GITHUB_MINUTES = 360
+#: 秘密を使う印（段の run と、 段・job・workflow の env にあれば、 その段の静的な照らしを流さない）
+SECRET_MARKS = ("secrets.", "github.token", "GITHUB_TOKEN", "GH_TOKEN")
+#: 網を使う命令（段の install でない行の語にあれば、 その段の静的な照らしを流さない）と、 網を使う git・pip の命令
+NET_COMMANDS = frozenset({"curl", "wget", "gh", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp",
+                          "apt", "apt-get", "brew", "npm", "npx", "yarn", "pnpm", "docker", "podman"})
+NET_GIT = frozenset({"fetch", "pull", "push", "clone", "ls-remote", "remote", "submodule"})
+NET_PIP = frozenset({"download", "install", "wheel"})
+#: 行の語（網の命令を探す単位）と、 シェルでつなぐ字
+_WORD = re.compile(r"[A-Za-z0-9_.+\-/]+")
+_SHELL_OPS = frozenset("();<>|&")
+
+
+def static_line(line: str) -> "dict | None":
+    """run の 1 行が静的な照らしの形なら {what: ruff か tool, argv, why}。 形でなければ None。 形は、 ruff の行（`python -m
+    ruff …`・`ruff …`）と、 `python <旗> scripts/ci/<名前>.py …` の行（試験と変異の表の行でない物）。 argv の頭の python は
+    流すときに venv の物に替える（ruff も `python -m ruff` で流す）。 why は、 行の形で流さない理由か None。"""
+    if parse_line(line)["kind"] != "other":
+        return None
+    try:
+        toks = shlex.split(line, comments=True)
+    except ValueError:
+        return None
+    env = False
+    while toks and _ASSIGN.match(toks[0]):
+        toks.pop(0)
+        env = True
+    if not toks:
+        return None
+    head = toks[0]
+    if PurePosixPath(head).name == "ruff":
+        what, argv = "ruff", ["python", "-m", "ruff", *toks[1:]]
+    elif _PY.match(head):
+        i, flags = 1, []
+        while i < len(toks) and toks[i].startswith("-") and toks[i] not in ("-m", "-c"):
+            flags.append(toks[i])
+            i += 1
+        if toks[i:i + 2] == ["-m", "ruff"]:
+            what, argv = "ruff", ["python", *flags, "-m", "ruff", *toks[i + 2:]]
+        elif i < len(toks) and STATIC_TOOL.fullmatch(PurePosixPath(toks[i]).as_posix()):
+            what, argv = "tool", ["python", *flags, PurePosixPath(toks[i]).as_posix(), *toks[i + 1:]]
+        else:
+            return None
+    else:
+        return None
+    why = None
+    if env:
+        why = "行の前の環境変数（この道具は渡さない）"
+    elif "$" in line or "`" in line:
+        why = "変数・式・命令の置き換え（この道具は env を渡さない）"
+    elif _shell_joined(line):
+        why = "シェルでつないだ行（|・;・&&・> など）"
+    return {"what": what, "argv": argv, "why": why}
+
+
+def _shell_joined(line: str) -> bool:
+    """行にシェルでつなぐ字（引用の外の `|`・`;`・`&`・`>`・`<`・括弧）があるか（読めない行は、 ある側）。"""
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return any(t and set(t) <= _SHELL_OPS for t in lex)
+    except ValueError:
+        return True
+
+
+def uses_network(line: str) -> bool:
+    """行が網を使うか（網の命令・網を使う git と pip の命令・URL の字。 語で見るので、 迷う形は使う側に倒す）。"""
+    if "://" in line:
+        return True
+    words = {PurePosixPath(w).name for w in _WORD.findall(line)}
+    return bool(words & NET_COMMANDS) or ("git" in words and bool(words & NET_GIT)) or \
+        (bool(words & {"pip", "pip3"}) and bool(words & NET_PIP))
+
+
+def static_step_problem(j: dict, s: dict) -> "str | None":
+    """段と job が、 静的な照らしを流せない形なら理由（秘密・網・env・条件・置き場所・落ちても検査が落ちない・長い段）。"""
+    run = str(s.get("run", ""))
+    envs = [e for e in (s.get("env"), j["spec"].get("env"), j.get("workflow_env")) if e]
+    text = run + json.dumps(envs, ensure_ascii=False, sort_keys=True, default=str)
+    if any(m in text for m in SECRET_MARKS):
+        return "秘密を使う段"
+    for ln in logical_lines(run):
+        if parse_line(ln)["kind"] != "install" and uses_network(ln):
+            return "網を使う段"
+    if envs:
+        return "env のある段・job・workflow（この道具は env を渡さない）"
+    if s.get("if") is not None or j["spec"].get("if") is not None or j.get("caller_if") is not None:
+        return "条件のある段・job（この道具は条件を見ない）"
+    if s.get("working-directory"):
+        return "working-directory のある段"
+    if s.get("continue-on-error"):
+        return "落ちても検査が落ちない段（continue-on-error）"
+    minutes = s.get("timeout-minutes") or j["spec"].get("timeout-minutes") or GITHUB_MINUTES
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+        return "時間の上限を読めない段"
+    if minutes > STATIC_MINUTES:
+        return f"長い段（時間の上限 {minutes:g} 分。 {STATIC_MINUTES} 分を超える）"
+    return None
+
+
+def _add_static(w: Workflow, j: dict, s: dict, line: str, where: str, ver: str) -> None:
+    got = static_line(line)
+    if got is None:
+        return
+    why = got["why"] or static_step_problem(j, s)
+    if why:
+        w.static_skipped.append((line, where, why))
+        return
+    w.static_hits += 1
+    if not any(x["argv"] == got["argv"] and x["ver"] == ver for x in w.static):
+        w.static.append({"argv": got["argv"], "what": got["what"], "where": where, "ver": ver})
 
 
 # ------------------------------------------------------------------ 関わりの解析
@@ -1090,7 +1234,8 @@ def _bootstrap_yaml() -> None:
 
 def _args(argv: "list | None") -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="変えた所に関わる試験と変異の行だけを、 正本の検査の前に手元で先に流す（Required Verification ではない）")
+        description="変えた所に関わる試験と変異の行だけと、 workflow の静的な照らしを、 正本の検査の前に手元で先に流す"
+                    "（Required Verification ではない）")
     ap.add_argument("repo", help="作業ツリー（commit していない変更も入る）")
     ap.add_argument("--base", default="origin/main", help="比べる基準（既定 origin/main。 HEAD との merge-base から比べる）")
     ap.add_argument("--canonical-ref", default="origin/main",
@@ -1101,6 +1246,8 @@ def _args(argv: "list | None") -> argparse.Namespace:
     ap.add_argument("--all-tests", action="store_true",
                     help="workflow が名指しする試験の全部を、 変異なしで流す（選べない変更でも止まらない）")
     ap.add_argument("--no-mutations", action="store_true", help="変異の行を流さない")
+    ap.add_argument("--no-static", action="store_true",
+                    help="静的な照らし（workflow の ruff と scripts/ci の照らしの行。 既定で、 変えた所によらず流す）を流さない")
     ap.add_argument("--fail-fast", action="store_true", help="落ちた物が出たら、 まだ始めていない物を流さない")
     ap.add_argument("--jobs", type=int, default=None, metavar="N", help="同時に流す数（既定は機械とほかの検査に合わせる）")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, metavar="秒",
@@ -1228,6 +1375,7 @@ def _main(a: argparse.Namespace, state: dict) -> int:
 
     wf = read_workflow(plan, fileset, versions[0])
     added = add_all_tests(wf, fileset)
+    static = [] if a.no_static else wf.static           # 静的な照らし（変えた所によらず流す。 #673）
     # 写しを持たない Core の表（#509）: 仕組みはこの道具の clone の物を読み、 試験と変異の行を流す環境に、 この道具の
     # clone の根を渡す（workflow の段は正本を取って渡すが、 この道具は段の env を使わないので、 ここで渡す）
     canon_tables = {(kind, d) for kind, d in wf.mutations
@@ -1315,21 +1463,37 @@ def _main(a: argparse.Namespace, state: dict) -> int:
         if bare:
             _say(f"関わる試験も変異の行も見つからない変えたファイル: {len(bare)}"
                  f"（{', '.join(rv._show(f) for f in bare[:10])}{' ほか' if len(bare) > 10 else ''}）")
-    _say(f"流さない物: 再利用 workflow の job {len(wf.skipped_jobs)}・試験でない行 {wf.other_steps}"
-         "（ruff・検査の道具など）・選ばなかった試験と変異の行")
+    if a.no_static:
+        _say(f"静的な照らし: 流しません（--no-static。 workflow の行 {len(wf.static)}）")
+    else:
+        _say(f"静的な照らし（workflow の ruff と scripts/ci の照らしの行。 変えた所によらず流す）: {len(static)}")
+        for x in static[:SHOW_MAX]:
+            _say(f"  {show_cmd(x['argv'])}（{rv._show(x['where'])}）")
+        if len(static) > SHOW_MAX:
+            _say(f"  ほか {len(static) - SHOW_MAX}")
+    if wf.static_skipped:
+        _say(f"静的な照らしの形で流さない行: {len(wf.static_skipped)}")
+        for line, where, why in wf.static_skipped[:SHOW_MAX]:
+            _say(f"  {rv._show(line)[:160]}（{rv._show(where)}。 {why}）")
+        if len(wf.static_skipped) > SHOW_MAX:
+            _say(f"  ほか {len(wf.static_skipped) - SHOW_MAX}")
+    n_other = wf.other_steps - (0 if a.no_static else wf.static_hits)
+    _say(f"流さない物: 再利用 workflow の job {len(wf.skipped_jobs)}・試験でない行 {n_other}"
+         f"（{'静的な照らし・' if a.no_static else '流さない形の静的な照らし・'}scripts/ci の外の道具・シェルの命令など）"
+         "・選ばなかった試験と変異の行")
 
     if a.list:
         _say("結果: 選んだだけです（--list。 何も流していません）")
         _say(NOT_RV)
         return 0
-    if not picked and not n_rows:
-        _say("結果: 流す物がありません（選んだ試験と変異の行が 0）")
+    if not picked and not n_rows and not static:
+        _say("結果: 流す物がありません（選んだ試験と変異の行と、 静的な照らしが 0）")
         _say(NOT_RV)
         return 0
 
     # venv
     row_ver = {key: wf.mutations[key][1] for key, sel in rows_picked.items() if sel}
-    need = sorted({wf.version[f] for f in picked} | set(row_ver.values()))
+    need = sorted({wf.version[f] for f in picked} | set(row_ver.values()) | {x["ver"] for x in static})
     venvs: dict = {}
     if a.venv:
         v = Path(a.venv).absolute()
@@ -1351,7 +1515,7 @@ def _main(a: argparse.Namespace, state: dict) -> int:
     groups = sum(len({rows_all[k][i][4] for i in sel}) for k, sel in rows_picked.items())
     n_tests = len(picked)
     if a.jobs is None:
-        jobs, why = rv._default_jobs(max(1, n_tests + groups))
+        jobs, why = rv._default_jobs(max(1, len(static) + n_tests + groups))
         others = others_using()
         if others:
             jobs = max(1, min(jobs, rv._slot_total() - others))
@@ -1362,8 +1526,10 @@ def _main(a: argparse.Namespace, state: dict) -> int:
         _say(f"同時に流す数: {jobs}（--jobs）")
     if jobs > 1:
         base_env = dict(base_env, **{name: str(max(1, rv._cpus() // jobs)) for name in rv.THREAD_ENV})
-    # 試験を先に、 変えたファイルに近い物から流す（変えた試験・直に import する試験の結果が早く出る）。 変異の行の組は後に
-    tasks: list = [("test", f) for f in sorted(picked, key=lambda f: (near.get(f, 0), f))]
+    # 静的な照らしを初めに（数秒で分かる）。 次に試験を、 変えたファイルに近い物から流す（変えた試験・直に import する試験の
+    # 結果が早く出る）。 変異の行の組は後に
+    tasks: list = [("static", k) for k in range(len(static))]
+    tasks += [("test", f) for f in sorted(picked, key=lambda f: (near.get(f, 0), f))]
     for key, sel in sorted(rows_picked.items()):
         parts = split_rows(rows_all[key], sorted(sel), jobs)
         tasks += [("rows", key, part, k, len(parts)) for k, part in enumerate(parts, 1)]
@@ -1375,6 +1541,12 @@ def _main(a: argparse.Namespace, state: dict) -> int:
         place = copies.take()
         try:
             log = logs / f"{n:03d}.log"
+            if t[0] == "static":
+                x = static[t[1]]
+                venv = venvs[x["ver"]]
+                real = [str(venv / "bin" / "python"), *x["argv"][1:]]
+                ok, secs, late = run_cmd(real, place / "repo", item_env(base_env, place, venv, slug), log, a.timeout)
+                return ok, secs, late, log, f"{show_cmd(x['argv'])}（静的な照らし）"
             if t[0] == "test":
                 argv = wf.tests[t[1]][0][0]
                 venv = venvs[wf.version[t[1]]]
@@ -1393,8 +1565,9 @@ def _main(a: argparse.Namespace, state: dict) -> int:
             copies.give(place)
 
     n_groups = sum(1 for t in tasks if t[0] == "rows")
-    _say(f"流します: 試験 {n_tests}・変異の行 {n_rows}（{n_groups} 組に分ける）")
-    bad = {"test": 0, "rows": 0}
+    _say(f"流します: 試験 {n_tests}・変異の行 {n_rows}（{n_groups} 組に分ける）"
+         + (f"・静的な照らし {len(static)}" if static else ""))
+    bad = {"static": 0, "test": 0, "rows": 0}
     pool = ThreadPoolExecutor(max_workers=jobs)
     todo = list(enumerate(tasks))
     cut = 0
@@ -1424,15 +1597,17 @@ def _main(a: argparse.Namespace, state: dict) -> int:
         pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown(wait=True)
-    verdict = "FAIL" if bad["test"] or bad["rows"] else "PASS（先に流した範囲だけ）"
+    failed = bad["static"] + bad["test"] + bad["rows"]
+    verdict = "FAIL" if failed else "PASS（先に流した範囲だけ）"
     if cut:
         _say(f"--fail-fast: 落ちた物が出たので、 まだ始めていない {cut} を流していません")
-    _say(f"結果: {verdict}（試験 {n_tests} のうち落ちた {bad['test']}・変異の組 {n_groups} のうち落ちた {bad['rows']}）"
-         f"・かかった {time.monotonic() - t_start:.1f} 秒")
+    _say(f"結果: {verdict}（試験 {n_tests} のうち落ちた {bad['test']}・変異の組 {n_groups} のうち落ちた {bad['rows']}"
+         + (f"・静的な照らし {len(static)} のうち落ちた {bad['static']}" if static else "")
+         + f"）・かかった {time.monotonic() - t_start:.1f} 秒")
     if a.keep:
         _say(f"写しと記録を残しました: {work}")
     _say(NOT_RV)
-    return 1 if bad["test"] or bad["rows"] else 0
+    return 1 if failed else 0
 
 
 def covered(graph: Graph, changed: list, picked: dict, rows_picked: dict, rows_all: dict, wf: Workflow) -> set:

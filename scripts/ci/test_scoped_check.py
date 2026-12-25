@@ -16,6 +16,9 @@
   ・写しを持たない Core の表（仕組みを `MIRUMEAI_DOT_GITHUB` の正本の clone から読む。 #509）も、 変異の行を選んで流し、
     試験と変異の行に、 この道具の clone の根を渡す。 表に足した行も選ぶ。 写しも読み方の名前も無い表（仕組みを分ける前の
     形）は、 今までどおり選ばない。 写しのある表には渡さない
+  ・静的な照らし（#673）: workflow の ruff の行と `python scripts/ci/<名前>.py` の行を、 変えた所によらず（既定で）流し、
+    落ちたら NG と数えて終了コード 1。 流す行は workflow の行から決まる。 秘密・網・env・条件・置き場所・continue-on-error の
+    段と、 長い段・行の前の環境変数・変数と式・シェルでつないだ行は流さず、 理由を出す。 `--no-static` なら流さない
 
 試しの Repository は一時の dir の架空の物（名前はどれも架空）。 venv は試験を流す Python から作る（pip は入れない。
 install の行の試験だけ pip を入れ、 手元の物だけを使う〔`--no-index`〕）。
@@ -743,6 +746,186 @@ class VenvTest(Base):
             S.ensure_venv("local/example", VER, sys.executable, ["false"], self.root, env, held)
         self.assertIn("venv を作れません", str(cm.exception))
         self.assertEqual([p for p in S.cache_root().iterdir() if p.is_dir()], [])
+
+
+#: 静的な照らしの試し（#673）。 偽の ruff（`python -m ruff` は流す置き場の根の `ruff/` を読む。 印の字を書いた `.py` を
+#: F401 として落とす）・落ちる形のある照らしの道具・網の段の照らし（流れたら落ちる）
+FAKE_RUFF = textwrap.dedent("""\
+    import sys
+    from pathlib import Path
+
+    print("偽の ruff:", " ".join(sys.argv[1:]))
+    MARK = "UNUSED" + "_IMPORT"
+    bad = sorted(str(p) for p in Path(".").rglob("*.py")
+                 if "ruff" not in p.parts and MARK in p.read_text(encoding="utf-8", errors="replace"))
+    for p in bad:
+        print(f"{p}:1:1: F401 使わない import")
+    sys.exit(1 if bad else 0)
+    """)
+STATIC_FILES = {
+    "ruff/__init__.py": "",
+    "ruff/__main__.py": FAKE_RUFF,
+    "scripts/ci/tree_check.py": "import sys\nfrom pathlib import Path\n\nprint('照らし:', ' '.join(sys.argv[1:]))\n"
+                                "if Path('BROKEN').exists():\n    print('照らし: BROKEN があります')\n    sys.exit(1)\n",
+    "scripts/ci/remote_check.py": "import sys\n\nsys.exit('網の段の照らしが流れた')\n",
+}
+STATIC_STEPS = """\
+      - name: ruff
+        run: python -m ruff check --no-cache .
+      - name: 照らし
+        run: python scripts/ci/tree_check.py --strict
+      - name: 網の照らし
+        run: |
+          git fetch --quiet origin || true
+          python scripts/ci/remote_check.py
+"""
+
+
+class StaticRunTest(Base):
+    """**workflow の静的な照らし（ruff の行と `python scripts/ci/<名前>.py` の行）を、 変えた所によらず流し、 落ちたら NG と
+    数える**（#673）。 網を使う段の照らしは流さない。 `--no-static` なら流さない。 main の版から、 workflow に照らしの段を足す。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        git(self.root, "checkout", "-q", "main")
+        for rel, text in STATIC_FILES.items():
+            self.write(rel, text)
+        self.write(".github/workflows/checks.yml", WORKFLOW.replace("  mutation:\n", STATIC_STEPS + "  mutation:\n"))
+        self.commit()
+        git(self.root, "checkout", "-q", "-B", "work")
+
+    def test_static_lines_run_whatever_the_change(self) -> None:
+        self.write("docs/note.md", "メモ\n")
+        self.commit()
+        before = git(self.root, "status", "--porcelain", "--ignored")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.picked(text), set(), text)
+        self.assertIn("静的な照らし（workflow の ruff と scripts/ci の照らしの行。 変えた所によらず流す）: 2", text)
+        self.assertIn("  python -m ruff check --no-cache .（checks.yml の job product の段「ruff」）", text)
+        self.assertIn("  python scripts/ci/tree_check.py --strict（checks.yml の job product の段「照らし」）", text)
+        self.assertIn("静的な照らしの形で流さない行: 1", text)
+        self.assertIn("  python scripts/ci/remote_check.py（checks.yml の job product の段「網の照らし」。 網を使う段）", text)
+        self.assertIn("試験でない行 3（流さない形の静的な照らし・", text)       # check_tree・git fetch・remote_check
+        self.assertIn("OK", text)
+        self.assertIn("python scripts/ci/tree_check.py --strict（静的な照らし）", text)
+        self.assertNotIn("網の段の照らしが流れた", text)
+        self.assertIn("結果: PASS（先に流した範囲だけ）（試験 0 のうち落ちた 0・変異の組 0 のうち落ちた 0・"
+                      "静的な照らし 2 のうち落ちた 0）", text)
+        self.assertEqual(git(self.root, "status", "--porcelain", "--ignored"), before)   # 作業ツリーを変えない
+
+    def test_a_failing_static_line_is_ng(self) -> None:
+        self.write("src/pkg/extra.py", "import os  # UNUSED_IMPORT\n")          # 追跡していない（関わる試験は無い）
+        self.write("BROKEN", "")
+        code, text = self.run_tool()
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.picked(text), set(), text)
+        self.assertIn("src/pkg/extra.py:1:1: F401 使わない import", text)
+        self.assertIn("照らし: BROKEN があります", text)
+        self.assertIn("結果: FAIL（試験 0 のうち落ちた 0・変異の組 0 のうち落ちた 0・静的な照らし 2 のうち落ちた 2）", text)
+        self.assertNotIn("網の段の照らしが流れた", text)
+
+    def test_no_static_list_and_unselectable_changes(self) -> None:
+        self.write("docs/note.md", "メモ\n")
+        code, text = self.run_tool("--no-static")
+        self.assertEqual(code, 0, text)
+        self.assertIn("静的な照らし: 流しません（--no-static。 workflow の行 2）", text)
+        self.assertIn("結果: 流す物がありません", text)
+        self.write("BROKEN", "")
+        code, text = self.run_tool("--list")
+        self.assertEqual(code, 0, text)
+        self.assertIn("  python scripts/ci/tree_check.py --strict（checks.yml の job product の段「照らし」）", text)
+        self.assertIn("結果: 選んだだけです", text)
+        self.assertNotIn("BROKEN があります", text)                          # --list は流さない
+        self.write("requirements.txt", "example-package==1.0\n")
+        code, text = self.run_tool(venv=False)
+        self.assertEqual(code, 3, text)                                     # 選べない変更では、 静的な照らしも流さない
+        self.assertNotIn("流します:", text)
+
+
+def _job(steps: list, name: str = "product", minutes=10, workflow_env=None, **spec) -> dict:
+    """`rv.plan_for` の job の形（静的な照らしの試し）。"""
+    spec = {"runs-on": "ubuntu-latest", "steps": [{"uses": "actions/checkout@v4"}, *steps], **spec}
+    if minutes is not None:
+        spec["timeout-minutes"] = minutes
+    return {"workflow": "checks.yml", "name": name, "spec": spec, "inputs": {}, "needs": [], "caller_if": None,
+            "workflow_env": workflow_env or {}}
+
+
+class _Plan:
+    def __init__(self, jobs: list):
+        self.jobs = jobs
+
+
+class StaticLineTest(unittest.TestCase):
+    """静的な照らしの形と、 流さない段と行の見分け（#673）。 流す行は workflow の行から決まり、 道具の名前の表を持たない。"""
+
+    def test_ruff_and_tool_lines_are_static_and_other_lines_are_not(self) -> None:
+        L = S.static_line
+        self.assertEqual(L("python -m ruff check --no-cache ."),
+                         {"what": "ruff", "argv": ["python", "-m", "ruff", "check", "--no-cache", "."], "why": None})
+        self.assertEqual(L("ruff check --select F src/")["argv"], ["python", "-m", "ruff", "check", "--select", "F", "src/"])
+        self.assertEqual(L("python3 -B ./scripts/ci/crosslayer_check.py --strict"),
+                         {"what": "tool", "argv": ["python", "-B", "scripts/ci/crosslayer_check.py", "--strict"],
+                          "why": None})
+        self.assertIsNone(L("python scripts/ci/any_new_check.py 'a|b'")["why"])   # 名前の表は無い・引用の中の字はつながない
+        for line in ("python scripts/ci/test_x.py", "python -m unittest tests.test_a", "bash scripts/ci/test_g.sh",
+                     "python scripts/ci/mutation_check.py --part 1/2", "python scripts/ci/mutation_engine.py self",
+                     "python scripts/experiments/check_records.py", "python scripts/ci/../x.py", "python /a/scripts/ci/x.py",
+                     "python -m pip install ruff", "python -c 'print(1)'", "echo scripts/ci/x.py", "git fetch origin",
+                     "python -m pyflakes .", "python scripts/ci/sub/x.py", "if [ -e x ]; then"):
+            with self.subTest(line=line):
+                self.assertIsNone(L(line))
+        for line, why in (("X=1 python scripts/ci/x.py", "行の前の環境変数"),
+                          ('python scripts/ci/x.py "$HOME/a"', "変数・式"),
+                          ("python scripts/ci/x.py --sha ${{ github.sha }}", "変数・式"),
+                          ("python scripts/ci/x.py `date`", "変数・式"),
+                          ("python scripts/ci/x.py || true", "シェルでつないだ行"),
+                          ("python scripts/ci/x.py && echo done", "シェルでつないだ行"),
+                          ("python -m ruff check . > out.txt", "シェルでつないだ行")):
+            with self.subTest(line=line):
+                self.assertIn(why, L(line)["why"])
+
+    def test_steps_with_secrets_the_network_env_conditions_or_long_limits_are_not_run(self) -> None:
+        tool = "python scripts/ci/x.py"
+        steps = [
+            {"name": "流す", "run": tool},
+            {"name": "ruff", "run": "python -m pip install --quiet ruff\npython -m ruff check --no-cache .\n"},
+            {"name": "網", "run": f"git fetch --quiet origin 'refs/heads/*:refs/remotes/origin/*' || true\n{tool} --a\n"},
+            {"name": "URL", "run": f"{tool} --b --from https://example.invalid/a\n"},
+            {"name": "pip", "run": f"python -m pip download -d d example-package\n{tool} --c\n"},
+            {"name": "秘密の run", "run": f'echo "${{{{ secrets.EXAMPLE }}}}" > token.txt\n{tool} --d\n'},
+            {"name": "秘密の env", "env": {"T": "${{ secrets.EXAMPLE }}"}, "run": f"{tool} --e"},
+            {"name": "env", "env": {"X": "1"}, "run": f"{tool} --f"},
+            {"name": "条件", "if": "github.event_name == 'push'", "run": f"{tool} --g"},
+            {"name": "置き場所", "working-directory": "sub", "run": f"{tool} --h"},
+            {"name": "落ちても", "continue-on-error": True, "run": f"{tool} --i"},
+            {"name": "長い段", "timeout-minutes": 30, "run": f"{tool} --j"},
+            {"name": "変数", "run": f'{tool} "$HOME/a"'},
+            {"name": "つなぐ", "run": f"{tool} --k | tee out.txt"},
+        ]
+        jobs = [_job(steps),
+                _job([{"name": "同じ行", "run": tool}], name="other"),                   # 同じ版の同じ行は 1 つ
+                _job([{"name": "上限の無い job", "run": f"{tool} --l"}], name="nolimit", minutes=None),
+                _job([{"name": "条件の job", "run": f"{tool} --m"}], name="cond", **{"if": "always()"}),
+                _job([{"name": "秘密の job", "run": f"{tool} --n"}], name="token", env={"GH_TOKEN": "x"}),
+                _job([{"name": "workflow の env", "run": f"{tool} --o"}], name="wfenv", workflow_env={"Y": "1"}),
+                dict(_job([{"name": "再利用", "run": f"{tool} --p"}], name="common/checks"), called=True)]
+        wf = S.read_workflow(_Plan(jobs), set(), "3.10")
+        self.assertEqual([x["argv"] for x in wf.static],
+                         [["python", "scripts/ci/x.py"], ["python", "-m", "ruff", "check", "--no-cache", "."]])
+        self.assertEqual(wf.static_hits, 3)
+        self.assertEqual(wf.static[0]["where"], "checks.yml の job product の段「流す」")
+        got = {where.rsplit("「", 1)[1].rstrip("」"): why for _line, where, why in wf.static_skipped}
+        want = {"網": "網を使う段", "URL": "網を使う段", "pip": "網を使う段", "秘密の run": "秘密を使う段",
+                "秘密の env": "秘密を使う段", "env": "env のある段", "条件": "条件のある段", "置き場所": "working-directory",
+                "落ちても": "continue-on-error", "長い段": "長い段（時間の上限 30 分", "変数": "変数・式",
+                "つなぐ": "シェルでつないだ行", "上限の無い job": "長い段（時間の上限 360 分", "条件の job": "条件のある段",
+                "秘密の job": "秘密を使う段", "workflow の env": "env のある段"}
+        self.assertEqual(set(got), set(want))                                # 再利用 workflow の段は読まない
+        for name, why in want.items():
+            with self.subTest(step=name):
+                self.assertIn(why, got[name])
 
 
 class ParseTest(unittest.TestCase):

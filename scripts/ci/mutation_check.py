@@ -70,6 +70,8 @@
   ・固定の印を上げる前の確かめ（`pin_precheck.py`。 #671）の守りを壊す行: Core の clone の作業ツリー・HEAD でなく `origin/main`
     の木を読み、 fetch しないこと・印の commit の道具で照らすこと・Core の木のリンクを取り出さないこと・workflow で決め打ちの
     検査を有効にしていない Core を流さないこと・落ちる Core と照らせない Core を終了コードに出すこと
+  ・先に流す検査（`scoped_check.py`）の静的な照らし（#673）の守りを壊す行: 網を使う段・秘密を使う段・env のある段・長い段の
+    照らしと、 変数と式のある行を流さないこと
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -1322,6 +1324,32 @@ MUTATIONS = [
      "            if version_only(before, after, VERSION_SOURCES[name]):\n",
      "            if True:\n",
      "scripts.ci.test_scoped_check.VersionOnlyTest.test_unselectable_reads_the_contents_only_for_the_version_source"),
+    # ---- 先に流す検査の静的な照らし（#673）。 壊すのは「網・秘密・env・長い段の照らしと、 変数と式のある行を流さない」守り ----
+    ("先に流す検査の静的な照らし（#673）: 網を使う段の照らしも流す",
+     "scripts/ci/scoped_check.py",
+     "        if parse_line(ln)[\"kind\"] != \"install\" and uses_network(ln):\n",
+     "        if False:\n",
+     "scripts.ci.test_scoped_check.StaticLineTest.test_steps_with_secrets_the_network_env_conditions_or_long_limits_are_not_run"),
+    ("先に流す検査の静的な照らし（#673）: 秘密を使う段の照らしも流す",
+     "scripts/ci/scoped_check.py",
+     "    if any(m in text for m in SECRET_MARKS):\n",
+     "    if False:\n",
+     "scripts.ci.test_scoped_check.StaticLineTest.test_steps_with_secrets_the_network_env_conditions_or_long_limits_are_not_run"),
+    ("先に流す検査の静的な照らし（#673）: env のある段・job・workflow の照らしも流す",
+     "scripts/ci/scoped_check.py",
+     "    if envs:\n",
+     "    if False:\n",
+     "scripts.ci.test_scoped_check.StaticLineTest.test_steps_with_secrets_the_network_env_conditions_or_long_limits_are_not_run"),
+    ("先に流す検査の静的な照らし（#673）: 長い段の照らしも流す",
+     "scripts/ci/scoped_check.py",
+     "    if minutes > STATIC_MINUTES:\n",
+     "    if False:\n",
+     "scripts.ci.test_scoped_check.StaticLineTest.test_steps_with_secrets_the_network_env_conditions_or_long_limits_are_not_run"),
+    ("先に流す検査の静的な照らし（#673）: 変数と式のある行も流す",
+     "scripts/ci/scoped_check.py",
+     "    elif \"$\" in line or \"`\" in line:\n",
+     "    elif False:\n",
+     "scripts.ci.test_scoped_check.StaticLineTest.test_ruff_and_tool_lines_are_static_and_other_lines_are_not"),
     ("枠の道具: 枠を取らずに命令を流す",
      "scripts/ci/rv_slot.py",
      "            took = rv._take_slots(state, info, a.slots, not a.no_wait, exact=True)\n",

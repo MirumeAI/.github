@@ -44,6 +44,9 @@
     GitHub の main と正本の固定の印と head を照らすこと・作業ツリーに cd すること・名前を含む出力を捨てること・道に名前か
     その語が入る作業ツリーの道を出さないこと・投稿の命令が Pull Request の head を照らし、 --out のファイルを絶対の道で
     書くこと・名前を伏せる Repository で前の形の命令を出さないこと・merged も投稿の命令を出すこと
+  ・merge の列の道具の、 名前を伏せる Repository の投稿の命令（#693）の守りを壊す行: 門の記録の投稿の命令と merge の後の
+    記録の投稿の命令を書くこと・取り込みの後の head と固定した head を照らすこと・門の記録の文を投稿すること・名前を含む
+    `-R` を書かないこと・merge の後の記録の文を用意した head で作ること・用意できなくても列を止めないこと
   ・正本の検査を軽くする直し（#599）の守りを壊す行: 再利用 workflow のガードの回帰テストの広さを決める道具
     （`guard_test_scope.py`）が全部の件を流す形・変異の行の選び方（`scoped_check.py`）の版の数字の行だけを選べる物にする形・
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
@@ -1608,6 +1611,50 @@ MUTATIONS = [
      "            bits.append(\"束の置き場を --wheelhouse で渡す（道は出さない）\")\n",
      "            bits.append(f\"束の置き場 {x['wheelhouse']}\")\n",
      "scripts.ci.test_merge_queue.WheelhouseTest.test_the_queue_passes_the_wheelhouse_and_never_shows_it"),
+    # ---- merge の列の道具の、 名前を伏せる Repository の投稿の命令（#693）。 壊すのは「投稿の命令を書く」「取り込みの後の
+    # head と固定した head を照らす」「門の記録の文を投稿する」「名前を含む -R を書かない」「merge の後の記録の文を用意した
+    # head で作る」「用意できなくても列を止めない」の守り ----
+    ("merge の列の投稿の命令（#693）: 名前を伏せる Repository の列に、 門の記録の投稿の命令を書かない",
+     "scripts/ci/merge_queue.py",
+     "    if ctx.masked:\n        post = qdir / f\"gate-{x['pr']}.post\"\n",
+     "    if False:\n        post = qdir / f\"gate-{x['pr']}.post\"\n",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: 門の記録の投稿の命令が、 取り込みの後の head でなく列に入れた時の head を照らす",
+     "scripts/ci/merge_queue.py",
+     "G.post_command(ctx, ctx.head, str(gate_path))",
+     "G.post_command(ctx, x[\"plan_head\"], str(gate_path))",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: 門の記録の投稿の命令が、 門の記録の文でなく merge の命令のファイルを投稿する",
+     "scripts/ci/merge_queue.py",
+     "G.post_command(ctx, ctx.head, str(gate_path))",
+     "G.post_command(ctx, ctx.head, str(merge_path))",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: 門の記録の投稿の命令に、 名前を含む -R を書く",
+     "scripts/ci/merge_queue.py",
+     "G.post_command(ctx, ctx.head, str(gate_path)) + \"\\n\")",
+     "G.post_command(ctx, ctx.head, str(gate_path)).replace(\" --body-file\", f\" -R {ctx.slug} --body-file\") + \"\\n\")",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: 名前を伏せる Repository の列に、 merge の後の記録の投稿の命令を書かない",
+     "scripts/ci/merge_queue.py",
+     "    if not ctx.masked:\n        return SimpleNamespace(record=str(path), post=None, where=None)\n",
+     "    if True:\n        return SimpleNamespace(record=str(path), post=None, where=None)\n",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: merge の後の記録の投稿の命令が、 固定した head（用意した head）でない head を照らす",
+     "scripts/ci/merge_queue.py",
+     "G.post_command(ctx, x[\"queue_head\"], str(path))",
+     "G.post_command(ctx, x[\"plan_head\"], str(path))",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: merge の後の記録の文を、 用意した head でない head で作る",
+     "scripts/ci/merge_queue.py",
+     "pr=x[\"pr\"], head=x[\"queue_head\"], note=None",
+     "pr=x[\"pr\"], head=x[\"plan_head\"], note=None",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_repositories_that_are_not_masked_get_no_post_command"
+     " scripts.ci.test_merge_queue.MaskedCommandTest.test_the_post_commands_name_no_repository_and_pin_the_head"),
+    ("merge の列の投稿の命令（#693）: merge の後の記録の文を用意できないと、 列ごと止まる",
+     "scripts/ci/merge_queue.py",
+     "の merged で作ってください\")\n        return\n",
+     "の merged で作ってください\")\n        raise\n",
+     "scripts.ci.test_merge_queue.MaskedCommandTest.test_when_the_merged_record_cannot_be_made_the_queue_goes_on"),
     # ---- 正本の検査の道具の版の固定（#605。 development-docs#1253 の決定 21-1-a〜21-4-a） ----
     ("固定の印: ほかの Repository の検査も、 印を読まずに origin/main の道具で流す",
      "scripts/ci/run_required_verification.py",

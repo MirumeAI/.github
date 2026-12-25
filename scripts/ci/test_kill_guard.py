@@ -65,8 +65,14 @@ class InstallTest(unittest.TestCase):
         self.assertIs(fake.killpg, first)
 
     def test_importing_the_tool_does_not_wrap(self) -> None:
-        """道具の試験の読み込み（名前が `kill_guard`）では、 この処理の `os` を包まない。"""
-        self.assertFalse(getattr(os, kill_guard.MARK, False))
+        """道具の読み込み（名前が `kill_guard`）では `os` を包まない（守りの入っていない処理で、 名前を見るだけ）。
+
+        この試験を流す venv には、 検査の道具が守りを置いているので、 site を読まない処理（`-S`）で確かめる。"""
+        code = ("import sys, os; sys.path.insert(0, " + repr(str(HERE)) + "); import kill_guard; "
+                "print(os.kill.__module__ != kill_guard.MODULE, getattr(os, kill_guard.MARK, False))")
+        p = subprocess.run([sys.executable, "-S", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.split(), ["True", "False"])
 
 
 class PlaceTest(unittest.TestCase):

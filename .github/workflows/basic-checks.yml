@@ -492,6 +492,13 @@ jobs:
       # 断ること・合図 0 とほかの番号は通すこと・起動の時に読み込まれること（試験は本物の合図を送らない）
       - name: 試験の venv の kill(-1) の守り
         run: python scripts/ci/test_kill_guard.py
+      # **固定の印を上げる前の確かめの道具**（#671）。 新しい印で落ちる Core を表の直しの知らせとともに出し終了コード 1 に
+      # すること・比べる印でも落ちるかを書き分けること・workflow で決め打ちの検査を有効にしていない Core は流さないこと・Core の
+      # clone の origin/main の木を読み、 fetch せず clone を変えないこと（git は読むだけの副命令）・印の commit の道具で照らすこと・
+      # リンクを取り出さないこと・照らせない Core で終了コード 2 を、 一時の dir の偽の .github と偽の Core の git の Repository で
+      # 照らす（本物の Core の clone は読まない。 守りを 1 つずつ壊す行は scripts/ci/mutation_check.py の表）
+      - name: 固定の印を上げる前の確かめの道具
+        run: python scripts/ci/test_pin_precheck.py
 
   # **main の必須の検査（`checks`）。** 上の job の全部の後に必ず流れ（前の job が落ちても流れる）、
   # どれか 1 つでも success でなければ落ちる。 前の job が落ちて流れなかった job（skipped）は、 GitHub の

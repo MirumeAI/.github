@@ -29,6 +29,8 @@ main へ push しない（作業 Branch へ、 force でない push だけ）。
         ・In-PR の直しが残る
         ・人の判断が要る変更なのに、 言葉が Pull Request と head を名指ししていない（名指しの head が今の head でも、 その
           1 つ目の親〔取り込みだけの head の変化〕でもない）・日時を読めない
+        ・利用者の既定の承認（`standing`。 #661）なのに、 Pull Request の正味の差に既定の承認を断る守りの網のファイル
+          （`gate_record.standing_held`）がある。 既定の承認の Pull Request は、 人の判断の要らない物と同じ順に並べる
         ・Reviewer を立てたのに、 立てた役の結果が今の head にもその 1 つ目の親にも無い・BLOCKER・MAJOR・IN-PR が 0 でない
       列の順（22-2-a）: 人の判断の日時の古い順。 人の判断が要らない Pull Request は、 人の判断のある物の後に Pull Request の
       番号の順。 `MirumeAI/.github` の Pull Request で、 正本の検査が読む物（`gate_record.CANON_NOT_READ` の外）を変える物は、
@@ -416,7 +418,14 @@ def evaluate(e: dict, wt: Path, pr: dict, main: str) -> dict:
                 raise EntryStop(f"Reviewer {letter} の BLOCKER・MAJOR・IN-PR が 0 でない")
     hr = rec["human_required"]
     at = named = None
-    if hr["applies"]:
+    standing = hr["applies"] and "standing" in hr
+    if standing:
+        # 利用者の既定の承認（#661。 値は `load_record` が照らした）。 名指しの head は無い。 Pull Request の正味の差に守りの網の
+        # ファイルがあれば、 門の記録の道具と同じく断る（道は出さない。 顧客 Repository の道は名前を含みうる）
+        if G.standing_held(wt, pr["slug"], _git(wt, "merge-base", main, head), head):
+            raise EntryStop("既定の承認: Pull Request の正味の差に、既定の承認を断る守りの網のファイルがある（この Pull Request "
+                            "と head を名指しした人の判断を取る）")
+    elif hr["applies"]:
         adj = hr["adjudication"]
         try:
             named = G.named_head(SimpleNamespace(slug=pr["slug"], number=int(e["pr"]), head=head), adj["words"], prev)
@@ -432,7 +441,7 @@ def evaluate(e: dict, wt: Path, pr: dict, main: str) -> dict:
             "branch": pr["headRefName"], "plan_head": head,
             # 確かめた head: 人の判断と Reviewer の結果を引き継ぐ元の head（取り込みはこの head に 1 回だけ）
             "checked_head": prev if inherited else head,
-            "at": at, "named": named, "reviews": rec["reviews"], "has_main": contains(wt, main, head),
+            "at": at, "named": named, "standing": standing, "reviews": rec["reviews"], "has_main": contains(wt, main, head),
             "reads_canon": pr["slug"].casefold() == CANONICAL.casefold() and reads_canon(wt, main, head),
             "status": PENDING, "reason": None, "queue_head": None, "rv_head": None, "gate": None, "merge": None}
 
@@ -496,7 +505,8 @@ def render(st: dict) -> str:
         bits = [f"{n}. #{x['pr']} {SHOWN.get(x['status'], x['status'])}",
                 f"head `{str(x.get('queue_head') or x.get('plan_head') or '')[:12]}`",
                 f"確かめた head `{str(x.get('checked_head') or '')[:12]}`",
-                f"人の判断 {x['at']}（名指し `{x['named']}`）" if x.get("at") else "人の判断 要らない",
+                f"人の判断 {x['at']}（名指し `{x['named']}`）" if x.get("at") else
+                ("人の判断 利用者の既定の承認" if x.get("standing") else "人の判断 要らない"),
                 "Reviewer 立てた" if x.get("reviews") == G.REQUESTED else "Reviewer 立てていない",
                 f"main を含む: {'はい' if x.get('has_main') else 'いいえ（取り込む）'}"]
         if x.get("reads_canon"):

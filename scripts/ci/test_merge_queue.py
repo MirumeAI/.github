@@ -274,6 +274,33 @@ class PlanTest(Base):
         self.assertIn("5 分を超えて先", reasons[38])
         self.assertEqual(self.entry(39)["status"], mq.PENDING)
 
+    def test_standing_approval_enters_and_guard_net_pull_requests_are_left_out(self) -> None:
+        # 利用者の既定の承認（#661）: 値が固定と同じなら、 名指しの head なしに列に入り、 人の判断の要らない物と同じ順に
+        # 並ぶ。 Pull Request の正味の差に守りの網のファイルがある物と、 固定と違う値は外す（道は出さない）
+        standing = {"applies": True, "reason": "守りの境", "readings": {"author": True}, "standing": dict(mq.G.STANDING)}
+        w1, h1 = self.make_pr(43, files={"scripts/ci/x.py": "x\n"})
+        w2, _ = self.make_pr(44, files={".claude/settings.json": "{}\n"})
+        w3, _ = self.make_pr(45)
+        w4, h4 = self.make_pr(46)
+        q = self.queue([
+            {"pr": 43, "worktree": str(w1), "record": self.record(43, human_required=standing)},
+            {"pr": 44, "worktree": str(w2), "record": self.record(44, human_required=standing)},
+            {"pr": 45, "worktree": str(w3), "record": self.record(45, human_required={
+                **standing, "standing": {**mq.G.STANDING, "words": "64-1-a"}})},
+            {"pr": 46, "worktree": str(w4), "record": self.record(46, h4)},
+        ])
+        rc, out = self.run_mq("plan", "--queue", q)
+        self.assertEqual(rc, 0, out)
+        reasons = {x["pr"]: x["reason"] for x in self.state()["entries"] if x["status"] == mq.STOPPED}
+        self.assertEqual(set(reasons), {44, 45})
+        self.assertIn("既定の承認を断る守りの網のファイルがある", reasons[44])
+        self.assertNotIn(".claude", reasons[44])
+        self.assertIn("standing の words", reasons[45])
+        self.assertEqual([x["pr"] for x in self.state()["entries"] if x["status"] == mq.PENDING], [46, 43])
+        e = self.entry(43)
+        self.assertEqual((e["standing"], e["at"], e["named"], e["checked_head"]), (True, None, None, h1))
+        self.assertIn("人の判断 利用者の既定の承認", out)
+
     def test_one_queue_is_one_repository(self) -> None:
         w1, _ = self.make_pr(41)
         w2, _ = self.make_pr(42, DOT)

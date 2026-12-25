@@ -325,6 +325,12 @@ jobs:
       - name: Product Release の識別の確かめ
         run: python scripts/ci/test_release_identity.py
 
+      # **配布物の束を Core の GitHub の Release から取って照らす道具そのもの**（#681）。
+      # 取った物を名前に頼らず sha256 で束の中の道に戻し、 照らしに落ちたら何も置かずに止まることを、
+      # 手元の dir を Release の代わりにして確かめる（GitHub に出ない。 gh は命令の並びだけを偽物で見る）。
+      - name: 配布物の束を Release から取る道具
+        run: python scripts/ci/test_release_bundle.py
+
       # **VERSION の形。** Release の版（X.Y.Z）と開発の版（X.Y.Z.devN）だけを許す。
       - name: VERSION の形
         run: python scripts/ci/test_version_format.py

@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""`release_bundle.py` が、 Core の GitHub の Release の物を名前に頼らず sha256 で束に戻し、 照らしに落ちたら何も置かずに
+止まることを確かめる（#681。 development-docs#621 の 621-3-a・621-4-a・621-6-a・621-7-a）。
+
+GitHub に出ない。 Release の代わりに手元の dir（`--from-dir`）か、 その dir を読む偽の Release（下書き・物の状態を
+差し替える）を渡す。 gh を呼ぶ所は、 命令の並びだけを偽の `subprocess.run` で確かめる。 大きさと数の限りは、 小さい値を
+差し込んで確かめる（大きなファイルを作らない）。 作る物は一時の dir の中だけ。
+
+    fetch:  値が無い・違う・余分な物・足りない物・名前の替わった物・同じ sha256 の行・道の崩れた物・置き場が既にある
+            （同じ・違う）・両方の置き場・前の名前の置き場の版・下書き・状態・空の物・限り・取る間の替わり・置いた後の権限・
+            道を出さない
+    verify: 記録と同じ・記録と違う・物の数・下書き・状態・空の物・どこにも置かない（落ちても）
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# 流す人の環境の GIT_ で始まる変数を外す（test_release_identity.py と同じ。 MirumeAI/.github#289）
+for _name in [n for n in os.environ if n.startswith("GIT_")]:
+    os.environ.pop(_name, None)
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import release_bundle as rb  # noqa: E402
+
+mv = rb.mv
+FAKE_ID = "zzfakecaseidentifier"  # 案件の名前の代わり（実在しない語）
+IA, PDM = "gdm_inspection_engine", "gdm_inspection"
+TAG = "v0.27.0"
+COMMIT = {IA: "1" * 40, PDM: "3" * 40}
+TAG_OBJECT = {IA: "2" * 40, PDM: "4" * 40}
+GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def wheel_name(key: str, version: str) -> str:
+    if key == IA:
+        return f"mirumeai_gdm_inspection_engine-{version}-py3-none-any.whl"
+    return f"mirumeai_gdm_inspection-{version}-cp312-cp312-linux_x86_64.whl"
+
+
+def bundle_files(key: str = IA, tag: str = TAG) -> dict:
+    """束の中の道 → 中身（`SHA256SUMS`・`release.json` のほか）。 dir を持ち、 名前に `+` のある wheel を含む。"""
+    files = {f"wheelhouse/{wheel_name(key, tag[1:])}": f"core wheel {key}".encode(),
+             "wheelhouse/torch-2.3.1+cu121-cp312-cp312-linux_x86_64.whl": b"torch bytes",
+             "configs.template/a/b.yaml": b"x: 1\n",
+             "contract/c-0.27.0-py3-none-any.whl": b"contract wheel"}
+    if key == IA:
+        files["requirements-web.lock"] = b"web lock\n"
+        files["requirements-guard.lock"] = b"guard lock\n"
+    return files
+
+
+def sums_text(files: dict) -> bytes:
+    return "".join(f"{sha(data)}  {rel}\n" for rel, data in sorted(files.items())).encode("utf-8")
+
+
+def record_for(key: str, tag: str, files: dict, sums: bytes) -> dict:
+    wheel = wheel_name(key, tag[1:])
+    return {"schema_version": 1, "product": mv.CORES[key].lower(), "version": tag[1:], "tag": tag,
+            "tag_object": TAG_OBJECT[key], "commit": COMMIT[key], "wheel": wheel,
+            "wheel_sha256": sha(files[f"wheelhouse/{wheel}"]), "sha256sums_sha256": sha(sums), "files": len(files)}
+
+
+def make_bundle(top: Path, key: str = IA, tag: str = TAG, files: "dict | None" = None, edit=None) -> dict:
+    """束（`SHA256SUMS`・`release.json` と中身）を top に作り、 release.json の中身を返す。 edit は release.json を変える。"""
+    files = bundle_files(key, tag) if files is None else files
+    for rel, data in files.items():
+        (top / rel).parent.mkdir(parents=True, exist_ok=True)
+        (top / rel).write_bytes(data)
+    sums = sums_text(files)
+    (top / "SHA256SUMS").write_bytes(sums)
+    rec = record_for(key, tag, files, sums)
+    if edit:
+        edit(rec)
+    (top / "release.json").write_text(json.dumps(rec), encoding="utf-8")
+    return rec
+
+
+def to_assets(bundle: Path, out: Path, name=rb.upload_name) -> Path:
+    """束を、 Release に載る形（写した名前の物と、 そのままの名前の SHA256SUMS・release.json）の平らな dir に写す。"""
+    out.mkdir()
+    for _sha, rel in rb.sums_lines((bundle / "SHA256SUMS").read_bytes()):
+        shutil.copyfile(bundle / rel, out / name(rel))
+    for special in ("SHA256SUMS", "release.json"):
+        shutil.copyfile(bundle / special, out / special)
+    return out
+
+
+def versions_text(recs: dict, drop: "tuple[str, str] | None" = None) -> str:
+    """versions.yaml（形の版 3）。 drop=(Core の鍵, 欄) の欄を書かない。"""
+    lines = ["schema_version: 3"]
+    for key in (IA, PDM):
+        rec = recs[key]
+        lines.append(f"{key}:")
+        for field, value in (("repository", f"MirumeAI/{mv.CORES[key]}"), ("tag", rec["tag"]), ("commit", rec["commit"]),
+                             ("sha256sums_sha256", rec["sha256sums_sha256"]), ("wheel_sha256", rec["wheel_sha256"])):
+            if drop != (key, field):
+                lines.append(f"  {field}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def tree_of(top: Path) -> dict:
+    """dir の中の道 → 中身（dir は None）。"""
+    return {p.relative_to(top).as_posix(): (None if p.is_dir() else p.read_bytes()) for p in sorted(top.rglob("*"))}
+
+
+def run(argv: list) -> "tuple[int, str]":
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = rb.main(argv)
+        except SystemExit as e:
+            code = e.code
+    return code, out.getvalue() + err.getvalue()
+
+
+class FakeRelease(rb.DirRelease):
+    """手元の dir を読み、 Release の一覧（下書き・物の状態・大きさ）を差し替えられる偽の Release。 取った回数を数える。"""
+
+    def __init__(self, src: Path, tag: str, edit=None) -> None:
+        super().__init__(src, tag)
+        self.edit = edit
+        self.downloads = 0
+
+    def meta(self) -> object:
+        data = super().meta()
+        if self.edit:
+            self.edit(data)
+        return data
+
+    def download(self, dest: Path) -> None:
+        self.downloads += 1
+        super().download(dest)
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.addCleanup(rb.thaw, Path(self.td.name))       # 権限を外した置き場を消せるように（後に登録した物が先に回る）
+        self.root = Path(self.td.name)
+        old = os.umask(0)                                   # 作る物の権限を流す人の umask に頼らずに確かめる
+        self.addCleanup(os.umask, old)
+        self.bundles = {}
+        self.recs = {}
+        for key in (IA, PDM):
+            top = self.root / f"bundle-{key}"
+            top.mkdir()
+            self.recs[key] = make_bundle(top, key)
+            self.bundles[key] = top
+
+    def assets(self, key: str = IA, name=rb.upload_name, label: str = "") -> Path:
+        return to_assets(self.bundles[key], self.root / f"assets-{key}{label}", name)
+
+
+class NameAndMatchTest(Base):
+    """名前の写し方と、 sha256 で道に戻す照らし（#684 と同じ 1 つの実装）。"""
+
+    def got(self, top: Path) -> dict:
+        return rb.collect(top)
+
+    def test_names_are_written_with_letters_digits_and_three_marks(self) -> None:
+        self.assertEqual(rb.upload_name("wheelhouse/torch-2.3.1+cu121-cp312-cp312-linux_x86_64.whl"),
+                         "wheelhouse.torch-2.3.1.cu121-cp312-cp312-linux_x86_64.whl")
+        self.assertEqual(rb.upload_name("configs.template/a/b.yaml"), "configs.template.a.b.yaml")
+        self.assertEqual(rb.upload_name("a/.b"), "a..b")
+        for rel in ("_x", "x-", ".b", "x/", "日本"):
+            with self.subTest(rel=rel), self.assertRaises(rb.Fail):
+                rb.upload_name(rel)
+
+    def test_renamed_assets_go_back_to_their_paths_by_sha256(self) -> None:
+        names = {}
+        top = self.assets(name=lambda rel: names.setdefault(rel, f"renamed-{len(names)}.bin"))
+        m = rb.match_assets(self.got(top), self.recs[IA]["sha256sums_sha256"])
+        self.assertEqual(m.renamed, len(names))
+        self.assertEqual(m.pairs, {rel: names[rel] for rel in names})
+        m = rb.match_assets(self.got(self.assets(label="-same")), self.recs[IA]["sha256sums_sha256"])
+        self.assertEqual(m.renamed, 0)
+
+    def test_the_sums_must_be_the_anchor(self) -> None:
+        with self.assertRaisesRegex(rb.Fail, "照らす値"):
+            rb.match_assets(self.got(self.assets()), "0" * 64)
+
+    def test_both_named_assets_are_needed(self) -> None:
+        for special in ("SHA256SUMS", "release.json"):
+            with self.subTest(special=special):
+                top = self.assets(label=special)
+                (top / special).unlink()
+                with self.assertRaisesRegex(rb.Fail, "名前で取る物"):
+                    rb.match_assets(self.got(top), self.recs[IA]["sha256sums_sha256"])
+
+    def test_stray_missing_and_surplus_assets_are_counted(self) -> None:
+        top = self.assets(label="stray")
+        (top / "stray.bin").write_bytes(b"not in the sums")
+        with self.assertRaisesRegex(rb.Fail, "どの行にも無い sha256 の物 1 個・足りない物 0 個・余る物 0 個"):
+            rb.match_assets(self.got(top), self.recs[IA]["sha256sums_sha256"])
+        top = self.assets(label="short")
+        (top / "configs.template.a.b.yaml").unlink()
+        with self.assertRaisesRegex(rb.Fail, "どの行にも無い sha256 の物 0 個・足りない物 1 個・余る物 0 個"):
+            rb.match_assets(self.got(top), self.recs[IA]["sha256sums_sha256"])
+        top = self.assets(label="over")
+        shutil.copyfile(top / "configs.template.a.b.yaml", top / "copy.yaml")
+        with self.assertRaisesRegex(rb.Fail, "どの行にも無い sha256 の物 0 個・足りない物 0 個・余る物 1 個"):
+            rb.match_assets(self.got(top), self.recs[IA]["sha256sums_sha256"])
+
+    def test_lines_with_the_same_sha256_need_as_many_assets(self) -> None:
+        files = {**bundle_files(), "contract/dup1.txt": b"same", "contract/dup2.txt": b"same"}
+        top = self.root / "dup"
+        top.mkdir()
+        rec = make_bundle(top, files=files)
+        assets = to_assets(top, self.root / "dup-assets")
+        m = rb.match_assets(self.got(assets), rec["sha256sums_sha256"])
+        self.assertEqual({m.pairs["contract/dup1.txt"], m.pairs["contract/dup2.txt"]},
+                         {"contract.dup1.txt", "contract.dup2.txt"})
+        self.assertEqual(m.renamed, 0)
+        (assets / "contract.dup2.txt").unlink()
+        with self.assertRaisesRegex(rb.Fail, "足りない物 1 個"):
+            rb.match_assets(self.got(assets), rec["sha256sums_sha256"])
+        shutil.copyfile(assets / "contract.dup1.txt", assets / "a.txt")
+        shutil.copyfile(assets / "contract.dup1.txt", assets / "b.txt")
+        with self.assertRaisesRegex(rb.Fail, "余る物 1 個"):
+            rb.match_assets(self.got(assets), rec["sha256sums_sha256"])
+
+    def test_broken_paths_in_the_sums_are_refused(self) -> None:
+        for bad in ("../evil", "/abs/evil", "a//evil", "./evil", "a/./evil", "a\\evil", "release.json", "SHA256SUMS"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(rb.Fail, "行目の形が違う"):
+                rb.sums_lines(f"{'0' * 64}  {bad}\n".encode())
+        with self.assertRaisesRegex(rb.Fail, "行目の形が違う"):
+            rb.sums_lines(f"{'0' * 64}  a\n{'1' * 64}  a\n".encode())
+        with self.assertRaisesRegex(rb.Fail, "行が無い"):
+            rb.sums_lines(b"\n")
+
+
+class FetchTest(Base):
+    """案件のフォルダの wheelhouse/ に置く形（fetch）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.case = self.root / f"{FAKE_ID}-case"
+        self.repo = self.case / f"customer-{FAKE_ID}"
+        self.repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=GIT_ENV, capture_output=True)
+        self.write_versions()
+
+    def write_versions(self, drop=None, recs=None) -> None:
+        (self.repo / "versions.yaml").write_text(versions_text(recs or self.recs, drop), encoding="utf-8")
+
+    def fetch(self, *extra: str, source=None) -> "tuple[int, str]":
+        argv = ["fetch", "--repo", str(self.repo), *extra]
+        if source is None:
+            return run(argv)
+        with mock.patch.object(rb, "open_source", lambda a, key, tag: source[key] if isinstance(source, dict) else source):
+            return run(argv)
+
+    def placed(self, key: str = IA, place: "str | None" = None) -> Path:
+        return self.case / "wheelhouse" / (place or mv.BUNDLE_DIRS[key][0]) / TAG
+
+    def assert_nothing_placed(self, out: str) -> None:
+        self.assertFalse((self.case / "wheelhouse").exists(), out)
+
+    def test_it_places_the_checked_bundle_and_removes_write_and_others(self) -> None:
+        code, out = self.fetch("--core", IA, "--from-dir", str(self.assets()))
+        self.assertEqual(code, 0, out)
+        dest = self.placed()
+        self.assertEqual(tree_of(dest), tree_of(self.bundles[IA]))
+        for path in [dest, *dest.rglob("*")]:
+            mode = stat.S_IMODE(os.lstat(path).st_mode)
+            self.assertEqual(mode & 0o222, 0, path.name)    # 書き込みの権限を外した
+            self.assertEqual(mode & 0o007, 0, path.name)    # others の権限を外した
+            self.assertTrue(mode & 0o400, path.name)
+        self.assertEqual(sorted(p.name for p in (self.case / "wheelhouse").iterdir()), ["gdm-inspection-engine"])
+        self.assertIn(f"SHA256SUMS の sha256 {self.recs[IA]['sha256sums_sha256']}", out)
+        self.assertIn("名前が写し方と違う物 0 個", out)
+        self.assertIn("OK:", out)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertNotIn(str(self.root), out)
+
+    def test_both_cores_are_fetched_by_default(self) -> None:
+        src = {key: FakeRelease(self.assets(key), TAG) for key in (IA, PDM)}
+        code, out = self.fetch(source=src)
+        self.assertEqual(code, 0, out)
+        for key in (IA, PDM):
+            self.assertEqual(tree_of(self.placed(key)), tree_of(self.bundles[key]))
+
+    def test_renamed_assets_are_placed_by_sha256_and_counted(self) -> None:
+        names = {}
+        top = self.assets(name=lambda rel: names.setdefault(rel, f"asset{len(names)}.bin"))
+        code, out = self.fetch("--core", IA, "--from-dir", str(top))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(tree_of(self.placed()), tree_of(self.bundles[IA]))
+        self.assertIn(f"名前が写し方と違う物 {len(names)} 個", out)
+
+    def test_a_missing_value_stops_before_reading_the_release(self) -> None:
+        for field in ("tag", "commit", "sha256sums_sha256", "wheel_sha256"):
+            with self.subTest(field=field):
+                self.write_versions(drop=(IA, field))
+                src = FakeRelease(self.assets(label=field), TAG)
+                with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+                    code, out = run(["fetch", "--repo", str(self.repo), "--core", IA])
+                self.assertEqual(code, 1, out)
+                self.assertIn(field, out)
+                self.assertEqual(src.downloads, 0)
+                self.assert_nothing_placed(out)
+
+    def test_wrong_values_place_nothing(self) -> None:
+        cases = {
+            "sums": lambda r: r.update(sha256sums_sha256="0" * 64),
+            "commit": lambda r: r.update(commit="9" * 40),
+            "wheel": lambda r: r.update(wheel_sha256="0" * 64),
+            "tag": lambda r: r.update(tag="v0.28.0"),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label=label):
+                recs = {key: dict(rec) for key, rec in self.recs.items()}
+                edit(recs[IA])
+                self.write_versions(recs=recs)
+                code, out = self.fetch("--core", IA, "--from-dir", str(self.assets(label=label)))
+                self.assertEqual(code, 1, out)
+                self.assert_nothing_placed(out)
+                self.assertNotIn(FAKE_ID, out)
+
+    def test_a_release_json_that_differs_places_nothing(self) -> None:
+        top = self.root / "other"
+        top.mkdir()
+        rec = make_bundle(top, edit=lambda r: r.update(commit="9" * 40))
+        recs = {**self.recs, IA: rec}
+        self.write_versions(recs={**recs, IA: {**rec, "commit": COMMIT[IA]}})
+        real, moved = os.rename, []
+
+        def rename(src, dst, *args, **kw):
+            moved.append(Path(dst))
+            return real(src, dst, *args, **kw)
+
+        with mock.patch.object(rb.os, "rename", rename):
+            code, out = self.fetch("--core", IA, "--from-dir", str(to_assets(top, self.root / "other-assets")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("release.json", out)
+        self.assertTrue(moved)                                   # 一時の置き場には並べた
+        self.assertNotIn(self.placed(), moved)                   # 置き場へは名前を替えていない（置く前に照らした）
+        self.assert_nothing_placed(out)
+        self.assertNotIn(FAKE_ID, out)
+
+    def test_a_link_among_the_assets_places_nothing(self) -> None:
+        top = self.assets(label="link")
+        os.symlink(top / "requirements-web.lock", top / "link.lock")
+        code, out = self.fetch("--core", IA, "--from-dir", str(top))
+        self.assertEqual(code, 1, out)
+        self.assertIn("普通のファイルでない物", out)
+        self.assert_nothing_placed(out)
+
+    def test_a_linked_wheelhouse_is_not_written(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (self.case / "wheelhouse").symlink_to(elsewhere)
+        code, out = self.fetch("--core", IA, "--from-dir", str(self.assets()))
+        self.assertEqual(code, 1, out)
+        self.assertIn("リンク", out)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_the_repo_must_be_inside_the_case(self) -> None:
+        shutil.rmtree(self.repo / ".git")
+        outside = self.root / "outside.git"
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", str(outside), str(self.repo)], check=True,
+                       env=GIT_ENV, capture_output=True)
+        with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+            code, out = self.fetch("--core", IA)
+        self.assertEqual(code, 1, out)
+        self.assert_nothing_placed(out)
+        self.assertNotIn(FAKE_ID, out)
+
+    def test_extra_and_missing_assets_place_nothing(self) -> None:
+        top = self.assets(label="extra")
+        (top / "extra.bin").write_bytes(b"extra")
+        code, out = self.fetch("--core", IA, "--from-dir", str(top))
+        self.assertEqual(code, 1, out)
+        self.assertIn("どの行にも無い sha256 の物 1 個", out)
+        self.assert_nothing_placed(out)
+        top = self.assets(label="missing")
+        (top / "requirements-web.lock").unlink()
+        code, out = self.fetch("--core", IA, "--from-dir", str(top))
+        self.assertEqual(code, 1, out)
+        self.assertIn("足りない物 1 個", out)
+        self.assert_nothing_placed(out)
+
+    def test_a_broken_path_places_nothing_anywhere(self) -> None:
+        files = bundle_files()
+        top = self.root / "broken"
+        top.mkdir()
+        for rel, data in files.items():
+            (top / rb.upload_name(rel)).write_bytes(data)
+        (top / "evil").write_bytes(b"evil")
+        sums = sums_text(files) + f"{sha(b'evil')}  ../evil\n".encode()
+        (top / "SHA256SUMS").write_bytes(sums)
+        rec = record_for(IA, TAG, files, sums)
+        (top / "release.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.write_versions(recs={**self.recs, IA: rec})
+        code, out = self.fetch("--core", IA, "--from-dir", str(top))
+        self.assertEqual(code, 1, out)
+        self.assertIn("行目の形が違う", out)
+        self.assert_nothing_placed(out)
+        self.assertFalse((self.case / "evil").exists())
+
+    def test_an_existing_place_is_only_checked(self) -> None:
+        dest = self.placed()
+        shutil.copytree(self.bundles[IA], dest)
+        before = tree_of(dest)
+        with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+            code, out = self.fetch("--core", IA)
+        self.assertEqual(code, 0, out)
+        self.assertIn("既にあり", out)
+        self.assertEqual(tree_of(dest), before)
+        (dest / "configs.template" / "a" / "b.yaml").write_bytes(b"x: 2\n")
+        before = tree_of(dest)
+        with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+            code, out = self.fetch("--core", IA)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(tree_of(dest), before)
+        self.assertNotIn(FAKE_ID, out)
+
+    def test_both_places_stop(self) -> None:
+        for place in mv.BUNDLE_DIRS[IA]:
+            shutil.copytree(self.bundles[IA], self.placed(place=place))
+        with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+            code, out = self.fetch("--core", IA)
+        self.assertEqual(code, 1, out)
+        self.assertIn("両方", out)
+
+    def test_a_version_of_the_former_places_is_not_placed(self) -> None:
+        top = self.root / "old"
+        top.mkdir()
+        rec = make_bundle(top, tag="v0.10.0")
+        self.write_versions(recs={**self.recs, IA: rec})
+        with mock.patch.object(rb, "open_source", side_effect=AssertionError("Release を読んだ")):
+            code, out = self.fetch("--core", IA)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の名前の置き場の版", out)
+        self.assert_nothing_placed(out)
+
+    def test_a_draft_an_open_or_an_empty_asset_stops_before_downloading(self) -> None:
+        def state(m):
+            m["assets"][0]["state"] = "open"
+
+        def empty(m):
+            m["assets"][0]["size"] = 0
+
+        cases = {"draft": lambda m: m.update(isDraft=True), "unknown draft": lambda m: m.pop("isDraft"),
+                 "state": state, "empty": empty, "tag": lambda m: m.update(tagName="v0.26.0"),
+                 "no assets": lambda m: m.update(assets=[])}
+        for label, edit in cases.items():
+            with self.subTest(label=label):
+                src = FakeRelease(self.assets(label=label.replace(" ", "-")), TAG, edit)
+                code, out = self.fetch("--core", IA, source=src)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(src.downloads, 0)
+                self.assert_nothing_placed(out)
+
+    def test_the_limits_stop_before_downloading(self) -> None:
+        src = FakeRelease(self.assets(label="size"), TAG)
+        biggest = max(x["size"] for x in src.meta()["assets"])
+        with mock.patch.object(rb, "MAX_SIZE", biggest):
+            code, out = self.fetch("--core", IA, source=src)
+        self.assertEqual(code, 1, out)
+        self.assertIn("限りの大きさ", out)
+        with mock.patch.object(rb, "MAX_SIZE", biggest + 1):
+            code, out = self.fetch("--core", IA, source=FakeRelease(self.assets(label="size-ok"), TAG))
+        self.assertEqual(code, 0, out)
+        remove = self.placed()
+        rb.remove(remove)
+        n = len(src.meta()["assets"])
+        with mock.patch.object(rb, "MAX_COUNT", n - 1):
+            code, out = self.fetch("--core", IA, source=src)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"限りの {n - 1} 個", out)
+        self.assertEqual(src.downloads, 0)
+        with mock.patch.object(rb, "MAX_COUNT", n):
+            code, out = self.fetch("--core", IA, source=FakeRelease(self.assets(label="count-ok"), TAG))
+        self.assertEqual(code, 0, out)
+
+    def test_assets_that_change_while_downloading_place_nothing(self) -> None:
+        src = FakeRelease(self.assets(label="change"), TAG)
+        meta = src.meta()
+
+        def grown(dest: Path) -> None:
+            rb.DirRelease.download(src, dest)
+            (dest / "late.bin").write_bytes(b"late")
+
+        with mock.patch.object(src, "meta", lambda: meta), mock.patch.object(src, "download", grown):
+            code, out = self.fetch("--core", IA, source=src)
+        self.assertEqual(code, 1, out)
+        self.assertIn("取る前に読んだ", out)
+        self.assert_nothing_placed(out)
+
+    def test_a_failed_check_at_the_place_removes_what_was_placed(self) -> None:
+        real = mv.release_side
+        calls = []
+
+        def second_fails(case, key, sel):
+            calls.append(case)
+            if len(calls) == 2:
+                raise mv.Stop(f"置いた所の照らしに落ちた: {case}")
+            return real(case, key, sel)
+
+        with mock.patch.object(mv, "release_side", second_fails):
+            code, out = self.fetch("--core", IA, "--from-dir", str(self.assets()))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(calls[1], self.case)
+        self.assert_nothing_placed(out)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertIn("<案件のフォルダ>", out)
+
+    def test_from_dir_needs_one_core(self) -> None:
+        code, out = self.fetch("--from-dir", str(self.assets()))
+        self.assertEqual(code, 2, out)
+
+
+class VerifyTest(Base):
+    """載せた後に取り直して記録と照らす形（verify。 どこにも置かない）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.records = self.root / "releases"
+        self.records.mkdir()
+        self.record = self.records / f"{TAG}.json"
+        self.write_record(dict(self.recs[IA], storage=f"wheelhouse/gdm-inspection-engine/{TAG}/"))
+        self.work = self.root / "work"
+        self.work.mkdir()
+
+    def write_record(self, rec: dict) -> None:
+        self.record.write_text(json.dumps(rec), encoding="utf-8")
+
+    def verify(self, *extra: str, source=None) -> "tuple[int, str]":
+        argv = ["verify", "--core", IA, "--tag", TAG, "--record", str(self.record), "--work", str(self.work), *extra]
+        if source is None:
+            return run(argv)
+        with mock.patch.object(rb, "open_source", lambda a, key, tag: source):
+            return run(argv)
+
+    def assert_left_nothing(self) -> None:
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_the_release_that_matches_the_record_passes_and_nothing_is_kept(self) -> None:
+        code, out = self.verify("--from-dir", str(self.assets()))
+        self.assertEqual(code, 0, out)
+        n = self.recs[IA]["files"] + 2
+        self.assertIn(f"tag={TAG}\nassets={n}\nsha256sums_sha256={self.recs[IA]['sha256sums_sha256']}\nrenamed=0\n", out)
+        self.assertIn("OK:", out)
+        self.assert_left_nothing()
+        self.assertNotIn(str(self.root), out)
+
+    def test_a_release_json_that_differs_from_the_record_fails(self) -> None:
+        for key, value in (("tag_object", "9" * 40), ("files", True), ("wheel", "x.whl")):
+            with self.subTest(key=key):
+                top = self.root / f"other-{key}"
+                top.mkdir()
+                make_bundle(top, edit=lambda r: r.update({key: value}))
+                code, out = self.verify("--from-dir", str(to_assets(top, self.root / f"other-assets-{key}")))
+                self.assertEqual(code, 1, out)
+                self.assertIn(key, out)
+                self.assert_left_nothing()
+
+    def test_the_record_values_are_the_anchor(self) -> None:
+        cases = {"sha256sums_sha256": "0" * 64, "wheel_sha256": "0" * 64}
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                self.write_record(dict(self.recs[IA], **{key: value}))
+                code, out = self.verify("--from-dir", str(self.assets(label=key)))
+                self.assertEqual(code, 1, out)
+                self.assert_left_nothing()
+        self.write_record(dict(self.recs[IA], files=self.recs[IA]["files"] + 1))
+        src = FakeRelease(self.assets(label="files"), TAG)
+        code, out = self.verify(source=src)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Release の物の数", out)
+        self.assertEqual(src.downloads, 0)                       # 数は取る前に照らす
+        self.write_record({k: v for k, v in self.recs[IA].items() if k != "wheel_sha256"})
+        code, out = self.verify("--from-dir", str(self.assets(label="no-wheel")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("記録に配布物", out)
+
+    def test_the_wheel_line_must_have_the_wheel_sha256(self) -> None:
+        top = self.root / "wheel-line"
+        top.mkdir()
+        rec = make_bundle(top, edit=lambda r: r.update(wheel_sha256="0" * 64))   # release.json と記録は同じ値で、 行と違う
+        self.write_record(rec)
+        code, out = self.verify("--from-dir", str(to_assets(top, self.root / "wheel-line-assets")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("本体の wheel の行", out)
+        self.assert_left_nothing()
+
+    def test_values_of_another_type_differ(self) -> None:
+        files = {f"wheelhouse/{wheel_name(IA, TAG[1:])}": b"only the wheel"}
+        top = self.root / "one"
+        top.mkdir()
+        rec = make_bundle(top, files=files)
+        self.assertEqual(rec["files"], 1)
+        self.write_record(rec)
+        other = self.root / "one-bool"
+        other.mkdir()
+        make_bundle(other, files=files, edit=lambda r: r.update(files=True))
+        sums = (top / "SHA256SUMS").read_bytes()
+        self.assertEqual((other / "SHA256SUMS").read_bytes(), sums)
+        code, out = self.verify("--from-dir", str(to_assets(other, self.root / "one-bool-assets")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("files", out)
+        code, out = self.verify("--from-dir", str(to_assets(top, self.root / "one-assets")))
+        self.assertEqual(code, 0, out)
+
+    def test_extra_assets_fail_even_with_the_same_count(self) -> None:
+        top = self.assets(label="swap")
+        (top / "configs.template.a.b.yaml").unlink()
+        (top / "other.bin").write_bytes(b"other")
+        code, out = self.verify("--from-dir", str(top))
+        self.assertEqual(code, 1, out)
+        self.assertIn("どの行にも無い sha256 の物 1 個・足りない物 1 個", out)
+        self.assert_left_nothing()
+
+    def test_a_draft_an_open_or_an_empty_asset_fails(self) -> None:
+        def state(m):
+            m["assets"][-1]["state"] = "starter"
+
+        def empty(m):
+            m["assets"][-1]["size"] = 0
+
+        for label, edit in {"draft": lambda m: m.update(isDraft=True), "state": state, "empty": empty}.items():
+            with self.subTest(label=label):
+                src = FakeRelease(self.assets(label=label), TAG, edit)
+                code, out = self.verify(source=src)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(src.downloads, 0)
+
+    def test_the_tag_must_be_the_record(self) -> None:
+        code, out = run(["verify", "--core", IA, "--tag", "v0.26.0", "--record", str(self.record),
+                         "--from-dir", str(self.assets())])
+        self.assertEqual(code, 1, out)
+        code, out = run(["verify", "--core", IA, "--tag", "0.27.0", "--record", str(self.record),
+                         "--from-dir", str(self.assets(label="2"))])
+        self.assertEqual(code, 2, out)
+
+
+class PinsTest(Base):
+    """versions.yaml を make_venvs.py の --release と同じに読む。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+
+    def test_the_pins_are_the_same_as_make_venvs(self) -> None:
+        (self.repo / "versions.yaml").write_text(versions_text(self.recs), encoding="utf-8")
+        self.assertEqual(rb.pins(self.repo, (IA, PDM)), mv.release_pins(self.repo))
+        for drop in ((IA, "sha256sums_sha256"), (PDM, "wheel_sha256"), (IA, "tag")):
+            with self.subTest(drop=drop):
+                (self.repo / "versions.yaml").write_text(versions_text(self.recs, drop), encoding="utf-8")
+                with self.assertRaises(mv.Stop):
+                    mv.release_pins(self.repo)
+                with self.assertRaises(rb.Fail):
+                    rb.pins(self.repo, (IA, PDM))
+        (self.repo / "versions.yaml").write_text(versions_text(self.recs).replace("schema_version: 3", "schema_version: 2"),
+                                                 encoding="utf-8")
+        with self.assertRaises(mv.Stop):
+            rb.pins(self.repo, (IA,))
+        # strict の読み方は受けるが、 撮像側の起動の土台が断る形（引用符で囲んだ値。 MirumeAI/.github#538）も同じに断る
+        quoted = versions_text(self.recs).replace(f"  tag: {TAG}", f'  tag: "{TAG}"', 1)
+        (self.repo / "versions.yaml").write_text(quoted, encoding="utf-8")
+        with self.assertRaises(mv.Stop):
+            mv.release_pins(self.repo)
+        with self.assertRaises(mv.Stop):
+            rb.pins(self.repo, (IA,))
+
+
+class GhTest(Base):
+    """gh を呼ぶのは、 読む 2 つの命令だけ（書かない）。"""
+
+    def test_only_view_and_download_are_run(self) -> None:
+        records = self.root / "releases"
+        records.mkdir()
+        (records / f"{TAG}.json").write_text(json.dumps(self.recs[IA]), encoding="utf-8")
+        assets = self.assets()
+        meta = json.dumps(rb.DirRelease(assets, TAG).meta())
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append(list(argv))
+            if argv[2] == "download":
+                rb.DirRelease(assets, TAG).download(Path(argv[argv.index("--dir") + 1]))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, meta, "")
+
+        work = self.root / "work"
+        work.mkdir()
+        with mock.patch.object(rb.subprocess, "run", fake_run):
+            code, out = run(["verify", "--core", IA, "--tag", TAG, "--record", str(records / f"{TAG}.json"),
+                             "--work", str(work), "--gh", "gh-x"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ["gh-x", "release", "view", TAG, "--repo", "MirumeAI/GDM-inspection-engine",
+                                    "--json", "tagName,isDraft,assets"])
+        self.assertEqual(calls[1][:6], ["gh-x", "release", "download", TAG, "--repo", "MirumeAI/GDM-inspection-engine"])
+        self.assertEqual(calls[1][6], "--dir")
+        self.assertEqual(list(work.iterdir()), [])
+
+    def test_a_failing_gh_stops(self) -> None:
+        with mock.patch.object(rb.subprocess, "run",
+                               lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "HTTP 404")):
+            with self.assertRaisesRegex(rb.Fail, "読めない"):
+                rb.GhRelease("gh", "MirumeAI/GDM-inspection", TAG).meta()
+            with self.assertRaisesRegex(rb.Fail, "取れない"):
+                rb.GhRelease("gh", "MirumeAI/GDM-inspection", TAG).download(self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

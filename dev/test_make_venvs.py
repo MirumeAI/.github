@@ -2811,8 +2811,8 @@ class FakeTryRun(FakeRun):
                         dist, version = url.rsplit("/", 1)[1].split("-")[:2]
                         got[MV.normalize(dist)] = {"version": version, "direct_url": {"url": url, "archive_info": {}}}
                     m = re.match(r"([A-Za-z0-9._-]+)==(\S+)", line.strip())
-                    if m and MV.normalize(m.group(1)) == NEW["ia_dist"]:
-                        got[NEW["ia_dist"]] = {"version": m.group(2), "direct_url": None}
+                    if m and MV.normalize(m.group(1)) in (NEW["ia_dist"], MV.GDM_CONTRACT_DIST):
+                        got[MV.normalize(m.group(1))] = {"version": m.group(2), "direct_url": None}
             else:
                 m = re.fullmatch(r"(mirumeai-gdm-inspection)\[web\]==(\S+)", cmd[-1])
                 if m:
@@ -2904,10 +2904,12 @@ class TrialCase(CaseTmp):
     def placed(self, key):
         return self.tmp / "wheelhouse" / "try" / self.name(key)
 
-    def try_bundle(self, key, tags="py3-none-any", deps=None, deps_python="3.12", deps_lock=None):
+    def try_bundle(self, key, tags="py3-none-any", deps=None, deps_python="3.12", deps_lock=None, contract=None,
+                   contract_version="2.0.0"):
         """案件のフォルダの外の試しの束（試しの束を作る道具と同じ形。 wheel の札は tags）を作り直し、 錨を返す。 deps（依存の
         wheel のファイルの名前 → 中身）を渡すと、 依存を載せた束（#642。 lock の写し〔deps_lock を渡せばその文〕・deps/・形の版 2 と
-        try.json の deps。 deps の python は deps_python）にする。"""
+        try.json の deps。 deps の python は deps_python）にする。 contract（判定側の約束の配布物の wheel の中身）を渡すと、 約束の
+        配布物を載せた束（#692。 置き場 gdm_inspection_contract/ に一覧と版 contract_version の wheel・形の版 3 と gdm_contract）にする。"""
         ia = key == NEW["ia_key"]
         bundle = self.src(key)
         if bundle.exists():
@@ -2941,6 +2943,16 @@ class TrialCase(CaseTmp):
             rec["schema_version"] = 2
             rec["deps"] = {"lock": "requirements-lock.txt", "lock_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                            "python": deps_python, "wheels": len(deps)}
+        if contract is not None:
+            name = f"mirumeai_gdm_inspection_contract-{contract_version}-py3-none-any.whl"
+            house = bundle / MV.GDM_CONTRACT_HOUSE
+            house.mkdir()
+            (house / name).write_bytes(contract)
+            sha = hashlib.sha256(contract).hexdigest()
+            (house / MV.GDM_CONTRACT_LIST_NAME).write_text(f"# 一覧\n./{MV.GDM_CONTRACT_HOUSE}/{name} --hash=sha256:{sha}\n",
+                                                           encoding="utf-8")
+            rec["schema_version"] = 3
+            rec["gdm_contract"] = {"wheel": name, "version": contract_version, "wheel_sha256": sha}
         (bundle / "README.md").write_text("# 試しの束\n", encoding="utf-8")
         (bundle / "try.json").write_text(json.dumps(rec), encoding="utf-8")
         anchor = sign(bundle)
@@ -3013,6 +3025,134 @@ class TrialCase(CaseTmp):
 
     def mark(self, name):
         return json.loads((self.tmp / ".venvs" / MV.TRY / name / MV.MARK).read_text(encoding="utf-8"))
+
+
+#: 判定側の約束の配布物の作り物の wheel の中身（#692。 偽の命令は入れないので中身は何でもよい）
+_CONTRACT_WHEEL = b"gdm-contract-wheel"
+
+
+def contract_files(data=_CONTRACT_WHEEL, version="2.0.0", listed=None):
+    """撮像側の木の約束の配布物の置き場（道 → 中身）: 一覧（listed を渡せばその文）と版 version の wheel（#692）。"""
+    name = f"mirumeai_gdm_inspection_contract-{version}-py3-none-any.whl"
+    text = listed if listed is not None else (f"# 一覧\n./{MV.GDM_CONTRACT_HOUSE}/{name} "
+                                              f"--hash=sha256:{hashlib.sha256(data).hexdigest()}\n")
+    return {f"{MV.GDM_CONTRACT_HOUSE}/{MV.GDM_CONTRACT_LIST_NAME}": text.encode("utf-8"),
+            f"{MV.GDM_CONTRACT_HOUSE}/{name}": data}
+
+
+class GdmContractTree(CaseTmp):
+    """作業ツリーの組の判定側の約束の配布物（#692。 MirumeAI/GDM-inspection-engine#1308）: 撮像側の開発の版の commit に置き場が
+    あれば、 何も作る前に照らし、 2 つの venv に作業ツリーの置き場から一覧の hash で入れ、 祖先の束の lock の同じ名前の行は使わない。
+    置き場の無い commit は今のまま。"""
+
+    shape = "plain"
+    HAVE = {"numpy": "2.2.6", "cryptography": "50.0.2", MV.GDM_CONTRACT_DIST: "2.0.0"}
+
+    def contract_case(self, files=None, bundle_contract=True):
+        """撮像側の開発の版を、 約束の配布物の置き場（files。 既定は合う物）と版を持つ lock の commit にし（versions.dev.yaml。
+        祖先の束 v1 を使う）、 開発の版の作業ツリーを置く。 bundle_contract なら、 祖先の束の 2 つの lock に約束の配布物の前の版の
+        行を書く（外して使う物）。"""
+        _, pdm = self.case(trees=False)
+        if bundle_contract:
+            row = f"{MV.GDM_CONTRACT_DIST}==1.9.0"
+            ia_bundle(self.tmp / "wheelhouse" / "ia" / "v1", self.ia_commit, web=("numpy==2.2.6", row),
+                      guard=("cryptography==50.0.2", row))
+            self.versions(ia=self.ia_commit, pdm=pdm, ia_sums=MV.check_sums(self.tmp / "wheelhouse" / "ia" / "v1"))
+        clone = self.tmp / NEW["ia_clone"]
+        (clone / NEW["lock"]).write_text(json.dumps({"pdm": {"commit": pdm, "version": "2.0.0"}}), encoding="utf-8")
+        for rel, data in (contract_files() if files is None else files).items():
+            path = clone / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.newer = commit_all(clone, "contract")
+        self.write("repo/versions.dev.yaml", f"schema_version: 1\ngdm_inspection_engine: {self.newer}\n")
+        self.ia_tree = self.tree(NEW["ia_clone"], self.newer)
+        self.tree(NEW["pdm_clone"], pdm)
+        return self.newer
+
+    def test_the_contract_of_the_engine_commit_is_installed_in_both_venvs(self):
+        self.contract_case()
+        make, made = self.runner(ia=self.newer, have=self.HAVE)
+        rc, out, err = self.main("--python", self.fake_python(), run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"判定側の約束の配布物: 撮像側の開発の版の {MV.GDM_CONTRACT_LIST} の 2.0.0", out)
+        calls = [c for r in made for c in installs(r.calls)]
+        sha = hashlib.sha256(_CONTRACT_WHEEL).hexdigest()
+        for name in MV.VENVS:
+            venv = self.tmp / ".venvs" / name
+            lock = venv / MV.GDM_CONTRACT_LOCK
+            self.assertEqual(lock.read_text(encoding="utf-8"), f"{MV.GDM_CONTRACT_DIST}==2.0.0 --hash=sha256:{sha}\n")
+            mine = [c for c in calls if c[0] == str(venv / "bin" / "python") and c[-1] == str(lock)]
+            self.assertEqual(len(mine), 1, calls)
+            for flag in ("--isolated", "--no-index", "--only-binary=:all:", "--require-hashes", "--no-deps"):
+                self.assertIn(flag, mine[0])
+            self.assertEqual(mine[0][mine[0].index("--find-links") + 1], str(self.ia_tree / MV.GDM_CONTRACT_HOUSE))
+            self.assertNotIn(MV.GDM_CONTRACT_DIST, (venv / MV.VENV_LOCKS[name]).read_text(encoding="utf-8"),
+                             "祖先の束の lock の約束の配布物の行は使わない")
+            self.assertTrue(self.mark(name)["complete"])
+        rc, out, err = self.main("--python", self.fake_python(), "--check", run=self.runner(ia=self.newer, have=self.HAVE)[0])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/web の確かめ: 合う", out)
+        have = {k: v for k, v in self.HAVE.items() if k != MV.GDM_CONTRACT_DIST}
+        rc, out, err = self.main("--python", self.fake_python(), "--check", run=self.runner(ia=self.newer, have=have)[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"撮像側の開発の版の {MV.GDM_CONTRACT_LIST} の {MV.GDM_CONTRACT_DIST}==2.0.0 が、 入っている版（無い）と違います",
+                      out)
+
+    def test_an_engine_commit_without_the_house_is_as_before(self):
+        """置き場の無い撮像側の commit は、 束の lock の約束の配布物の行をそのまま使い、 置き場から入れない。"""
+        self.contract_case(files={})
+        p = MV.plan(self.tmp, self.repo, self.fake_python(), MV.VENVS)
+        self.assertIsNone(p["contract"])
+        for name in MV.VENVS:
+            self.assertIn(MV.GDM_CONTRACT_DIST, [d for d, _, _ in p["locks"][name]])
+        make, made = self.runner(ia=self.newer, have={**self.HAVE, MV.GDM_CONTRACT_DIST: "1.9.0"})
+        rc, out, err = self.main("--python", self.fake_python(), "--only", "web", run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.tmp / ".venvs" / "web" / MV.GDM_CONTRACT_LOCK).exists())
+
+    def test_a_contract_that_does_not_check_stops_before_anything(self):
+        """置き場が照らしに外れれば、 作るときも --check でも、 何も作る前に止まる。"""
+        sha = hashlib.sha256(_CONTRACT_WHEEL).hexdigest()
+        good = contract_files()
+        wheel = f"{MV.GDM_CONTRACT_HOUSE}/mirumeai_gdm_inspection_contract-2.0.0-py3-none-any.whl"
+        cases = (
+            ("wheel の sha256", {**good, wheel: b"other"}, "の sha256 が、 gdm_inspection_contract/requirements.txt と違います"),
+            ("版", contract_files(version="1.9.0"), "の版 1.9.0 が、 gdm_inspection.lock.json の GDM の版（2.0.0）と違います"),
+            ("一覧の形", contract_files(listed=f"./{wheel} --hash=sha256:{sha}\n./{wheel} --hash=sha256:{sha}\n"),
+             "の 1 行だけを持つ形でありません"),
+            ("余分なファイル", {**good, f"{MV.GDM_CONTRACT_HOUSE}/extra.txt": b"x"}, "1 つだけの普通のファイル"),
+            ("一覧が無い", {wheel: _CONTRACT_WHEEL}, "gdm_inspection_contract/requirements.txt がありません"),
+            ("置き場がファイル", {MV.GDM_CONTRACT_HOUSE: b"x"}, "gdm_inspection_contract が dir でありません"))
+        for label, files, words in cases:
+            with self.subTest(label):
+                self.tearDown_case()
+                self.contract_case(files=files)
+                self.stops(words)
+
+    def test_a_wheel_link_in_the_commit_is_refused(self):
+        _, pdm = self.case(trees=False)
+        clone = self.tmp / NEW["ia_clone"]
+        (clone / NEW["lock"]).write_text(json.dumps({"pdm": {"commit": pdm, "version": "2.0.0"}}), encoding="utf-8")
+        files = contract_files()
+        for rel, data in files.items():
+            (clone / rel).parent.mkdir(parents=True, exist_ok=True)
+            if rel.endswith(".whl"):
+                (clone / "elsewhere.whl").write_bytes(data)
+                (clone / rel).symlink_to("../elsewhere.whl")
+            else:
+                (clone / rel).write_bytes(data)
+        newer = commit_all(clone, "link")
+        with self.assertRaisesRegex(MV.Stop, "1 つだけの普通のファイル（リンクでない）でありません"):
+            MV.tree_contract(clone, newer)
+
+    def tearDown_case(self):
+        """subTest ごとに、 一時のフォルダの中身を消して作り直す（作業ツリーの登録ごと）。"""
+        for path in list(self.tmp.iterdir()):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
 
 
 class TrialMain(TrialCase):
@@ -3364,6 +3504,107 @@ class TrialMain(TrialCase):
             MV.remove_venv(trial / "web", group)
         self.assertTrue((group / "web").exists() and (trial / "web").exists())
         self.assertEqual((MV.where(group), MV.where(trial)), (".venvs", ".venvs/try"))
+
+
+class TrialGdmContract(TrialCase):
+    """約束の配布物を載せた撮像側の試しの束（#692）: 2 つの venv に試しの束の置き場から一覧の hash で入れ、 祖先の束の lock の
+    同じ名前の行は使わない。 照らしに外れれば、 作るときも --check でも、 置かず・入れずに止まる。"""
+
+    def contract_case(self):
+        """撮像側は試しの束（約束の配布物つき）・PDM は Product Release の束。 祖先の撮像側の束の 2 つの lock に約束の配布物の
+        前の版の行を書く（外して使う物）。"""
+        self.trial_case(ia="try", pdm="release")
+        self.key = NEW["ia_key"]
+        row = f"{MV.GDM_CONTRACT_DIST}==1.9.0"
+        writable(self.ia_rel)
+        self.ia_rel = ia_bundle(self.tmp / "wheelhouse" / NEW_PLACES["ia"] / "v1.0.0", _R_IA, tag="v1.0.0", version="1.0.0",
+                                python="3.10.20", web=("numpy==2.2.6", row), guard=("cryptography==50.0.2", row))
+        rj = json.loads((self.ia_rel / "release.json").read_text(encoding="utf-8"))
+        rj["pdm"] = {"version": "2.0.0", "tag": "v2.0.0", "sha256sums_sha256": self.pdm_sums}
+        (self.ia_rel / "release.json").write_text(json.dumps(rj), encoding="utf-8")
+        self.ia_sums = MV.check_sums(self.ia_rel)
+        self.versions(ia=_R_IA, pdm=_R_PDM, ia_sums=self.ia_sums)
+        self.anchors[self.key] = self.try_bundle(self.key, contract=_CONTRACT_WHEEL)
+
+    def test_a_try_engine_with_the_contract_installs_it_in_both_venvs(self):
+        self.contract_case()
+        make, made = self.trial_runner()
+        rc, out, err = self.trial(run=make)
+        self.assertEqual(rc, 0, out + err)
+        placed = self.placed(self.key)
+        sha = hashlib.sha256(_CONTRACT_WHEEL).hexdigest()
+        calls = [c for r in made for c in installs(r.calls)]
+        for name in MV.VENVS:
+            venv = self.tmp / ".venvs" / MV.TRY / name
+            lock = venv / MV.GDM_CONTRACT_LOCK
+            self.assertEqual(lock.read_text(encoding="utf-8"), f"{MV.GDM_CONTRACT_DIST}==2.0.0 --hash=sha256:{sha}\n")
+            mine = [c for c in calls if c[0] == str(venv / "bin" / "python") and c[-1] == str(lock)]
+            self.assertEqual(len(mine), 1, calls)
+            for flag in ("--isolated", "--no-index", "--only-binary=:all:", "--require-hashes", "--no-deps"):
+                self.assertIn(flag, mine[0])
+            self.assertEqual(mine[0][mine[0].index("--find-links") + 1], str(placed / MV.GDM_CONTRACT_HOUSE))
+            self.assertNotIn(MV.GDM_CONTRACT_DIST, (venv / MV.VENV_LOCKS[name]).read_text(encoding="utf-8"),
+                             "祖先の束の lock の約束の配布物の行は使わない")
+            self.assertTrue(self.mark(name)["complete"])
+        self.assertClonesUntouched()
+        rc, out, err = self.trial("--check", try_from=False)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(".venvs/try/web の確かめ: 合う", out)
+
+    def test_the_installed_contract_must_be_the_list_version(self):
+        """入れた後の確かめ: 入っている約束の配布物の版が一覧と違えば合わない（#692）。"""
+        self.contract_case()
+        rc, out, err = self.trial("--only", "web")
+        self.assertEqual(rc, 0, out + err)
+        py = str(self.tmp / ".venvs" / MV.TRY / "web" / "bin" / "python")
+        self.cores[py][MV.GDM_CONTRACT_DIST]["version"] = "1.0.0"           # 入れた後に別の版に替わった形
+        rc, out, err = self.trial("--only", "web", "--check", try_from=False)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"撮像側の試しの束の {MV.GDM_CONTRACT_LIST} の {MV.GDM_CONTRACT_DIST}==2.0.0 が、 入っている版（1.0.0）と"
+                      "違います", out)
+
+    def test_a_contract_that_does_not_check_stops_before_placing(self):
+        self.contract_case()
+        house = self.src(self.key) / MV.GDM_CONTRACT_HOUSE
+
+        def files(change):
+            def go():
+                b = self.src(self.key)
+                writable(b)
+                change(b / MV.GDM_CONTRACT_HOUSE)
+                self.anchors[self.key] = sign(b)
+            return go
+
+        def record(change):
+            return lambda: self.edit(self.key, change)
+        wheel = house / "mirumeai_gdm_inspection_contract-2.0.0-py3-none-any.whl"
+        cases = (
+            ("記録が一覧と違う", record(lambda r: r["gdm_contract"].update(wheel_sha256="0" * 64)),
+             "の try.json の gdm_contract が、 束の gdm_inspection_contract/requirements.txt と違います"),
+            ("記録の形", record(lambda r: r["gdm_contract"].update(extra="x")), "の gdm_contract の形が違います"),
+            ("形の版", record(lambda r: r.update(schema_version=1)), "の schema_version が整数の 3 でありません"),
+            ("記録が無い", record(lambda r: (r.pop("gdm_contract"), r.update(schema_version=1))),
+             "gdm_inspection_contract/ がありますが、 try.json に gdm_contract がありません"),
+            ("wheel の中身", files(lambda h: wheel.write_bytes(b"other")), "の sha256 が、 gdm_inspection_contract/requirements.txt と違います"),
+            ("余分なファイル", files(lambda h: (h / "extra.txt").write_text("x", encoding="utf-8")), "1 つだけでありません"),
+            ("一覧の形", files(lambda h: (h / MV.GDM_CONTRACT_LIST_NAME).write_text("# 空\n", encoding="utf-8")),
+             "の 1 行だけを持つ形でありません"))
+        for label, change, words in cases:
+            with self.subTest(label):
+                self.anchors[self.key] = self.try_bundle(self.key, contract=_CONTRACT_WHEEL)
+                change()
+                self.stops_before_placing(words)
+
+    def test_the_contract_version_must_be_the_lock_version(self):
+        self.contract_case()
+        self.anchors[self.key] = self.try_bundle(self.key, contract=_CONTRACT_WHEEL, contract_version="1.9.0")
+        self.stops_before_placing("の版 1.9.0 が、 束の gdm_inspection.lock.json の GDM の版 2.0.0 と違います")
+
+    def test_only_an_engine_bundle_carries_the_contract(self):
+        self.trial_case(ia="release", pdm="try")
+        pdm = NEW["pdm_key"]
+        self.anchors[pdm] = self.try_bundle(pdm, contract=_CONTRACT_WHEEL)
+        self.stops_before_placing("の gdm_contract がありますが、 撮像側の束でありません")
 
 
 class TrialChecks(TrialCase):

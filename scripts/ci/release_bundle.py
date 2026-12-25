@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Product Release の配布物の束を、 Core の GitHub の Release から取って照らす（#681）。
+"""Product Release の配布物の束を、 Core の GitHub の Release に載せる写しを作り（#684）、 Release から取って照らす（#681）。
 
 決まりの正本は development-docs の `03_customer_development/release_and_deployment.md` の「Release の配布物」
 （「載せる形」「取る側」と「手順」の 8。 2026-12-25 の利用者の決定 621-3-a・621-4-a・621-6-a・621-7-a。
 development-docs#621）。
 
+    python3 release_bundle.py stage --core <Core の鍵> --tag vX.Y.Z --bundle <置いた束> --core-repo <Core の clone> \\
+        --records-dir <Core の releases/> --record <Core の releases/vX.Y.Z.json> \\
+        --version-source {pyproject,VERSION} --first-version X.Y.Z [--main-ref origin/main] --out <まだ無い dir>
     python3 release_bundle.py fetch --repo <顧客 Repository の clone か作業ツリー> [--core <Core の鍵>]...
     python3 release_bundle.py verify --core <Core の鍵> --tag vX.Y.Z --record <Core の releases/vX.Y.Z.json> \\
         [--work <一時の置き場を作る dir>]
@@ -16,7 +19,28 @@ development-docs#621）。
 
 載せる形（621-6-a）: Release の物は、 束の `SHA256SUMS` に載った各ファイル（束の中の道を、 英数字と `.`・`_`・`-` だけで、
 頭と終わりが英数字の名前に写した物。 `/` とほかの文字〔`+` など〕は `.` に替える。 `upload_name`）と、 そのままの名前の
-`SHA256SUMS`・`release.json` だけ。 写しを作るのは、 載せる写しを作る道具（#684）。
+`SHA256SUMS`・`release.json` だけ。 写しを作るのは stage。
+
+stage（プラットフォームのセッションが、 記録の PR の merge の後、 Release の日のうちに。 手順 8 の 1・2。 621-7-a）:
+  1. 読む物: 置いた束（正本。 読むだけで変えない）・その Core の記録の dir と、 その中のこの版の記録（Core の clone の
+     `--main-ref` の木の `releases/vX.Y.Z.json` とバイトまで同じでなければ止める）・Core の clone（識別の確かめ）
+  2. 作る前に束を照らす（どれかに落ちたら何も作らない。 `check_bundle`）: make_venvs.py の --release と同じ束の照らし
+     （`release_sums`。 行の形・道・リンク・余分な物・各ファイルの sha256・撮像側の 2 つの lock・判定側の本体の wheel）・
+     取る側と同じ道の決まり・載った物を持たない dir が無い・`SHA256SUMS` の sha256 と行の数が記録の `sha256sums_sha256`・
+     `files` と同じ・`release.json` の `version`・`tag`・`tag_object`・`commit`・`wheel`・`wheel_sha256`・
+     `sha256sums_sha256`・`files` が記録と同じ・本体の wheel の行が記録の `wheel_sha256`
+  3. 名前を写す（`upload_names`）: 写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json`
+     と同じになる・頭か終わりが英数字にならない物があれば、 何も作らない
+  4. 限り（`check_limits`。 621-4-a）: 載せる物が 1000 個まで・各ファイルが 2 GiB 未満。 空の物は取る側が落とすので、
+     載せずに止める
+  5. 出力の dir（まだ無い dir。 本人だけが読み書きできる形で作る）に、 確かめの道具（`release_identity_check.py check`
+     に `--records-dir`・`--record`・`--notes-out`）でノート（`notes.md`）を書かせ（`OK:` の行が出たときだけ続ける。
+     621-5-a）、 `assets/` に名前を替えた写し（コピー。 リンクにしない）を作って、 照らした sha256 と照らし直す。
+     途中で落ちたら出力の dir を残さない
+  6. 出す物: 載せる物の数・合計の大きさ・`SHA256SUMS` の sha256 と、 人（Core の maintainer）が出力の dir の中で 1 回だけ
+     流す `gh release create` の命令の案（`--repo`・`--verify-tag`〔remote にタグが無ければ作らずに止める〕・題
+     `Product Release vX.Y.Z`・`--notes-file notes.md`・`assets/` の全部。 出力の dir の中からの相対の道。 `command_plan`）。
+     道具は命令を流さない
 
 取る側（621-6-a）: 取った物は名前に頼らず、 取った物の sha256 で `SHA256SUMS` の道に戻す（`match_assets`）。
 `SHA256SUMS` と `release.json` だけは名前で取る。 `SHA256SUMS` の行と取った物（`SHA256SUMS`・`release.json` を除く）が
@@ -55,6 +79,7 @@ verify（プラットフォームのセッションが、 人が Release を作�
 
 GitHub に書かない。 この道具が流す gh は、 `gh release view`（`--json tagName,isDraft,assets`）と
 `gh release download`（取るだけ）の 2 つだけ（`GhRelease`）。 Release を作る・変える・消すのは Core の maintainer（人）。
+stage は gh を流さない（流すのは、 Core の clone の `git show` と確かめの道具だけ）。
 
 **道と顧客の値を出さない。** 出すのは Core の鍵・`vX.Y.Z` の形のタグ・数・sha256・案件のフォルダの中の相対の置き場だけ。
 照らしの道具（make_venvs.py）の文に入る手元の道は、 `<案件のフォルダ>` などの記号に替えて出す（`Redact`）。
@@ -69,6 +94,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -100,6 +126,7 @@ ORG = "MirumeAI"
 #: 名前で取る 2 つの物（束の根の `SHA256SUMS` と、 その sha256 を持つ `release.json`。 `SHA256SUMS` には載らない）
 SUMS, RECORD = "SHA256SUMS", "release.json"
 SPECIAL = (SUMS, RECORD)
+SPECIAL_LOWER = tuple(name.lower() for name in SPECIAL)
 #: GitHub の Release の限り（K-5。 621-4-a）: 1 ファイルはこの大きさ未満・1 つの Release の物はこの数まで
 #: （試験は小さい値を差し込む）
 MAX_SIZE = 2 * 1024 ** 3
@@ -516,15 +543,40 @@ def cmd_fetch(a: argparse.Namespace, say, red: Redact) -> int:
 
 # ---------------------------------------------------------------- verify
 
-def read_json(path: Path) -> dict:
-    """JSON の表（同じ鍵が 2 つある物は読まない）。 読めなければ Fail。"""
+def parse_json(raw: bytes) -> dict:
+    """release.json の JSON の表（同じ鍵が 2 つある物は読まない）。 読めなければ Fail。"""
     try:
-        data = json.loads(path.read_bytes().decode("utf-8"), object_pairs_hook=ric._unique_keys)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=ric._unique_keys)
     except (UnicodeDecodeError, ValueError):
-        raise Fail("Release の release.json が JSON として読めない（形が崩れている）") from None
+        raise Fail("release.json が JSON として読めない（形が崩れている）") from None
     if not isinstance(data, dict):
-        raise Fail("Release の release.json が JSON の表ではない")
+        raise Fail("release.json が JSON の表ではない")
     return data
+
+
+def read_bundle_record(path: Path, tag: str) -> "tuple[dict, str, str]":
+    """その版の記録（`releases/vX.Y.Z.json`。 release_identity_check.py と同じ読み方）を読み、 （記録, 本体の wheel の名前,
+    wheel_sha256）を返す。 記録の版が照らすタグと違う・配布物の鍵が無い・本体の wheel の名前か 64 桁の wheel_sha256 が無ければ
+    Fail（verify と stage の 1 つの実装）。"""
+    rtag, rec = ric.read_record(path)
+    if rtag != tag:
+        raise Fail(f"{tag}: --record の記録の版（{rtag}）が、 照らすタグと違う")
+    wheel, wsha = rec.get("wheel"), rec.get("wheel_sha256")
+    if not all(k in rec for k in ric.RECORD_BUNDLE_KEYS) or not isinstance(wheel, str) or not wheel.endswith(".whl") \
+            or "/" in wheel or not isinstance(wsha, str) or not mv.HEX64.fullmatch(wsha):
+        raise Fail(f"{tag}: 記録に配布物（sha256sums_sha256・files・本体の wheel の名前と 64 桁の wheel_sha256）が無い")
+    return rec, wheel, wsha
+
+
+def record_differs(data: dict, rec: dict) -> "list[str]":
+    """束の `release.json` の値のうち、 記録と違う鍵（`RECORD_KEYS`。 型も照らし、 true を 1 と読まない）。"""
+    return [k for k in RECORD_KEYS if type(data.get(k)) is not type(rec[k]) or data.get(k) != rec[k]]
+
+
+def check_wheel_line(lines: "list[tuple[str, str]]", wheel: str, wsha: str, tag: str) -> None:
+    """`SHA256SUMS` に、 本体の wheel の行（`wheelhouse/<記録の wheel>`）が記録の wheel_sha256 であるか。"""
+    if (wsha, f"wheelhouse/{wheel}") not in lines:
+        raise Fail(f"{tag}: SHA256SUMS に、 本体の wheel の行（wheelhouse/<記録の wheel>）が記録の wheel_sha256 で無い")
 
 
 def cmd_verify(a: argparse.Namespace, say, red: Redact) -> int:
@@ -533,13 +585,7 @@ def cmd_verify(a: argparse.Namespace, say, red: Redact) -> int:
     red.add(a.from_dir, "<手元の dir>")
     if ric.parse_tag(a.tag) is None:
         raise Usage("--tag は vX.Y.Z の形で渡す")
-    rtag, rec = ric.read_record(Path(a.record))
-    if rtag != a.tag:
-        raise Fail(f"{a.tag}: --record の記録の版（{rtag}）が、 照らすタグと違う")
-    wheel, wsha = rec.get("wheel"), rec.get("wheel_sha256")
-    if not all(k in rec for k in ric.RECORD_BUNDLE_KEYS) or not isinstance(wheel, str) or not wheel.endswith(".whl") \
-            or "/" in wheel or not isinstance(wsha, str) or not mv.HEX64.fullmatch(wsha):
-        raise Fail(f"{a.tag}: 記録に配布物（sha256sums_sha256・files・本体の wheel の名前と 64 桁の wheel_sha256）が無い")
+    rec, wheel, wsha = read_bundle_record(Path(a.record), a.tag)
     src = open_source(a, a.core, a.tag)
     assets = check_meta(src.meta(), a.tag)
     if len(assets) != rec["files"] + 2:
@@ -555,12 +601,10 @@ def cmd_verify(a: argparse.Namespace, say, red: Redact) -> int:
         m = match_assets(got, rec["sha256sums_sha256"])
         if len(m.lines) != rec["files"]:
             raise Fail(f"{a.tag}: SHA256SUMS の行の数（{len(m.lines)}）が、 記録の files（{rec['files']}）と違う")
-        data = read_json(got[RECORD])
-        differ = [k for k in RECORD_KEYS if type(data.get(k)) is not type(rec[k]) or data.get(k) != rec[k]]
+        differ = record_differs(parse_json(got[RECORD].read_bytes()), rec)
         if differ:
             raise Fail(f"{a.tag}: Release の release.json の {'・'.join(differ)} が、 記録と違う")
-        if (wsha, f"wheelhouse/{wheel}") not in m.lines:
-            raise Fail(f"{a.tag}: SHA256SUMS に、 本体の wheel の行（wheelhouse/<記録の wheel>）が記録の wheel_sha256 で無い")
+        check_wheel_line(m.lines, wheel, wsha, a.tag)
     finally:
         remove(work)
     say(f"tag={a.tag}")
@@ -568,6 +612,176 @@ def cmd_verify(a: argparse.Namespace, say, red: Redact) -> int:
     say(f"sha256sums_sha256={m.digest}")
     say(f"renamed={m.renamed}")
     say(f"OK: Release の物 {len(assets)} 個は、 記録 releases/{a.tag}.json と sha256 で同じ（どこにも置かず、 取った物は消した）")
+    return 0
+
+
+# ---------------------------------------------------------------- stage（#684）
+
+#: 出力の dir の中の、 載せる写しの dir とノートの名前（命令の案は、 この 2 つを出力の dir の中からの相対の道で書く）
+OUT_ASSETS, OUT_NOTES = "assets", "notes.md"
+
+
+def main_record(core: Path, ref: str, tag: str) -> bytes:
+    """Core の clone の `ref`（既定 origin/main）の木の記録 `releases/<tag>.json` の中身（読むだけ）。 無ければ Fail。"""
+    if not ref or ref.startswith("-"):
+        raise Usage("--main-ref は参照の名前で渡す")
+    r = subprocess.run(["git", "-C", str(core), "show", f"{ref}:releases/{tag}.json"], capture_output=True,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise Fail(f"{tag}: Core の clone の --main-ref の木に記録 releases/{tag}.json が無い（記録の PR の merge の後、"
+                   " main を取り込んでから流す）")
+    return r.stdout
+
+
+def check_bundle(bundle: Path, key: str, tag: str, rec: dict, wheel: str,
+                 wsha: str) -> "tuple[list[tuple[str, str]], str]":
+    """置いた束（正本。 読むだけ）を、 作る前に照らし、 （`SHA256SUMS` の行, 照らした `release.json` の sha256）を返す
+    （#684 の 2）。
+
+    make_venvs.py の --release と同じ束の照らし（`release_sums`。 行の形・道・リンク・余分な物・各ファイルの sha256・撮像側の
+    2 つの lock・判定側の本体の wheel）に、 取る側と同じ道の決まり（`sums_lines`）・載った物を持たない dir を断ること・
+    `SHA256SUMS` の sha256 と行の数が記録と同じこと・`release.json` の値が記録と同じこと・本体の wheel の行を足す。"""
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise Fail(f"{key}: --bundle が dir でない（かリンク）")
+    digest = mv.release_sums(bundle, key)
+    if digest != rec["sha256sums_sha256"]:
+        raise Fail(f"{tag}: 束の SHA256SUMS の sha256（{digest[:12]}）が、 記録の sha256sums_sha256（"
+                   f"{rec['sha256sums_sha256'][:12]}）と違う")
+    data = (bundle / SUMS).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise Fail(f"{tag}: 束の SHA256SUMS が、 照らす間に替わった")
+    lines = sums_lines(data)
+    if len(lines) != rec["files"]:
+        raise Fail(f"{tag}: 束の SHA256SUMS の行の数（{len(lines)}）が、 記録の files（{rec['files']}）と違う")
+    listed = {rel for _sha, rel in lines}
+    holders = {"/".join(rel.split("/")[:n]) for rel in listed for n in range(1, rel.count("/") + 1)}
+    empty = sum(1 for path in bundle.rglob("*") if path.is_dir() and path.relative_to(bundle).as_posix() not in holders)
+    if empty:
+        raise Fail(f"{tag}: 束に、 SHA256SUMS に載った物を持たない dir が {empty} 個ある")
+    raw = (bundle / RECORD).read_bytes()
+    differ = record_differs(parse_json(raw), rec)
+    if differ:
+        raise Fail(f"{tag}: 束の release.json の {'・'.join(differ)} が、 記録と違う")
+    check_wheel_line(lines, wheel, wsha, tag)
+    return lines, hashlib.sha256(raw).hexdigest()
+
+
+def upload_names(lines: "list[tuple[str, str]]", tag: str) -> "list[tuple[str, str, str]]":
+    """載せる物の（sha256, 束の中の道, 載せる名前）。 `SHA256SUMS`・`release.json` はそのままの名前で頭に置く（sha256 は空）。
+    写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json` と同じになる・頭か終わりが
+    英数字にならなければ Fail（#684 の 3）。"""
+    out = [("", name, name) for name in SPECIAL]
+    seen: "set[str]" = set()
+    special = clash = 0
+    for sha, rel in lines:
+        name = upload_name(rel)
+        if name.lower() in SPECIAL_LOWER:
+            special += 1
+        elif name.lower() in seen:
+            clash += 1
+        seen.add(name.lower())
+        out.append((sha, rel, name))
+    if special or clash:
+        raise Fail(f"{tag}: 写した名前が SHA256SUMS か release.json と同じになる物 {special} 個・ほかの物と重なる"
+                   f"（大文字と小文字を区別せずに）物 {clash} 個がある")
+    return out
+
+
+def check_limits(bundle: Path, rows: "list[tuple[str, str, str]]", tag: str) -> int:
+    """載せる物の数が限り以下で、 各ファイルが空でなく限りの大きさ未満か（#684 の 4。 621-4-a。 空の物は取る側が落とすので
+    載せない）。 合計の大きさを返す。"""
+    if len(rows) > MAX_COUNT:
+        raise Fail(f"{tag}: 載せる物が {len(rows)} 個で、 限りの {MAX_COUNT} 個を超える（載せずに止める）")
+    sizes = [os.lstat(bundle.joinpath(*rel.split("/"))).st_size for _sha, rel, _name in rows]
+    empty = sum(1 for size in sizes if size <= 0)
+    big = sum(1 for size in sizes if size >= MAX_SIZE)
+    if empty or big:
+        raise Fail(f"{tag}: 載せる物に、 空の物 {empty} 個・限りの大きさ（{MAX_SIZE} バイト未満）を超える物 {big} 個がある"
+                   "（載せずに止める）")
+    return sum(sizes)
+
+
+def identity_notes(a: argparse.Namespace, key: str, notes: Path) -> None:
+    """確かめの道具（`release_identity_check.py check`）を記録つきで流し、 ノートを書かせる（#684 の 6。 621-5-a）。 `OK:` の
+    行が出なければ Fail（道具の NG の行だけを出す。 道は呼ぶ側が記号に替える）。"""
+    argv = [sys.executable, "-B", str(HERE / "release_identity_check.py"), "check", "--repo-root", str(a.core_repo),
+            "--tag", a.tag, "--version-source", a.version_source, "--first-version", a.first_version,
+            "--main-ref", a.main_ref, "--product", mv.CORES[key], "--records-dir", str(a.records_dir),
+            "--record", str(a.record), "--notes-out", str(notes)]
+    r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    ok = r.returncode == 0 and any(line.startswith("OK: ") for line in r.stdout.splitlines())
+    if not ok or not notes.is_file() or notes.is_symlink():
+        said = [line for line in (r.stderr + r.stdout).splitlines() if line.startswith("NG: ")][:1]
+        why = said[0][4:] if said else "理由の行なし"
+        raise Fail(f"{a.tag}: 識別の確かめ（release_identity_check.py check）に落ちた（{why}）")
+
+
+def command_plan(key: str, tag: str, names: "list[str]") -> str:
+    """人（Core の maintainer）が出力の dir の中で 1 回だけ流す命令の案（#684 の 7）。 道具は流さない。 `--verify-tag` で、
+    remote にタグが無ければ作らずに止める（gh にタグを作らせない）。"""
+    argv = ["gh", "release", "create", tag, "--repo", f"{ORG}/{mv.CORES[key]}", "--verify-tag",
+            "--title", f"Product Release {tag}", "--notes-file", OUT_NOTES, *[f"{OUT_ASSETS}/{n}" for n in names]]
+    return shlex.join(argv)
+
+
+def cmd_stage(a: argparse.Namespace, say, red: Redact) -> int:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        raise Fail("root で流さない")
+    key, tag = a.core, a.tag
+    if ric.parse_tag(tag) is None:
+        raise Usage("--tag は vX.Y.Z の形で渡す")
+    bundle, out = Path(a.bundle), Path(a.out)
+    core, records, record = Path(a.core_repo), Path(a.records_dir), Path(a.record)
+    for path, label in ((bundle, "<束>"), (out, "<出力の dir>"), (core, "<Core の clone>"), (records, "<記録の dir>"),
+                        (record, "<記録>")):
+        red.add(path, label)
+    if record.resolve().parent != records.resolve():
+        raise Usage("--record は --records-dir の中の記録を渡す")
+    rec, wheel, wsha = read_bundle_record(record, tag)
+    if main_record(core, a.main_ref, tag) != record.read_bytes():
+        raise Fail(f"{tag}: --record の記録が、 Core の clone の --main-ref の木の記録と違う（main の記録から作る）")
+    lines, record_sha = check_bundle(bundle, key, tag, rec, wheel, wsha)
+    rows = upload_names(lines, tag)
+    total = check_limits(bundle, rows, tag)
+    if os.path.lexists(out):
+        raise Fail("--out が既にある（まだ無い dir を渡す。 前の写しは書き換えない）")
+    if not out.parent.is_dir():
+        raise Fail("--out の親の dir が無い")
+    root = bundle.resolve()
+    if out.parent.resolve() == root or root in out.parent.resolve().parents:
+        raise Fail("--out が束の中にある（正本の束には書かない）")
+    out.mkdir(mode=0o700)                     # 本人だけが読み書きできる形（umask は権限を減らすだけ）
+    try:
+        identity_notes(a, key, out / OUT_NOTES)
+        os.chmod(out / OUT_NOTES, 0o600)
+        house = out / OUT_ASSETS
+        house.mkdir(mode=0o700)
+        want = {SUMS: rec["sha256sums_sha256"], RECORD: record_sha}     # 照らした物の sha256（写す間に替わった物を落とす）
+        differ = 0
+        for sha, rel, name in rows:
+            source = bundle.joinpath(*rel.split("/"))
+            if source.is_symlink() or not source.is_file():
+                raise Fail(f"{tag}: 束の物が、 照らす間にリンクか普通のファイルでない物に替わった")
+            target = house / name
+            shutil.copyfile(source, target)       # 写す（リンクにしない。 正本は読むだけ）
+            os.chmod(target, 0o600)
+            if mv.sha256_file(target) != (sha or want[rel]):
+                differ += 1
+        if differ:
+            raise Fail(f"{tag}: 写した物の sha256 が、 束の SHA256SUMS と違う物が {differ} 個ある（写し直す）")
+    except BaseException:
+        remove(out)
+        raise
+    names = [name for _sha, _rel, name in rows]
+    say(f"core={key}")
+    say(f"tag={tag}")
+    say(f"assets={len(rows)}")
+    say(f"total_size={total}")
+    say(f"sha256sums_sha256={rec['sha256sums_sha256']}")
+    say(f"OK: {tag} の束を照らし、 載せる写し {len(rows)} 個（合計 {total} バイト）と {OUT_NOTES} を出力の dir に作った"
+        "（正本の束は変えていない。 Release は作っていない）")
+    say("命令の案（Core の maintainer〔人〕が、 出力の dir の中で 1 回だけ流す。 道具は流さない。 載せた後に verify で照らす）:")
+    say(command_plan(key, tag, names))
     return 0
 
 
@@ -581,11 +795,24 @@ class _Parser(argparse.ArgumentParser):
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    p = _Parser(description="Product Release の配布物の束を、 Core の GitHub の Release から取って照らす（#681）")
+    p = _Parser(description="Product Release の配布物の束を、 Core の GitHub の Release に載せる写しを作り・取って照らす"
+                            "（#681・#684）")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     f = sub.add_parser("fetch", help="versions.yaml と照らして、 案件のフォルダの wheelhouse/ に置く")
     f.add_argument("--repo", required=True, help="案件のフォルダの中の顧客 Repository の clone か作業ツリー")
     f.add_argument("--core", action="append", choices=tuple(mv.CORES), help="取る Core の鍵（既定は両方。 重ねて渡せる）")
+    s = sub.add_parser("stage", help="置いた束から、 Release に載せる写し・ノート・命令の案を作る（Release は作らない）")
+    s.add_argument("--core", required=True, choices=tuple(mv.CORES), help="Core の鍵")
+    s.add_argument("--tag", required=True, help="vX.Y.Z")
+    s.add_argument("--bundle", required=True, help="置いた束の dir（正本。 読むだけ）")
+    s.add_argument("--core-repo", required=True, help="その Core の clone（main を取り込んだ物。 識別の確かめに使う）")
+    s.add_argument("--records-dir", required=True, help="その Core の記録の dir（releases/）")
+    s.add_argument("--record", required=True, help="--records-dir の中の、 この版の記録 releases/vX.Y.Z.json")
+    s.add_argument("--version-source", required=True, choices=("pyproject", "VERSION"),
+                   help="Core の版の出どころ（Core の Release の確かめと同じ値）")
+    s.add_argument("--first-version", required=True, help="Core の最初の新しい形の版（Core の Release の確かめと同じ値）")
+    s.add_argument("--main-ref", default="origin/main", help="記録と識別を照らす main の参照（既定 origin/main）")
+    s.add_argument("--out", required=True, help="作る出力の dir（まだ無い dir。 本人だけが読み書きできる形で作る）")
     v = sub.add_parser("verify", help="載せた Release の全部の物を取り直し、 Core の記録と照らす（どこにも置かない）")
     v.add_argument("--core", required=True, choices=tuple(mv.CORES), help="Core の鍵")
     v.add_argument("--tag", required=True, help="vX.Y.Z")
@@ -605,7 +832,7 @@ def main(argv: "list[str] | None" = None) -> int:
             raise Usage("--core に同じ鍵を 2 度渡さない")
         if a.cmd == "fetch" and a.from_dir and len(a.core or ()) != 1:
             raise Usage("--from-dir は --core を 1 つだけ渡して使う")
-        return {"fetch": cmd_fetch, "verify": cmd_verify}[a.cmd](a, say, red)
+        return {"fetch": cmd_fetch, "stage": cmd_stage, "verify": cmd_verify}[a.cmd](a, say, red)
     except Usage as e:
         print(f"使い方の誤り: {e}", file=sys.stderr)
         return 2

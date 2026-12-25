@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""`release_bundle.py` が、 Core の GitHub の Release の物を名前に頼らず sha256 で束に戻し、 照らしに落ちたら何も置かずに
-止まることを確かめる（#681。 development-docs#621 の 621-3-a・621-4-a・621-6-a・621-7-a）。
+"""`release_bundle.py` が、 置いた束から載せる写しを作り（#684）、 Core の GitHub の Release の物を名前に頼らず sha256 で
+束に戻し（#681）、 照らしに落ちたら何も作らず・置かずに止まることを確かめる（development-docs#621 の 621-3-a・621-4-a・
+621-6-a・621-7-a）。
 
 GitHub に出ない。 Release の代わりに手元の dir（`--from-dir`）か、 その dir を読む偽の Release（下書き・物の状態を
 差し替える）を渡す。 gh を呼ぶ所は、 命令の並びだけを偽の `subprocess.run` で確かめる。 大きさと数の限りは、 小さい値を
@@ -10,6 +11,8 @@ GitHub に出ない。 Release の代わりに手元の dir（`--from-dir`）か
             （同じ・違う）・両方の置き場・前の名前の置き場の版・下書き・状態・空の物・限り・取る間の替わり・置いた後の権限・
             道を出さない
     verify: 記録と同じ・記録と違う・物の数・下書き・状態・空の物・どこにも置かない（落ちても）
+    stage:  写し・ノート・命令の案（--verify-tag）・往復（verify と fetch）・束の照らしに落ちる各形・記録の値・main の記録・
+            名前の重なりと特別な名前・限りと空の物・識別の確かめに落ちる・出力の dir・写す間の替わり・gh を流さない・道を出さない
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -651,6 +655,357 @@ class VerifyTest(Base):
         code, out = run(["verify", "--core", IA, "--tag", "0.27.0", "--record", str(self.record),
                          "--from-dir", str(self.assets(label="2"))])
         self.assertEqual(code, 2, out)
+
+
+class StageTest(Base):
+    """置いた束から、 載せる写し・ノート・命令の案を作る形（stage。 #684）。 Core の clone は一時の Repository で、 版の出どころ
+    （VERSION）・注釈つきのタグ・main の木の記録を持つ（タグは試験の中で作る）。 束と出力の dir の道には案件の名前の代わりを
+    入れ、 出力に出ないことを照らす。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.core = self.root / "core"
+        self.core.mkdir()
+        self.git_env = {**GIT_ENV, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        self.git("init", "-q", "-b", "main")
+        (self.core / "VERSION").write_text(TAG[1:] + "\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "release")
+        self.git("tag", "-a", TAG, "-m", "release")
+        self.ids = {"tag_object": self.git("rev-parse", f"refs/tags/{TAG}"), "commit": self.git("rev-parse", "HEAD")}
+        self.records = self.core / "releases"
+        self.record = self.records / f"{TAG}.json"
+        self.out = self.root / f"{FAKE_ID}-out"
+        self.bundle = self.prepare()
+
+    def git(self, *args: str) -> str:
+        r = subprocess.run(["git", "-C", str(self.core), *args], capture_output=True, text=True, env=self.git_env,
+                           check=True)
+        return r.stdout.strip()
+
+    def prepare(self, key: str = IA, files: "dict | None" = None, label: str = "", edit=None) -> Path:
+        """束（タグの tag object と commit を持つ）と、 その記録を main の木に置く（記録の PR の merge の後の形）。"""
+        top = self.root / f"{FAKE_ID}-bundle{label}"
+        top.mkdir()
+        rel = make_bundle(top, key, files=files, edit=lambda r: r.update(self.ids))
+        self.rec = dict(rel, storage=f"wheelhouse/{mv.BUNDLE_DIRS[key][0]}/{TAG}/")
+        if edit:
+            edit(self.rec)
+        self.records.mkdir(exist_ok=True)
+        self.record.write_text(json.dumps(self.rec), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", f"record{label}")
+        return top
+
+    def stage(self, *extra: str, key: str = IA, bundle: "Path | None" = None, out: "Path | None" = None,
+              record: "Path | None" = None) -> "tuple[int, str]":
+        return run(["stage", "--core", key, "--tag", TAG, "--bundle", str(bundle or self.bundle),
+                    "--core-repo", str(self.core), "--records-dir", str(self.records), "--record", str(record or self.record),
+                    "--version-source", "VERSION", "--first-version", "0.3.0", "--main-ref", "main",
+                    "--out", str(out or self.out), *extra])
+
+    def copy_bundle(self, label: str) -> Path:
+        top = self.root / f"{FAKE_ID}-bundle-{label}"
+        shutil.copytree(self.bundle, top, symlinks=True)
+        return top
+
+    def modes(self, top: Path) -> dict:
+        return {p.relative_to(top).as_posix(): stat.S_IMODE(os.lstat(p).st_mode) for p in [top, *top.rglob("*")]}
+
+    def assert_made_nothing(self, code: int, out: str, bundle: "Path | None" = None, before: "dict | None" = None) -> None:
+        self.assertEqual(code, 1, out)
+        self.assertFalse(os.path.lexists(self.out), out)
+        if bundle is not None and before is not None:
+            self.assertEqual(tree_of(bundle), before)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertNotIn(str(self.root), out)
+
+    def plan_of(self, out: str) -> "list[str]":
+        lines = out.splitlines()
+        return shlex.split(lines[lines.index(next(x for x in lines if x.startswith("命令の案"))) + 1])
+
+    def test_it_makes_the_copies_the_notes_and_the_plan(self) -> None:
+        before, modes = tree_of(self.bundle), self.modes(self.bundle)
+        code, out = self.stage()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(tree_of(self.bundle), before)                     # 正本の束は読むだけ
+        self.assertEqual(self.modes(self.bundle), modes)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["assets", "notes.md"])
+        lines = rb.sums_lines((self.bundle / "SHA256SUMS").read_bytes())
+        names = ["SHA256SUMS", "release.json", *[rb.upload_name(rel) for _sha, rel in lines]]
+        house = self.out / "assets"
+        self.assertEqual(sorted(p.name for p in house.iterdir()), sorted(names))
+        for sha256, rel in lines:
+            copy = house / rb.upload_name(rel)
+            self.assertFalse(copy.is_symlink())
+            self.assertEqual(sha(copy.read_bytes()), sha256)
+        for special in ("SHA256SUMS", "release.json"):
+            self.assertEqual((house / special).read_bytes(), (self.bundle / special).read_bytes())
+        self.assertIn("wheelhouse.torch-2.3.1.cu121-cp312-cp312-linux_x86_64.whl", names)   # `/` と `+` を `.` に
+        self.assertEqual(stat.S_IMODE(os.lstat(self.out).st_mode) & 0o777, 0o700)       # 群の setgid は受け継ぎうる
+        self.assertEqual(stat.S_IMODE(os.lstat(house).st_mode) & 0o777, 0o700)
+        for path in [*house.iterdir(), self.out / "notes.md"]:
+            self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o600, path.name)
+        notes = (self.out / "notes.md").read_text(encoding="utf-8")
+        self.assertIn(f"- tag: {TAG}", notes)
+        self.assertIn("- product: GDM-inspection-engine", notes)
+        self.assertIn(f"- tag object: {self.ids['tag_object']}", notes)
+        self.assertIn(f"SHA256SUMS の sha256 {self.rec['sha256sums_sha256']}・ファイルの数 {self.rec['files']}", notes)
+        self.assertNotIn(FAKE_ID, notes)
+        total = sum((house / n).stat().st_size for n in names)
+        for line in (f"assets={len(names)}", f"total_size={total}", f"sha256sums_sha256={self.rec['sha256sums_sha256']}"):
+            self.assertIn(line, out.splitlines())
+        want = ["gh", "release", "create", TAG, "--repo", "MirumeAI/GDM-inspection-engine", "--verify-tag",
+                "--title", f"Product Release {TAG}", "--notes-file", "notes.md", *[f"assets/{n}" for n in names]]
+        self.assertEqual(self.plan_of(out), want)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertNotIn(str(self.root), out)
+
+    def test_the_judging_side_names_its_own_repository(self) -> None:
+        bundle = self.prepare(PDM, label="-pdm")
+        code, out = self.stage(key=PDM, bundle=bundle)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.plan_of(out)[4:6], ["--repo", "MirumeAI/GDM-inspection"])
+
+    def test_the_copies_go_back_through_verify_and_fetch(self) -> None:
+        code, out = self.stage()
+        self.assertEqual(code, 0, out)
+        work = self.root / "work"
+        work.mkdir()
+        code, out = run(["verify", "--core", IA, "--tag", TAG, "--record", str(self.record), "--work", str(work),
+                         "--from-dir", str(self.out / "assets")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("renamed=0", out.splitlines())
+        case = self.root / "case"
+        repo = case / "customer"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=GIT_ENV, capture_output=True)
+        (repo / "versions.yaml").write_text(versions_text({IA: self.rec, PDM: self.recs[PDM]}), encoding="utf-8")
+        code, out = run(["fetch", "--repo", str(repo), "--core", IA, "--from-dir", str(self.out / "assets")])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(tree_of(case / "wheelhouse" / "gdm-inspection-engine" / TAG), tree_of(self.bundle))
+
+    def test_a_bundle_that_fails_the_checks_makes_nothing(self) -> None:
+        def write(rel: str, data: bytes):
+            return lambda top: (top / rel).write_bytes(data)
+
+        def link(top: Path) -> None:
+            (top / "wheelhouse" / "link.whl").symlink_to(top / "contract" / "c-0.27.0-py3-none-any.whl")
+
+        def sums_line(text: str):
+            return lambda top: (top / "SHA256SUMS").write_bytes((top / "SHA256SUMS").read_bytes() + text.encode())
+
+        def release_json(**over):
+            def edit(top: Path) -> None:
+                data = json.loads((top / "release.json").read_text(encoding="utf-8"))
+                data.update(over)
+                (top / "release.json").write_text(json.dumps(data), encoding="utf-8")
+            return edit
+
+        cases = {
+            "extra": (write("extra.txt", b"not listed"), "載っていない"),
+            "missing": (lambda top: (top / "configs.template" / "a" / "b.yaml").unlink(), "ありません"),
+            "changed": (write("contract/c-0.27.0-py3-none-any.whl", b"other bytes"), "sha256"),
+            "link": (link, "リンク"),
+            "parent": (sums_line(f"{'0' * 64}  ../evil\n"), "行目の形"),
+            "empty-dir": (lambda top: (top / "emptydir" / "inner").mkdir(parents=True), "載った物を持たない dir が 2 個"),
+            "release.json": (release_json(tag_object="9" * 40), "tag_object"),
+            "release.json-type": (release_json(files=float(self.rec["files"])), "files"),
+        }
+        for label, (edit, said) in cases.items():
+            with self.subTest(label=label):
+                top = self.copy_bundle(label)
+                edit(top)
+                before = tree_of(top)
+                code, out = self.stage(bundle=top)
+                self.assert_made_nothing(code, out, top, before)
+                self.assertIn(said, out)
+
+    def test_the_record_values_are_the_anchor(self) -> None:
+        cases = {
+            "sums": (lambda r: r.update(sha256sums_sha256="0" * 64), "束の SHA256SUMS の sha256"),
+            "files": (lambda r: r.update(files=r["files"] + 1), "行の数"),
+        }
+        for label, (edit, said) in cases.items():
+            with self.subTest(label=label):
+                bundle = self.prepare(label=f"-{label}", edit=edit)
+                code, out = self.stage(bundle=bundle)
+                self.assert_made_nothing(code, out)
+                self.assertIn(said, out)
+
+    def test_the_wheel_line_must_have_the_wheel_sha256(self) -> None:
+        def edit(r: dict) -> None:
+            r["wheel_sha256"] = "0" * 64
+        bundle = self.prepare(label="-wheel", edit=edit)
+        data = json.loads((bundle / "release.json").read_text(encoding="utf-8"))
+        edit(data)
+        (bundle / "release.json").write_text(json.dumps(data), encoding="utf-8")
+        code, out = self.stage(bundle=bundle)
+        self.assert_made_nothing(code, out)
+        self.assertIn("本体の wheel の行", out)
+
+    def test_the_record_must_be_the_record_of_main(self) -> None:
+        self.record.write_text(json.dumps(dict(self.rec, note="not merged")), encoding="utf-8")
+        code, out = self.stage()
+        self.assert_made_nothing(code, out)
+        self.assertIn("の木の記録と違う", out)
+        self.git("checkout", "-q", "--", "releases")
+        other = self.root / "elsewhere"
+        other.mkdir()
+        shutil.copyfile(self.record, other / self.record.name)
+        code, out = self.stage(record=other / self.record.name)
+        self.assertEqual(code, 2, out)
+        self.assertFalse(os.path.lexists(self.out))
+        another = self.records / "v0.28.0.json"
+        another.write_text(json.dumps(dict(self.rec, tag="v0.28.0", version="0.28.0")), encoding="utf-8")
+        code, out = self.stage(record=another)
+        self.assert_made_nothing(code, out)
+        self.assertIn("照らすタグと違う", out)
+        code, out = self.stage("--main-ref=-x")                                   # 値として渡る形（git の旗にしない）
+        self.assertEqual(code, 2, out)
+        code, out = self.stage("--main-ref", "HEAD~1")                 # 記録の PR の merge の前の木
+        self.assert_made_nothing(code, out)
+        self.assertIn("の木に記録", out)
+
+    def test_names_that_clash_or_match_the_special_names_make_nothing(self) -> None:
+        z = "0" * 64
+        for lines, said in (([(z, "a/b.txt"), (z, "a.b.txt")], "重なる"),
+                            ([(z, "a/B.txt"), (z, "A.b.txt")], "重なる"),
+                            ([(z, "sha256sums")], "SHA256SUMS か release.json と同じ"),
+                            ([(z, "Release/JSON")], "SHA256SUMS か release.json と同じ"),
+                            ([(z, "_a/x")], "頭か終わり")):
+            with self.subTest(lines=lines), self.assertRaisesRegex(rb.Fail, said):
+                rb.upload_names(lines, TAG)
+        rows = rb.upload_names([(z, "a/b+c.whl")], TAG)
+        self.assertEqual(rows, [("", "SHA256SUMS", "SHA256SUMS"), ("", "release.json", "release.json"),
+                                (z, "a/b+c.whl", "a.b.c.whl")])
+        files = {**bundle_files(), "contract/x.txt": b"one", "contract.x.txt": b"two"}
+        bundle = self.prepare(files=files, label="-clash")
+        before = tree_of(bundle)
+        code, out = self.stage(bundle=bundle)
+        self.assert_made_nothing(code, out, bundle, before)
+        self.assertIn("重なる", out)
+
+    def test_the_limits_and_empty_files_make_nothing(self) -> None:
+        count = self.rec["files"] + 2
+        biggest = max(p.stat().st_size for p in self.bundle.rglob("*") if p.is_file())
+        for label, patch, ok in (("count", {"MAX_COUNT": count - 1}, False), ("count-edge", {"MAX_COUNT": count}, True),
+                                 ("size", {"MAX_SIZE": biggest}, False), ("size-edge", {"MAX_SIZE": biggest + 1}, True)):
+            with self.subTest(label=label):
+                with mock.patch.multiple(rb, **patch):
+                    code, out = self.stage()
+                if ok:
+                    self.assertEqual(code, 0, out)
+                    rb.remove(self.out)
+                else:
+                    self.assert_made_nothing(code, out)
+                    self.assertIn("限り", out)
+        bundle = self.prepare(files={**bundle_files(), "contract/empty.txt": b""}, label="-empty")
+        code, out = self.stage(bundle=bundle)
+        self.assert_made_nothing(code, out)
+        self.assertIn("空の物 1 個", out)
+
+    def test_a_failing_identity_check_makes_nothing(self) -> None:
+        code, out = self.stage("--first-version", "0.28.0")
+        self.assert_made_nothing(code, out)
+        self.assertIn("識別の確かめ", out)
+        code, out = self.stage("--version-source", "pyproject")
+        self.assert_made_nothing(code, out)
+        real = subprocess.run
+
+        def no_ok_line(argv, **kw):
+            if "release_identity_check.py" in str(argv[2:3]):
+                Path(argv[argv.index("--notes-out") + 1]).write_text("notes\n", encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, "tag=v0.27.0\n", "")
+            return real(argv, **kw)
+
+        with mock.patch.object(rb.subprocess, "run", no_ok_line):
+            code, out = self.stage()
+        self.assert_made_nothing(code, out)
+
+    def test_an_existing_out_or_an_out_inside_the_bundle_is_refused(self) -> None:
+        self.out.mkdir()
+        (self.out / "keep.txt").write_text("keep", encoding="utf-8")
+        code, out = self.stage()
+        self.assertEqual(code, 1, out)
+        self.assertIn("既にある", out)
+        self.assertEqual((self.out / "keep.txt").read_text(encoding="utf-8"), "keep")
+        before = tree_of(self.bundle)
+        code, out = self.stage(out=self.bundle / "wheelhouse" / "out")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(tree_of(self.bundle), before)
+        self.assertIn("束の中", out)
+        code, out = self.stage(out=self.root / "no-parent" / "out")
+        self.assertEqual(code, 1, out)
+
+    def test_copies_that_differ_or_a_link_swapped_in_make_nothing(self) -> None:
+        real_copy = shutil.copyfile
+
+        def bad_copy(src, dst, **kw):
+            real_copy(src, dst, **kw)
+            if Path(dst).name == "configs.template.a.b.yaml":
+                Path(dst).write_bytes(b"changed while copying")
+
+        with mock.patch.object(rb.shutil, "copyfile", bad_copy):
+            code, out = self.stage()
+        self.assert_made_nothing(code, out)
+        self.assertIn("写した物の sha256", out)
+        for special in ("SHA256SUMS", "release.json"):
+            def bad_special(src, dst, special=special, **kw):
+                real_copy(src, dst, **kw)
+                if Path(dst).name == special:
+                    Path(dst).write_bytes(Path(dst).read_bytes() + b"\n")
+
+            with self.subTest(special=special), mock.patch.object(rb.shutil, "copyfile", bad_special):
+                code, out = self.stage()
+            self.assert_made_nothing(code, out)
+        real_limits = rb.check_limits
+        target = self.bundle / "configs.template" / "a" / "b.yaml"
+        twin = self.root / "twin.yaml"
+
+        def swap(*args, **kw):
+            total = real_limits(*args, **kw)
+            real_copy(target, twin)
+            target.unlink()
+            target.symlink_to(twin)                      # 同じ中身のリンク（sha256 では見分けられない）
+            return total
+
+        with mock.patch.object(rb, "check_limits", swap):
+            code, out = self.stage()
+        self.assert_made_nothing(code, out)
+        self.assertIn("リンク", out)
+
+    def test_sums_that_change_while_checking_make_nothing(self) -> None:
+        real = mv.release_sums
+
+        def change(release, key):
+            digest = real(release, key)
+            (release / "SHA256SUMS").write_bytes((release / "SHA256SUMS").read_bytes() + b"\n")
+            return digest
+
+        with mock.patch.object(rb.mv, "release_sums", change):
+            code, out = self.stage()
+        self.assert_made_nothing(code, out)
+        self.assertIn("照らす間に替わった", out)
+
+    def test_it_runs_no_gh(self) -> None:
+        real = subprocess.run
+        calls = []
+
+        def spy(argv, **kw):
+            calls.append([str(x) for x in argv])
+            return real(argv, **kw)
+
+        with mock.patch.object(rb.subprocess, "run", spy):
+            code, out = self.stage()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c[0] for c in calls], ["git", sys.executable])
+        self.assertEqual(calls[0][3:5], ["show", f"main:releases/{TAG}.json"])
+        self.assertEqual(Path(calls[1][2]).name, "release_identity_check.py")
+        self.assertEqual(calls[1][3], "check")
+        for c in calls:
+            self.assertNotIn("gh", [Path(x).name for x in c])
 
 
 class PinsTest(Base):

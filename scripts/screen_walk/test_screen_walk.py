@@ -1440,6 +1440,11 @@ class GateProxyTest(unittest.TestCase):
         finally:
             c.close()
         self.assertEqual([x["path"] for x in self.up.seen[-3:]], ["/n0", "/n1", "/n2"])
+        # 要求の Host が URL と違っても、組の口へは URL の口の Host を 1 つだけ渡す
+        status, _, _ = self.send("GET", self.origin + "/host", headers={"Host": "other.example:1"})
+        self.assertEqual(status, 200)
+        hosts = [v for k, v in self.up.seen[-1]["raw_headers"] if k.lower() == "host"]
+        self.assertEqual(hosts, [f"127.0.0.1:{self.up.server_address[1]}"])
 
     def test_passes_bodies_by_length_and_chunked(self):
         status, _, body = self.send("POST", self.origin + "/ok/a", body=b"x" * 70000)

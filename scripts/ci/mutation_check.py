@@ -99,6 +99,8 @@
     写した名前の重なり（大文字と小文字を区別せずに）と SHA256SUMS・release.json と同じ名前・数と大きさの限りと空の物・
     識別の確かめの `OK:` の行・命令の案の --verify-tag・既にある出力の dir と束の中の出力の dir を断ること・写しとノートの権限・
     リンクに替わった物と写した物の sha256 を照らし直すこと・落ちたら出力の dir を残さないこと
+  ・この Repository の検査の ruff の版の固定（#700）の守りを壊す行: workflow が ruff を `ruff==<版>` で入れること・版の照らしが
+    範囲の形を固定と数えないこと
 
 実行（この Repository の CI の段が流す）:
     python scripts/ci/mutation_check.py
@@ -1974,6 +1976,18 @@ MUTATIONS = [
      "        default: false\n      product-python-version:\n",
      "        default: true\n      product-python-version:\n",
      "scripts.ci.test_run_required_verification.ContractHouseTest.test_the_reusable_workflow_has_the_product_job"),
+    # ---- この Repository の検査の ruff の版の固定（#700） ----
+    ("ruff の版の固定（#700）: この Repository の検査が ruff を版の範囲で入れる（新しい版が足した規則の所見で、 どの head の"
+     "検査も同時に落ちる）",
+     ".github/workflows/basic-checks.yml",
+     "python -m pip install --quiet ruff==",
+     "python -m pip install --quiet ruff>=",
+     "scripts.ci.test_run_required_verification.OwnWorkflowPinsRuffTest.test_the_workflow_pins_ruff"),
+    ("ruff の版の固定（#700）: 版の照らしが、 範囲の形（ruff>=<版>）も固定と数える",
+     "scripts/ci/test_run_required_verification.py",
+     '        return re.search(r"(?:^|\\s)ruff==[0-9]+(?:\\.[0-9]+)*(?:\\s|$)", line) is not None\n',
+     '        return re.search(r"(?:^|\\s)ruff(?:==|>=)[0-9]+(?:\\.[0-9]+)*(?:\\s|$)", line) is not None\n',
+     "scripts.ci.test_run_required_verification.OwnWorkflowPinsRuffTest.test_only_an_exact_version_counts"),
     # ---- 試験の venv の kill(-1) の守り（#667）。 守りの照らしの行は偽物の os の試験が、 置く所の行はソースを読む
     # 試験が捉える（どの変異を当てても本物の合図は送らない） ----
     ("試験の venv の守り（#667）: kill(-1, 合図) を断らない（流した利用者の全部の処理に届く）",

@@ -15,10 +15,10 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 **画面の段のファイルはコードとして、この道具と同じ処理の中で、流す人の権限のまま流れる**（合言葉のファイルを読める
 権限で、読み込んだときに中身がまるごと流れる）。下の守りは、うっかりを止める壁で、画面の段のコードを閉じ込める箱では
 ない。画面の段は、ブラウザの文脈・ログイン・段・直の要求を、`run.new_context`・`run.login`・`run.step`・`run.close`・
-`run.direct` だけで扱う（`run.browser` から直に文脈を作らない・`ctx.request` で門を通さずに送らない・合言葉の
-ファイルを自分で読まない・`sw` の関数を差し替えない・流れと門の値〔`run.sess`・`run.gate`・`run.group` など〕を
-付け替えない・`sw.Session` を自分で作って `sw.login` を呼ばない）。画面の段のファイルを変える Pull Request は、
-秘密と認証の守りに触れる変更として見る。
+`run.direct` だけで扱う（`run.browser` から直に文脈を作らない・`ctx.request` で送らない〔ブラウザの中の門を通らない〕・
+合言葉のファイルを自分で読まない・`sw` の関数を差し替えない・流れと門の値〔`run.sess`・`run.gate`・`run.proxy`・
+`run.group` など〕を付け替えない・`sw.Session` を自分で作って `sw.login` を呼ばない）。画面の段のファイルを変える
+Pull Request は、秘密と認証の守りに触れる変更として見る。
 
 この道具が受け持つこと（画面の段では書かない）:
 
@@ -48,20 +48,23 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
   人に知らせる文を出して終了コード 3 で止まる。セッションの有無は、ログインを送った文脈からだけ読む（読めなければ
   確かめられない扱い）。ブラウザの状態（cookie など）は残さない。後片付けの間に来た合図は記録だけにする
 - ブラウザの要求: この組の口（起動の記録の口）だけに通す。画面の段が、さらに狭める決め方（読むだけの口に限るなど）を
-  渡せる。門（route）を通らない要求（転送の先など）も、組の口のほかへは網の段で止める（文脈の proxy を、どこにも
-  繋がらない口にし、組の口だけを proxy を通さずに送る。止まった要求は通らない扱いにする）。窓の WebSocket は通さない
-  （どこへも繋がず、通らない扱いにする。門に通せない Playwright〔`route_web_socket` の無い版〕では、作った文脈を
-  閉じて止める）。ブラウザの側から出て門（route）を通らない送りは、知っている口を断る形で追う: Worker・SharedWorker・
-  WebSocketStream・RTCPeerConnection・WebTransport・fetchLater・navigator.sendBeacon と、keepalive の fetch・Request は、
-  初めの script で使えなくする（service worker は文脈で止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも
-  止める）。画面が使おうとした送りは断られ、どこにも届かない。断りの記録は、できる限りのもの: 記録に残れば通らない
-  扱いにするが、離れる文書と同じ origin の文書が後に無いとき（組のもう 1 つの口へ移ったとき・最後の窓を閉じたときなど）
-  や、保存〔localStorage〕が使えない文書・画面が保存を消したときは、記録に残らないことがある。同じ種類の残り（ブラウザの
-  側から出て、門を通らずに組の口へ届く送り）は、組の口への送りも proxy で照らす二重の門（MirumeAI/.github#461）で
-  塞ぐ。#461 までは、画面の段の決め方とログインの送り口を閉じる守りが効かない送り（書き込みを含む）が残りうる（組の口
-  へは届く。組の口のほかへは網の段で止まる。先読み〔speculation rules〕とダウンロードのリンクの GET も、今は決め方に
-  当たらない）。
-  止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・URL の利用者名と
+  渡せる。門は 2 つ重ねる（MirumeAI/.github#461）: ブラウザの中の門（route）と、道具が同じ処理の中に持つ手元の門
+  （forward proxy。`GateProxy`）。画面の文脈の網の要求は、組の口へのものも、すべて手元の門を通す（proxy を通さずに
+  送る口を作らない）。手元の門は、ブラウザの中の門と同じ決め方（画面の段の決め方・ログインの送り口を閉じる守り）を
+  すべての送りに当て（門〔route〕を通らない送り〔転送の先・先読み〔speculation rules〕・ダウンロードのリンクなど〕にも
+  当たる）、通った物だけを組の口へ送る（転送には付いていかず、返りは届いた分から流し続けて渡す）。手元の門が断った送りは、
+  記録して通らない扱いにする（組の口のほかへの送りは `outside`）。`CONNECT`（https・ws の通り道）はどれも断って記録する。
+  手元の門は、流れごとに作る無作為の資格（Playwright の proxy の設定で渡す）の無い送りを、決め方を当てずに断る（手元の
+  ほかの処理から使えなくする。どこにも送らず、記録しない）。手元の門は流れの終わりに止める。手元の門に繋がらない要求は
+  網の段で止まり、通らない扱いにする。窓の WebSocket は通さない（どこへも繋がず、通らない扱いにする。門に通せない
+  Playwright〔`route_web_socket` の無い版〕では、作った文脈を閉じて止める）。HTTP でない送りと、ブラウザの側から出て
+  門（route）を通らない送りの口は、手元の門と重ねて塞ぐ: Worker・SharedWorker・WebSocketStream・RTCPeerConnection・
+  WebTransport・fetchLater・navigator.sendBeacon と、keepalive の fetch・Request は、初めの script で使えなくする（service
+  worker は文脈で止め、WebRTC の UDP と fetchLater はブラウザの起動の引数でも止める）。画面が使おうとした送りは断られ、
+  どこにも届かない。断りの記録は、できる限りのもの: 記録に残れば通らない扱いにするが、離れる文書と同じ origin の文書が
+  後に無いとき（組のもう 1 つの口へ移ったとき・最後の窓を閉じたときなど）や、保存〔localStorage〕が使えない文書・画面が
+  保存を消したとき・画面が記録の受け渡しを妨げたときなどは、記録に残らないことがある。
+  止めた要求は、組の口なら道だけ、ほかは scheme と host と port だけを記録に残す（問い合わせの値・cookie・URL の利用者名と
   合言葉の部分は残さない）。画面の確かめ（confirm・alert・prompt）は受けない（断って印を残し、通らない扱いにする）。
   門番の状態は、ブラウザの `ctx.request` でなく、直の要求で読む
 - Playwright を動かす前に、環境を決めた名前だけに入れ替える（`DEBUGP`・`DEBUG`・`PWDEBUG`・`NODE_OPTIONS` などを消す）
@@ -107,21 +110,28 @@ import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseT
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import grp
+import hmac
+import http.client
+import http.server
 import importlib.machinery
 import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -466,11 +476,13 @@ def origin_verdict(method: str, url: str, origins: "tuple[str, ...]", login_open
 
 
 class Gate:
-    """ブラウザの要求を決めた形だけに通す（ctx.route に渡す）。止めた要求は道だけを残す（問い合わせの値は残さない）。
+    """ブラウザの要求を決めた形だけに通す（ブラウザの中の門。ctx.route に渡す。手元の門〔`GateProxy`〕も同じ決め方を
+    使う）。止めた要求は道だけを残す（問い合わせの値は残さない）。
 
     verdict は (method, url, origins, login_open) から、通すなら None・止めるなら理由の種類を返す関数。
     どの決め方でも、組の口でない要求と、ログインを送る間のほかのログインの送り口への送りは止める（画面の段の決め方が
-    通しても）。
+    通しても）。決め方は、ブラウザの中の門と手元の門の両方から（手元の門からは別の thread で）呼ばれる。決め方を呼ぶ間と
+    記録に足す間は、錠（lock）で 1 つずつにする。
     """
 
     #: ログインの送り口。道具がログインを送る間（login_open）のほかは、どの決め方でも止める
@@ -482,20 +494,22 @@ class Gate:
         self.held = held if held is not None else []
         self.verdict = verdict or origin_verdict
         self.told: "set[str]" = set()          # 記録した断りの印（重なりを除く。印は記録に残さない）
+        self.lock = threading.Lock()
 
     def why(self, method: str, url: str) -> "str | None":
         # 組の口の照らしは、この関数の中に持つ（module の関数の名前で引かない。画面の段が差し替えても外れない）
         from urllib.parse import urlsplit as split
-        u = split(url)
-        if u.scheme not in ("data", "blob", "about") and f"{u.scheme}://{u.netloc}" not in self.origins:
-            return "other-origin"
-        if not self.login_open and method not in ("GET", "HEAD") and u.path.rstrip("/") == self.LOGIN:
-            return "login-closed"
-        try:
-            got = self.verdict(method, url, self.origins, self.login_open)
-        except Exception:   # noqa: BLE001 - 決め方の誤りは止める側に倒す
-            return "verdict-error"
-        return got
+        with self.lock:
+            u = split(url)
+            if u.scheme not in ("data", "blob", "about") and f"{u.scheme}://{u.netloc}" not in self.origins:
+                return "other-origin"
+            if not self.login_open and method not in ("GET", "HEAD") and u.path.rstrip("/") == self.LOGIN:
+                return "login-closed"
+            try:
+                got = self.verdict(method, url, self.origins, self.login_open)
+            except Exception:   # noqa: BLE001 - 決め方の誤りは止める側に倒す
+                return "verdict-error"
+            return got
 
     def __call__(self, route) -> None:
         req = route.request
@@ -503,8 +517,14 @@ class Gate:
         if why is None:
             route.continue_()
             return
-        self.held.append({"why": why, "method": req.method, "where": held_where(req.url, self.origins)})
+        with self.lock:
+            self.held.append({"why": why, "method": req.method, "where": held_where(req.url, self.origins)})
         route.abort()
+
+    def proxied(self, why: str, method: str, where: str) -> None:
+        """手元の門（`GateProxy`）が断った送りを記録する（`via: proxy`。どの理由でも通らない扱いにする）。"""
+        with self.lock:
+            self.held.append({"why": why, "method": method, "where": where, "via": PROXY_VIA})
 
     def websocket(self, ws) -> None:
         """WebSocket は、どの決め方でも通さない（ctx.route_web_socket に渡す）。記録だけにする。
@@ -517,21 +537,24 @@ class Gate:
             url = str(ws.url)
         except Exception:   # noqa: BLE001 - 読めなくても止める
             url = ""
-        self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": held_where(url, self.origins)})
+        with self.lock:
+            self.held.append({"why": "websocket", "method": "WEBSOCKET", "where": held_where(url, self.origins)})
 
     def failed(self, request) -> None:
-        """門を通らずに網へ出ようとして、網の段で止まった要求を記録する（ctx.on("requestfailed") に渡す）。
+        """手元の門（文脈の proxy）に繋がらずに止まった要求を記録する（ctx.on("requestfailed") に渡す）。
 
-        転送の先の要求は門（route）を通らない。組の口でない先は、文脈の proxy（どこにも繋がらない口）で止まる。
+        画面の文脈の要求は、どれも手元の門を通る。手元の門に繋がらない（止めた後・作り損ねた後など）ときは、要求は網の
+        段で止まり、どこにも送られない。止まった物は、通らない扱いにする。
         """
         try:
             failure = str(request.failure or "")
             if NO_EXIT_FAILURE not in failure:
                 return
-            self.held.append({"why": "outside", "method": str(request.method),
-                              "where": held_where(str(request.url), self.origins)})
+            entry = {"why": "outside", "method": str(request.method), "where": held_where(str(request.url), self.origins)}
         except Exception:   # noqa: BLE001 - 読めなくても、要求は網の段で止まっている
-            self.held.append({"why": "outside", "method": "?", "where": "?"})
+            entry = {"why": "outside", "method": "?", "where": "?"}
+        with self.lock:
+            self.held.append(entry)
 
     def blocked(self, message) -> None:
         """初めの script で使えなくした口を、画面が使おうとした（ctx.on("console") に渡す）。記録して通らない扱いにする。
@@ -547,16 +570,18 @@ class Gate:
         except Exception:   # noqa: BLE001 - 読めない知らせは、使えなくした口の知らせでない
             return
         ident, _, name = text[len(BLOCKED_MARK):].rpartition(":")
-        if ident:
-            if ident in self.told:                # 同じ断りの 2 度目の知らせ（離れる途中の文書の分を、ほかの文書が出した）
-                return
-            self.told.add(ident)
-        self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_NAMES else "?"})
+        with self.lock:
+            if ident:
+                if ident in self.told:            # 同じ断りの 2 度目の知らせ（離れる途中の文書の分を、ほかの文書が出した）
+                    return
+                self.told.add(ident)
+            self.held.append({"why": "blocked-api", "method": "API", "where": name if name in BLOCKED_NAMES else "?"})
 
 
-#: 網の段で止まった要求の失敗の文（文脈の proxy に繋がらない）
+#: 網の段で止まった要求の失敗の文（文脈の proxy〔手元の門〕に繋がらない）
 NO_EXIT_FAILURE = "ERR_PROXY_CONNECTION_FAILED"
-#: 画面の文脈で使えなくする口。どれも門（route・route_web_socket）を通らずに送る:
+#: 画面の文脈で使えなくする口（手元の門と重ねて守る。HTTP でない送りは手元の門に掛からない）。どれも門（route・
+#  route_web_socket）を通らずに送る:
 #  Worker・SharedWorker（中の WebSocket に門の差し替えが入らない。service worker は文脈の service_workers="block" で
 #  止める）・WebSocketStream（門の差し替えは WebSocket だけ）・RTCPeerConnection（UDP は門にも proxy にも掛からない。
 #  起動の引数 CHROMIUM_ARGS でも止める）・WebTransport・fetchLater（ブラウザの側から送る。起動の引数でも止める）
@@ -660,36 +685,360 @@ NO_OTHER_CHANNELS = """(() => {
 CHROMIUM_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-blink-features=FetchLaterAPI")
 
 
-class NoExit:
-    """どこにも繋がらない口（この機械の口を 1 つ取って、待ち受けずに持つ）。画面の文脈の proxy に渡す。
+#: 手元の門が断った送りの記録の印（`held` の `via`。どの理由でも通らない扱いにする）
+PROXY_VIA = "proxy"
+#: 手元の門の資格を求める知らせ（407 の Proxy-Authenticate）
+PROXY_REALM = 'Basic realm="screen-walk"'
+#: 手元の門が組の口へ繋ぐ時間の上限・組の口とブラウザの 1 度の読み書きを待つ時間の上限（秒。流し続ける返りは、
+#  届くたびに数え直す）
+PROXY_CONNECT_TIMEOUT = 15
+PROXY_IO_TIMEOUT = 300
+#: 手元の門が組の口へ渡さない見出し（繋ぎごとの物と proxy の物。Connection に名前を書いた見出しも渡さない）。返りから
+#  ブラウザへも渡さない
+HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "proxy-connection",
+                         "te", "trailer", "transfer-encoding", "upgrade"})
+#: 手元の門が読む要求の行と見出しの行の長さの上限・本文と返りを渡す 1 度の大きさ
+PROXY_LINE_MAX = 65536
+PROXY_PIECE = 65536
 
-    組の口のほかへの要求（門を通らない転送の先など）は、この口に繋がらず止まる（中身は送られない）。口を持つ間は、
-    ほかの処理がこの口で待ち受けられない。
+
+def connect_where(target: str) -> str:
+    """CONNECT の行き先の記録（host と port だけ。読めなければ "?"）。"""
+    try:
+        u = urlsplit("//" + target)
+        host, port = u.hostname or "", u.port
+    except ValueError:
+        return "?"
+    if not host:
+        return "?"
+    if ":" in host:
+        host = f"[{host}]"
+    return host + (f":{port}" if port is not None else "")
+
+
+class _ProxyServer(socketserver.ThreadingTCPServer):
+    """手元の門の待ち受け（この機械の口の空いた番号。ほかの処理が同じ口で待ち受けられないよう、口の使い回しを許さない）。"""
+
+    allow_reuse_address = False
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(self, owner: "GateProxy") -> None:
+        self.owner = owner
+        super().__init__(("127.0.0.1", 0), _ProxyHandler)
+
+    def process_request(self, request, client_address):
+        t = threading.Thread(target=self.process_request_thread, args=(request, client_address), daemon=True)
+        if not self.owner.keep(request, t):
+            self.shutdown_request(request)
+            return
+        t.start()
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.owner.drop(request)
+
+    def handle_error(self, request, client_address):   # noqa: D102 - 誤りの文（道・問い合わせを含みうる）を出さない
+        pass
+
+
+class _ProxyHandler(http.server.BaseHTTPRequestHandler):
+    """手元の門の 1 つの繋ぎ（ブラウザから。HTTP/1.1 で、同じ繋ぎに続けて来る要求も読む）。"""
+
+    protocol_version = "HTTP/1.1"
+    timeout = PROXY_IO_TIMEOUT
+    disable_nagle_algorithm = True           # 見出しと本文を分けて書いても待たない（組の口への繋ぎは http.client が同じにする）
+
+    def log_message(self, *a):   # noqa: D102 - 要求の行（問い合わせの値を含む）を出さない
+        pass
+
+    def handle_expect_100(self):   # noqa: D102 - 資格と決め方を照らす前に「続けて」を返さない
+        return True
+
+    def handle_one_request(self):   # noqa: D102
+        try:
+            self.raw_requestline = self.rfile.readline(PROXY_LINE_MAX + 1)
+            if not self.raw_requestline or len(self.raw_requestline) > PROXY_LINE_MAX:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                self.close_connection = True
+                return
+            self.server.owner.serve(self)
+            self.wfile.flush()
+        except (OSError, ValueError, http.client.HTTPException):
+            self.close_connection = True
+
+    def reply(self, code: int, headers: "tuple[tuple[str, str], ...]" = ()) -> None:
+        """本文の無い返りを返して、この繋ぎを閉じる（読んでいない本文を次の要求と読まないため）。"""
+        self.send_response_only(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+
+def _read_exact(rfile, n: int, write) -> None:
+    """rfile から n バイトを、決めた大きさずつ読んで write に渡す（足りなければ ValueError）。"""
+    while n > 0:
+        piece = rfile.read(min(n, PROXY_PIECE))
+        if not piece:
+            raise ValueError("本文が途中で終わった")
+        write(piece)
+        n -= len(piece)
+
+
+def _copy_chunked(rfile, write) -> None:
+    """chunked の本文を読み、chunked のまま write に渡す（trailer は渡さない）。形が読めなければ ValueError。"""
+    while True:
+        line = rfile.readline(PROXY_LINE_MAX + 1)
+        if not line or len(line) > PROXY_LINE_MAX:
+            raise ValueError("chunk の大きさの行が読めない")
+        size_text = line.split(b";", 1)[0].strip()
+        if not re.fullmatch(rb"[0-9A-Fa-f]{1,16}", size_text):
+            raise ValueError("chunk の大きさが読めない")
+        size = int(size_text, 16)
+        if size == 0:
+            while True:                            # trailer は読み捨てる
+                t = rfile.readline(PROXY_LINE_MAX + 1)
+                if not t or len(t) > PROXY_LINE_MAX:
+                    raise ValueError("trailer が読めない")
+                if t in (b"\r\n", b"\n"):
+                    break
+            write(b"0\r\n\r\n")
+            return
+        write(b"%x\r\n" % size)
+        _read_exact(rfile, size, write)
+        if rfile.readline(3) not in (b"\r\n", b"\n"):
+            raise ValueError("chunk の終わりが読めない")
+        write(b"\r\n")
+
+
+class GateProxy:
+    """組の口への送りも照らす手元の門（forward proxy。この処理の中で、この機械の口の空いた番号で待ち受ける）。
+
+    画面の文脈の proxy に渡し（`settings`）、ブラウザの要求は組の口へのものもすべてここを通す。ブラウザの中の門（route）と
+    同じ決め方（`Gate.why`。画面の段の決め方・ログインの送り口を閉じる守り）を、すべての送りに当てる（門〔route〕を
+    通らない送り〔転送の先・先読み・ダウンロードのリンクなど〕にも当たる）:
+
+    - 通る物だけを、組の口へ送る（`http://127.0.0.1:<組の口の番号>` だけに繋ぐ。転送〔3xx〕には付いていかず、そのまま
+      ブラウザへ返す。返りは、届いた分から流し続けて渡す。proxy の見出しは組の口へ渡さない）
+    - 断った物は組の口へ送らず、403 を返し、記録して（`Gate.proxied`。`via: proxy`）通らない扱いにする。組の口のほかへの
+      送りは `outside`、ほかは決め方の理由の種類で残す。記録は `held_where` の形（組の口なら道だけ。問い合わせの値・
+      cookie は残さない）
+    - `CONNECT`（https・ws の通り道）は、どれも断って記録する（行き先の host と port だけ）
+    - 無作為の資格（流れごとに作り、Playwright の proxy の設定で渡す Basic の資格）の無い送りは、決め方を当てずに 407 を
+      返す（どこにも送らず、記録しない。手元のほかの処理から使えなくするため。ブラウザは資格を付けて送り直す）
+
+    `close()` で止める（待ち受けを閉じ、続いている繋ぎを切り、扱いの thread の終わりを待つ）。資格は表示しない。
     """
 
-    def __init__(self) -> None:
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            self.sock.bind(("127.0.0.1", 0))
-        except OSError:
-            self.sock.close()
-            raise
-        self.port = self.sock.getsockname()[1]
+    def __init__(self, gate: Gate) -> None:
+        self.gate = gate
+        self.user = secrets.token_hex(16)
+        self.password = secrets.token_hex(24)
+        self._auth = ("Basic " + base64.b64encode(f"{self.user}:{self.password}".encode("ascii")).decode("ascii"))
+        self._lock = threading.Lock()
+        self._socks: "set[socket.socket]" = set()
+        self._threads: "list[threading.Thread]" = []
+        self.closed = False
+        self.server = _ProxyServer(self)
+        self.port = self.server.server_address[1]
+        self._serving = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+        self._serving.start()
 
-    def proxy(self, origins: "tuple[str, ...]") -> dict:
-        """組の口（`http://127.0.0.1:<番号>`）だけを proxy を通さずに送り、ほかはこの口へ送る形。
+    def __repr__(self) -> str:
+        return f"GateProxy(port={self.port}, closed={self.closed})"
 
-        Chromium は、この機械の口（loopback）を既定で proxy を通さずに送るので、`<-loopback>` で外す（Playwright の版の
-        振る舞いに頼らず、自分で書く）。
+    __str__ = __repr__
+
+    def __reduce__(self):
+        raise TypeError("手元の門は写せません")
+
+    def settings(self) -> dict:
+        """画面の文脈の proxy の設定。どの口への要求も（この機械の口〔loopback〕と組の口も）この門を通す。
+
+        Chromium は、この機械の口を既定で proxy を通さずに送るので、`<-loopback>` で外す（Playwright の版の振る舞いに
+        頼らず、自分で書く）。proxy を通さずに送る口は書かない。
         """
-        return {"server": f"http://127.0.0.1:{self.port}",
-                "bypass": ",".join(["<-loopback>"] + [urlsplit(o).netloc for o in origins])}
+        return {"server": f"http://127.0.0.1:{self.port}", "bypass": "<-loopback>",
+                "username": self.user, "password": self.password}
+
+    # -------------------------------------------------- 繋ぎの控え（止めるときに切る）
+
+    def keep(self, sock: socket.socket, thread: "threading.Thread | None" = None) -> bool:
+        with self._lock:
+            if self.closed:
+                return False
+            self._socks.add(sock)
+            if thread is not None:
+                self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+            return True
+
+    def drop(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._socks.discard(sock)
 
     def close(self) -> None:
+        """止める（何度呼んでもよい）。待ち受けを閉じ、続いている繋ぎ（ブラウザから・組の口へ）を切る。"""
+        with self._lock:
+            if self.closed:
+                return
+            self.closed = True
+            socks = list(self._socks)
+            threads = list(self._threads)
         try:
-            self.sock.close()
-        except OSError:
-            pass
+            self.server.shutdown()
+        finally:
+            self.server.server_close()
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 5
+        for t in [self._serving, *threads]:
+            t.join(max(0.0, deadline - time.monotonic()))
+
+    # -------------------------------------------------- 1 つの要求
+
+    def authorized(self, headers) -> bool:
+        got = headers.get_all("Proxy-Authorization") or []
+        return len(got) == 1 and hmac.compare_digest(got[0].strip().encode("utf-8", "replace"),
+                                                     self._auth.encode("ascii"))
+
+    def serve(self, h: _ProxyHandler) -> None:
+        method, target = h.command, h.path
+        if not self.authorized(h.headers):
+            h.reply(407, (("Proxy-Authenticate", PROXY_REALM),))
+            return
+        if method == "CONNECT":
+            self.gate.proxied("connect", method, connect_where(target))
+            h.reply(403)
+            return
+        try:
+            u = urlsplit(target)
+            port = u.port
+        except ValueError:
+            u, port = None, None
+        if u is None or not u.scheme or not u.netloc:   # 絶対の URL でない（ブラウザは proxy へこの形で送らない）
+            self.gate.proxied("outside", method, "?")
+            h.reply(403)
+            return
+        if u.scheme != "http":
+            self.gate.proxied("outside", method, held_where(target, self.gate.origins))
+            h.reply(403)
+            return
+        why = self.gate.why(method, target)
+        if why is not None:
+            self.gate.proxied("outside" if why == "other-origin" else why, method, held_where(target, self.gate.origins))
+            h.reply(403)
+            return
+        if f"http://{u.netloc}" not in self.gate.origins or u.hostname != "127.0.0.1" or port is None:
+            self.gate.proxied("outside", method, held_where(target, self.gate.origins))   # 決め方が通しても、組の口のほかへは繋がない
+            h.reply(403)
+            return
+        self.forward(h, method, u.netloc, port, (u.path or "/") + (f"?{u.query}" if u.query else ""))
+
+    def forward(self, h: _ProxyHandler, method: str, netloc: str, port: int, path: str) -> None:
+        """通った要求を組の口へ送り、返りを流し続けて渡す（転送には付いていかない）。"""
+        te = [v.strip().lower() for v in h.headers.get_all("Transfer-Encoding") or []]
+        cl = h.headers.get_all("Content-Length") or []
+        if te and (te != ["chunked"] or cl) or len(set(cl)) > 1 or (cl and not re.fullmatch(r"[0-9]{1,18}", cl[0].strip())):
+            h.reply(400)                           # 本文の長さの形が読めない（2 つの読み方が出来る形は送らない）
+            return
+        named = {n.strip().lower() for v in h.headers.get_all("Connection") or [] for n in v.split(",")}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=PROXY_CONNECT_TIMEOUT)
+        try:
+            try:
+                conn.connect()
+            except OSError:
+                h.reply(502)
+                return
+            if not self.keep(conn.sock):
+                h.reply(502)
+                return
+            conn.sock.settimeout(PROXY_IO_TIMEOUT)
+            try:
+                conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+                for k, v in h.headers.items():
+                    low = k.lower()
+                    if low in HOP_HEADERS or low in named or low in ("host", "content-length", "expect"):
+                        continue
+                    conn.putheader(k, v)
+                conn.putheader("Host", netloc)
+                conn.putheader("Connection", "close")
+                if te:
+                    conn.putheader("Transfer-Encoding", "chunked")
+                elif cl:
+                    conn.putheader("Content-Length", str(int(cl[0])))
+                conn.endheaders()
+                if te:
+                    _copy_chunked(h.rfile, conn.send)
+                elif cl:
+                    _read_exact(h.rfile, int(cl[0]), conn.send)
+            except (OSError, ValueError, http.client.HTTPException):
+                h.reply(502)
+                return
+            try:
+                resp = conn.getresponse()
+            except (OSError, http.client.HTTPException):
+                h.reply(502)
+                return
+            self.relay(h, method, resp)
+        finally:
+            if conn.sock is not None:
+                self.drop(conn.sock)
+            conn.close()
+
+    @staticmethod
+    def relay(h: _ProxyHandler, method: str, resp: http.client.HTTPResponse) -> None:
+        """組の口の返りを、届いた分からブラウザへ渡す（長さの形は組の口の形に合わせ、繋ぎごとの見出しは渡さない）。"""
+        if 100 <= resp.status < 200:               # 繋ぎを替える返り（Upgrade は渡していない）は渡さない
+            h.reply(502)
+            return
+        named = {n.strip().lower() for v in resp.headers.get_all("Connection") or [] for n in v.split(",")}
+        h.send_response_only(resp.status, resp.reason)
+        for k, v in resp.getheaders():
+            low = k.lower()
+            if low in HOP_HEADERS or low in named or low == "content-length":
+                continue
+            h.send_header(k, v)
+        if method == "HEAD" or resp.status == 304:     # 本文の無い返り（長さは GET の本文の長さのまま渡す）
+            length = resp.headers.get("Content-Length")
+            if length is not None:
+                h.send_header("Content-Length", length.strip())
+            h.end_headers()
+            return
+        if resp.status == 204:
+            h.end_headers()
+            return
+        chunked = resp.chunked and h.request_version == "HTTP/1.1"
+        if resp.length is not None:
+            h.send_header("Content-Length", str(resp.length))
+        elif chunked:
+            h.send_header("Transfer-Encoding", "chunked")
+        else:                                      # 閉じて終わりを知らせる返り
+            h.send_header("Connection", "close")
+            h.close_connection = True
+        h.end_headers()
+        left = resp.length
+        while left is None or left > 0:
+            piece = resp.read1(PROXY_PIECE if left is None else min(left, PROXY_PIECE))
+            if not piece:
+                break
+            if left is not None:
+                left -= len(piece)
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece) if chunked else piece)
+        if left:                                   # 組の口が途中で閉じた。ブラウザにも途中で終わったと分かるように閉じる
+            h.close_connection = True
+            return
+        if chunked:
+            h.wfile.write(b"0\r\n\r\n")
 
 
 class Dialogs:
@@ -924,7 +1273,7 @@ def end_session(sess: Session, ctx=None) -> None:
 def auth_state(ctx, origin: str) -> dict:
     """門番の状態を、この組の口へ直に読む（文脈の cookie を付ける。proxy を通さず、転送に付いていかない）。
 
-    `ctx.request` は使わない（門を通らず、転送に付いていく。画面の文脈では、網の段でも止まる）。
+    `ctx.request` は使わない（ブラウザの中の門を通らず、転送に付いていく。画面の文脈では、手元の門が断る）。
     """
     hdr = {"Accept": "application/json"}
     try:
@@ -1087,24 +1436,24 @@ class Run:
     browser: Any = None
     state: dict = field(default_factory=dict)
     dialogs: list = field(default_factory=list)
-    no_exit: "NoExit | None" = None
+    proxy: "GateProxy | None" = None
 
     def new_context(self):
         """ブラウザの文脈（要求は門を通し、WebSocket は断り、画面の確かめは受けない。ダウンロード・service worker と、
-        門を通らずに送る口〔BLOCKED_APIS〕は止める。組の口のほかへの網の要求は、proxy〔どこにも繋がらない口〕で止める）。
+        門を通らずに送る口〔BLOCKED_APIS〕は止める。網の要求は、組の口へのものも、すべて手元の門〔`GateProxy`〕を通し、
+        同じ決め方で照らす）。
 
         門に WebSocket を通せない Playwright では、作った文脈を閉じて止める（StepFailed）。
         """
-        if self.no_exit is None:
+        if self.proxy is None:
             try:
-                self.no_exit = NoExit()
+                self.proxy = GateProxy(self.gate)
             except OSError as e:
-                raise StepFailed(f"網の段の止め（どこにも繋がらない口）を作れません（{type(e).__name__}）。"
-                                 "文脈を作らずに止めます") from None
+                raise StepFailed(f"手元の門（proxy）を作れません（{type(e).__name__}）。文脈を作らずに止めます") from None
         d = Dialogs()
         self.dialogs.append(d)
         ctx = self.browser.new_context(viewport=VIEWPORT, locale="ja-JP", accept_downloads=False,
-                                       service_workers="block", proxy=self.no_exit.proxy(self.gate.origins))
+                                       service_workers="block", proxy=self.proxy.settings())
         try:
             ws_route = getattr(ctx, "route_web_socket", None)
             if ws_route is None:
@@ -1123,17 +1472,19 @@ class Run:
         return ctx
 
     def release(self) -> None:
-        """どこにも繋がらない口を返す（ブラウザを閉じた後に呼ぶ）。"""
-        if self.no_exit is not None:
-            self.no_exit.close()
+        """手元の門を止める（ブラウザを閉じた後に呼ぶ。止めた後に断った送りは、もう来ない）。"""
+        if self.proxy is not None:
+            self.proxy.close()
 
     def troubled(self) -> bool:
         """画面の確かめを断った・通らない扱いの要求を止めた。"""
         return any(d.refused for d in self.dialogs) or bool(self.failing())
 
     def failing(self) -> list:
+        """通らない扱いの止めた要求。手元の門が断った物（`via: proxy`）は、どの理由でも通らない扱いにする。"""
         return [h for h in self.gate.held
-                if h.get("why") in self.failing_held or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside", "blocked-api")]
+                if h.get("why") in self.failing_held or h.get("via") == PROXY_VIA
+                or h.get("why") in ("verdict-error", "login-closed", "websocket", "outside", "blocked-api")]
 
     def step(self, name: str, fn) -> bool:
         ok = run_step(self.walk, name, fn)
@@ -1184,7 +1535,9 @@ class CaseTool:
     - needs_login(steps) -> bool: その段の並びでログインするか（既定はいつもする）。偽で始めた流れでは `run.login` が
       送らずに止まる。合言葉のファイルの照らしと、失敗の印を残す道は、どちらでも効く
     - preflight(args, work_root, group, steps): 始める前の案件の照らし（外れたら Stop）
-    - verdict: ブラウザの要求の決め方（`origin_verdict` と同じ形。組の口でない要求は、どの決め方でも止める）
+    - verdict: ブラウザの要求の決め方（`origin_verdict` と同じ形。組の口でない要求は、どの決め方でも止める）。ブラウザの
+      中の門と手元の門の両方から呼ばれる（手元の門からは別の thread で。同じ要求で 2 度呼ばれうる）ので、引数だけで
+      決める関数にする（Playwright の API を呼ばない）。手元の門が止めた要求は、failing_held に依らず通らない扱いになる
     - failing_held: 止めた要求のうち、通らない扱いにする理由の種類
     - watched(work_root, group) -> {名前: (根, 根の下で見ない名前)}: 流す前と後に形を照らす置き場（既定は照らさない）
     - record_fields(args) -> dict: 記録に足す値（合言葉の値は入れない）
@@ -1846,7 +2199,7 @@ def main(argv: "list[str] | None" = None, *, launch=None) -> int:
                 finish_msgs = [str(m) for m in (tool.finish(run) or [])]
             except Exception as e:   # noqa: BLE001
                 finish_msgs = [f"後片付けで止まりました（{type(e).__name__}）"]
-        run.release()                         # ブラウザを閉じた後に、どこにも繋がらない口を返す
+        run.release()                         # ブラウザを閉じた後に、手元の門を止める
         shutil.rmtree(tmp, ignore_errors=True)
         os.environ.clear()
         os.environ.update(start_env)

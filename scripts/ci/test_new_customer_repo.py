@@ -692,11 +692,13 @@ class TheFirstContentTest(unittest.TestCase):
         self.assertIn("example part の顧客に渡す文書", readme)
         for needle in ("03_customer_development/case_documents.md", "`customer_repository_structure.md`（目標構造）の `docs/` の行",
                        "スキル `mirumeai-docs`", "`.claude/skills/mirumeai-docs/`",
-                       "撮像側の Core（GDM-inspection-engine）の `docs/マニュアル_仕様書/README.md`",
+                       "`products/gdm-inspection-engine/references/product_docs.md`", "`--product gdm-inspection-engine`",
                        "`MirumeAI/.github` の同じ道", "根の `.gitignore` に足します", "`git add -f` で入れません",
                        "`03_customer_development/data_and_models.md`", "`.cache/docs-build/`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
+        # 撮像側の Core の作業場所の README は、 撮像側から外した（GDM-inspection-engine#1121）ので指さない
+        self.assertNotIn("`docs/マニュアル_仕様書/README.md`", readme)
         heads = [line[3:].strip() for line in readme.splitlines() if line.startswith("## ")]
         self.assertEqual(heads, ["作り方の正本", "Git に入れない物", "この案件の形"])
 

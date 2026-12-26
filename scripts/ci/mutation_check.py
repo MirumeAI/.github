@@ -16,7 +16,8 @@
   ・正本の検査の道具（`run_required_verification.py`）の venv の cache の、 鍵・決まった形の行・写すときの照らし・job が写しだけを
     変えること・古い物と多すぎる物の片付けの守りを壊す行（#600）
   ・標準の置き場と生成物の検査（`standard_layout_check.py`）の、 試しの道具のコードの置き場（`experiments/`）の下だけ画像と
-    数の配列も止める守りを壊す行（#586）
+    数の配列も止める守りを壊す行（#586）と、 根の開発の版の固定（`versions.dev.yaml`）を顧客 Repository の main に入れない
+    守りと、 その決まりの例外（マシンビジョンの案件）を壊す行（#705）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
     見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）と、 ほかのモジュールの NamedTuple・dataclass の見分け
     （2026-12-25 の利用者の決定 62-1-a）を壊す行（#659）
@@ -561,6 +562,45 @@ MUTATIONS = [
      '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", (".npy", ".npz")),\n',
      '    (EXPERIMENTS_PLACE, "experiment_arrays", "数の配列。 experiments/ の下", ()),\n',
      "scripts.ci.test_standard_layout.StoppedTest.test_the_experiment_code_place"),
+    # ---- 標準の置き場と生成物の検査の、 根の開発の版の固定（versions.dev.yaml。 #705。 MirumeAI/development-docs#1253） ----
+    # 壊すのは「Pull Request が足した・変えた物と、 宣言を変えて例外の外にした物を止める」「止めたら FAIL にする」「決まりが
+    # 認める物に入れず、 外れに数える」「例外は基準と HEAD の両方の宣言で決める」「例外の組（マシンビジョンの案件）は止めない」
+    # の守り。 試験は scripts/ci/test_standard_layout.py（一時の dir の偽の顧客 Repository）
+    ("標準の置き場の検査: Pull Request が根に足した開発の版の固定を止めない",
+     "scripts/ci/standard_layout_check.py",
+     '    if base is None:\n        return "Pull Request が足した", None\n',
+     "    if base is None:\n        return None, None\n",
+     "scripts.ci.test_standard_layout.DevPinTest.test_an_added_dev_pin_is_stopped"),
+    ("標準の置き場の検査: Pull Request が変えた根の開発の版の固定を止めない",
+     "scripts/ci/standard_layout_check.py",
+     "    if base != head:\n",
+     "    if False:\n",
+     "scripts.ci.test_standard_layout.DevPinExistingTest.test_a_changed_one_is_stopped"),
+    ("標準の置き場の検査: 宣言を変えて決まりの例外の外にした開発の版の固定を止めない",
+     "scripts/ci/standard_layout_check.py",
+     "    if core_set(root, start) in DEV_PIN_CORE_SETS:\n",
+     "    if False:\n",
+     "scripts.ci.test_standard_layout.DevPinMachineVisionTest.test_switching_away_from_the_set_is_stopped"),
+    ("標準の置き場の検査: 開発の版の固定の例外を HEAD の宣言だけで決める（宣言を変えて緩める）",
+     "scripts/ci/standard_layout_check.py",
+     "    if start is not None and has_versions(root, start) and core_set(root, start) != head:\n        return None\n",
+     "    if False:\n        return None\n",
+     "scripts.ci.test_standard_layout.DevPinTest.test_switching_to_the_exception_set_does_not_relax_the_pr"),
+    ("標準の置き場の検査: 開発の版の固定だけを止めたときに FAIL にしない",
+     "scripts/ci/standard_layout_check.py",
+     "    if stopped_files or stopped_root_count:\n",
+     "    if stopped_files or stopped_roots:\n",
+     "scripts.ci.test_standard_layout.DevPinTest.test_an_added_dev_pin_is_stopped"),
+    ("標準の置き場の検査: 根の開発の版の固定を決まりが認める物に戻す（外れに数えない）",
+     "scripts/ci/standard_layout_check.py",
+     "ALLOWED_ROOT = {\n",
+     'ALLOWED_ROOT = {\n    "versions.dev.yaml": "x",\n',
+     "scripts.ci.test_standard_layout.DevPinTest.test_an_added_dev_pin_is_stopped"),
+    ("標準の置き場の検査: 決まりの例外の組（マシンビジョンの案件）でも開発の版の固定を止める",
+     "scripts/ci/standard_layout_check.py",
+     "    if head not in DEV_PIN_CORE_SETS:\n        return None\n",
+     "    if True:\n        return None\n",
+     "scripts.ci.test_standard_layout.DevPinMachineVisionTest.test_changing_passes"),
     # ---- Core の決め打ちの検査（#585。 MirumeAI/development-docs#1242 の X1。 決定 6-2〜6-4 と 2026-12-22 の決定 3-a） ----
     # 壊すのは「表に無い当たり・消えた当たり・数の増減・長さの伸びで止まる」「--shrink は減る向きにだけ直す」「表の形
     # （目安を緩めない・並べる・守りの印の物を入れない）」「理由の無い守りの印で外さない」「アプリへの足し込みと経路の表を

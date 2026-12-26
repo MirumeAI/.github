@@ -349,6 +349,7 @@ python3 <この Repository の clone>/scripts/ci/hardcode_check.py --root <Core 
 顧客 Repository の置き場と Git に入れる物が、開発の標準（1 章の置き場・3 章の「生成物は Git に入れない」）から外れていないかを照らします（#404。再利用 workflow の入力 `run-standard-layout-check`〔既定 true〕で流す）。
 
 - **止める**のは、Pull Request が足した生成物の形（PDF・Office の文書・圧縮・モデルの重み。試しの道具のコードの置き場 `experiments/` の下だけは、画像と数の配列〔`.npy`・`.npz`〕も。#586）と、雛形の根と正本の `docs/マニュアル_仕様書/.gitignore`・`docs/技術仕様書/.gitignore`（#436。写しを置く前の案件でも正本の型で照らす。実行のときに正本のファイルを読む）が外す形のファイルと、雛形と決まりの外の根の置き場です
+- **開発の版の固定**（根の `versions.dev.yaml`。#705）: 決まりは「顧客 Repository の `main` には入れない。試す Issue の作業ツリーだけに置く」（development-docs の `03_customer_development/customer_specific_development.md` の「開発中の固定」）なので、決まりが認める物の一覧（`ALLOWED_ROOT`）に入れず、Pull Request が足した物・変えた物（中身・mode・種類）と、基準では例外だったのに宣言を変えて例外の外にした物を、事業の雛形の有無によらず止めます（止める行に替え方を出します）。基準から変えずにある物は止めずに知らせ、根の置き場の外れに数えます（事業の雛形がある案件。雛形の無い案件は根の並びを数えるだけ）。決まりの例外はマシンビジョンの案件（`versions.yaml` の `core_set: machine_vision`。目標構造の「マシンビジョンの案件の例外」）で、Pull Request では基準と HEAD の両方の宣言がその組のときだけ外します（宣言を変えて緩めない）。数の行の形は変えていません（止めた数は `pr_stopped_root` に入ります）
 - **数える**のは今ある外れで、止めずに物差しが読む 1 行の JSON（`standard-layout-counts:`。名前・道・値を入れない。development-docs#967）で出します
 - 顧客 Repository かは名前（`customer-` で始まる）で見分け、ほかの Repository では照らしません。事業の雛形の無い案件（`versions.yaml` の `core_set: machine_vision`）は根の並びを数えるだけです。例外の一覧は、道具の中に決まりの文書の根拠つきで持ちます
 - 雛形の根の並びと根の `.gitignore` の型は、雛形が正本の検査の読まない物（`CANON_NOT_READ` の `templates/`）なので実行のときに読まず、同じ物を道具（`TEMPLATE_ROOT`・`TEMPLATE_IGNORE`）に持ちます（同じであることは試験が照らす）。正本の検査が読む物です

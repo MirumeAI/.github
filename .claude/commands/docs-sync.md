@@ -4,7 +4,7 @@ description: development-docs / .github の変更時に必要な整合確認を�
 
 GitHub 運用、`MirumeAI/.github`、`MirumeAI/development-docs` を変更したので、次を確認・実施してください。
 
-運用の現状（`00_management/current_github_operation.md`）・変更記録（`00_management/implementation_changelog.md`）・新しく参加する人向けの資料の素材は、下の 1 に当たる物のほかは、Pull Request ごとには直さない。プラットフォームのセッションが毎週月曜日に、前の週の分をまとめて直す（development-docs の開発の手順〔`02_github_workflow/github_rules.md`〕の「決まりの文書を変えるとき」の「週 1 回のまとめ」。2026-12-11 の利用者の決定）。「構築の初期の merge の例外」（利用者が改めるまで）の間は、`MirumeAI/.github` と development-docs の Pull Request は、決まりの文書と運用の手続きの直しも週 1 回のまとめを待たずに出し、1 日 1 回にまとめずに門が通りしだい merge する。まとめの Pull Request も週を待たずに出してよい（両 Core も 1 日 1 回にまとめず、顧客 Repository は 1 日 1 回のまま。merge の前に案件のセッションへ知らせる範囲も含め、正本は development-docs の開発の標準〔`01_getting_started/development_standard.md`〕の 7 章の「構築の初期の merge の例外」と、同じ「週 1 回のまとめ」の最後の項）。
+運用の現状（`00_management/current_github_operation.md`）・変更記録（`00_management/implementation_changelog.md`）・新しく参加する人向けの資料の素材は、下の 1 に当たる物のほかは、Pull Request ごとには直さない。プラットフォームのセッションが毎週月曜日に、前の週の分をまとめて直す（development-docs の開発の手順〔`02_github_workflow/github_rules.md`〕の「決まりの文書を変えるとき」の「週 1 回のまとめ」。2026-12-11 の利用者の決定）。「構築の初期の merge の例外」（利用者が改めるまで）の間は、`MirumeAI/.github` と development-docs の Pull Request は、決まりの文書と運用の手続きの直しも週 1 回のまとめを待たずに出し、1 日 1 回にまとめずに門が通りしだい merge する。まとめの Pull Request も週を待たずに出してよい（ほかの Repository の扱いと、merge の前に案件のセッションへ知らせる範囲も含め、正本は development-docs の開発の標準〔`01_getting_started/development_standard.md`〕の 7 章の「構築の初期の merge の例外」と、同じ「週 1 回のまとめ」の最後の項）。
 
 ## 1. 守りの記述との整合
 

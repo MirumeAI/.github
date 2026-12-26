@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -187,6 +188,127 @@ def redirecting(code):
         yield f"http://127.0.0.1:{red.server_address[1]}", seen.seen
     finally:
         for x in (red, seen):
+            x.shutdown()
+            x.server_close()
+
+
+def unused_port():
+    """試験が持つ、待ち受けない口（繋ぐと断られる。持つ間は、ほかの処理がこの口で待ち受けられない）。(socket, 番号)。"""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    return s, s.getsockname()[1]
+
+
+def proxy_auth(proxy) -> str:
+    """手元の門の資格の見出しの値（Playwright が proxy の設定から作る物と同じ形）。"""
+    import base64
+    return "Basic " + base64.b64encode(f"{proxy.user}:{proxy.password}".encode()).decode()
+
+
+def via_proxy(port, method, url, *, auth, headers=None, body=None, timeout=10):
+    """手元の門（port）へ、proxy の形（絶対の URL）で 1 つ送る。(状態の番号, 見出し, 本文) を返す。"""
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        h = dict(headers or {})
+        if auth is not None:
+            h["Proxy-Authorization"] = auth
+        c.request(method, url, body=body, headers=h)
+        r = c.getresponse()
+        return r.status, r.headers, r.read()
+    finally:
+        c.close()
+
+
+class _Upstream(BaseHTTPRequestHandler):
+    """手元の門の試験の組の口: 来た要求（method・道・見出し・本文）を控え、道で決めた返りを返す。"""
+
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def log_message(self, *a):   # noqa: D401
+        pass
+
+    def _body(self):
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            out = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0], 16)
+                if size == 0:
+                    self.rfile.readline()
+                    return out
+                out += self.rfile.read(size)
+                self.rfile.readline()
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _go(self):
+        srv = self.server
+        body = self._body()
+        srv.seen.append({"method": self.command, "path": self.path, "headers": dict(self.headers.items()),
+                         "raw_headers": list(self.headers.items()), "body": body})
+        path = urlsplit(self.path).path
+        if path == "/redirect":
+            self.send_response_only(302)
+            self.send_header("Location", srv.to + "/leak?k=q-Secret-1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path in ("/stream-chunked", "/stream-length", "/stream-close"):
+            first, second = b"first-piece", b"second-piece"
+            self.send_response_only(200)
+            if path == "/stream-chunked":
+                self.send_header("Transfer-Encoding", "chunked")
+            elif path == "/stream-length":
+                self.send_header("Content-Length", str(len(first + second)))
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            for i, piece in enumerate((first, second)):
+                if i:
+                    srv.go_on.wait(10)
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece) if path == "/stream-chunked" else piece)
+                self.wfile.flush()
+            if path == "/stream-chunked":
+                self.wfile.write(b"0\r\n\r\n")
+        elif path == "/empty":
+            self.send_response_only(204)
+            self.end_headers()
+        else:
+            data = b"hello:" + body
+            self.send_response_only(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Set-Cookie", "a=1; Path=/")
+            self.send_header("Set-Cookie", "b=2; Path=/")
+            self.send_header("Connection", "X-Up-Hop")
+            self.send_header("X-Up-Hop", "1")
+            self.send_header("Keep-Alive", "timeout=5")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = do_HEAD = do_DELETE = _go
+
+
+@contextmanager
+def upstreams():
+    """手元の門の試験の組の口と、組の口のほかの口（控えるだけ）を起こす。(組の口の server, ほかの口の server) を渡す。"""
+    up = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    other = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    for x in (up, other):
+        x.seen, x.go_on, x.daemon_threads = [], threading.Event(), True
+        x.handle_error = lambda *a: None                               # 手元の門が切った繋ぎの誤りを出さない
+    up.to = f"http://127.0.0.1:{other.server_address[1]}"
+    other.to = up.to
+    ts = [threading.Thread(target=x.serve_forever, daemon=True) for x in (up, other)]
+    for t in ts:
+        t.start()
+    try:
+        yield up, other
+    finally:
+        for x in (up, other):
+            x.go_on.set()
             x.shutdown()
             x.server_close()
 
@@ -464,6 +586,18 @@ def case_tool(sw):
     def look(run, ctx, page):
         page.goto(run.group.login + "/pages/index.html")
         mode = CFG.get("look", "ok")
+        got = {}
+        if mode in ("proxy_read", "proxy_write"):  # ブラウザが門（route）を通さずに送った形（手元の門へ直に送る）
+            import base64, http.client
+            px = ctx.kw["proxy"]
+            auth = "Basic " + base64.b64encode(f"{px['username']}:{px['password']}".encode()).decode()
+            conn = http.client.HTTPConnection("127.0.0.1", int(px["server"].rsplit(":", 1)[1]), timeout=10)
+            write = mode == "proxy_write"
+            conn.request("POST" if write else "GET",
+                         run.group.login + ("/api/save?token=q-Secret-1" if write else "/auth/state"),
+                         body=b"x" if write else None, headers={"Proxy-Authorization": auth})
+            got["proxy_status"] = conn.getresponse().status
+            conn.close()
         if mode == "fail":
             raise sw.StepFailed("見えない", {"n": 1}, notice=CFG.get("notice"))
         if mode == "write":
@@ -506,7 +640,7 @@ def case_tool(sw):
         if mode == "import":                      # 流れの間の読み込み
             try_import()
         shot = run.walk.shot(page, "top")
-        return {"screens": [shot], "env": sorted(os.environ), "masks": page.masks}
+        return {"screens": [shot], "env": sorted(os.environ), "masks": page.masks, **got}
 
     def walk(run):
         if CFG.get("split_close"):
@@ -914,6 +1048,15 @@ class PartsTest(unittest.TestCase):
         g(r)
         self.assertEqual(r.result, "continue")
 
+    def test_gate_decides_one_at_a_time(self):
+        seen = []
+        g = sw.Gate(("http://127.0.0.1:8100",), [], lambda *a: seen.append(g.lock.locked()))
+        self.assertIsNone(g.why("GET", "http://127.0.0.1:8100/x"))
+        self.assertEqual(seen, [True])           # 決め方は錠の中で呼ぶ（ブラウザの中の門と手元の門の thread が重ならない）
+        g.proxied("write", "POST", "/x")
+        self.assertEqual(g.held, [{"why": "write", "method": "POST", "where": "/x", "via": "proxy"}])
+        self.assertFalse(g.lock.locked())
+
     def test_gate_verdict_error_holds(self):
         def broken(*a):
             raise RuntimeError("x")
@@ -1004,8 +1147,10 @@ class PartsTest(unittest.TestCase):
         g.failed(Odd())                                  # 読めなくても、止まった扱いで残す
         self.assertEqual(held[-1]["why"], "outside")
 
-    def test_new_context_stops_network_outside_group_and_other_channels(self):
-        origins = ("http://127.0.0.1:8100", "http://127.0.0.1:8200")
+    def test_new_context_sends_everything_through_the_proxy_and_stops_other_channels(self):
+        held_ports = [unused_port() for _ in range(2)]                # 組の口の代わり（試験が持つ、待ち受けない口）
+        self.addCleanup(lambda: [x.close() for x, _ in held_ports])
+        origins = tuple(f"http://127.0.0.1:{n}" for _, n in held_ports)
         b = FakeBrowser(None)
         run = sw.Run(None, None, None, [], None, None, sw.Session(origins[0]), sw.Gate(origins, []), {}, ())
         run.browser = b
@@ -1013,10 +1158,23 @@ class PartsTest(unittest.TestCase):
         ctx2 = run.new_context()
         try:
             kw = ctx.kw
-            port = run.no_exit.port
-            self.assertEqual(kw["proxy"], {"server": f"http://127.0.0.1:{port}",
-                                           "bypass": "<-loopback>,127.0.0.1:8100,127.0.0.1:8200"})
-            self.assertEqual(ctx2.kw["proxy"], kw["proxy"])          # 口は 1 つを使い回す
+            port = run.proxy.port
+            # どの口への要求も（この機械の口と組の口も）手元の門を通す。proxy を通さずに送る口は書かない
+            self.assertEqual(kw["proxy"], {"server": f"http://127.0.0.1:{port}", "bypass": "<-loopback>",
+                                           "username": run.proxy.user, "password": run.proxy.password})
+            self.assertEqual(ctx2.kw["proxy"], kw["proxy"])          # 門は 1 つを使い回す
+            # 資格は流れごとの無作為の物で、表示しても写しても出ない
+            other = sw.GateProxy(sw.Gate(origins, []))
+            try:
+                self.assertNotEqual((other.user, other.password), (run.proxy.user, run.proxy.password))
+            finally:
+                other.close()
+            self.assertGreaterEqual(min(len(run.proxy.user), len(run.proxy.password)), 32)
+            for shown in (repr(run.proxy), str(run.proxy), f"{[run.proxy]}"):
+                self.assertNotIn(run.proxy.password, shown)
+                self.assertNotIn(run.proxy.user, shown)
+            with self.assertRaises(TypeError):
+                pickle.dumps(run.proxy)
             self.assertEqual(kw["service_workers"], "block")
             self.assertEqual(ctx.init_scripts, [sw.NO_OTHER_CHANNELS])
             for name in ("Worker", "SharedWorker", "WebSocketStream", "RTCPeerConnection", "webkitRTCPeerConnection",
@@ -1082,15 +1240,15 @@ class PartsTest(unittest.TestCase):
             self.assertEqual([h["why"] for h in run.failing()], ["blocked-api"])
             ctx.fake_failed("GET", "http://127.0.0.1:9/x", "net::ERR_PROXY_CONNECTION_FAILED")
             self.assertEqual([h["why"] for h in run.failing()], ["blocked-api", "outside"])
-            with self.assertRaises(ConnectionRefusedError):          # proxy の口は、どこにも繋がらない
-                socket.create_connection(("127.0.0.1", port), timeout=5).close()
+            # 手元の門は待ち受け、資格の無い送りには 407 を返す（どこにも送らず、記録しない）
+            status, headers, _ = via_proxy(port, "GET", origins[0] + "/x", auth=None)
+            self.assertEqual((status, headers.get("Proxy-Authenticate")), (407, sw.PROXY_REALM))
+            self.assertEqual([h["why"] for h in run.failing()], ["blocked-api", "outside"])
         finally:
             run.release()
-        probe = socket.socket()
-        try:
-            probe.bind(("127.0.0.1", port))                          # 返した後は、口を持っていない
-        finally:
-            probe.close()
+        with self.assertRaises(ConnectionRefusedError):              # 止めた後は、待ち受けていない
+            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        run.release()                                                # 2 度呼んでもよい
 
     def test_gate_records_only_blocked_api_notices(self):
         held = []
@@ -1191,6 +1349,274 @@ class PartsTest(unittest.TestCase):
             with self.assertRaises(sw.StepFailed):
                 w.shot(page, "../x")
             self.assertEqual(w.shot(page, "top"), "01-top.png")
+
+
+class GateProxyTest(unittest.TestCase):
+    """手元の門（GateProxy。組の口への送りも照らす forward proxy）を、手元の試験の組の口で照らす。"""
+
+    def setUp(self):
+        self._ups = upstreams()
+        self.up, self.other = self._ups.__enter__()
+        self.addCleanup(self._ups.__exit__, None, None, None)
+        self.origin = f"http://127.0.0.1:{self.up.server_address[1]}"
+        self.other_origin = f"http://127.0.0.1:{self.other.server_address[1]}"
+        self.held = []
+
+        def verdict(method, url, origins, login_open):
+            path = urlsplit(url).path
+            if method == "POST" and path == "/auth/login" and login_open:
+                return None
+            if path.startswith("/private"):
+                return "private"
+            if path == "/crash":
+                raise RuntimeError("boom")
+            return None if method in ("GET", "HEAD") or path.startswith("/ok") else "write"
+        self.gate = sw.Gate((self.origin,), self.held, verdict)
+        self.proxy = sw.GateProxy(self.gate)
+        self.addCleanup(self.proxy.close)
+        self.auth = proxy_auth(self.proxy)
+
+    def send(self, method, url, **kw):
+        return via_proxy(self.proxy.port, method, url, auth=kw.pop("auth", self.auth), **kw)
+
+    def raw(self, data: bytes, until=None, timeout=10) -> bytes:
+        """手元の門へ、そのままのバイト列を送り、閉じられるまで（until があれば、それを読むまで）読む。"""
+        c = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=timeout)
+        try:
+            c.sendall(data)
+            out = b""
+            while until is None or until not in out:
+                piece = c.recv(65536)
+                if not piece:
+                    break
+                out += piece
+            return out
+        finally:
+            c.close()
+
+    def test_refuses_without_the_credentials_and_records_nothing(self):
+        import base64
+        wrong = "Basic " + base64.b64encode(f"{self.proxy.user}:x{self.proxy.password}".encode()).decode()
+        for auth in (None, wrong, "Bearer " + self.proxy.password, self.auth.lower(), ""):
+            with self.subTest(auth=auth and auth[:6]):
+                status, headers, _ = self.send("GET", self.origin + "/x", auth=auth)
+                self.assertEqual(status, 407)
+                self.assertEqual(headers.get("Proxy-Authenticate"), sw.PROXY_REALM)
+                self.assertEqual(headers.get("Connection"), "close")
+        two = (f"GET {self.origin}/x HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n"
+               f"Proxy-Authorization: {self.auth}\r\n\r\n").encode()
+        self.assertTrue(self.raw(two).startswith(b"HTTP/1.1 407 "))       # 資格の見出しが 2 つ
+        no_auth_connect = f"CONNECT 127.0.0.1:{self.up.server_address[1]} HTTP/1.1\r\nHost: a\r\n\r\n".encode()
+        self.assertTrue(self.raw(no_auth_connect).startswith(b"HTTP/1.1 407 "))
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.held, [])                                    # 資格の無い送りは記録しない
+
+    def test_passes_group_requests_without_proxy_headers(self):
+        status, headers, body = self.send(
+            "GET", self.origin + "/page?q=1", headers={"Cookie": "mirumeai_session=tok-1", "Proxy-Connection": "keep-alive",
+                                                       "Connection": "X-Hop", "X-Hop": "1", "X-Keep": "2"})
+        self.assertEqual((status, body), (200, b"hello:"))
+        self.assertEqual(headers.get_all("Set-Cookie"), ["a=1; Path=/", "b=2; Path=/"])
+        for hop in ("X-Up-Hop", "Keep-Alive"):                             # 組の口の繋ぎごとの見出しは渡さない
+            self.assertIsNone(headers.get(hop))
+        seen = self.up.seen[-1]
+        self.assertEqual((seen["method"], seen["path"]), ("GET", "/page?q=1"))
+        self.assertEqual(seen["headers"]["Host"], f"127.0.0.1:{self.up.server_address[1]}")
+        self.assertEqual(seen["headers"]["Cookie"], "mirumeai_session=tok-1")
+        self.assertEqual(seen["headers"]["X-Keep"], "2")
+        self.assertEqual(seen["headers"]["Connection"], "close")
+        names = {k.lower() for k, _ in seen["raw_headers"]}
+        self.assertFalse(names & {"proxy-authorization", "proxy-connection", "x-hop", "keep-alive"}, names)
+        self.assertNotIn(self.proxy.password, json.dumps(seen["raw_headers"]))
+        self.assertEqual(self.held, [])
+        # 同じ繋ぎで続けて送れる（ブラウザとの繋ぎは保つ）
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.proxy.port, timeout=10)
+        try:
+            for i in range(3):
+                c.request("GET", f"{self.origin}/n{i}", headers={"Proxy-Authorization": self.auth})
+                r = c.getresponse()
+                self.assertEqual((r.status, r.read()), (200, b"hello:"))
+        finally:
+            c.close()
+        self.assertEqual([x["path"] for x in self.up.seen[-3:]], ["/n0", "/n1", "/n2"])
+        # 要求の Host が URL と違っても、組の口へは URL の口の Host を 1 つだけ渡す
+        status, _, _ = self.send("GET", self.origin + "/host", headers={"Host": "other.example:1"})
+        self.assertEqual(status, 200)
+        hosts = [v for k, v in self.up.seen[-1]["raw_headers"] if k.lower() == "host"]
+        self.assertEqual(hosts, [f"127.0.0.1:{self.up.server_address[1]}"])
+
+    def test_passes_bodies_by_length_and_chunked(self):
+        status, _, body = self.send("POST", self.origin + "/ok/a", body=b"x" * 70000)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.up.seen[-1]["body"], b"x" * 70000)
+        self.assertEqual(body, b"hello:" + b"x" * 70000)
+        chunked = (f"POST {self.origin}/ok/b HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n3;x=1\r\nabc\r\n2\r\nde\r\n0\r\nX-T: 1\r\n\r\n").encode()
+        out = self.raw(chunked, until=b"hello:abcde")
+        self.assertTrue(out.startswith(b"HTTP/1.1 200 "), out[:40])
+        self.assertEqual(self.up.seen[-1]["body"], b"abcde")
+        self.assertEqual(self.up.seen[-1]["headers"].get("Transfer-Encoding"), "chunked")
+        self.assertNotIn("X-T", self.up.seen[-1]["headers"])
+        # 長さの読み方が 2 つある形・読めない形は送らない
+        n = len(self.up.seen)
+        for extra in ("Transfer-Encoding: chunked\r\nContent-Length: 3\r\n", "Content-Length: 3\r\nContent-Length: 4\r\n",
+                      "Content-Length: -1\r\n", "Transfer-Encoding: gzip, chunked\r\n"):
+            with self.subTest(extra=extra):
+                out = self.raw((f"POST {self.origin}/ok/c HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n"
+                                f"{extra}\r\nabc").encode())
+                self.assertTrue(out.startswith(b"HTTP/1.1 400 "), out[:40])
+        self.assertEqual(len(self.up.seen), n)
+
+    def test_applies_the_gate_and_records_without_query_or_cookie(self):
+        status, _, _ = self.send("POST", self.origin + "/api/save?token=q-Secret-1", body=b"v-Secret-2",
+                                 headers={"Cookie": "mirumeai_session=c-Secret-3"})
+        self.assertEqual(status, 403)
+        status, _, _ = self.send("GET", self.origin + "/private/x?k=q-Secret-1")
+        self.assertEqual(status, 403)
+        status, _, _ = self.send("GET", self.origin + "/crash")
+        self.assertEqual(status, 403)
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.held, [{"why": "write", "method": "POST", "where": "/api/save", "via": "proxy"},
+                                     {"why": "private", "method": "GET", "where": "/private/x", "via": "proxy"},
+                                     {"why": "verdict-error", "method": "GET", "where": "/crash", "via": "proxy"}])
+        self.assertNotIn("Secret", json.dumps(self.held))
+        # 手元の門が断った物は、画面の段の failing_held に依らず通らない扱い
+        run = sw.Run(None, None, None, [], None, None, sw.Session(self.origin), self.gate, {}, ())
+        self.assertEqual([h["why"] for h in run.failing()], ["write", "private", "verdict-error"])
+
+    def test_closes_the_login_outside_login_and_opens_while_sending(self):
+        status, _, _ = self.send("POST", self.origin + "/auth/login", body=b"u=a&p=b")
+        self.assertEqual(status, 403)
+        self.assertEqual(self.held, [{"why": "login-closed", "method": "POST", "where": "/auth/login", "via": "proxy"}])
+        self.gate.login_open = True
+        status, _, _ = self.send("POST", self.origin + "/auth/login", body=b"u=a&p=b")
+        self.assertEqual(status, 200)
+        self.assertEqual([(x["method"], x["path"], x["body"]) for x in self.up.seen], [("POST", "/auth/login", b"u=a&p=b")])
+
+    def test_other_origins_are_outside_even_if_the_gate_lets_them(self):
+        port = self.up.server_address[1]
+        for url, where in [(self.other_origin + "/leak?k=q-Secret-1", self.other_origin),
+                           (f"http://localhost:{port}/x", f"http://localhost:{port}"),
+                           (f"http://u-Secret-1@127.0.0.1:{port}/x", f"http://127.0.0.1:{port}"),
+                           (f"https://127.0.0.1:{port}/x", f"https://127.0.0.1:{port}"),
+                           (f"ftp://127.0.0.1:{port}/x", f"ftp://127.0.0.1:{port}"), ("/x?k=q-Secret-1", "?"),
+                           ("http:///x", "?"), (f"http://127.0.0.1:{port}:1/x", "?")]:
+            with self.subTest(url=url):
+                self.held.clear()
+                out = self.raw(f"GET {url} HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n\r\n".encode())
+                self.assertTrue(out.startswith(b"HTTP/1.1 403 "), out[:40])
+                self.assertEqual(self.held, [{"why": "outside", "method": "GET", "where": where, "via": "proxy"}])
+        self.assertNotIn("Secret", json.dumps(self.held))
+        # 門の決め方が何でも通しても、組の口のほかへは繋がない（手元の門が自分で照らす）
+        self.held.clear()
+        self.gate.why = lambda method, url: None
+        status, _, _ = self.send("GET", self.other_origin + "/x")
+        self.assertEqual(status, 403)
+        self.assertEqual([h["why"] for h in self.held], ["outside"])
+        self.assertEqual((self.up.seen, self.other.seen), ([], []))
+
+    def test_refuses_and_records_connect(self):
+        port = self.up.server_address[1]
+        for target, where in [(f"127.0.0.1:{port}", f"127.0.0.1:{port}"), ("[::1]:443", "[::1]:443"),
+                              ("u-Secret-1@example.com:443", "example.com:443"), ("[:", "?")]:
+            with self.subTest(target=target):
+                self.held.clear()
+                out = self.raw(f"CONNECT {target} HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n\r\n".encode())
+                self.assertTrue(out.startswith(b"HTTP/1.1 403 "), out[:40])
+                self.assertEqual(self.held, [{"why": "connect", "method": "CONNECT", "where": where, "via": "proxy"}])
+        self.assertEqual(self.up.seen, [])
+
+    def test_does_not_follow_redirects(self):
+        status, headers, _ = self.send("GET", self.origin + "/redirect")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers.get("Location"), self.other_origin + "/leak?k=q-Secret-1")
+        self.assertEqual(self.other.seen, [])
+        self.assertEqual(self.held, [])
+
+    def test_streams_the_response_as_it_comes(self):
+        for path in ("/stream-chunked", "/stream-length", "/stream-close"):
+            with self.subTest(path=path):
+                self.up.go_on.clear()
+                c = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+                try:
+                    c.sendall(f"GET {self.origin}{path} HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n\r\n"
+                              .encode())
+                    got = b""
+                    while b"first-piece" not in got:                # 2 つ目を待たせたまま、1 つ目が届く
+                        piece = c.recv(65536)
+                        self.assertTrue(piece, got)
+                        got += piece
+                    self.assertNotIn(b"second-piece", got)
+                    self.up.go_on.set()
+                    while b"second-piece" not in got:
+                        piece = c.recv(65536)
+                        self.assertTrue(piece, got)
+                        got += piece
+                finally:
+                    c.close()
+                head = got.split(b"\r\n\r\n", 1)[0].lower()
+                want = {"/stream-chunked": b"transfer-encoding: chunked", "/stream-length": b"content-length: 23",
+                        "/stream-close": b"connection: close"}[path]
+                self.assertIn(want, head)
+
+    def test_bodiless_replies_and_unreachable_group(self):
+        status, headers, body = self.send("HEAD", self.origin + "/page")
+        self.assertEqual((status, headers.get("Content-Length"), body), (200, "6", b""))
+        status, headers, body = self.send("GET", self.origin + "/empty")
+        self.assertEqual((status, body), (204, b""))
+        held, gone = unused_port()                                    # 組の口が待ち受けていない
+        try:
+            gate = sw.Gate((f"http://127.0.0.1:{gone}",), [])
+            proxy = sw.GateProxy(gate)
+            try:
+                status, _, _ = via_proxy(proxy.port, "GET", f"http://127.0.0.1:{gone}/x", auth=proxy_auth(proxy))
+            finally:
+                proxy.close()
+        finally:
+            held.close()
+        self.assertEqual(status, 502)
+        self.assertEqual(gate.held, [])                               # 門は通した（届かなかっただけ）
+
+    def test_close_stops_listening_and_cuts_open_connections(self):
+        idle = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)   # 続いている繋ぎ（送らずに待つ）
+        self.up.go_on.clear()
+        streaming = socket.create_connection(("127.0.0.1", self.proxy.port), timeout=10)
+        streaming.sendall(f"GET {self.origin}/stream-close HTTP/1.1\r\nHost: a\r\nProxy-Authorization: {self.auth}\r\n\r\n"
+                          .encode())
+        got = b""
+        while b"first-piece" not in got:
+            got += streaming.recv(65536)
+        # 待ち受けている間は、ほかの処理が同じ口で待ち受けられない
+        for opt in ("SO_REUSEADDR", "SO_REUSEPORT"):
+            if hasattr(socket, opt):
+                probe = socket.socket()
+                try:
+                    probe.setsockopt(socket.SOL_SOCKET, getattr(socket, opt), 1)
+                    with self.assertRaises(OSError):
+                        probe.bind(("127.0.0.1", self.proxy.port))
+                finally:
+                    probe.close()
+        t0 = time.monotonic()
+        self.proxy.close()
+        self.assertLess(time.monotonic() - t0, 4)                     # 続いている繋ぎを切って、待たずに止まる
+        try:
+            for c in (idle, streaming):
+                c.settimeout(5)
+                rest = b""
+                while True:
+                    piece = c.recv(65536)
+                    if not piece:
+                        break
+                    rest += piece
+                self.assertNotIn(b"second-piece", rest)
+        finally:
+            idle.close()
+            streaming.close()
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", self.proxy.port), timeout=5).close()
+        self.assertFalse([t for t in self.proxy._threads if t.is_alive()])
+        self.proxy.close()                                            # 2 度呼んでもよい
 
 
 class RunRecordTest(unittest.TestCase):
@@ -1638,6 +2064,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(os.environ.get("DEBUG"), None)                         # 環境を戻した
         self.assertEqual(list((c.case / ".cache" / "screen-walk").iterdir()), [])  # 一時の置き場を消した
         self.assert_no_secret(c, out, err)
+        px = browser.contexts[0].kw["proxy"]
+        self.assertEqual(px["bypass"], "<-loopback>")                            # 組の口への送りも手元の門を通す
+        for shown in (px["username"], px["password"]):
+            self.assertNotIn(shown, c.all_text() + out + err)
 
     def test_import_refused_during_walk_fails(self):
         """流れの間の読み込みも照らし、止めたら段が誤りを受け止めても通らない扱いにする（ログアウトはする）。"""
@@ -1741,9 +2171,30 @@ class MainTest(unittest.TestCase):
         port = int(browser.contexts[0].kw["proxy"]["server"].rsplit(":", 1)[1])
         probe = socket.socket()
         try:
-            probe.bind(("127.0.0.1", port))              # 流れの後に、どこにも繋がらない口を返している
+            probe.bind(("127.0.0.1", port))              # 流れの後に、手元の門を止めて口を返している
         finally:
             probe.close()
+
+    def test_proxy_passes_group_reads_and_its_refusal_fails(self):
+        c = self.case({"look": "proxy_read"})
+        code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 0, out + err)
+        rec = c.walk_json()
+        self.assertEqual(rec["steps"][1]["proxy_status"], 200)       # 手元の門を通って組の口へ届いた
+        self.assertEqual(rec["held"], [])
+        px = browser.contexts[0].kw["proxy"]
+        for shown in (px["username"], px["password"]):              # 手元の門の資格は、出力と記録に出さない
+            self.assertNotIn(shown, c.all_text() + out + err)
+        with self.assertRaises(ConnectionRefusedError):             # 流れの後に、手元の門を止めている
+            socket.create_connection(("127.0.0.1", int(px["server"].rsplit(":", 1)[1])), timeout=5).close()
+        c = self.case({"look": "proxy_write"})
+        code, out, err, browser = run_main(c, self.gk)
+        self.assertEqual(code, 1, out + err)
+        rec = c.walk_json()
+        self.assertEqual(rec["steps"][1]["proxy_status"], 403)
+        self.assertEqual(rec["held"], [{"why": "write", "method": "POST", "where": "/api/save", "via": "proxy"}])
+        self.assertEqual(rec["logout"], "confirmed")
+        self.assertNotIn("q-Secret-1", c.all_text() + out + err)
 
     def test_playwright_without_websocket_gate_stops_before_login(self):
         c = self.case()

@@ -1125,6 +1125,23 @@ t DENY  "gh repo autolink create X- https://example.invalid/<num>"
 t DENY  "gh repo autolink delete 1"
 t ALLOW "gh repo autolink list"
 t DENY  "gh repo unarchive MirumeAI/x"
+# gist への書き出し（作業 Branch の上でも止め、 読む形だけ通す。 #481 の利用者の決定 481-3-a）
+t DENY  "gh gist create notes.txt --public"
+t DENY  "gh gist create notes.txt"
+t DENY  "gh gist new notes.txt"
+t DENY  "gh gist edit abc notes.txt"
+t DENY  "gh gist delete abc"
+t DENY  "gh gist rename abc a.txt b.txt"
+t DENY  "gh gist clone abc"
+t DENY  "gh gist --public create notes.txt"
+t DENY  "gh gist create notes.txt --public"                                "$WORK/on_main"
+t DENY  "bash -c 'gh gist create notes.txt --public'"                       # 読めない形の中の書き込み
+t DENY  "gh gist \"\$SUB\" notes.txt"                                        # 命令の語を読めない
+t ALLOW "gh gist list"
+t ALLOW "gh gist ls --limit 5"
+t ALLOW "gh gist view abc"
+t ALLOW "gh gist view abc --raw --filename a.txt"
+t ALLOW "gh gist --help"
 
 # 読めない形の中の書き込み（#472 の 2-A）
 t DENY  "bash -c \"\$(printf 'git commit -m x')\""                      "$WORK/on_feature"

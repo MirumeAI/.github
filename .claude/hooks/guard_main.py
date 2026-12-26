@@ -21,7 +21,8 @@ PreToolUse の JSON を受け、 標準出力の 1 行目に `@@GUARD@@ALLOW`（
 守る物（今までのガードと同じ。 段 1 の .github #596 の G-1〜G-5 を含む）:
   - 作業 Branch（`feature/`・`fix/`・`experiment/` で始まる名前）でない Branch への commit・push・付け替え・削除
     （development-docs #220）
-  - Product Release のタグ（人が打つ）・GitHub Release・Repository の設定・gh api の書き込み・head を固定しない merge
+  - Product Release のタグ（人が打つ）・GitHub Release・Repository の設定・gh api の書き込み・head を固定しない merge・
+    gist への書き出し（読む形の list・view のほか。 #481 の決定 481-3-a）
   - Core の置き場（development-docs#1064）・読み込み元の clone（#594 の G-2。 その作業ツリーの中のファイルへの Edit・Write と
     shell の書き込みも。 利用者の選択 10-a）・効いているガードと設定（G-3）・外から渡す git の設定（G-4）・門の印の行（G-5）・
     案件のフォルダの versions.dev.yaml（#574）
@@ -101,6 +102,8 @@ UHEAD_HINT = ('命令の名前（頭の語）を変数や置換で書かず、 �
               '書けば、 その名前で読みます）。 for などで命令を替えて流すときは、 命令ごとに別の Bash に分け、 包みや括弧を'
               '使わない単純な形（cd と && でつないだ並び）で流してください（決定 23-2-a）。')
 API_HINT = 'Repository の内容や設定を API で直接変更しないでください。'
+GIST_HINT = ('gist（公開の物を含む）へ書き出さないでください。 gist を読む形（`gh gist list`・`gh gist view`）は通します'
+             '（MirumeAI/.github#481 の利用者の決定 481-3-a）。')
 SUBW_HINT = ('git・gh の子命令（push・merge など）を変数や置換で書かず、 字で書き下してください（for などで命令を替えて流す'
              'ときは、 命令ごとに別の Bash に分けてください）。')
 
@@ -1226,6 +1229,8 @@ def gh_write(args):
         return False
     if sub in ('secret', 'variable', 'ruleset'):
         return True
+    if sub == 'gist':                              # gist への書き出し（読む形だけ通す。 #481 の決定 481-3-a）
+        return s2u or unsure or (len(cmds) < 2 and unread) or s2 not in ('list', 'ls', 'view', '')
     if sub == 'release':
         if s2u or unsure or (len(cmds) < 2 and unread):
             return True
@@ -3002,6 +3007,11 @@ def check_gh(args, place, mode='live'):
                                'GitHub の上の Branch は Pull Request で変えてください。')
     elif g1 in ('secret', 'variable', 'ruleset'):
         raise Deny('gh ' + g1 + ' による設定の変更')
+    elif g1 == 'gist':
+        # gist（公開の物を含む）への書き出し。 作る・直す・消す・名前を替える・clone など、 読む形（list・view）でない物は
+        # 作業 Branch の上でも止める（MirumeAI/.github#481 の利用者の決定 481-3-a）
+        if g2 not in ('list', 'ls', 'view', ''):
+            raise Deny('gh gist ' + g2 + ' による gist への書き出し', GIST_HINT)
     elif g1 == 'release':
         if g2 in ('create', 'new', 'delete', 'delete-asset', 'edit', 'upload'):
             raise Deny('gh release ' + g2, RELEASE_HINT)

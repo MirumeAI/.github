@@ -2232,6 +2232,36 @@ class OwnWorkflowRunsEachTestOnceTest(unittest.TestCase):
                          ["scripts/ci/test_new_customer_repo.py: 組を同じ job で流している"])
 
 
+class OwnWorkflowPinsRuffTest(unittest.TestCase):
+    """この Repository の検査は ruff を、 入れる行で版を固定して入れる（`ruff==<数.数…>`。 #700。 範囲・`*`・版の無い物・
+    札の付いた版は固定に数えない）。 固定しないと、 新しい版が足した規則の所見で、 どの head の検査も同時に落ちる（判定側では
+    2026-12-10 の 0.17.7 で起きた。 MirumeAI/GDM-inspection#1053）。 正本の検査の道具は workflow の段の行をそのまま流すので、
+    固定は workflow の行で閉じる。"""
+
+    WORKFLOW = HERE.parents[1] / ".github" / "workflows" / "basic-checks.yml"
+
+    @staticmethod
+    def pinned(line: str) -> bool:
+        import re
+        return re.search(r"(?:^|\s)ruff==[0-9]+(?:\.[0-9]+)*(?:\s|$)", line) is not None
+
+    def test_the_workflow_pins_ruff(self):
+        import re
+        lines = [ln.strip() for ln in self.WORKFLOW.read_text(encoding="utf-8").splitlines()
+                 if re.search(r"\bpip install\b.*\bruff\b", ln) and not ln.strip().startswith("#")]
+        self.assertGreater(len(lines), 0, "workflow が ruff を入れていない")
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertTrue(self.pinned(line), "ruff の版を固定していない")
+
+    def test_only_an_exact_version_counts(self):
+        self.assertTrue(self.pinned("python -m pip install --quiet ruff==0.17.8"))
+        for bad in ("python -m pip install --quiet ruff", "python -m pip install --quiet ruff>=0.17",
+                    "python -m pip install --quiet ruff==0.17.*", "python -m pip install --quiet ruff==0.17.8rc1"):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.pinned(bad))
+
+
 class ParallelJobsTest(E2E):
     """待ち合わせの無い job は `--jobs` まで同時に流す（#149）。 `needs` の順と結果の表示の順は変えない。"""
 

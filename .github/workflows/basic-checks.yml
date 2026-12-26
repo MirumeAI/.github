@@ -60,10 +60,14 @@ jobs:
 
       # ガードの主の script（.claude/hooks/ の python）は各 Repository へ写すので、 写した先の検査の ruff（pyflakes の F
       # だけ。 両 Core・dev-portal と同じ選び方）で落ちないことを、 ここでも照らす（#617。 dev-portal の同期の
-      # Pull Request が、 使っていない変数〔F841〕で落ちた）
+      # Pull Request が、 使っていない変数〔F841〕で落ちた）。 ruff は版を固定して入れる（#700。 両 Core の検査の ruff と
+      # 同じ版。 固定しないと、 新しい版が足した規則の所見で、 どの head の検査も同時に落ちる。 判定側では 2026-12-10 の
+      # 0.17.7 で起きた）。 上げるときは、 この行の版を替える Pull Request で、 新しい版の所見を同じ Pull Request で直す
+      # （所見を直すとガードの script を変えるので、 その Pull Request はガードを変える形〔人の名指しの承認〕になる。
+      # 版を固定していることは scripts/ci/test_run_required_verification.py の OwnWorkflowPinsRuffTest が照らす）
       - name: ガードの主の script の ruff（pyflakes の F だけ）
         run: |
-          python -m pip install --quiet ruff
+          python -m pip install --quiet ruff==0.17.8
           python -m ruff check --no-cache --select F --target-version py310 .claude/hooks/
 
       # **回帰テストを組に分けて流しても、 1 件ずつ順に流したときと同じ件が同じ入力で 1 度ずつ流れ、 出す行と

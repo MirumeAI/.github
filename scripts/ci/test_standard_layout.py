@@ -15,6 +15,10 @@
     merge の commit の checkout では、 基準そのものから
   ・事業の雛形が無い案件（`versions.yaml` の `core_set: machine_vision`）は、 根の並びを数えるだけ（生成物は止める）。 宣言を
     変える Pull Request では緩めない
+  ・根の開発の版の固定（`versions.dev.yaml`。 #705）は、 Pull Request が足した物・変えた物（中身と mode）と、 宣言を変えて
+    決まりの例外の外にした物を止める（替え方の言葉を出す）。 基準から変えずにある物は止めずに知らせ、 根の置き場の外れに
+    数える。 決まりの例外（マシンビジョンの案件。 基準と HEAD の両方の宣言が `core_set: machine_vision`）では止めず、
+    宣言を変えて緩めない。 根の外の同じ名前は見ない
   ・顧客 Repository でない木（名前が `customer-` で始まらない）と、 名前が分からない木では照らさない（終了コード 0）。 名前は
     `GITHUB_REPOSITORY`、 無ければ origin の GitHub の URL から読む
   ・基準が無い（Pull Request でない）ときは止めずに数えるだけ。 数は 1 行の JSON で、 名前・道を入れない
@@ -63,10 +67,14 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
 ENV = {k: v for k, v in os.environ.items() if k != "GITHUB_REPOSITORY"}
 ENV.update(GIT_ENV)
 MV = "schema_version: 4\ncore_set: machine_vision\n"
-#: 今ある外れ（生成物 1・移る間の前の形の置き場 1・docs/ の 2 段目の外れ 1）と、 決まりが認める物を持つ基準
+#: 開発の版の固定（根の名前と、 中身の作り物。 #705）
+DEV_PIN = "versions.dev.yaml"
+DEV_TEXT = "schema_version: 1\n"
+#: 今ある外れ（生成物 1・移る間の前の形の置き場 1・docs/ の 2 段目の外れ 1）と、 決まりが認める物を持つ基準。 決まりが認める物は
+#: 機械チェックの対象外の許し（前は開発の版の固定だったが、 main に入れない物になった。 #705）
 BASE_FILES = {"README.md": "# 案件\n", "versions.yaml": "schema_version: 3\n", "src/x.py": "X = 1\n",
               "docs/マニュアル_仕様書/README.md": "# 作業場所\n", "docs/old.pdf": "%PDF-1.4\n",
-              "plugins/README.md": "# 前の形\n", "versions.dev.yaml": "schema_version: 1\n",
+              "plugins/README.md": "# 前の形\n", ".ci-ignore": "# 対象外\n",
               "evaluation/README.md": "# 評価\n"}
 COUNT_KEYS = {"schema", "customer", "template", "tracked", "root_entries", "root_outside", "root_transitional",
               "root_allowed", "root_missing", "docs_outside", "generated", "generated_documents", "generated_archives",
@@ -454,6 +462,141 @@ class DeclarationTest(Base):
                 git(self.repo, "switch", "-q", "-c", "pr")
                 put(self.repo, {"versions.yaml": text}, "宣言")
                 self.assertTrue(counts(run_tool(self.repo))["template"])
+
+
+#: 開発の版の固定を止めた行（理由の前まで）と替え方
+DEV_NG = f"NG: {DEV_PIN}（根の開発の版の固定。 "
+DEV_HOW = "顧客 Repository の main に入れず、 試す Issue の作業ツリーだけで使う〔この Pull Request から外す〕"
+DEV_KEPT = f"参考: 根の開発の版の固定（{DEV_PIN}）が基準からあります（今ある外れなので止めません。"
+DEV_EXCEPTED = f"根の開発の版の固定（{DEV_PIN}）: あり。 決まりの例外（versions.yaml の core_set が machine_vision"
+
+
+class DevPinTest(Base):
+    """根の開発の版の固定（`versions.dev.yaml`）を、 顧客 Repository の main に入れない（#705）。 基準には無い。"""
+
+    def test_an_added_dev_pin_is_stopped(self) -> None:
+        put(self.repo, {DEV_PIN: DEV_TEXT, "src/y.py": "Y = 1\n"}, "開発の版の固定を足す")
+        r = self.check()
+        c = self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が足した。 {DEV_HOW}。 development-docs の"
+                      " 03_customer_development/customer_specific_development.md の「開発中の固定」）", r.stdout)
+        self.assertEqual(r.stdout.count("NG: "), 1, "根の置き場の照らしと 2 度数えない")
+        self.assertEqual((c["root_outside"], c["root_allowed"]), (1, 1), "決まりが認める物でなく、 外れに数える")
+
+    def test_a_dev_pin_folder_or_link_is_stopped_too(self) -> None:
+        put(self.repo, {f"{DEV_PIN}/a.yaml": DEV_TEXT}, "置き場の形")
+        r = self.check()
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が足した。", r.stdout)
+        git(self.repo, "rm", "-q", "-r", DEV_PIN)
+        os.symlink("versions.yaml", self.repo / DEV_PIN)
+        put(self.repo, {}, "リンクの形")
+        r = self.check()
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が足した。", r.stdout)
+
+    def test_the_same_name_outside_the_root_is_not_this_check(self) -> None:
+        put(self.repo, {f"dev/{DEV_PIN}": DEV_TEXT, f"evaluation/{DEV_PIN}": DEV_TEXT}, "根の外")
+        r = self.check()
+        self.assert_pass(r)
+        self.assertNotIn(DEV_PIN, r.stdout)
+
+    def test_switching_to_the_exception_set_does_not_relax_the_pr(self) -> None:
+        put(self.repo, {"versions.yaml": MV, DEV_PIN: DEV_TEXT}, "組を変えて開発の版の固定を足す")
+        r = self.check()
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が足した。", r.stdout)
+        self.assertNotIn(DEV_EXCEPTED, r.stdout)
+
+
+class DevPinExistingTest(Base):
+    """基準に今ある根の開発の版の固定（外観検査の組）は、 止めずに知らせて数える。 足した・変えた物は止める（#705）。"""
+
+    base_files = dict(BASE_FILES, **{DEV_PIN: DEV_TEXT})
+
+    def test_an_unchanged_one_is_counted_not_stopped(self) -> None:
+        put(self.repo, {"src/y.py": "Y = 1\n"}, "触らない")
+        r = self.check()
+        c = self.assert_pass(r)
+        self.assertIn(DEV_KEPT, r.stdout)
+        self.assertEqual(c["root_outside"], 1)
+        # 基準の無い流し方（main の数え）でも知らせる
+        r = run_tool(self.repo)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"参考: 根の開発の版の固定（{DEV_PIN}）があります（今ある外れなので止めません。", r.stdout)
+
+    def test_a_changed_one_is_stopped(self) -> None:
+        put(self.repo, {DEV_PIN: DEV_TEXT + "# 変える\n"}, "中身を変える")
+        r = self.check()
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が変えた。 {DEV_HOW}。", r.stdout)
+        self.assertNotIn(DEV_KEPT, r.stdout)
+
+    def test_a_mode_change_is_stopped(self) -> None:
+        git(self.repo, "update-index", "--chmod=+x", DEV_PIN)
+        git(self.repo, "commit", "-q", "-m", "mode を変える")
+        r = self.check()
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が変えた。", r.stdout)
+
+    def test_removing_it_passes(self) -> None:
+        put(self.repo, {}, "外す", remove=(DEV_PIN,))
+        r = self.check()
+        c = self.assert_pass(r)
+        self.assertNotIn(DEV_PIN, r.stdout)
+        self.assertEqual(c["root_outside"], 0)
+
+
+class DevPinMachineVisionTest(Base):
+    """決まりの例外（マシンビジョンの案件。 基準と HEAD の両方の宣言が `core_set: machine_vision`）は止めない。 宣言を変えて
+    例外の外にした物は止める（#705）。"""
+
+    base_files = dict(BASE_FILES, **{"versions.yaml": MV, DEV_PIN: DEV_TEXT})
+
+    def from_new_base(self, remove: tuple) -> str:
+        """main に、 remove の物を外した基準を作り、 そこから分かれた Pull Request の Branch に移る。 基準を返す。"""
+        git(self.repo, "switch", "-q", "main")
+        base = put(self.repo, {}, "基準を変える", remove=remove)
+        git(self.repo, "switch", "-q", "-c", "pr-from-new-base")
+        return base
+
+    def test_changing_passes(self) -> None:
+        put(self.repo, {DEV_PIN: DEV_TEXT + "# 変える\n"}, "中身を変える")
+        r = self.check()
+        self.assert_pass(r)
+        self.assertIn(DEV_EXCEPTED, r.stdout)
+        # 基準の無い流し方（main の数え）でも、 HEAD の宣言で例外と知らせる
+        self.assertIn(DEV_EXCEPTED, run_tool(self.repo).stdout)
+
+    def test_adding_passes(self) -> None:
+        base = self.from_new_base((DEV_PIN,))
+        put(self.repo, {DEV_PIN: DEV_TEXT}, "開発の版の固定を足す")
+        r = self.check("--base-ref", base)
+        self.assert_pass(r)
+        self.assertIn(f"〔{base[:12]} から HEAD〕", r.stdout)
+        self.assertIn(DEV_EXCEPTED, r.stdout)
+
+    def test_switching_away_from_the_set_is_stopped(self) -> None:
+        put(self.repo, {"versions.yaml": "schema_version: 3\n"}, "組を外観検査に変える")
+        r = self.check()
+        c = self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}基準では決まりの例外の組の物だったが、 Pull Request が versions.yaml の宣言を変えて"
+                      f"例外の外にした。 {DEV_HOW}。", r.stdout)
+        self.assertNotIn(DEV_EXCEPTED, r.stdout)
+        self.assertEqual(c["pr_stopped_root"], 1)
+
+    def test_a_base_without_versions_yaml_uses_the_head_declaration(self) -> None:
+        # 基準に versions.yaml が無い（宣言が無かった）ときは、 HEAD の宣言で決める（`has_template` と同じ読み方）
+        bare = self.from_new_base(("versions.yaml", DEV_PIN))
+        put(self.repo, {"versions.yaml": MV, DEV_PIN: DEV_TEXT}, "宣言と開発の版の固定を足す")
+        r = self.check("--base-ref", bare)
+        self.assert_pass(r)
+        self.assertIn(DEV_EXCEPTED, r.stdout)
+        # 外観検査の組を宣言したら止める
+        put(self.repo, {"versions.yaml": "schema_version: 3\n"}, "外観検査の組")
+        r = self.check("--base-ref", bare)
+        self.assert_fail(r, 0, 1)
+        self.assertIn(f"{DEV_NG}Pull Request が足した。", r.stdout)
 
 
 class CannotCheckTest(Base):

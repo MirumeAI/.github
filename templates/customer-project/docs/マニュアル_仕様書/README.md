@@ -6,7 +6,7 @@
 
 - 文書の種類・読む人・置き場: `MirumeAI/development-docs` の `03_customer_development/case_documents.md`（案件の文書の種類と置き場）と、`customer_repository_structure.md`（目標構造）の `docs/` の行
 - 書き方（版・言い切りの範囲・画面の文の引用・用語集）と組み立ての道具: スキル `mirumeai-docs`（正本は development-docs の `.claude/skills/mirumeai-docs/`。この案件の分は、この Repository の `.claude/skills/mirumeai-docs/`）
-- 外観検査の案件の道具と作業の流れ: 撮像側の Core（GDM-inspection-engine）の `docs/マニュアル_仕様書/README.md`。ほかの事業の案件は、種類と置き場の表のその行の「作り方の正本」
+- 外観検査の案件の道具と作業の流れ: スキル `mirumeai-docs` の正本の製品の分（`products/gdm-inspection-engine/references/product_docs.md`。共通の入口 `build_doc.py` に `--product gdm-inspection-engine` を渡して重ねる）。ほかの事業の案件は、種類と置き場の表のその行の「作り方の正本」
 
 ## Git に入れない物
 

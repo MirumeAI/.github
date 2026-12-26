@@ -18,6 +18,8 @@ development-docs#967）が読む 1 行の JSON で出す。
             物を除く。 技術仕様書の置き場の物は、 写しを置く前の案件でも、 正本の型で照らす。 #436）
           ・根に足した置き場（基準の根に無い名前）のうち、 雛形の根・顧客案件を作る道具が足す物・決まりが認める物の外の物
             （事業の雛形がある案件だけ。 下の「事業の雛形」）
+          ・根の開発の版の固定（`versions.dev.yaml`）のうち、 Pull Request が足した物・変えた物と、 宣言を変えて例外の外に
+            した物（下の「開発の版の固定」）
         **今ある外れは止めない。** 基準にある生成物を変えた（作り直した）ファイルも、 Pull Request が足した外れではない
         ので止めずに数える（開発の標準の 3 章: 今 Git にある生成物は、 外すまで今の決まり〔原稿を直したら作り直す〕の
         まま）。 そのあと、 下の数を出す。
@@ -41,6 +43,16 @@ development-docs#964）。 `versions.yaml` が雛形の無い事業の Core の�
 machine_vision`。 development-docs の `customer_specific_development.md` の「マシンビジョンの Core（形の版 4）」）は、 根の
 並びを数えるだけにする（根に足した置き場を止めず、 外れと無い物を数えない。 生成物の照らしは事業によらないので当てる）。
 Pull Request では、 基準と HEAD の両方の宣言が雛形の無い組のときだけそうする（宣言を変えて照らしを緩めない）。
+
+**開発の版の固定**（`versions.dev.yaml`。 #705）: 決まりは「顧客 Repository の `main` には入れない。 試す Issue の作業ツリーだけ
+に置く」（development-docs の `03_customer_development/customer_specific_development.md` の「開発中の固定」と
+`customer_repository_structure.md` の「プラットフォームの試しの venv」。 試しの venv を作る道具は作業ツリーのファイルを読み、
+commit を要らない）。 そこで、 根の `versions.dev.yaml` を決まりが認める物（`ALLOWED_ROOT`）に入れず、 Pull Request が足した物・
+変えた物（mode・種類・中身のどれか）と、 基準では例外だったのに宣言を変えて例外の外にした物を止める（事業の雛形の有無に
+よらない）。 基準から変えずにある物は、 今ある外れとして止めずに知らせ、 根の置き場の外れに数える（事業の雛形がある
+案件。 雛形の無い案件は根の並びを数えるだけ）。 決まりの例外はマシンビジョンの案件（`versions.yaml` の形の版 4 の
+`core_set: machine_vision`。 目標構造の「マシンビジョンの案件の例外」）で、 雛形の見分けと同じく、 Pull Request では基準と
+HEAD の両方の宣言がその組のときだけ外す（宣言を変えて緩めない）。
 
 **例外の一覧**はこの道具の中に置き、 それぞれに決まりの文書の根拠を書く（全部の顧客 Repository に同じに効く決まりで、
 Repository ごとの許しのファイルにすると、 外れを足す Pull Request がその許しも足せる。 この道具は顧客 Repository に写さず
@@ -106,11 +118,10 @@ TEMPLATE_IGNORE = (
     "__pycache__/", "*.py[cod]", "*.egg-info/", "/build/", "/dist/",
     "*.lic", ".env", ".env.*", "!.env.example", "*.key", "*.pem", "*.p12", "*.pfx", "secrets/")
 
-#: 例外の一覧: 決まりの文書が根に置くのを認めている物（雛形の外）。 **決まりの文書を変えてから足す**
+#: 例外の一覧: 決まりの文書が根に置くのを認めている物（雛形の外）。 **決まりの文書を変えてから足す**。 開発の版の固定
+#: （`versions.dev.yaml`）は、 決まりが顧客 Repository の `main` に入れないと決めたので（2026-12-17 の利用者の決定。
+#: development-docs の `customer_specific_development.md` の「開発中の固定」）、 ここに置かず、 下の `DEV_PIN` で照らす（#705）
 ALLOWED_ROOT = {
-    "versions.dev.yaml":
-        "開発中の Core の commit の固定。 development-docs の 03_customer_development/customer_specific_development.md の"
-        "「開発中の固定」（根の versions.dev.yaml に置ける）と 01_getting_started/glossary.md の versions.dev.yaml の行",
     ".ci-ignore":
         "機械チェックの対象外（basic_checks.py が根から読む）。 development-docs の 00_management/records/as_is_inventory.md"
         " の D7（Repository ごとの検査の対象外は、 script の外の許しのファイルに理由つきで書く）",
@@ -157,6 +168,15 @@ DOCS_PLACES = frozenset({"マニュアル_仕様書", "技術仕様書"})
 
 #: 雛形の無い事業の Core の組（`versions.yaml` の形の版 4 の `core_set`）
 NO_TEMPLATE_CORE_SETS = {"machine_vision": "マシンビジョン"}
+
+#: 開発の版の固定（根の名前。 #705）。 顧客 Repository の `main` に入れず、 試す Issue の作業ツリーだけで使う（development-docs の
+#: `03_customer_development/customer_specific_development.md` の「開発中の固定」と、 `customer_repository_structure.md` の
+#: 「プラットフォームの試しの venv」）
+DEV_PIN = "versions.dev.yaml"
+#: 根の開発の版の固定を `main` に置いてよい Core の組（決まりの例外。 目標構造の「マシンビジョンの案件の例外」: 「`main` に
+#: 入れない」をこの組に当てない）。 雛形の有無の見分け（`NO_TEMPLATE_CORE_SETS`）と別の決まりなので、 別に持つ
+DEV_PIN_CORE_SETS = {"machine_vision": "マシンビジョン"}
+DEV_PIN_RULE = "development-docs の 03_customer_development/customer_specific_development.md の「開発中の固定」"
 _CORE_SET = re.compile(r"^core_set:[ \t]*([\"']?)([A-Za-z0-9_-]+)\1[ \t]*(?:#.*)?$", re.M)
 
 #: 顧客 Repository の名前の頭（`new_customer_repo.NAME_RE`・`org_audit.CUSTOMER_PREFIX` と同じ）
@@ -319,6 +339,56 @@ def has_template(root: Path, start: "str | None") -> "tuple[bool, str | None]":
     return False, head
 
 
+def root_entry(root: Path, rev: str, name: str) -> "str | None":
+    """`rev` の木の根の `name` の項（mode・種類・object の並び。 無ければ None）。 名前は字のまま照らす。"""
+    rc, out = _git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", rev, "--", name)
+    if rc != 0:
+        raise CannotCheck(f"木を読めません（{rev[:12]}）")
+    for item in out.split(b"\0"):
+        meta, _, path = item.partition(b"\t")
+        if path == os.fsencode(name):
+            return meta.decode("ascii", "replace")
+    return None
+
+
+def dev_pin_excepted(root: Path, start: "str | None") -> "str | None":
+    """根の開発の版の固定を `main` に置いてよい組なら、 その組（決まりの例外。 無ければ None）。 Pull Request では、 基準と HEAD
+    の両方の宣言が例外の組のときだけ（基準に versions.yaml が無いときは HEAD の宣言で決める。 `has_template` と同じ読み方）。"""
+    head = core_set(root, "HEAD")
+    if head not in DEV_PIN_CORE_SETS:
+        return None
+    if start is not None and has_versions(root, start) and core_set(root, start) != head:
+        return None
+    return head
+
+
+def dev_pin_state(root: Path, start: "str | None") -> "tuple[str | None, str | None]":
+    """HEAD の根の開発の版の固定の扱い: (止める理由, 知らせ)。 HEAD に無ければ (None, None)。 止めるのは、 Pull Request が
+    足した物・変えた物と、 基準では例外の組の物だったのに宣言を変えて例外の外にした物。 基準から変えずにある物は止めずに
+    知らせる（今ある外れ）。"""
+    head = root_entry(root, "HEAD", DEV_PIN)
+    if head is None:
+        return None, None
+    declared = dev_pin_excepted(root, start)
+    if declared is not None:
+        return None, (f"根の開発の版の固定（{DEV_PIN}）: あり。 決まりの例外（versions.yaml の core_set が {declared}"
+                      f"〔{DEV_PIN_CORE_SETS[declared]}の案件〕。 目標構造の「マシンビジョンの案件の例外」）なので、 止めません")
+    def kept(where: str) -> str:
+        return (f"参考: 根の開発の版の固定（{DEV_PIN}）が{where}あります（今ある外れなので止めません。 顧客 Repository の"
+                f" main に入れない物なので、 外す。 {DEV_PIN_RULE}）")
+
+    if start is None:
+        return None, kept("")
+    base = root_entry(root, start, DEV_PIN)
+    if base is None:
+        return "Pull Request が足した", None
+    if base != head:
+        return "Pull Request が変えた", None
+    if core_set(root, start) in DEV_PIN_CORE_SETS:
+        return "基準では決まりの例外の組の物だったが、 Pull Request が versions.yaml の宣言を変えて例外の外にした", None
+    return None, kept("基準から")
+
+
 def count(paths: "list[str]", template: bool, ignored: "set[str]") -> dict:
     """HEAD の木の外れの数（名前・道を入れない）。"""
     roots = {p.split("/", 1)[0] for p in paths}
@@ -379,6 +449,7 @@ def main(argv: "list[str] | None" = None) -> int:
         paths = tracked(root, "HEAD")
         ignored = ignored_by_canon(sorted(set(paths) | set(added or ())))
         new_roots = sorted(top_names(root, "HEAD") - top_names(root, start)) if start is not None else []
+        dev_stop, dev_note = dev_pin_state(root, start)
     except CannotCheck as e:
         print(f"照らせません: {e}", file=sys.stderr)
         return 2
@@ -412,7 +483,8 @@ def main(argv: "list[str] | None" = None) -> int:
                    if not excepted(rel) and (generated_kind(rel) is not None or rel in ignored))
         if template:
             known = TEMPLATE_ROOT | TOOL_ROOT | set(ALLOWED_ROOT)
-            stopped_roots = [n for n in new_roots if n not in known]
+            # 開発の版の固定は、 雛形の有無によらず下の専用の照らしで止める（同じ物を 2 度数えない）
+            stopped_roots = [n for n in new_roots if n not in known and n != DEV_PIN]
         for rel, why in stopped_files:
             print(f"NG: {_shown(rel)}")
             for w in why:
@@ -421,11 +493,16 @@ def main(argv: "list[str] | None" = None) -> int:
             what = "移る間の前の形の置き場（今ある物を移すまで残すだけで、 新しく足さない）" if n in TRANSITIONAL_ROOT \
                 else "雛形と決まりの外の置き場"
             print(f"NG: {_shown(n)}（根に足した、 {what}。 開発の標準の 1 章）")
+        if dev_stop is not None:
+            print(f"NG: {DEV_PIN}（根の開発の版の固定。 {dev_stop}。 顧客 Repository の main に入れず、 試す Issue の"
+                  f"作業ツリーだけで使う〔この Pull Request から外す〕。 {DEV_PIN_RULE}）")
+    stopped_dev = 0 if dev_stop is None else 1
+    stopped_root_count = len(stopped_roots) + stopped_dev
 
     data = {"customer": True, "template": template, **count(paths, template, ignored)}
     data.update(pr_checked=start is not None,
                 pr_stopped_generated=len(stopped_files) if start is not None else None,
-                pr_stopped_root=len(stopped_roots) if start is not None else None,
+                pr_stopped_root=stopped_root_count if start is not None else None,
                 pr_changed_existing=kept if start is not None else None)
     gen = "・".join(f"{t} {data['generated_' + k]}" for k, t in KIND_TITLES)
     root_text = (f"根の置き場の外れ {data['root_outside']}・移る間の前の形の置き場 {data['root_transitional']}・"
@@ -436,9 +513,11 @@ def main(argv: "list[str] | None" = None) -> int:
     if kept:
         print(f"参考: Pull Request が変えた、 基準にある生成物 {kept}（今ある外れなので止めません。 外すまでは今の決まりの"
               "まま。 開発の標準の 3 章）")
+    if dev_note is not None:
+        print(dev_note)
     print(counts_line(data))
-    if stopped_files or stopped_roots:
-        print(f"結果: FAIL（Pull Request が足した外れ: 生成物 {len(stopped_files)}・根の置き場 {len(stopped_roots)}）")
+    if stopped_files or stopped_root_count:
+        print(f"結果: FAIL（Pull Request が足した外れ: 生成物 {len(stopped_files)}・根の置き場 {stopped_root_count}）")
         print("  生成物は Git の外に置き、 Git には原稿・素材・組み立ての道具だけを入れる。 根に置き場が要るときは、"
               " 先に雛形と目標構造を直すよう改善依頼で頼む（開発の標準の 1 章・5 章）")
         return 1

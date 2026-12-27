@@ -7,6 +7,7 @@ python を渡すこと・終了コード）だけを照らす（MirumeAI/develop
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import sys
 import unittest
@@ -33,6 +34,9 @@ RECIPES = "/fake/repo/recipes"
 MACHINE = "/fake/machine.yaml"
 CONFIG = "/fake/config"
 CHECK_ARGS = ["overwrite", "--recipes", RECIPES, "--machine", MACHINE, "--config-root", CONFIG]
+#: 人が決めて書いた形のレシピの `profile`（作った値。 上書きの前の照らしで流す組み立て器の、 人が決めて書く値の照らし
+#: `assembly.check_decided` を通す最小の形。 `test_launch.DECIDED` と同じ）
+DECIDED = {"flow": "example", "plc": {"enabled": False}, "nas": {"enabled": False}, "ai": {"enabled": True}}
 #: 既定の判定の venv の python（`serve` の `--venvs` の既定と同じ: `--recipes` の親の親の `.venvs` の `ai`）
 AI_PYTHON = Path("/fake/.venvs/ai/bin/python")
 
@@ -109,6 +113,7 @@ class OverwriteTest(unittest.TestCase):
         self.fake = self.ctx.__enter__()
         self.addCleanup(self.ctx.__exit__, None, None, None)
         self.fake.products = (product("p1"), product("p2"))
+        self.fake.case = dataclasses.replace(self.fake.case, profile=dict(DECIDED))
 
     def test_it_checks_then_overwrites_only_the_named(self) -> None:
         fake = self.fake

@@ -178,8 +178,10 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     試しの家に開発用の鍵とデモのライセンスが無いと、 土台は鍵なしで起こし（GDM の画面は 403）、 検査の画面はライセンスの画面へ
     送る。 押す所がその先にあるときは、 人が試しの家に鍵とデモのライセンスを作る（Agent は作らず、 常駐の組の家から写さない）
   - 起こす: 照らしだけ（`--check`）を流してから、 同じ命令の `--check` を外して頭に `setsid` を付け、 出力を
-    `<置き場>/serve.log` に向けて裏で起こし、 `$!` を `<置き場>/serve.pid` に控える（uvicorn などに直に渡さない。 環境は
-    `env -i` で決めた名前だけにする）:
+    `<置き場>/serve.log` に向けて裏で起こす（uvicorn などに直に渡さない。 環境は `env -i` で決めた名前だけにする）。 pid は
+    `$!` で控えない（シェルが裏の仕事を別の群で起こすと、 `setsid` は子を分けて自分は先に終わり、 `$!` は終わった処理の pid に
+    なる。 #719 で流したとき）。 起こした後に `serve.log` の「起動の記録 =」の行のファイル（`.state/serve/runs/<run_id>.json`）
+    の `serve_pid` を `<置き場>/serve.pid` に控える:
       cd <置き場> && env -i PATH=/usr/bin:/bin HOME=<置き場>/home LANG=C.UTF-8 <置き場>/.venvs/try/web/bin/<製品> serve
         --recipes <置き場>/repo/recipes --machine <置き場>/try_config/<記号>.yaml --config-root <置き場>/try_config
         --venvs <置き場>/.venvs/try --check
@@ -188,7 +190,7 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     Playwright で押す（画面を歩く道具 `scripts/screen_walk/screen_walk.py` の形。 画面の段のファイルを `repo/dev/` に置くと、 試しの
     置き場が案件のフォルダの代わりになる。 合言葉は人が試しの置き場の `.secrets/` に置く）。 画面の写しと記録は試しの置き場の中に
     置き、 Core の Issue には流した commit と結果だけを書く
-  - 止めて片付ける: 同じ環境で `<製品> stop --config-root <置き場>/try_config` を流すか、 控えた pid に SIGTERM を送る（土台は
+  - 止めて片付ける: 同じ環境で `<製品> stop --config-root <置き場>/try_config` を流す（控えた pid に SIGTERM を送ってもよい。 土台は
     検査の画面と GDM を止めて終わる。 `pkill -f` を使わず、 常駐の組の処理に触れない）。 `ps` で控えた pid とその子が残っていない
     ことと、 2 つの番号で待ち受けていないこと（上の curl が 000）を確かめてから、 試しの置き場を消す（置いた束は書き込みの
     権限が外れているので、 `chmod -R u+w <置き場>` の後に `rm -rf <置き場>`）

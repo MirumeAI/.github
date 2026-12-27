@@ -133,10 +133,67 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
     何も作る前に止まる。 組の `.venvs/web`・`.venvs/ai` が在るのに印が無い・印を読めない・印に `product` の文字が無いときも、
     照らせないので止まる（MirumeAI/.github#318）
   - 起こさない: 案件のデータ・設定・作業ルートは案件のフォルダの外へ写さないので、 試しの venv は作って照らすまで（決定 1-a。
-    #571。 前の形の起こし方〔`--venvs <案件のフォルダ>/.venvs/try`・`config/try/`・試しの作業ルート `<名前>_data_try/`〕は使わない）
+    #571。 前の形の起こし方〔`--venvs <案件のフォルダ>/.venvs/try`・`config/try/`・試しの作業ルート `<名前>_data_try/`〕は使わない）。
+    作った物だけの作業ルートなら起こしてよい（#719）。 この道具は起こさず、 起こすのはプラットフォームのセッションが組の起動の
+    入口から（下の「試しの venv で画面を起こす」）
   - 試しの印には置き場（`place`）と試しの束（`<鍵>_try`・`<鍵>_try_sums`・`<鍵>_try_version`）を足して組の印と見分け、 pip の
     出力は `.cache/make_venvs/try/` に書く（development-docs#779 の利用者の選択。 作業ルートと設定の置き場所は 1-a。 #313）
   - マシンビジョンの組の --try は決定の外なので今のまま（`.venvs/try/mv`。 --try-sums・--try-from は使えない）
+
+試しの venv で画面を起こす（MirumeAI/.github#719。 上の「起こさない」の書き足し。 MirumeAI/development-docs#1424 の作った画像の
+再現手順の「押す所」を流すため。 分かれ道 719-1〜3 は a）: プラットフォームのセッションが、 試しの置き場に作った物だけの作業
+ルートと設定の置き場所を置き、 製品のパッケージの起動の命令（撮像側の Core の起動の土台を呼ぶ、 組の起動の入口）で起こす。
+この道具は起こさない（venv を作って照らすまで）。
+  - 並び（試しの置き場 `~/.cache/mirumeai/try/<作業の名前>/`。 本人だけ〔0700〕。 作業の名前に案件の名前を使わない）:
+      repo/          顧客 Repository の作業ツリー（--repo。 試す Issue の Branch。 push しない）
+      wheelhouse/    使う Product Release の束（Release から取って照らす: `python3 <.github の clone>/scripts/ci/release_bundle.py
+                     fetch --repo <置き場>/repo`）と試しの束（上の「置く」）
+      .venvs/try/    この道具の --try が作る web・ai
+      try_data/      作業ルート（作った画像と作った設定だけ。 案件の作業ルートの名前〔`<名前>_data/`〕を使わず、 案件の作業
+                     ルート・データ・設定を写さない・読まない）
+      try_config/    設定の置き場所（--config-root。 機体の設定 `<記号>.yaml` と門番の設定の元を置き、 組み立て器が書く）
+      home/          起こす処理の家（HOME。 ライセンスと利用者の置き場〔家の `.local/share/` の下〕を常駐の組の家と分け、
+                     常駐の組が読む物に書かない）
+      .state/serve/  起動の土台が作る serve の置き場（設定の置き場所の親の下）
+  - レシピ: 作業ツリーの `recipes/` を作ったレシピにする（`case.yaml` の案件の名前は作った名前〔撮像側の見本の頭 `sample_` で
+    始めない〕で、 値は Core の既定から変える物〔Core の Issue の再現手順の判定の設定〕だけ。 `products/` も作った製品だけ）。
+    作ったレシピは試しの作業ツリーの中だけに置く（commit するなら試しの Branch に手元で。 push しない）。 `--recipes` は
+    `<置き場>/repo/recipes`（起動の土台は、 その親を顧客 Repository の根として読む）
+  - 機体の設定（`try_config/<記号>.yaml`。 0600）: `machine: {symbol: <記号>, kind: dev}`・`work_root: <置き場>/try_data`・
+    `ports: {ui: <番号>, gdm: <番号>}`（下の待ち受け）。 作った画像を保存済みの画像のカメラで流すときは、 `profile.camera.<役>:
+    {sdk: file, folder: <置き場>/try_data/<画像の置き場>}`
+  - 作った画像: Core の Issue の再現手順の大きさと枚数で、 同じ大きさの作った画像を作る（顧客の写真と値を使わない）。 例（試しの
+    venv の Python で、 無作為の画素の PNG を、 高さ・幅・枚数を渡して作る）:
+      <置き場>/.venvs/try/web/bin/python -I -c 'import sys, numpy as np, cv2; d, h, w, n = sys.argv[1], int(sys.argv[2]),
+        int(sys.argv[3]), int(sys.argv[4]); [cv2.imwrite(f"{d}/{i:04d}.png", np.random.default_rng(i).integers(0, 256, (h, w, 3),
+        dtype=np.uint8)) for i in range(n)]' <置き場>/try_data/<画像の置き場> <高さ> <幅> <枚数>
+  - 待ち受け: この機械の中だけ（`--host` を渡さない。 既定の 127.0.0.1 のまま広げない）。 番号は、
+    LAN の入口が探す組の番号の範囲と入口の番号（MirumeAI/development-docs の `04_environment/dev_portal.md`）の外にし、
+    検査の画面を 18000〜18099 から、 GDM をその番号に 100 を足した番号にする（入口が中継せず、 常駐の組の番号と前の形の試しの venv の番号〔組の番号に 50 を足した番号〕に重ならない）。
+    起こす前に、 両方の番号で待ち受けている物が無いことを確かめる（`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<番号>/`
+    が 000。 起動の土台も、 ほかの処理が使っている番号では起こさない）
+  - 門番とライセンス（起動の土台の照らしを外さず・迂回しない）: 門番の設定の元（`try_config/gdm_guard_policy.json`。 0600）は、
+    今の決まりのとおり人が試しの作業ツリーの見本（`repo/config/gdm-inspection-engine/gdm_guard_policy.json`。 製品の起動の前の
+    確かめが元と比べる）から置く（Agent は置かない。 無いと土台は `--check` でも断る。 終了コード 78）。
+    試しの家に開発用の鍵とデモのライセンスが無いと、 土台は鍵なしで起こし（GDM の画面は 403）、 検査の画面はライセンスの画面へ
+    送る。 押す所がその先にあるときは、 人が試しの家に鍵とデモのライセンスを作る（Agent は作らず、 常駐の組の家から写さない）
+  - 起こす: 照らしだけ（`--check`）を流してから、 同じ命令の `--check` を外して頭に `setsid` を付け、 出力を
+    `<置き場>/serve.log` に向けて裏で起こす（uvicorn などに直に渡さない。 環境は `env -i` で決めた名前だけにする）。 pid は
+    `$!` で控えない（シェルが裏の仕事を別の群で起こすと、 `setsid` は子を分けて自分は先に終わり、 `$!` は終わった処理の pid に
+    なる。 #719 で流したとき）。 起こした後に `serve.log` の「起動の記録 =」の行のファイル（`.state/serve/runs/<run_id>.json`）
+    の `serve_pid` を `<置き場>/serve.pid` に控える:
+      cd <置き場> && env -i PATH=/usr/bin:/bin HOME=<置き場>/home LANG=C.UTF-8 <置き場>/.venvs/try/web/bin/<製品> serve
+        --recipes <置き場>/repo/recipes --machine <置き場>/try_config/<記号>.yaml --config-root <置き場>/try_config
+        --venvs <置き場>/.venvs/try --check
+  - 開く・押す: 検査の画面は `http://127.0.0.1:<検査の画面の番号>/`（ライセンスが無いときは、 ライセンスの画面への転送が門番の
+    正しい応答）。 人が押すときは、 SSH の転送で手元の同じ番号へ転送して開く（口を広げない）。 Agent が押すときは、 この機械の
+    Playwright で押す（画面を歩く道具 `scripts/screen_walk/screen_walk.py` の形。 画面の段のファイルを `repo/dev/` に置くと、 試しの
+    置き場が案件のフォルダの代わりになる。 合言葉は人が試しの置き場の `.secrets/` に置く）。 画面の写しと記録は試しの置き場の中に
+    置き、 Core の Issue には流した commit と結果だけを書く
+  - 止めて片付ける: 同じ環境で `<製品> stop --config-root <置き場>/try_config` を流す（控えた pid に SIGTERM を送ってもよい。 土台は
+    検査の画面と GDM を止めて終わる。 `pkill -f` を使わず、 常駐の組の処理に触れない）。 `ps` で控えた pid とその子が残っていない
+    ことと、 2 つの番号で待ち受けていないこと（上の curl が 000）を確かめてから、 試しの置き場を消す（置いた束は書き込みの
+    権限が外れているので、 `chmod -R u+w <置き場>` の後に `rm -rf <置き場>`）
 
 組の venv を配布物から入れる（--release。 MirumeAI/.github#520。 決まりの正本は development-docs の目標構造の「管理者チームと
 作業者チーム」の「入れ方」と「移る順」の 4）: 組の `.venvs/web`・`.venvs/ai` に、 versions.yaml の Release の版の Core を、 案件の

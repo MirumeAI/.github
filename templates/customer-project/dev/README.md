@@ -2,6 +2,8 @@
 
 開発の機体で、この案件を動かすための設定を置きます。**機体へは配りません**（`setup_customer.sh` は `config/` だけを配る）。
 
+雛形から作った Repository は新しい形（`recipes/case.yaml` がある。`MirumeAI/.github#721`）で始まり、開発の機体の設定は、見本 `machines/dev.example.yaml` を案件のフォルダの `config/<機体の記号>.yaml`（この Repository の外）に写して書きます（`machines/README.md`）。製品のパッケージの起動の命令（`serve`）は、レシピとその設定から組んだ案件の設定を `MIRUME_DEV_CONFIG` で渡し、ここを読みません。下の置き場は、前の形の起動（撮像側の開発の設定を直に `MIRUME_DEV_CONFIG` に渡す形）の物です。
+
 ```
 dev/config/gdm-inspection-engine/<案件の名前>.json   撮像側の開発の設定（MIRUME_DEV_CONFIG に、このファイルの絶対の道を渡す）
 ```

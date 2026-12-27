@@ -1,0 +1,28 @@
+# レシピ（recipes/case.yaml。 案件に 1 つの値）。 雛形から作った骨組みで、 値はまだ無い（案件の名前だけを、 Repository の
+# 名前から作った）。 形の正本は MirumeAI/development-docs の 03_customer_development/recipes_and_machines.md の
+# 「recipes/case.yaml」、 書ける鍵の形は撮像側の configs/README.md の案件の設定。
+#
+# - 値は人が案件の資料で決めて書く（推測しない）。 profile には、 Core の既定から変える物だけを書く（書かない鍵は Core の
+#   既定で動く）
+# - 検査の性質（flow か inspection のどちらか一方）と、 PLC・NAS・AI を使うか（plc・nas・ai の enabled。 true か false）は、
+#   Core が既定を持たないので必ず書く。 書くまで、 組み立て器（src/case_package/assembly.py の check_case）が止まり、 起動の
+#   命令（serve）は起動しない。 混入の検査も照らせずに止まる。 inspection で書く案件は、 flow の行を消して inspection に
+#   4 つの軸を書く
+# - 書いた値は、 同じ Pull Request で customer-profile.yaml の宣言にも書く（case.name は project.profiles に。 書き方は
+#   README.md の「顧客の間の混入の検査を始める」）
+# - case.name は Core が案件を引く鍵（撮像側の案件の設定のファイルの名前・作業ルートの鍵）。 変えない。 画面に出す名前と
+#   説明は、 case の下に title・description（1 行の文字）で書ける（書かなければ、 画面には案件の名前を出す）
+# - 機体の値（カメラの個体・PLC の宛先・置き場の道）・開発の機体だけが書ける鍵（デモの宣言・保存済みの画像のカメラ）・
+#   組み立て器が組む鍵は書かない（機体の値は machines/ の機体の設定に書く。 書くと組み立て器と混入の検査が止まる）
+# - 製品ごとの値は recipes/products/<製品の名前>.yaml に書く（見本帳方式で判定する案件。 製品の名前は宣言の products に）
+schema_version: 1
+case:
+  name: <案件の名前>
+profile:
+  flow:
+  plc:
+    enabled:
+  nas:
+    enabled:
+  ai:
+    enabled:

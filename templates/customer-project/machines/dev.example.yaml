@@ -1,0 +1,32 @@
+# 開発の機体の設定（kind: dev）の見本。 値は入れない（IP と製造番号を書かない。 道は /path/to/ の形）。 形の正本は
+# MirumeAI/development-docs の 03_customer_development/recipes_and_machines.md の「machines/<機体の記号>.yaml」と
+# 「開発の機体の守り」、 使い方は 04_environment/visual_inspection_setup.md の §6。
+#
+# 使い方: 案件のフォルダの config/<機体の記号>.yaml に写し、 空の所と /path/to/ の所を、 この機体の値で書く。 写した物は
+# Git に入れない（開発の機体の設定を Git に置くと、 起動の命令と混入の検査が止まる。 開発の機体の物で Git に置けるのは、
+# この見本だけ）
+#
+#   cp customer-<案件の名前>/machines/dev.example.yaml config/<機体の記号>.yaml
+#
+# - machine.symbol は機体の記号（ファイルの名前の .yaml の前と同じ。 英大文字・数字・- で作る）
+# - work_root は作業ルート（案件のフォルダの直下の <名前>_data/）、 weights_root は事前学習の重みの置き場（案件のフォルダの
+#   weights/）の絶対の道。 どちらも Core の clone と顧客 Repository の外
+# - ports は検査の画面（ui）と GDM（gdm）の違う 2 つのポート。 開発サーバでは、 決まった表で案件の組に割り当てた物を使う
+#   （development-docs の 04_environment/visual_inspection_setup.md の §7）
+# - extra_origins は、 画面を別の名前で開く機体だけに書く（ふつうは空）
+# - profile には、 この機体だけの値（カメラの個体など。 正本の「機体だけの鍵」「機体で上書きできる鍵」「開発の機体だけが
+#   書ける鍵」）を、 写した設定に書く。 データの起点（profile.paths.data・paths.dataset）は書かない（既定の
+#   <作業ルート>/data/）
+# - デモの宣言（profile.demo）は、 この見本に書かない（値によらず。 混入の検査が止める）。 写した設定に書くのも、 人が
+#   決めてから
+schema_version: 1
+machine:
+  symbol:
+  kind: dev
+work_root: /path/to/work_root
+weights_root: /path/to/weights
+ports:
+  ui:
+  gdm:
+extra_origins: []
+profile: {}

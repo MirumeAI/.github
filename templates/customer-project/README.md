@@ -34,9 +34,9 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
 | `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕と、作業ルートの製品の設定のずれを直す命令 `draft`・`overwrite`〔`drift.py`〕、組める Core の版の範囲 `cores.py`） |
 | `tests/product/`・`tests/mutation_table.py` | Core の本体を使わない試験（Core の起動の土台と組み立ての部品は偽物に置き換える。約束の配布物のある版を選んだら、その版の両 Core の約束の配布物の偽物と照らしで流し、選ぶまでは雛形の偽物で流す）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
-| `config/` | 機体へ配る案件の設定（外観検査では撮像側の `setup_customer.sh` で配る） |
+| `config/` | 案件の設定のうち、レシピの外に置く物（門番の設定の見本と、面ごとに判定する流れの面ごとの設定。カメラ・PLC・面などの案件の値はレシピに書く。中の `README.md`） |
 | `dev/` | 開発の機体だけの設定（機体へ配らない） |
-| `recipes/`・`machines/` | 目標の形のレシピと機体の設定の置き場（新しい形を当てると人が決めるまで、説明のほかは置かない） |
+| `recipes/`・`machines/` | レシピ（案件の値の正本）と機体の設定（新しい形。雛形から作った Repository は、値の無いレシピの骨組み `recipes/case.yaml` と、開発の機体の設定の見本 `machines/dev.example.yaml` で始まる。`MirumeAI/.github#721`。中の `README.md`） |
 | `deploy/` | 起動・配置の設定と、機体の記号の対応表 |
 | `evaluation/`・`experiments/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録と、試しの道具のコード（`experiments/<Issue 番号>/`。採らなかった試しの物も記録の Pull Request で入れる。出力は作業ルートの同じ名前の置き場で Git の外。Core は公開の面だけを使い、`tests/product/` の試験が照らす。中の `README.md`）、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
 | `docs/マニュアル_仕様書/` | 納品書類（仕様書・操作マニュアルなど）の作業場所。顧客の画像・完成版・Office の資料は Git に入れない（`.gitignore` は正本の写し）。作り方は中の `README.md`。社内向けの技術仕様書を作る案件は、ほかに `docs/技術仕様書/` を置き、md・py だけを通す（`素材/images/` の下は README だけ）`.gitignore` を正本から写す（雛形には無い） |
@@ -47,12 +47,12 @@ Core の Source とその写しと、出所か版の分からない Core の Bin
 ## 始め方
 
 1. 使う Core を決めたら、`versions.yaml` に Product Release のタグと commit を書き、同じ Pull Request で `src/case_package/cores.py` の範囲を書く（撮像側は、起動の土台と組み立ての部品の口と守りがそろった版〔`cores.py` の `BASE_SINCE`〕から）。約束の配布物のある版（両 Core の `v0.25.0` から）を選ぶときは、同じ Pull Request で、各 Core の節に `sha256sums_sha256` を書き、製品の試験を約束の配布物で流す形に移す（`.github/workflows/basic-checks.yml` の `product` の job を外し、`checks` に入力 `run-product-tests` と `product-python-version` を足す。人の判断が要る変更。手順は `tests/README.md` の「製品の試験を約束の配布物で流す」）
-2. 製品のパッケージを、Web と判定の venv の依存を変えない形で入れ（正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」）、`<案件の名前> doctor` で確かめる。起動の命令 `serve`・`stop`・`status` と組み立て器は、撮像側の Core の起動の土台と組み立ての部品を呼ぶ骨組みです（`src/case_package/launch.py`・`assembly.py` の頭の説明。形と守りの正本は撮像側の `docs/public_api.md`）。新しい形のレシピ（`recipes/case.yaml`）と機体の設定を当てると人が決めて置くまで、`serve` は組み立て器が止まり、起動しません。作業ルートの製品の設定がレシピとずれたときは、`draft`（作業ルートの値からレシピの下書きを出す。読むだけ）で書き戻すか、`overwrite`（人が名指しした製品だけをレシピの値で上書きし、控えを残す。開発の機体だけ。`--check` は見るだけ。`serve` と同じ判定の venv〔`--venvs`〕に判定側の表を問わせる）で直します（`src/case_package/drift.py` の頭の説明。手順の正本は development-docs の `04_environment/inspection_system_operation.md` の「組を進めて起こし直す」）
-3. 下の「顧客の間の混入の検査を始める」
+2. レシピの骨組み（`recipes/case.yaml`）に、人が案件の資料で決めた値（検査の性質と、PLC・NAS・AI を使うか。ほかは Core の既定から変える物だけ）を書き、同じ Pull Request で宣言にも書いて、混入の検査を始める（`recipes/README.md` と下の「顧客の間の混入の検査を始める」）。開発の機体の設定は、見本 `machines/dev.example.yaml` を案件のフォルダの `config/<機体の記号>.yaml`（Git の外）に写して書く（`machines/README.md`。手順の正本は development-docs の `04_environment/visual_inspection_setup.md` の §6）
+3. 製品のパッケージを、Web と判定の venv の依存を変えない形で入れ（正本は `recipes_and_machines.md` の「製品のパッケージの入れ方」）、`<案件の名前> doctor` で確かめる。起動の命令 `serve`・`stop`・`status` と組み立て器は、撮像側の Core の起動の土台と組み立ての部品を呼ぶ骨組みです（`src/case_package/launch.py`・`assembly.py` の頭の説明。形と守りの正本は撮像側の `docs/public_api.md`）。レシピの骨組みに人が決めて書く値を書くまで、`serve` は組み立て器（`check_case`）が止まり、起動しません。作業ルートの製品の設定がレシピとずれたときは、`draft`（作業ルートの値からレシピの下書きを出す。読むだけ）で書き戻すか、`overwrite`（人が名指しした製品だけをレシピの値で上書きし、控えを残す。開発の機体だけ。`--check` は見るだけ。`serve` と同じ判定の venv〔`--venvs`〕に判定側の表を問わせる）で直します（`src/case_package/drift.py` の頭の説明。手順の正本は development-docs の `04_environment/inspection_system_operation.md` の「組を進めて起こし直す」）
 
 ### 顧客の間の混入の検査を始める
 
-`customer-profile.yaml` は値の無い初期形で始まり、混入の照合（`.github/workflows/basic-checks.yml` の `run-isolation-check`）は `false` です。設定と一緒に宣言を書き、作成者と別の人が値を案件の資料と照らして確かめてから有効にします（Agent は確かめた扱いにしない。宣言を変えた Pull Request は、人が値を確かめるまで merge しない）。値を Issue・Pull Request の本文・検査の記録に書かず、所見（`NG`）を消すために確かめずに宣言へ値を足しません。順の正本は development-docs の `customer_isolation_check.md` の「有効にする順」、宣言の書き方は `MirumeAI/.github` の `scripts/ci/README.md` の「顧客の間の混入の検査」です。
+`customer-profile.yaml` は値の無い初期形で始まり、混入の照合（`.github/workflows/basic-checks.yml` の `run-isolation-check`）は `false` です。設定（レシピと機体の設定）と一緒に宣言を書き、作成者と別の人が値を案件の資料と照らして確かめてから有効にします（Agent は確かめた扱いにしない。宣言を変えた Pull Request は、人が値を確かめるまで merge しない）。値を Issue・Pull Request の本文・検査の記録に書かず、所見（`NG`）を消すために確かめずに宣言へ値を足しません。順の正本は development-docs の `customer_isolation_check.md` の「有効にする順」、宣言の書き方は `MirumeAI/.github` の `scripts/ci/README.md` の「顧客の間の混入の検査」です。
 
 ## 詳しい文書
 

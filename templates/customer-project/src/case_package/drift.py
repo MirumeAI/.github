@@ -8,15 +8,24 @@
 
     <案件の名前> draft --machine <機体の設定> --product <製品>
     <案件の名前> overwrite --recipes <Repository>/recipes --machine <機体の設定> --config-root <設定の置き場所>
-                           [--product <製品> ...] [--check]
+                           [--venvs <venv の置き場>] [--product <製品> ...] [--check]
 
 - `draft`: 機体の設定の作業ルートの製品の設定から、 レシピ `recipes/products/<製品>.yaml` の下書きを標準出力に出す
   （読むだけ。 作業ルートにも Repository にも書かない。 出す先は人が決める）。 レシピに書けないので入れなかった鍵の名前は
   標準エラーに出す。 組が動いている間も流せる
 - `overwrite`: 開発の機体（`kind: dev`）だけで流す（雛形の起動の命令が受け持つのも開発の機体だけ。 据え付けた機体の上書きは、
-  配置の決まりに従う配置の操作で、 人が行う）。 引数は `serve` と同じ物に、 名指しする製品を足す。 先に案件の組み立て器（`assembly.assemble`）を
-  何も書かずに流して照らし（設定の置き場所と作業ルートと Repository の重なり・案件だけの照らし・書いたと確かめられない
-  設定）、 部品の `product_files` を何も書かずに流して、 名指しの上書きの後に残るずれ（鍵の道だけ）と、 上書きする物を出す
+  配置の決まりに従う配置の操作で、 人が行う）。 引数は `serve` と同じ物（待ち受けの `--host` は要らない）に、 名指しする製品を
+  足す。 先に案件の組み立て器（`assembly.assemble`）を何も書かずに流して照らし（設定の置き場所と作業ルートと Repository の
+  重なり・案件だけの照らし・書いたと確かめられない設定・判定の venv に問う照らし）、 部品の `product_files` を何も書かずに
+  流して、 名指しの上書きの後に残るずれ（鍵の道だけ）と、 上書きする物を出す
+  - 判定の venv に問う照らし（撮像側の `docs/public_api.md` の「組み立ての部品」の「判定の venv に問う照らし」。 撮像側
+    v0.28.0 から。 MirumeAI/.github#699）: 組み立て器に渡す物（`AssembleRequest`）に、 起動の土台が `serve` で渡す物と同じ
+    判定の venv の python（`ai_python`）を、 何も書かずに流すときも渡す。 venv の置き場は `--venvs`（`serve` と同じ物を
+    渡す。 既定も `serve` と同じく、 `--recipes` の親〔顧客 Repository〕の親〔案件のフォルダ〕の `.venvs`）で、 判定の venv は
+    その下の `ai`（development-docs の `03_customer_development/customer_repository_structure.md` の `.venvs/ai`）。 部品は
+    書く前に判定側の表に問い（判定側で足した群の名指しも、 問うた表で照らす）、 問えない（判定の venv が無いなど）ときは
+    1、 食い違いは 78 で止まる（受けの表に落ちない）。 venv の置き場の守り（置き場の照らし）は起動の土台の `serve` の物で、
+    ここには写さない
   - `--check`: ここで終わる（何も書かない。 組が動いている間も流せる）。 名指しは要らない。 書いたと確かめられない設定と、
     名指しの上書きの後に残るずれが無いとき 0、 あれば 78（`serve` が止まる物）
   - `--check` が無いとき: 名指しした製品（`--product`。 1 つ以上）だけを部品に渡して上書きさせ（無いファイルは作る）、
@@ -24,7 +33,8 @@
     （リンク・普通でないファイル・読めないファイル）なら、 何も書かずに 78 で断る
 - 上書きは、 組を止めてから流す（動いている組の GDM が、 前の値で書き直しうる）。 撮像側の公開の面に、 組が動いているかを
   返す口が無いので、 この命令は照らさない（止めるのは `stop`）
-- 終了コードは起動の土台と同じ形: 0 = できた／1 = 書けない・書いたと確かめられない／2 = 命令の形が違う／78 = 決まりで断った
+- 終了コードは起動の土台と同じ形: 0 = できた／1 = 書けない・書いたと確かめられない・判定の venv に問えない／2 = 命令の形が
+  違う／78 = 決まりで断った
 - `overwrite` は値を出さない（ずれは鍵の道だけ）。 `draft` の下書きは値そのもので、 GitHub・報告・引き継ぎに写さない
   （書き戻すのは、 この Repository の Pull Request の `recipes/` の差）
 - 案件の組み立て器が製品のレシピの読み方を変えたら（`assembly.assemble` で読む製品を絞るなど）、 ここで部品に渡す製品も
@@ -47,6 +57,10 @@ from case_package.cli import PROG
 #: 上書きの命令を流す機体の種類（雛形の起動の命令が受け持つのも開発の機体だけ。 据え付けた機体の上書きは、 配置の決まりに
 #: 従う配置の操作で、 人が行う）
 OVERWRITE_KINDS = ("dev",)
+#: venv の置き場の既定の名前（`serve` の `--venvs` の既定と同じ: `--recipes` の親〔顧客 Repository〕の親〔案件のフォルダ〕の下）
+#: と、 置き場からの判定の venv の python の道（起動の土台が組み立て器に `ai_python` で渡す物と同じ）
+VENVS_DIR = ".venvs"
+AI_PYTHON = ("ai", "bin", "python")
 #: 終了コード（起動の土台と同じ形）
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 78
 
@@ -94,14 +108,16 @@ def overwrite(args: argparse.Namespace) -> int:
     recipes = Path(args.recipes).absolute()
     machine_path = Path(args.machine).absolute()
     config_root = Path(args.config_root).absolute()
+    venvs = Path(args.venvs).absolute() if args.venvs else recipes.parent.parent / VENVS_DIR
     machine = ra.load_machine(machine_path)
     if machine.kind not in OVERWRITE_KINDS:
         raise ra.RecipeError(f"機体の設定の種類が {machine.kind} です。 上書きの命令は開発の機体（kind: dev）だけで流します"
                              "（据え付けた機体の上書きは、 配置の決まりに従う配置の操作で、 人が行います）")
     # 案件の組み立て器を何も書かずに流す（設定の置き場所と作業ルートと Repository の重なり・案件だけの照らし・書いたと
-    # 確かめられない設定。 断れば、 ここで止まる）
+    # 確かめられない設定・判定の venv に問う照らし〔serve と同じ判定の venv の python を渡す。 #699〕。 断れば、 ここで止まる）
     req = product_launch.AssembleRequest(repo=recipes.parent, recipes=recipes, machine_path=machine_path,
-                                         config_root=config_root, machine=machine.for_launch(), dry=True)
+                                         config_root=config_root, machine=machine.for_launch(), dry=True,
+                                         ai_python=venvs.joinpath(*AI_PYTHON))
     got = assembly.assemble(req)
     products = ra.load_products(recipes)
     named = [p for p in products if p.name in names]
@@ -146,6 +162,8 @@ def _parser() -> argparse.ArgumentParser:
     o.add_argument("--recipes", required=True)
     o.add_argument("--machine", required=True)
     o.add_argument("--config-root", required=True, help="設定の置き場所（控えを置く）")
+    o.add_argument("--venvs", default=None,
+                   help="venv の置き場（serve と同じ物。 既定も同じ。 その判定の venv で、 組み立ての部品が判定側の表に問う）")
     o.add_argument("--product", action="append", help="上書きする製品（人が名指しした物。 繰り返して並べる）")
     o.add_argument("--check", action="store_true", help="見るだけ（何も書かない）")
     o.set_defaults(run=overwrite)

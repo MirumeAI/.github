@@ -8,7 +8,8 @@ Core の試験に任せ、 本物の Core と組んだ確かめは、 組を進�
 - 偽物が持つのは、 骨組み（`launch.py`・`assembly.py`・`drift.py`）が使う名前と口の形（項目の名前と既定・引数の並び）だけ。
   呼ばれた物を `Fakes.calls` に残し、 答えは `Fakes` の属性で替えられる。 Core のコードを写さず、 Core のモジュールを読み込まない
 - 口の形は、 撮像側の `docs/public_api.md` の「製品の起動の土台」「組み立ての部品」の表と例に合わせる（`versions.yaml` で
-  選んだ版の公開の面）。 Core の版を上げて口が変わったら、 同じ Pull Request でここも直す
+  選んだ版の公開の面。 骨組みが呼ぶ口がそろった版〔`cores.py` の `BASE_SINCE`〕の形）。 Core の版を上げて口が変わったら、
+  同じ Pull Request でここも直す（撮像側 v0.28.0 で `AssembleRequest.ai_python` と `Case.parts` を足した。 MirumeAI/.github#699）
 - 案件が土台と部品のほかの口（`precheck`・`ui_app`・`Plan`・`profile_of` など）を使うときは、 ここに同じ形で足す
 - 使うのは、 `versions.yaml` で約束の配布物のある版（v0.25.0 から）を選ぶまで（試験は選び手 `core_testing.py` から使う。
   選んだ後は撮像側の約束の配布物の偽物。 MirumeAI/.github#648）。 全部の案件が移るまで残す（MirumeAI/development-docs#1242
@@ -62,6 +63,8 @@ class AssembleRequest:
     config_root: Path
     machine: Machine
     dry: bool
+    #: 判定の venv の python（撮像側 v0.28.0 から。 組み立ての部品が判定側の表に問う。 起動の土台が渡す。 MirumeAI/.github#699）
+    ai_python: "Path | None" = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,8 @@ class Case:
     title: "str | None"
     description: "str | None"
     profile: dict
+    #: `load_case` に渡した部品の名指しの宣言（撮像側 v0.28.0 から）
+    parts: "Parts | None" = None
 
 
 @dataclass(frozen=True)

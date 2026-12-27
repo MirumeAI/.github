@@ -5,8 +5,10 @@
 - 範囲はこの表だけに持つ。 `pyproject.toml` に Core の名前を書かない（`tests/product/test_pyproject.py`）
 - 起動の命令（`launch.py`）は、 この表をそのまま撮像側の Core の起動の土台の口（`Product` の `core_ranges`）に渡す。 土台は
   `serve` の前に、 2 つの venv の Core を同じ比べ方で照らす（`doctor` はこの環境の Core を照らす）。 表を 2 つに分けない
-- 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
-  （`BASE_SINCE`）より前にしない（`tests/product/test_launch.py` が照らす）
+- 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`・`drift.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
+  （`BASE_SINCE`）より前にしない（`tests/product/test_launch.py` が照らす）。 `BASE_SINCE` は、 ある PATCH の直しに頼る形
+  （下の決まり）で `0.28.1` なので、 撮像側の範囲は `('0.28.1', '0.29')` から（判定側は「.0」のまま。 `BASE_SINCE` は判定側に
+  当てない）
 - 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は選んだ版と同じ MAJOR.MINOR の
   「.0」。 ある PATCH の直しに頼るときだけ、 同じ MAJOR.MINOR の中で選んだ版まで上げてよい。 上限は次の 2 つ目の数。 範囲を広げる
   Pull Request だけ上限をその次の数まで。 MirumeAI/development-docs#1192 の 2026-12-20 の利用者の決定 2a。 PATCH の選び直しでは、
@@ -35,8 +37,13 @@ RANGES: "dict[str, tuple[str, str] | None]" = {
 #: 版。 土台と部品は `v0.19.0` で入り、 `v0.20.0` で、 前は案件の起動の命令が持っていた照らし（子が Core を読み込む所・
 #: 子が動かすコードの置き場）と、 `stop`・`status` を開発の機体だけで流す守りが土台に入った。 雛形の骨組みの起動の前の
 #: 確かめ（`precheck`）は門番の設定の元を見本と比べるだけで、 その照らしを持たないので、 土台に任せる（撮像側の
-#: `docs/public_api.md` の「案件が照らしを外す条件」）
-BASE_SINCE = "0.20.0"
+#: `docs/public_api.md` の「案件が照らしを外す条件」）。 `v0.28.0` で、 組み立ての部品が書く前に判定の venv に問う形
+#: （組み立て器に渡す物の `AssembleRequest.ai_python`）が入り、 骨組みの上書きの命令（`drift.py`）は、 起動の土台と同じ判定の
+#: venv の python を渡す（その口の無い前の版では動かない。 MirumeAI/.github#699）。 ただし `v0.28.0` は、 判定の venv に問う
+#: 入口を `-m` で起こすので、 配布物の束から入れた（GDM の module が `.so` の）判定の venv に問えず、 組み立てと
+#: `serve` が止まる（MirumeAI/GDM-inspection-engine#1382）。 直しは `v0.28.1` に入ったので、 下限はその PATCH の直しに頼る形
+#: （頭の説明の決まり）で `v0.28.1` にする
+BASE_SINCE = "0.28.1"
 
 #: 正規化された PEP 440 の版（epoch は受けない）: 数の並び・前の版（a・b・rc）・後の版・開発の版・局所の印
 _VERSION = re.compile(r"(?P<release>[0-9]+(?:\.[0-9]+)*)"

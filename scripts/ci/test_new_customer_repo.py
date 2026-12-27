@@ -191,36 +191,74 @@ def _head(root: Path) -> str:
 #: 架空の案件の値（合成の E2E）。 **実行するときに組み立てる。** IP は文書用の網
 #: （RFC 5737）、 ほかは `EXAMPLE`・`example` を含む形（test_customer_isolation.py と同じ決まり）。
 EX_FLOW = "example-flow-" + "new"
-EX_PROFILE = "example-" + "new"
 EX_IP = "192.0.2." + str(30)
 EX_SERIAL = "EXAMPLE-SN-" + "0100"
 EX_TRIGGER = "trig_example_" + "new_top"
 EX_CAMERA = "camera_" + "example"
-EX_VALUES = (EX_FLOW, EX_PROFILE, EX_IP, EX_SERIAL, EX_TRIGGER, EX_CAMERA)
+#: 架空の据え付けた機体の記号（新しい形の機体の設定 `machines/<記号>.yaml` の名前）
+EX_MACHINE = "EX-" + "01"
+EX_VALUES = (EX_FLOW, EX_IP, EX_SERIAL, EX_TRIGGER, EX_CAMERA)
+
+#: 雛形のレシピと、 開発の機体の設定の見本（新しい形を既定にした。 #721。 MirumeAI/development-docs#630 の C5）
+CASE = "recipes/case.yaml"
+DEV_EXAMPLE = "machines/dev.example.yaml"
 
 
-def _ex_config() -> dict:
-    """架空の案件の撮像側の設定（PLC なし・カメラ 1 台）。"""
-    return {
-        "_profile": EX_PROFILE,
-        "flow": EX_FLOW,
-        "camera": {EX_CAMERA: {"ip_address": EX_IP, "serial_number": EX_SERIAL}},
-        "shot": {EX_CAMERA: {"triggers": [EX_TRIGGER]}},
-        "face_dict": {EX_TRIGGER: "上面"},
-        "nas": {"enabled": False},
-        "plc": {"enabled": False},
-        "ai": {"enabled": True},
-    }
+def _fill_case(text: str) -> str:
+    """雛形のレシピの骨組みに、 架空の案件の値を書き込む（注釈はそのまま）。
+
+    人が骨組みを開いて書くのと同じく、 決まった行（人が決めて書く値の空の行）を書き換え、 カメラの役・撮像のトリガ・面を
+    足す。 1 か所ずつ確かめる。 機体の値（カメラの IP と製造番号）は書かない（`_ex_machine` の機体の設定に書く）。
+    """
+    reps = (
+        (r"^  flow:$", f"  flow: {EX_FLOW}"),
+        (r"^  plc:\n    enabled:$", "  plc:\n    enabled: false"),
+        (r"^  nas:\n    enabled:$", "  nas:\n    enabled: false"),
+        (r"^  ai:\n    enabled:$", "  ai:\n    enabled: true\n"
+                                     f"  camera:\n    {EX_CAMERA}: {{}}\n"
+                                     f"  shot:\n    {EX_CAMERA}:\n      triggers: [{EX_TRIGGER}]\n"
+                                     f"  face_dict:\n    {EX_TRIGGER}: 上面"),
+    )
+    for pat, new in reps:
+        text, n = re.subn(pat, new, text, flags=re.M)
+        assert n == 1, (pat, n)
+    return text
 
 
-def _fill_profile(text: str) -> str:
-    """雛形の初期形に、 架空の案件の値を書き込む（注釈と状態の行はそのまま）。
+def _ex_machine() -> str:
+    """架空の据え付けた機体の設定（新しい形。 カメラの個体の値は機体の値なので、 ここに書く）。"""
+    return ("schema_version: 1\n"
+            f"machine:\n  symbol: {EX_MACHINE}\n  kind: installed\n"
+            "work_root: /srv/example/work\n"
+            f"profile:\n  camera:\n    {EX_CAMERA}:\n      ip_address: {EX_IP}\n"
+            f'      serial_number: "{EX_SERIAL}"\n')
+
+
+def _fill_dev_example(text: str, work: Path) -> str:
+    """開発の機体の設定の見本を写した物に、 この機体の値を書き込む（development-docs の外観検査の準備の §6 のとおり。
+    注釈はそのまま）。 空の行と `/path/to/` の行を、 決まった行ごとに書き換える。 1 か所ずつ確かめる。"""
+    reps = (
+        (r"^  symbol:$", "  symbol: DEV-01"),
+        (r"^work_root: /path/to/work_root$", f"work_root: {work / 'part_data'}"),
+        (r"^weights_root: /path/to/weights$", f"weights_root: {work / 'weights'}"),
+        (r"^  ui:$", "  ui: 18080"),
+        (r"^  gdm:$", "  gdm: 18081"),
+    )
+    for pat, new in reps:
+        text, n = re.subn(pat, new, text, flags=re.M)
+        assert n == 1, (pat, n)
+    return text
+
+
+def _fill_profile(text: str, profile: str) -> str:
+    """雛形の初期形に、 架空の案件の値を書き込む（注釈と状態の行はそのまま）。 `profile` は構成の名前（新しい形では
+    レシピの `case.name`）。
 
     人が雛形を開いて書くのと同じく、 決まった行を書き換える。 1 か所ずつ確かめる。
     """
     reps = (
         (r"^(  flow:)[ \t]*(#.*)?$", rf"\1 {EX_FLOW}  \2"),
-        (r"^  profiles: \[\]", f"  profiles: [{EX_PROFILE}]"),
+        (r"^  profiles: \[\]", f"  profiles: [{profile}]"),
         (r"^  plc:[ \t]*$", "  plc: false"),
         (r"^  nas:[ \t]*$", "  nas: false"),
         (r"^  ai:[ \t]*$", "  ai: true"),
@@ -1639,22 +1677,43 @@ class TheIsolationStartsOffTest(unittest.TestCase):
                     code, out = _isolation(tgt, *args)
                     self.assertEqual(code, 2, out)
                     self.assertIn("結果: ERROR", out)
-            # 設定を書いても、 宣言が初期形のままなら合格にならない
-            cfg = tgt / "config/gdm-inspection-engine/config.json"
-            cfg.parent.mkdir(parents=True, exist_ok=True)       # 置き場は雛形の門番の設定の見本で既にある（#557）
-            cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False), encoding="utf-8")
+            # 設定（新しい形のレシピ）を書いても、 宣言が初期形のままなら合格にならない
+            case = tgt / CASE
+            case.write_text(_fill_case(case.read_text(encoding="utf-8")), encoding="utf-8")
             code, out = _isolation(tgt)
             self.assertEqual(code, 2, out)
             self.assertIn("ERROR [profile-schema]", out)
             for v in EX_VALUES:
                 self.assertNotIn(v, out)
 
-    def test_no_recipe_or_machine_file_yet(self) -> None:
-        """**新しい形のレシピと機体の設定は、 まだ雛形に置かない**（#216。 2026-11-26 の利用者の選択 1-a）。 組み立て器が
-        無いまま置くと、 値を recipes/ と config/ の 2 か所に書くことになる。 case.yaml があると検査が新しい形として
-        照らし、 case.yaml が無いのに machines/・recipes/products/ にファイルがあると混入の検査が止まる。"""
+    def test_the_new_form_is_the_default(self) -> None:
+        """**雛形から作る Repository は、 新しい形（レシピ `recipes/case.yaml` と、 開発の機体の設定の見本
+        `machines/dev.example.yaml`）で始まる**（#721。 MirumeAI/development-docs#630 の C5 で、 前の 2026-11-26 の利用者の
+        選択 1-a〔#216。 まだ雛形に置かない〕を改めた）。 外観検査の準備の §6（見本を写す）が、 作った Repository で通る。
+        case.yaml があるので、 混入の検査と記録の検査は新しい形として照らす。"""
         self.assertEqual(sorted(p for p in PLAN.tree if p.startswith(("recipes/", "machines/"))),
-                         ["machines/README.md", "recipes/README.md"])
+                         ["machines/README.md", DEV_EXAMPLE, "recipes/README.md", CASE])
+
+    def test_the_recipe_has_no_values(self) -> None:
+        """**値を推測して書かない。** レシピは、 案件の名前（Repository の名前から作る）のほかは、 人が決めて書く値
+        （検査の性質と、 PLC・NAS・AI を使うか。 Core が既定を持たない）の空の行だけ。 骨組みのままでは、 雛形の組み立て器
+        （`check_decided`）と混入の検査が止まる。"""
+        _need_yaml(self)
+        recipe = yaml.safe_load(PLAN.tree[CASE][1].decode("utf-8"))
+        self.assertEqual(recipe, {"schema_version": 1, "case": {"name": PLAN.case},
+                                  "profile": {"flow": None, "plc": {"enabled": None}, "nas": {"enabled": None},
+                                              "ai": {"enabled": None}}})
+        self.assertEqual(PLAN.case, "example-part")
+        self.assertNotIn(N.PLACEHOLDER.encode("utf-8"), PLAN.tree[CASE][1])
+
+    def test_the_machine_example_has_no_values(self) -> None:
+        """**見本には値を入れない**（IP・製造番号を書かない。 道は `/path/to/` の形。 デモの宣言とデータの起点を書かない。
+        機体の記号とポートは空で、 写したままでは組み立ての部品が読まない）。 種類は開発の機体（`kind: dev`）。"""
+        _need_yaml(self)
+        example = yaml.safe_load(PLAN.tree[DEV_EXAMPLE][1].decode("utf-8"))
+        self.assertEqual(example, {"schema_version": 1, "machine": {"symbol": None, "kind": "dev"},
+                                   "work_root": "/path/to/work_root", "weights_root": "/path/to/weights",
+                                   "ports": {"ui": None, "gdm": None}, "extra_origins": [], "profile": {}})
 
     def test_the_skeleton_is_whole(self) -> None:
         """**製品のパッケージの骨組みがそろっている**（#216）。 欠けていれば作らない。"""
@@ -1835,6 +1894,9 @@ class TheIsolationStartsOffTest(unittest.TestCase):
 class TheIsolationPathTest(unittest.TestCase):
     """**作った Repository が、 混入の検査を始める手順をそのまま通れること**（合成の E2E）。
 
+    作った Repository は新しい形（#721）なので、 設定はレシピ（`recipes/case.yaml` の骨組みに書く）と、 据え付けた機体の
+    設定（`machines/<記号>.yaml`）に書く。 開発の機体の設定の見本（`machines/dev.example.yaml`）は Git に残したまま照らされ、
+    写して書いた開発の機体の設定は Git の外に置く（外観検査の準備の §6）。
     架空の案件で、 有効にする順（development-docs の「有効にする順」。 雛形の README が指す）どおりに進める: 作る → 設定と宣言の下書き →
     報告だけの形 → 人の確認（を模した状態の行の書き換え）→ VERIFIED → 有効化 →
     CI と同じ検査。 **値は出力に出ない**ことも見る。 人の確認そのものは試験では
@@ -1851,13 +1913,18 @@ class TheIsolationPathTest(unittest.TestCase):
             prof = tgt / "customer-profile.yaml"
             wf_path = tgt / ".github/workflows/basic-checks.yml"
 
-            # 1・2. 設定と、 同じ変更で宣言の下書き（状態は確認待ちのまま）
-            cfg = tgt / "config/gdm-inspection-engine/config.json"
-            cfg.parent.mkdir(parents=True, exist_ok=True)       # 置き場は雛形の門番の設定の見本で既にある（#557）
-            cfg.write_text(json.dumps(_ex_config(), ensure_ascii=False, indent=2) + "\n",
-                           encoding="utf-8")
-            prof.write_text(_fill_profile(prof.read_text(encoding="utf-8")),
+            # 1・2. 設定と、 同じ変更で宣言の下書き（状態は確認待ちのまま）。 先に宣言だけを書いても、 レシピが骨組みの
+            #       ままなら照らせずに止まる（人が決めて書く値が空。 合格にしない）
+            prof.write_text(_fill_profile(prof.read_text(encoding="utf-8"), PLAN.case),
                             encoding="utf-8")
+            code, out = _isolation(tgt, "--report-only")
+            outs.append(out)
+            self.assertEqual(code, 2, out)
+            self.assertIn("ERROR [config-field]", out)
+            self.assertIn(CASE, out)
+            case = tgt / CASE
+            case.write_text(_fill_case(case.read_text(encoding="utf-8")), encoding="utf-8")
+            (tgt / "machines" / f"{EX_MACHINE}.yaml").write_text(_ex_machine(), encoding="utf-8")
             draft = yaml.safe_load(prof.read_text(encoding="utf-8"))
             self.assertEqual(draft["equipment"]["cameras"],
                              [{"id": EX_CAMERA, "ip": EX_IP, "serial": EX_SERIAL}])
@@ -1925,6 +1992,29 @@ class TheIsolationPathTest(unittest.TestCase):
             outs.append(out)
             self.assertEqual(code, 0, out)
             self.assertIn("変化なし", out)
+
+            # 8. 外観検査の準備の §6: 見本を案件のフォルダの config/<機体の記号>.yaml（Repository の外）に写して書いても、
+            #    検査は変わらない。 書いた開発の機体の設定を Git の machines/ に置くと、 混入の検査が止める（M-dev）
+            folder = Path(td)
+            (folder / "config").mkdir()
+            dev = folder / "config" / "DEV-01.yaml"
+            dev.write_text(_fill_dev_example((tgt / DEV_EXAMPLE).read_text(encoding="utf-8"), folder),
+                           encoding="utf-8")
+            filled = yaml.safe_load(dev.read_text(encoding="utf-8"))
+            self.assertEqual(filled["machine"], {"symbol": "DEV-01", "kind": "dev"})
+            self.assertEqual(filled["ports"], {"ui": 18080, "gdm": 18081})
+            self.assertTrue(Path(filled["work_root"]).is_absolute())
+            self.assertNotIn("demo", filled["profile"])
+            code, out = _isolation(tgt, "--base-ref", _head(tgt))
+            outs.append(out)
+            self.assertEqual(code, 0, out)
+            in_git = tgt / "machines" / "DEV-01.yaml"
+            in_git.write_text(dev.read_text(encoding="utf-8"), encoding="utf-8")
+            code, out = _isolation(tgt)
+            outs.append(out)
+            self.assertEqual(code, 1, out)
+            self.assertIn("NG [M-dev]", out)
+            in_git.unlink()
         for out in outs:
             for v in EX_VALUES:
                 self.assertNotIn(v, out, "値が出力に出た")

@@ -1,12 +1,13 @@
 """起動の命令（`launch.py`）と組み立て器（`assembly.py`）の骨組みの試験。
 
 撮像側の Core の起動の土台と組み立ての部品は、 偽物（`core_testing.py` が選ぶ、 約束の配布物か雛形の `core_fakes.py`）に置き換え、 案件の分（製品の宣言・
-部品の名指しの宣言・案件だけの照らし・命令の渡し方・組める版の範囲）だけを照らす（MirumeAI/development-docs#1032 の
+部品の名指しの宣言・案件だけの照らし〔人が決めて書く値を書いたか〕・命令の渡し方・組める版の範囲）だけを照らす（MirumeAI/development-docs#1032 の
 2026-12-18 の利用者の決定 3）。 土台と部品そのものの振る舞いは撮像側の Core の試験に任せ、 本物の Core と組んだ確かめは、
 組を進めて起こし直すときの止める前の照らし（`<案件の名前> serve --check`）で行う。
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import os
 import re
@@ -28,6 +29,17 @@ from case_package import cli, cores         # noqa: E402
 
 #: `pyproject.toml` の `[project] name`（製品の配布物の名前）
 PROJECT_NAME = re.search(r'(?m)^name = "([^"]*)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
+
+
+#: 人が決めて書いた形のレシピの `profile`（作った値。 案件の値ではない。 雛形の照らし `check_decided` を通す最小の形）
+DECIDED = {"flow": "example", "plc": {"enabled": False}, "nas": {"enabled": False}, "ai": {"enabled": True}}
+#: 雛形の `recipes/case.yaml` の骨組みの `profile`（人が書く前の空）
+SKELETON = {"flow": None, "plc": {"enabled": None}, "nas": {"enabled": None}, "ai": {"enabled": None}}
+
+
+def decided(fake: core_testing.Fakes, profile: "dict | None" = None) -> None:
+    """偽物の部品が読む案件に、 渡した `profile`（既定は人が決めて書いた形）を持たせる。"""
+    fake.case = dataclasses.replace(fake.case, profile=dict(DECIDED if profile is None else profile))
 
 
 def request(dry: bool = True) -> core_testing.AssembleRequest:
@@ -72,6 +84,7 @@ class AssembleTest(unittest.TestCase):
         for dry in (True, False):
             with self.subTest(dry=dry), core_testing.installed() as fake:
                 from case_package import assembly
+                decided(fake)
                 req = request(dry)
                 with mock.patch.object(assembly, "check_case", wraps=assembly.check_case) as check:
                     self.assertIs(assembly.assemble(req), fake.assembled)
@@ -96,6 +109,72 @@ class AssembleTest(unittest.TestCase):
             path = Path("/fake/machine.yaml")
             self.assertEqual(assembly.read_machine(path), fake.machine.for_launch())
             self.assertEqual(fake.calls, [("load_machine", path)])
+
+
+class DecidedTest(unittest.TestCase):
+    """**人が決めて書く値（検査の性質と、 PLC・NAS・AI を使うか）を書くまで、 組み立てない**（MirumeAI/.github#721）。
+
+    雛形の `recipes/case.yaml` は値の無い骨組みで、 Core はこれらの既定を持たない。 書かずに起動すると、 撮像側が検査を
+    始めるときまで止まらないので、 案件だけの照らしが組み立ての前に断る（土台は起動しない）。 値の中身と形は Core と
+    混入の検査が照らす。"""
+
+    def refused(self, profile: dict) -> str:
+        """`check_case` が断った文（断らなければ落ちる）。"""
+        with core_testing.installed() as fake:
+            from case_package import assembly
+            decided(fake, profile)
+            with self.assertRaises(core_testing.RecipeError) as cm:
+                assembly.check_case(fake.case, fake.machine, fake.products)
+        return str(cm.exception)
+
+    def test_the_skeleton_is_refused(self) -> None:
+        text = self.refused(SKELETON)
+        self.assertIn("recipes/case.yaml", text)
+        self.assertIn("profile.flow", text)
+
+    def test_the_skeleton_stops_the_assembly_before_the_parts_write(self) -> None:
+        """骨組みのままでは、 部品に書かせない（`serve` も上書きの前の照らしも、 ここで止まる）。"""
+        with core_testing.installed() as fake:
+            from case_package import assembly
+            decided(fake, SKELETON)
+            with self.assertRaises(core_testing.RecipeError):
+                assembly.assemble(request(dry=False))
+            self.assertEqual(fake.names(), ["load_case", "load_machine", "load_products"])
+
+    def test_the_decided_values_pass(self) -> None:
+        inspection = {"judge": "example", "unit": "objects", "improve": False, "versioning": "history"}
+        for profile in (DECIDED, {**{k: v for k, v in DECIDED.items() if k != "flow"}, "inspection": inspection},
+                        {**DECIDED, "plc": {"enabled": True}, "nas": {"enabled": True}, "ai": {"enabled": False}}):
+            with self.subTest(profile=sorted(profile)), core_testing.installed() as fake:
+                from case_package import assembly
+                decided(fake, profile)
+                self.assertIsNone(assembly.check_case(fake.case, fake.machine, fake.products))
+
+    def test_the_kind_of_inspection(self) -> None:
+        """検査の性質は `flow` か `inspection` のどちらか一方だけで、 空にしない。"""
+        without = {k: v for k, v in DECIDED.items() if k != "flow"}
+        for name, profile, key in (
+                ("どちらも無い", without, "どちらか一方"),
+                ("両方ある", {**DECIDED, "inspection": {"judge": "example"}}, "どちらか一方"),
+                ("flow が空", {**DECIDED, "flow": None}, "profile.flow が空"),
+                ("flow が空白", {**DECIDED, "flow": " "}, "profile.flow が空"),
+                ("inspection が空", {**without, "inspection": {}}, "profile.inspection が空"),
+                ("inspection が null", {**without, "inspection": None}, "profile.inspection が空")):
+            with self.subTest(name=name):
+                self.assertIn(key, self.refused(profile))
+
+    def test_the_capabilities(self) -> None:
+        """PLC・NAS・AI のどれも、 `enabled` を真偽で書く（書かない・null・字・数・節が対応表でない、 を断る）。"""
+        for cap in ("plc", "nas", "ai"):
+            for name, section in (("節が無い", None), ("enabled が無い", {}), ("null", {"enabled": None}),
+                                  ("字", {"enabled": "true"}), ("数", {"enabled": 1}), ("対応表でない", True)):
+                with self.subTest(cap=cap, name=name):
+                    profile = {k: v for k, v in DECIDED.items() if k != cap}
+                    if section is not None:
+                        profile[cap] = section
+                    text = self.refused(profile)
+                    self.assertIn(f"profile.{cap}.enabled", text)
+                    self.assertNotIn("true", text.replace("true か false", ""))     # 書いた値を文に入れない
 
 
 class CommandTest(unittest.TestCase):

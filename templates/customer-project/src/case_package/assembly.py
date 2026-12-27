@@ -7,8 +7,10 @@
 
 - 組み立て器は、 起動の命令（`launch.py`）が起動の土台に渡す口で、 土台が `serve` の中で呼ぶ（何も書かない dry の後に
   書く）。 単独の命令は持たない（上書きの命令 `overwrite` が、 上書きの前の照らしに何も書かずに流す。 `drift.py`）
-- 新しい形（`recipes/case.yaml` と機体の設定）を当てるかは、 案件ごとに人が決める。 `recipes/case.yaml` が無いうちは、
-  部品が読めずに止まり、 土台は起動しない（`README.md` の「始め方」）
+- 雛形から作った Repository は新しい形（`recipes/case.yaml` と機体の設定）で始まる（MirumeAI/.github#721。
+  MirumeAI/development-docs#630 の C5）。 雛形の `recipes/case.yaml` は値の無い骨組みで、 人が案件の資料で決めて書く値
+  （検査の性質と、 PLC・NAS・AI を使うか。 Core は既定を持たない）を書くまで、 案件だけの照らし（`check_decided`）が断り、
+  土台は起動しない（`README.md` の「始め方」）
 - 部品がまだ持たない照らし（撮像側の `docs/public_api.md` の「この版の部品が持たない守り」）が要る案件は、
   `check_case` に足す。 断るときは `ra.RecipeError`（値を文に入れない。 鍵の道と理由だけ）
 - Core の内部は import しない。 使うのは組み立ての部品と起動の土台の公開の名前だけ（`tests/product/test_no_core_import.py`）
@@ -28,8 +30,37 @@ from case_package.cli import PROG
 PARTS = ra.Parts(dist=PROG, names={})
 
 
+#: 人が案件の資料で決めて書く値（Core が既定を持たない。 雛形の `recipes/case.yaml` の骨組みでは空）。 検査の性質は
+#: `profile` の `flow` か `inspection` のどちらか一方、 PLC・NAS・AI を使うかは `profile` の各節の `enabled`（true か false）
+KINDS = ("flow", "inspection")
+CAPABILITIES = ("plc", "nas", "ai")
+#: 断る文に書くレシピの名前
+CASE_FILE = "recipes/case.yaml"
+
+
+def check_decided(case: ra.Case) -> None:
+    """人が決めて書く値（`KINDS`・`CAPABILITIES`）を、 レシピに書いたか。 雛形の骨組みのまま空なら断る（書かずに起動すると、
+    撮像側が検査を始めるときまで止まらないため）。 値の中身と形は Core と混入の検査が照らす。 文に値を入れない。"""
+    profile = case.profile
+    written = [k for k in KINDS if k in profile]
+    if len(written) != 1:
+        raise ra.RecipeError(f"{CASE_FILE}: profile.flow か profile.inspection のどちらか一方だけを書いてください"
+                             "（検査の性質。 人が案件の資料で決める）")
+    value = profile[written[0]]
+    if value is None or value == {} or (isinstance(value, str) and not value.strip()):
+        raise ra.RecipeError(f"{CASE_FILE}: profile.{written[0]} が空です（雛形の骨組みのまま。 検査の性質は、 人が案件の"
+                             "資料で決めて書く）")
+    for cap in CAPABILITIES:
+        section = profile.get(cap)
+        if not isinstance(section, dict) or not isinstance(section.get("enabled"), bool):
+            raise ra.RecipeError(f"{CASE_FILE}: profile.{cap}.enabled を true か false で書いてください（雛形の骨組みのまま"
+                                 "空か、 形が違います。 使うかは、 人が案件の資料で決める）")
+
+
 def check_case(case: ra.Case, machine: ra.MachineConfig, products: tuple[ra.ProductRecipe, ...]) -> None:
-    """案件だけの照らし（読んだ後・書く前）。 雛形には無い。 断るときは `ra.RecipeError`。"""
+    """案件だけの照らし（読んだ後・書く前）。 雛形の照らしは、 人が決めて書く値を書いたか（`check_decided`）だけ。 案件の
+    照らしは、 これを外さずに並べて足す。 断るときは `ra.RecipeError`。"""
+    check_decided(case)
 
 
 def assemble(req: product_launch.AssembleRequest) -> product_launch.Assembled:

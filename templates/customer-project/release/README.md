@@ -7,7 +7,7 @@ release/<System Release ID>.yaml     例: PJxxx-R2026.10.1.yaml
 ```
 
 - Core の版は `versions.yaml` を参照します（写さない）。Model・設定・Dataset・実行環境・ハードウェアを合わせたものが System Release です
-- 製品のパッケージ（`product_package`）とずれの記録は、目標の形（`recipes/case.yaml` がある）で載せます（正本の「新しい形の System Release」）
+- 製品のパッケージ（`product_package`: 名前・版・wheel の sha256）を載せ、使ったレシピと機体の設定の commit は `inspection.config_commit` に書きます。製品のパッケージのある System Release を配った配置の記録には、ずれの記録（`recipe_drift`）を書きます（新しい形〔`recipes/case.yaml` がある〕の書き方。雛形から作った Repository は新しい形で始まる。`MirumeAI/.github#721`。正本の「新しい形の System Release」。記録の検査が照らす）
 - その版で顧客に渡した納品書類は、任意の節（`delivered_documents`: 文書の名前・版・渡した zip の sha256）に書けます。値は人が測り、人が Pull Request の Branch に commit します（正本の「渡した納品書類」）
 
 ## 置かないもの

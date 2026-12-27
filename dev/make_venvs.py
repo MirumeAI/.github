@@ -167,9 +167,9 @@ MirumeAI/.github#470）。 開発の版の作業ツリー（流す venv が読�
       <置き場>/.venvs/try/web/bin/python -I -c 'import sys, numpy as np, cv2; d, h, w, n = sys.argv[1], int(sys.argv[2]),
         int(sys.argv[3]), int(sys.argv[4]); [cv2.imwrite(f"{d}/{i:04d}.png", np.random.default_rng(i).integers(0, 256, (h, w, 3),
         dtype=np.uint8)) for i in range(n)]' <置き場>/try_data/<画像の置き場> <高さ> <幅> <枚数>
-  - 待ち受け: この機械の中だけ（`--host` を渡さない。 既定の 127.0.0.1 のまま広げない）。 番号は、 組の番号の範囲（LAN の入口が
-    探す検査の画面 8000〜8099・GDM 8100〜8199）と入口の番号（8200）の外にし、 検査の画面を 18000〜18099 から、 GDM をその番号に
-    100 を足した番号にする（入口が中継せず、 常駐の組の番号と前の形の試しの venv の番号〔組の番号に 50 を足した番号〕に重ならない）。
+  - 待ち受け: この機械の中だけ（`--host` を渡さない。 既定の 127.0.0.1 のまま広げない）。 番号は、
+    LAN の入口が探す組の番号の範囲と入口の番号（MirumeAI/development-docs の `04_environment/dev_portal.md`）の外にし、
+    検査の画面を 18000〜18099 から、 GDM をその番号に 100 を足した番号にする（入口が中継せず、 常駐の組の番号と前の形の試しの venv の番号〔組の番号に 50 を足した番号〕に重ならない）。
     起こす前に、 両方の番号で待ち受けている物が無いことを確かめる（`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<番号>/`
     が 000。 起動の土台も、 ほかの処理が使っている番号では起こさない）
   - 門番とライセンス（起動の土台の照らしを外さず・迂回しない）: 門番の設定の元（`try_config/gdm_guard_policy.json`。 0600）は、

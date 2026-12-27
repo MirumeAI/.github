@@ -37,7 +37,8 @@
 | 未選択か、約束の配布物の無い前の版 | 雛形の偽物（`product/core_fakes.py`。Core の内部を import せず、Core のコードを写さない。骨組みが使う名前と口の形だけを持つ） | この Repository の workflow の `product` の job |
 
 - 約束の配布物のある版を選んだのに、選んだ Core の約束の配布物が入っていなければ、試験は雛形の偽物に戻さずに落ちます（約束の配布物で照らす試験を、雛形の偽物で通さない）。入っている約束の配布物の版が `versions.yaml` と違うとき・選んでいない約束の配布物が入っているときも落ちます（`product/test_contract.py`）
-- 約束の配布物で流すときは、ほかに、Core の内部を読まない試験の公開の面の表（`product/test_no_core_import.py` の `PUBLIC`）が選んだ版の公開の名前の中か、部品の名指しの宣言（`src/case_package/assembly.py` の `PARTS`）の鍵が選んだ版の組み立ての部品の名指しの鍵の中かも照らします
+- 約束の配布物で流すときは、ほかに、Core の内部を読まない試験の公開の面の表（`product/test_no_core_import.py` の `PUBLIC`）が選んだ版の公開の名前の中か、選んだ版の組み立て器に渡す物が判定の venv の python（`AssembleRequest.ai_python`。撮像側 `v0.28.0` から。上書きの命令が渡す）を持つか、部品の名指しの宣言（`src/case_package/assembly.py` の `PARTS`）の鍵を選んだ版の組み立てが受けるかも照らします
+- 名指しの鍵の照らし（`product/test_contract.py` の `designation_problems`。`MirumeAI/.github#699`）: 鍵は名指しの鍵の形にします。受けの表（`DESIGNATIONS`）に無い鍵は、判定の venv に問う版では判定側で足した群の鍵として受けます（撮像側の受けの表の写しを待たずに名指しできる。照らすのは `serve`・`overwrite` の組み立てが判定の venv に問うた表で、どちらの表にも無い鍵はそこで断られます）。問わない前の版では、受けの表の鍵だけを受けます
 - 雛形の偽物で流す間は、案件が土台と部品のほかの口を使うときに偽物に同じ形で足し、Core の版を上げて口が変わったら同じ Pull Request で偽物も直します。`product/core_fakes.py` は全部の案件が移るまで残します（2 つ先の MINOR 以上で外す。`MirumeAI/development-docs#1242` の A3 の決まり）
 - 検査の `product` の段に Core の本体（重い依存を含む配布物）を入れる形と、Core の要らない試験だけを残す形は採りません（決定 3。2026-12-22 の利用者の決定 2-a で、本体と同じ版の軽い約束の配布物だけを入れる形に改めた）
 

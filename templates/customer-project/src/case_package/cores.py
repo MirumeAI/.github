@@ -5,7 +5,7 @@
 - 範囲はこの表だけに持つ。 `pyproject.toml` に Core の名前を書かない（`tests/product/test_pyproject.py`）
 - 起動の命令（`launch.py`）は、 この表をそのまま撮像側の Core の起動の土台の口（`Product` の `core_ranges`）に渡す。 土台は
   `serve` の前に、 2 つの venv の Core を同じ比べ方で照らす（`doctor` はこの環境の Core を照らす）。 表を 2 つに分けない
-- 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
+- 撮像側の範囲の下限は、 骨組み（`launch.py`・`assembly.py`・`drift.py`）が呼ぶ起動の土台と組み立ての部品の口と守りがそろった版
   （`BASE_SINCE`）より前にしない（`tests/product/test_launch.py` が照らす）
 - 使う版の正本は `versions.yaml`。 Core を選ぶ Pull Request で、 選んだ版を含む範囲を書く（下限は選んだ版と同じ MAJOR.MINOR の
   「.0」。 ある PATCH の直しに頼るときだけ、 同じ MAJOR.MINOR の中で選んだ版まで上げてよい。 上限は次の 2 つ目の数。 範囲を広げる
@@ -35,8 +35,10 @@ RANGES: "dict[str, tuple[str, str] | None]" = {
 #: 版。 土台と部品は `v0.19.0` で入り、 `v0.20.0` で、 前は案件の起動の命令が持っていた照らし（子が Core を読み込む所・
 #: 子が動かすコードの置き場）と、 `stop`・`status` を開発の機体だけで流す守りが土台に入った。 雛形の骨組みの起動の前の
 #: 確かめ（`precheck`）は門番の設定の元を見本と比べるだけで、 その照らしを持たないので、 土台に任せる（撮像側の
-#: `docs/public_api.md` の「案件が照らしを外す条件」）
-BASE_SINCE = "0.20.0"
+#: `docs/public_api.md` の「案件が照らしを外す条件」）。 `v0.28.0` で、 組み立ての部品が書く前に判定の venv に問う形
+#: （組み立て器に渡す物の `AssembleRequest.ai_python`）が入り、 骨組みの上書きの命令（`drift.py`）は、 起動の土台と同じ判定の
+#: venv の python を渡す（その口の無い前の版では動かない。 MirumeAI/.github#699）
+BASE_SINCE = "0.28.0"
 
 #: 正規化された PEP 440 の版（epoch は受けない）: 数の並び・前の版（a・b・rc）・後の版・開発の版・局所の印
 _VERSION = re.compile(r"(?P<release>[0-9]+(?:\.[0-9]+)*)"

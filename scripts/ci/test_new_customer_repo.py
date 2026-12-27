@@ -902,17 +902,19 @@ class ItPassesTheFirstCITest(unittest.TestCase):
     def test_the_product_tests_follow_the_chosen_contract(self) -> None:
         """**約束の配布物のある版を選んだら、 製品の試験はその約束の配布物で流れ、 無ければ落ちる**（#648。 決定 58）。
 
-        作った Repository で両 Core の v0.26.0 を選び、 雛形の `tests/product/` を流す。 約束の配布物が無ければ、 雛形の偽物に
-        戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の名前と形で出す物。 Core のコードを写さない）を
-        入れると、 その偽物で流れて通り、 入った版・公開の面の表・部品の名指しの鍵の照らしに外れると落ちる。 本物の束の
-        約束の配布物で通るかは、 作成者が正本の検査の道具の `--wheelhouse` で確かめる（Pull Request の本文）。"""
+        作った Repository で両 Core の v0.28.0（雛形の撮像側の範囲の下限 `BASE_SINCE`。 #699）を選び、 雛形の `tests/product/` を
+        流す。 約束の配布物が無ければ、 雛形の偽物に戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の
+        名前と形で出す物。 Core のコードを写さない）を入れると、 その偽物で流れて通り、 入った版・公開の面の表・部品の名指しの
+        鍵の照らし・判定の venv に問う形（`AssembleRequest.ai_python`）に外れると落ちる。 判定側で足した群（受けの表に無い鍵）の
+        名指しは、 問う形の版では落とさない（#699）。 本物の束の約束の配布物で通るかは、 作成者が正本の検査の道具の
+        `--wheelhouse` で確かめる（Pull Request の本文）。"""
         _need_yaml(self)
         a40, sums = "a" * 40, "b" * 64
         chosen = ("schema_version: 3\n"
                   "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n"
-                  f"  tag: v0.26.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n"
+                  f"  tag: v0.28.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n"
                   "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n"
-                  f"  tag: v0.26.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n")
+                  f"  tag: v0.28.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n")
         unset = "    DIST_IA: None,\n    DIST_PDM: None,\n"
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td) / "target"
@@ -921,7 +923,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             cores = tgt / "src/example_part/cores.py"
             text = cores.read_text(encoding="utf-8")
             self.assertEqual(text.count(unset), 1)
-            cores.write_text(text.replace(unset, "    DIST_IA: ('0.26.0', '0.27'),\n    DIST_PDM: ('0.26.0', '0.27'),\n"),
+            cores.write_text(text.replace(unset, "    DIST_IA: ('0.28.0', '0.29'),\n    DIST_PDM: ('0.28.0', '0.29'),\n"),
                              encoding="utf-8")
             assembly = tgt / "src/example_part/assembly.py"
             parts = "PARTS = ra.Parts(dist=PROG, names={})\n"
@@ -942,15 +944,26 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             code, out = run(_fake_contracts(base / "ok"))
             self.assertEqual(code, 0, out[-2000:])
             self.assertNotIn("skipped", out)
-            for name, house, needle in (
-                    ("版", _fake_contracts(base / "old", version="0.25.0"), "の版が versions.yaml と違います"),
-                    ("公開の面", _fake_contracts(base / "public", drop=("Plan",)), "test_the_public_face_table"),
-                    ("名指しの鍵", _fake_contracts(base / "keys", designations=("extra_checks",)),
-                     "test_the_part_designations")):
+            # 判定側で足した群（受けの表に無い鍵）の名指しは、 判定の venv に問う形の版では落とさない（#699）
+            added = 'PARTS = ra.Parts(dist=PROG, names={"web_extensions": ("p1",)})\n'
+            assembly.write_text(assembly.read_text(encoding="utf-8").replace(parts, added), encoding="utf-8")
+            code, out = run(_fake_contracts(base / "added", designations=("extra_checks",)))
+            self.assertEqual(code, 0, out[-2000:])
+            self.assertNotIn("skipped", out)
+            current = added
+            for name, house, keys, needle in (
+                    ("版", _fake_contracts(base / "old", version="0.25.0"), None, "の版が versions.yaml と違います"),
+                    ("公開の面", _fake_contracts(base / "public", drop=("Plan",)), None, "test_the_public_face_table"),
+                    ("問わない版の名指しの鍵", _fake_contracts(base / "keys", designations=("extra_checks",), asks=False),
+                     added, "test_the_part_designations"),
+                    ("問わない版", _fake_contracts(base / "unasked", asks=False), None,
+                     "test_the_chosen_version_asks_the_judge_venv"),
+                    ("名指しの鍵の形", _fake_contracts(base / "shape"),
+                     'PARTS = ra.Parts(dist=PROG, names={"Web-Extensions": ("p1",)})\n', "test_the_part_designations")):
                 with self.subTest(name=name):
-                    if name == "名指しの鍵":
-                        assembly.write_text(assembly.read_text(encoding="utf-8").replace(
-                            parts, 'PARTS = ra.Parts(dist=PROG, names={"web_extensions": ("p1",)})\n'), encoding="utf-8")
+                    want = keys or parts
+                    assembly.write_text(assembly.read_text(encoding="utf-8").replace(current, want), encoding="utf-8")
+                    current = want
                     code, out = run(house)
                     self.assertNotEqual(code, 0, out[-2000:])
                     self.assertIn(needle, out)
@@ -1015,15 +1028,15 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         `versions.yaml` を PyYAML で読む。 #648）。"""
         _need_yaml(self)
         unset = "    DIST_IA: None,\n"
-        cases = {("0.19.0", "0.20"): "より前です", ("0.12.0", "0.13"): "より前です", ("0.20.0", "0.21"): None,
-                 ("0.21.0", "0.22"): None}
+        cases = {("0.19.0", "0.20"): "より前です", ("0.12.0", "0.13"): "より前です", ("0.20.0", "0.21"): "より前です",
+                 ("0.27.0", "0.28"): "より前です", ("0.28.0", "0.29"): None, ("0.29.0", "0.30"): None}
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td) / "target"
             _materialize(PLAN.tree, tgt)
             cores = tgt / "src/example_part/cores.py"
             text = cores.read_text(encoding="utf-8")
             self.assertEqual(text.count(unset), 1)
-            self.assertIn('BASE_SINCE = "0.20.0"\n', text)
+            self.assertIn('BASE_SINCE = "0.28.0"\n', text)
             for ia, needle in cases.items():
                 with self.subTest(ia=ia):
                     cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n"), encoding="utf-8")
@@ -1039,18 +1052,26 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                         self.assertIn(needle, out)
 
 
-#: 試験の作り物の約束の配布物の撮像側の偽物（雛形の偽物を、 約束の配布物の名前と形で出す。 Core のコードを写さない）
+#: 試験の作り物の約束の配布物の撮像側の偽物（雛形の偽物を、 約束の配布物の名前と形で出す。 Core のコードを写さない）。
+#: `asks` が偽なら、 判定の venv に問う形（`AssembleRequest.ai_python`。 撮像側 v0.28.0 から）の無い前の版の形にする（#699）
 FAKE_CONTRACT_TESTING = """\
+import dataclasses
 import types
 from contextlib import contextmanager
 
 import core_fakes as _f
 import test_no_core_import as _t
-from core_fakes import (PARENT, Fakes, Product, Machine, AssembleRequest, Assembled, Refused, Failed, RecipeError,
+from core_fakes import (PARENT, Fakes, Product, Machine, Assembled, Refused, Failed, RecipeError,
                         AssemblyError, Parts, Case, MachineConfig, ProductRecipe, ProductFiles, Draft)
 
 product_launch = types.SimpleNamespace(__all__=sorted(_t.PUBLIC["product_launch"] - set({drop!r})))
 recipe_assembly = types.SimpleNamespace(__all__=sorted(_t.PUBLIC["recipe_assembly"] - set({drop!r})))
+if {asks!r}:
+    AssembleRequest = _f.AssembleRequest
+else:
+    AssembleRequest = dataclasses.make_dataclass(
+        "AssembleRequest", [(f.name, f.type) for f in dataclasses.fields(_f.AssembleRequest) if f.name != "ai_python"],
+        frozen=True)
 
 
 @contextmanager
@@ -1058,12 +1079,14 @@ def installed(forget=()):
     assert tuple(forget) == _f.CASE_MODULES, forget
     with _f.installed() as fakes:
         fakes.recipe_assembly.DESIGNATIONS = {designations!r}
+        fakes.product_launch.AssembleRequest = AssembleRequest
         yield fakes
 """
 
 
-def _fake_contracts(dst: Path, version: str = "0.26.0", drop: tuple = (),
-                    designations: tuple = ("extra_checks", "extract_methods", "web_extensions")) -> Path:
+def _fake_contracts(dst: Path, version: str = "0.28.0", drop: tuple = (),
+                    designations: tuple = ("extra_checks", "extract_methods", "web_extensions"),
+                    asks: bool = True) -> Path:
     """試験の作り物の両 Core の約束の配布物の置き場（PYTHONPATH に渡す。 版は dist-info の METADATA）。"""
     for name in ("mirumeai_gdm_inspection_engine_contract", "mirumeai_gdm_inspection_contract"):
         (dst / name).mkdir(parents=True)
@@ -1073,7 +1096,7 @@ def _fake_contracts(dst: Path, version: str = "0.26.0", drop: tuple = (),
         (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: {version}\n\n",
                                        encoding="utf-8")
     (dst / "mirumeai_gdm_inspection_engine_contract" / "testing.py").write_text(
-        FAKE_CONTRACT_TESTING.format(drop=drop, designations=designations), encoding="utf-8")
+        FAKE_CONTRACT_TESTING.format(drop=drop, designations=designations, asks=asks), encoding="utf-8")
     return dst
 
 

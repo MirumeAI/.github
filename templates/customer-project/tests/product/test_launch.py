@@ -31,11 +31,11 @@ PROJECT_NAME = re.search(r'(?m)^name = "([^"]*)"$', (ROOT / "pyproject.toml").re
 
 
 def request(dry: bool = True) -> core_testing.AssembleRequest:
-    """土台が組み立て器に渡す物（偽物の値）。"""
+    """土台が組み立て器に渡す物（偽物の値。 土台はいつも判定の venv の python を渡す）。"""
     m = core_testing.Fakes().machine
     return core_testing.AssembleRequest(repo=Path("/fake/repo"), recipes=Path("/fake/repo/recipes"),
                                         machine_path=m.path, config_root=Path("/fake/config"),
-                                        machine=m.for_launch(), dry=dry)
+                                        machine=m.for_launch(), dry=dry, ai_python=Path("/fake/.venvs/ai/bin/python"))
 
 
 class DeclarationTest(unittest.TestCase):
@@ -153,15 +153,15 @@ class RangeTest(unittest.TestCase):
         self.assertIsNone(engine_low_problem(cores.RANGES[cores.DIST_IA]))
 
     def test_the_base_version(self) -> None:
-        """土台と部品の版は、 正式の版で、 `v0.20.0` より前にしない（下げると、 雛形が持たない照らしを土台も持たない版を
-        受ける）。"""
+        """土台と部品の版は、 正式の版で、 `v0.28.0` より前にしない（下げると、 雛形が持たない照らしを土台も持たない版と、
+        上書きの命令が渡す判定の venv の python〔`AssembleRequest.ai_python`〕を受けない版を受ける。 MirumeAI/.github#699）。"""
         self.assertTrue(cores.in_range(cores.BASE_SINCE, cores.BASE_SINCE, "999"))
-        self.assertFalse(cores.in_range(cores.BASE_SINCE, "0", "0.20.0"))
+        self.assertFalse(cores.in_range(cores.BASE_SINCE, "0", "0.28.0"))
 
     def test_the_reader_sees_an_old_engine(self) -> None:
         """照らし方を壊すと、 上の照らしが黙って緩む。"""
-        for rng, bad in ((None, False), (("0.19.0", "0.20"), True), (("0.12.0", "0.14"), True),
-                         ((cores.BASE_SINCE, "0.21"), False), (("0.21.0", "0.22"), False), (("1.0.0", "1.1"), False)):
+        for rng, bad in ((None, False), (("0.27.0", "0.28"), True), (("0.20.0", "0.21"), True), (("0.12.0", "0.14"), True),
+                         ((cores.BASE_SINCE, "0.29"), False), (("0.29.0", "0.30"), False), (("1.0.0", "1.1"), False)):
             with self.subTest(rng=rng):
                 self.assertIs(engine_low_problem(rng) is not None, bad)
 

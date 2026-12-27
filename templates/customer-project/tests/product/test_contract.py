@@ -3,15 +3,22 @@
 - 選び方: `versions.yaml` で撮像側に約束の配布物のある版（v0.25.0 から）を選んだら、 その版の約束の配布物の偽物で流し、
   選ぶまでは雛形の偽物（`core_fakes.py`）で流す。 選んだ Core の約束の配布物が入っていなければ、 偽物に戻さずに止める
 - 約束の配布物で照らす所: 入った約束の配布物の版が `versions.yaml` で選んだ版と同じか（両 Core）・Core の内部を読まない
-  試験の公開の面の表（`test_no_core_import.PUBLIC`）が選んだ版の公開の名前の中か・部品の名指しの宣言（`assembly.PARTS`）の
-  鍵が選んだ版の組み立ての部品の名指しの鍵の中か。 約束の配布物のある版を選ぶまでは照らす相手が無い（`test_doctor.py` の
-  版の試験と同じく、 選んだ Core だけを照らす）
+  試験の公開の面の表（`test_no_core_import.PUBLIC`）が選んだ版の公開の名前の中か・選んだ版の組み立て器に渡す物が判定の
+  venv の python（`AssembleRequest.ai_python`。 骨組みの上書きの命令が渡す）を持つか・部品の名指しの宣言（`assembly.PARTS`）の
+  鍵を選んだ版の組み立てが受けるか。 約束の配布物のある版を選ぶまでは照らす相手が無い（`test_doctor.py` の版の試験と同じく、
+  選んだ Core だけを照らす）
+- 名指しの鍵の照らし（`designation_problems`。 MirumeAI/.github#699）: 鍵は名指しの鍵の形にし、 受けの表（`DESIGNATIONS`）に
+  無い鍵は、 判定の venv に問う版（撮像側 v0.28.0 から）なら、 判定側で足した群の鍵として受ける（撮像側の写しを待たずに
+  名指しできる。 照らすのは `serve`・`overwrite` の組み立てが判定の venv に問うた表で、 両方の表に無い鍵はそこで断られる）。
+  問わない前の版では受けの表の鍵だけを受ける（試験は、 選んだ版の組み立てより広く通さない）
 - 差し込みの群に部品を登録したら、 同じ Pull Request で、 その部品を約束の配布物の照らしで照らす試験を足す
   （`tests/README.md` の「約束の配布物で部品の形を照らす」）
 """
 from __future__ import annotations
 
+import dataclasses
 import importlib.metadata
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -37,6 +44,9 @@ import test_no_core_import                  # noqa: E402
 NAMES = ("Fakes", "Product", "Machine", "AssembleRequest", "Assembled", "Refused", "Failed", "RecipeError",
          "AssemblyError", "Parts", "Case", "MachineConfig", "ProductRecipe", "ProductFiles", "Draft")
 ENGINE, GDM = "gdm_inspection_engine", "gdm_inspection"
+#: 部品の名指しの鍵の形（撮像側の組み立ての部品が `load_case` で照らす形と同じ決まり。 英小文字で始まる英小文字・数字・`_` の
+#: 32 字まで。 両 Core の差し込みの群の名前の決まり）
+DESIGNATION_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 def versions(engine: "str | None", gdm: "str | None") -> str:
@@ -46,6 +56,26 @@ def versions(engine: "str | None", gdm: "str | None") -> str:
                 f"  commit: {'a' * 40 if tag else 'null'}\n")
     return ("schema_version: 3\n\n" + node(ENGINE, "GDM-inspection-engine", engine) + "\n"
             + node(GDM, "GDM-inspection", gdm))
+
+
+def asks_the_judge_venv(product_launch) -> bool:
+    """選んだ版の起動の土台の組み立て器に渡す物（`AssembleRequest`）が、 判定の venv の python（`ai_python`。 撮像側 v0.28.0
+    から）を持つか（持つ版の組み立ては、 書く前に判定の venv に問い、 問うた表で名指しを照らす）。"""
+    return "ai_python" in {f.name for f in dataclasses.fields(product_launch.AssembleRequest)}
+
+
+def designation_problems(names, designations, asks: bool) -> "list[str]":
+    """部品の名指しの宣言の鍵（`names`）のうち、 選んだ版の組み立てが受けない物の理由の並び（無ければ空）。 鍵は名指しの鍵の
+    形にする。 受けの表（`designations`）に無い鍵は、 判定の venv に問う版（`asks`）なら判定側で足した群の鍵として受け、 問わない
+    前の版では断る。"""
+    out = []
+    for key in names:
+        if not isinstance(key, str) or not DESIGNATION_KEY.fullmatch(key):
+            out.append(f"{key!r}: 名指しの鍵の形（英小文字で始まる英小文字・数字・_ の 32 字まで）でありません")
+        elif key not in designations and not asks:
+            out.append(f"{key}: 選んだ版の受けの表（DESIGNATIONS）に無い鍵です（判定の venv に問う形〔撮像側 v0.28.0 から〕の"
+                       "無い版では、 判定側で足した群を名指しできません）")
+    return out
 
 
 def missing(name: str):
@@ -172,13 +202,55 @@ class ContractTest(unittest.TestCase):
             with self.subTest(module=module):
                 self.assertEqual(names - set(getattr(engine, module).__all__), set())
 
+    def test_the_chosen_version_asks_the_judge_venv(self) -> None:
+        """選んだ版の組み立て器に渡す物は、 判定の venv の python（`ai_python`）を持つ（骨組みの上書きの命令が渡す。 持たない
+        前の版は、 撮像側の範囲の下限〔`cores.py` の `BASE_SINCE`〕より前。 MirumeAI/.github#699）。"""
+        if not core_testing.CONTRACT:
+            return
+        with core_testing.installed() as fake:
+            self.assertTrue(asks_the_judge_venv(fake.product_launch),
+                            "選んだ版の AssembleRequest に ai_python がありません（判定の venv に問う形は撮像側 v0.28.0 から）")
+
     def test_the_part_designations_are_in_the_chosen_version(self) -> None:
-        """部品の名指しの宣言（`assembly.PARTS`）の鍵は、 選んだ版の組み立ての部品の名指しの鍵（`DESIGNATIONS`）の中だけ。"""
+        """部品の名指しの宣言（`assembly.PARTS`）の鍵を、 選んだ版の組み立てが受ける（受けの表〔`DESIGNATIONS`〕の鍵と、 判定の
+        venv に問う版では判定側で足した群の鍵。 上の `designation_problems`）。"""
         if not core_testing.CONTRACT:
             return
         with core_testing.installed() as fake:
             from case_package import assembly
-            self.assertEqual(set(assembly.PARTS.names) - set(fake.recipe_assembly.DESIGNATIONS), set())
+            self.assertEqual(designation_problems(assembly.PARTS.names, fake.recipe_assembly.DESIGNATIONS,
+                                                  asks_the_judge_venv(fake.product_launch)), [])
+
+
+class DesignationTest(unittest.TestCase):
+    """名指しの鍵の照らし（`designation_problems`）と、 判定の venv に問う版の見分け（`asks_the_judge_venv`）。 どちらの偽物の
+    出どころでも流れる（MirumeAI/.github#699）。"""
+
+    TABLE = ("extra_checks", "web_extensions")
+
+    def test_a_group_added_on_the_judge_side(self) -> None:
+        """判定側で足した群（受けの表に無い鍵）の名指しは、 問う版では落とさず、 問わない前の版では落とす。"""
+        names = {"web_extensions": ("p1",), "added_group": ("p2",)}
+        self.assertEqual(designation_problems(names, self.TABLE, asks=True), [])
+        got = designation_problems(names, self.TABLE, asks=False)
+        self.assertEqual(len(got), 1)
+        self.assertIn("added_group", got[0])
+        self.assertEqual(designation_problems({"web_extensions": ("p1",)}, self.TABLE, asks=False), [])
+
+    def test_the_shape_of_the_keys(self) -> None:
+        """名指しの鍵の形でない鍵は、 問う版でも落とす（組み立ての部品が読む時に断る形を、 試験で通さない）。"""
+        for key in ("Web_extensions", "1group", "added-group", "", "a" * 33, " added", 7):
+            with self.subTest(key=key):
+                self.assertEqual(len(designation_problems({key: ("p1",)}, self.TABLE, asks=True)), 1)
+        self.assertEqual(designation_problems({"a" * 32: ("p1",), "g_2": ("p1",)}, self.TABLE, asks=True), [])
+
+    def test_the_reader_of_the_ask(self) -> None:
+        """`ai_python` の有無で見分ける。 雛形の偽物は問う版の形（撮像側 v0.28.0 の口）を持つ。"""
+        old = dataclasses.make_dataclass("AssembleRequest", [(f.name, f.type) for f in
+                                                             dataclasses.fields(core_fakes.AssembleRequest)
+                                                             if f.name != "ai_python"], frozen=True)
+        self.assertFalse(asks_the_judge_venv(SimpleNamespace(AssembleRequest=old)))
+        self.assertTrue(asks_the_judge_venv(SimpleNamespace(AssembleRequest=core_fakes.AssembleRequest)))
 
 
 if __name__ == "__main__":

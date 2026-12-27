@@ -1,8 +1,9 @@
 """作業ルートの製品の設定のずれを直す命令（`drift.py` の `draft`・`overwrite`）の骨組みの試験。
 
 撮像側の Core の組み立ての部品は、 偽物（`core_testing.py` が選ぶ、 約束の配布物か雛形の `core_fakes.py`）に置き換え、 案件の分（命令の形・呼ぶ順・名指しした
-製品だけを渡すこと・開発の機体だけで上書きすること・`--check` で書かないこと・終了コード）だけを照らす（MirumeAI/development-docs
-#1032 の 2026-12-18 の利用者の決定 3）。 比べ方・控え・上書きの形そのものは撮像側の Core の試験に任せる。
+製品だけを渡すこと・開発の機体だけで上書きすること・`--check` で書かないこと・何も書かずに流す組み立てにも判定の venv の
+python を渡すこと・終了コード）だけを照らす（MirumeAI/development-docs#1032 の 2026-12-18 の利用者の決定 3）。 比べ方・控え・
+上書きの形と、 判定の venv に問う照らしそのものは撮像側の Core の試験に任せる。
 """
 from __future__ import annotations
 
@@ -32,6 +33,8 @@ RECIPES = "/fake/repo/recipes"
 MACHINE = "/fake/machine.yaml"
 CONFIG = "/fake/config"
 CHECK_ARGS = ["overwrite", "--recipes", RECIPES, "--machine", MACHINE, "--config-root", CONFIG]
+#: 既定の判定の venv の python（`serve` の `--venvs` の既定と同じ: `--recipes` の親の親の `.venvs` の `ai`）
+AI_PYTHON = Path("/fake/.venvs/ai/bin/python")
 
 
 def product(name: str) -> core_testing.ProductRecipe:
@@ -125,7 +128,8 @@ class OverwriteTest(unittest.TestCase):
         req = fake.calls[4][1]
         self.assertEqual(req, core_testing.AssembleRequest(repo=Path("/fake/repo"), recipes=Path(RECIPES),
                                                            machine_path=Path(MACHINE), config_root=Path(CONFIG),
-                                                           machine=fake.machine.for_launch(), dry=True))
+                                                           machine=fake.machine.for_launch(), dry=True,
+                                                           ai_python=AI_PYTHON))
         self.assertEqual(fake.calls[1], ("load_case", Path(RECIPES), assembly.PARTS))
         # その後に部品を呼ぶ: 全部の製品で見るだけ → 名指しの製品で見るだけ → 名指しの製品だけを書かせる
         work = fake.machine.work_root
@@ -156,6 +160,22 @@ class OverwriteTest(unittest.TestCase):
                     self.assertIn(f"{rel}: {', '.join(keys)}", out)
                 for rel in foreign:
                     self.assertIn(rel, out)
+
+    def test_the_dry_assembly_asks_the_judge_venv(self) -> None:
+        """何も書かずに流す組み立てにも、 起動の土台と同じ判定の venv の python を渡す（渡さないと、 組み立ての部品は判定側の
+        表に問わずに受けの表で照らし、 知らせるだけになる。 MirumeAI/.github#699）。 venv の置き場は `--venvs`（既定は
+        `serve` と同じ）。"""
+        fake = self.fake
+        for extra, want in (([], AI_PYTHON), (["--venvs", "/elsewhere/venvs"], Path("/elsewhere/venvs/ai/bin/python"))):
+            for mode in (["--check"], ["--product", "p1"]):
+                with self.subTest(extra=extra, mode=mode):
+                    fake.calls.clear()
+                    code, _, err = run([*CHECK_ARGS, *extra, *mode])
+                    self.assertEqual(code, 0, err)
+                    asked = [c[1] for c in fake.calls if c[0] == "assemble"]
+                    self.assertEqual(len(asked), 1)
+                    self.assertIs(asked[0].dry, True)
+                    self.assertEqual(asked[0].ai_python, want)
 
     def test_check_shows_what_it_would_overwrite(self) -> None:
         fake = self.fake
@@ -230,15 +250,20 @@ class OverwriteTest(unittest.TestCase):
                 self.assertIn("止めます", err)
 
     def test_relative_paths_become_absolute(self) -> None:
-        """部品の重なりの照らしに、 絶対の道で渡す（流す所からの相対を絶対にする）。"""
+        """部品の重なりの照らしと判定の venv に、 絶対の道で渡す（流す所からの相対を絶対にする）。"""
         code, _, err = run(["overwrite", "--recipes", "repo/recipes", "--machine", "machine.yaml", "--config-root",
                             "config", "--check"])
         self.assertEqual(code, 0, err)
         req = self.fake.calls[4][1]
-        for p in (req.repo, req.recipes, req.machine_path, req.config_root):
+        for p in (req.repo, req.recipes, req.machine_path, req.config_root, req.ai_python):
             self.assertTrue(p.is_absolute(), p)
         self.assertEqual(req.recipes, Path("repo/recipes").absolute())
         self.assertEqual(req.repo, Path("repo").absolute())
+        self.assertEqual(req.ai_python, Path(".venvs/ai/bin/python").absolute())
+        self.fake.calls.clear()
+        code, _, err = run([*CHECK_ARGS, "--venvs", "venvs", "--check"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.calls[4][1].ai_python, Path("venvs/ai/bin/python").absolute())
 
 
 class CommandTest(unittest.TestCase):

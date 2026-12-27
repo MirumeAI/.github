@@ -153,15 +153,18 @@ class RangeTest(unittest.TestCase):
         self.assertIsNone(engine_low_problem(cores.RANGES[cores.DIST_IA]))
 
     def test_the_base_version(self) -> None:
-        """土台と部品の版は、 正式の版で、 `v0.28.0` より前にしない（下げると、 雛形が持たない照らしを土台も持たない版と、
-        上書きの命令が渡す判定の venv の python〔`AssembleRequest.ai_python`〕を受けない版を受ける。 MirumeAI/.github#699）。"""
+        """土台と部品の版は、 正式の版で、 `v0.28.1` より前にしない（下げると、 雛形が持たない照らしを土台も持たない版と、
+        上書きの命令が渡す判定の venv の python〔`AssembleRequest.ai_python`。 `v0.28.0` から〕を受けない版と、 配布物の束から
+        入れた判定の venv に問えない `v0.28.0`〔MirumeAI/GDM-inspection-engine#1382。 直しは `v0.28.1`〕を受ける。
+        MirumeAI/.github#699）。"""
         self.assertTrue(cores.in_range(cores.BASE_SINCE, cores.BASE_SINCE, "999"))
-        self.assertFalse(cores.in_range(cores.BASE_SINCE, "0", "0.28.0"))
+        self.assertFalse(cores.in_range(cores.BASE_SINCE, "0", "0.28.1"))
 
     def test_the_reader_sees_an_old_engine(self) -> None:
         """照らし方を壊すと、 上の照らしが黙って緩む。"""
         for rng, bad in ((None, False), (("0.27.0", "0.28"), True), (("0.20.0", "0.21"), True), (("0.12.0", "0.14"), True),
-                         ((cores.BASE_SINCE, "0.29"), False), (("0.29.0", "0.30"), False), (("1.0.0", "1.1"), False)):
+                         (("0.28.0", "0.29"), True), ((cores.BASE_SINCE, "0.29"), False), (("0.29.0", "0.30"), False),
+                         (("1.0.0", "1.1"), False)):
             with self.subTest(rng=rng):
                 self.assertIs(engine_low_problem(rng) is not None, bad)
 

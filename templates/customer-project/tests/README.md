@@ -9,7 +9,7 @@
 
 ## Core の版を直に書かない
 
-試験には、`versions.yaml` で選んだ Core の版を直に書きません。選んだ版が要る試験は、`versions.yaml` と範囲の表（`src/case_package/cores.py` の `RANGES`）から読みます（MirumeAI/development-docs#1192 の 2026-12-20 の利用者の決定 3a。前は選び直しのたびに試験の版の字を直していた）。範囲の照らしの試験の例の版のような、試験が作った値はこの外です。範囲の決まり（下限は選んだ版と同じ MAJOR.MINOR の「.0」、上限は次の 2 つ目の数）は `product/test_doctor.py` が照らします。
+試験には、`versions.yaml` で選んだ Core の版を直に書きません。選んだ版が要る試験は、`versions.yaml` と範囲の表（`src/case_package/cores.py` の `RANGES`）から読みます（MirumeAI/development-docs#1192 の 2026-12-20 の利用者の決定 3a。前は選び直しのたびに試験の版の字を直していた）。範囲の照らしの試験の例の版のような、試験が作った値はこの外です。範囲の決まり（下限は選んだ版と同じ MAJOR.MINOR の「.0」。ある PATCH の直しに頼るときだけ、同じ MAJOR.MINOR の中で選んだ版まで上げてよい。上限は次の 2 つ目の数）は `product/test_doctor.py` が照らします。撮像側の下限は、骨組みが頼る版（`src/case_package/cores.py` の `BASE_SINCE`。PATCH の直しに頼る形で `0.28.1`）より前にしない（`product/test_launch.py` が照らす）。
 
 ## 変異の表
 

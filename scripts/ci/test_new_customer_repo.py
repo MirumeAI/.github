@@ -902,9 +902,10 @@ class ItPassesTheFirstCITest(unittest.TestCase):
     def test_the_product_tests_follow_the_chosen_contract(self) -> None:
         """**約束の配布物のある版を選んだら、 製品の試験はその約束の配布物で流れ、 無ければ落ちる**（#648。 決定 58）。
 
-        作った Repository で両 Core の v0.28.0（雛形の撮像側の範囲の下限 `BASE_SINCE`。 #699）を選び、 雛形の `tests/product/` を
-        流す。 約束の配布物が無ければ、 雛形の偽物に戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の
-        名前と形で出す物。 Core のコードを写さない）を入れると、 その偽物で流れて通り、 入った版・公開の面の表・部品の名指しの
+        作った Repository で撮像側の v0.28.1（雛形の撮像側の範囲の下限 `BASE_SINCE`。 v0.28.0 は配布物の束から入れた判定の venv に
+        問えない。 MirumeAI/GDM-inspection-engine#1382。 #699）と判定側の v0.28.0 を選び、 雛形の `tests/product/` を流す。 約束の
+        配布物が無ければ、 雛形の偽物に戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の名前と形で
+        出す物。 Core のコードを写さない）を入れると、 その偽物で流れて通り、 入った版（Core ごと）・公開の面の表・部品の名指しの
         鍵の照らし・判定の venv に問う形（`AssembleRequest.ai_python`）に外れると落ちる。 判定側で足した群（受けの表に無い鍵）の
         名指しは、 問う形の版では落とさない（#699）。 本物の束の約束の配布物で通るかは、 作成者が正本の検査の道具の
         `--wheelhouse` で確かめる（Pull Request の本文）。"""
@@ -912,7 +913,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         a40, sums = "a" * 40, "b" * 64
         chosen = ("schema_version: 3\n"
                   "gdm_inspection_engine:\n  repository: MirumeAI/GDM-inspection-engine\n"
-                  f"  tag: v0.28.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n"
+                  f"  tag: v0.28.1\n  commit: {a40}\n  sha256sums_sha256: {sums}\n"
                   "gdm_inspection:\n  repository: MirumeAI/GDM-inspection\n"
                   f"  tag: v0.28.0\n  commit: {a40}\n  sha256sums_sha256: {sums}\n")
         unset = "    DIST_IA: None,\n    DIST_PDM: None,\n"
@@ -923,7 +924,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             cores = tgt / "src/example_part/cores.py"
             text = cores.read_text(encoding="utf-8")
             self.assertEqual(text.count(unset), 1)
-            cores.write_text(text.replace(unset, "    DIST_IA: ('0.28.0', '0.29'),\n    DIST_PDM: ('0.28.0', '0.29'),\n"),
+            cores.write_text(text.replace(unset, "    DIST_IA: ('0.28.1', '0.29'),\n    DIST_PDM: ('0.28.0', '0.29'),\n"),
                              encoding="utf-8")
             assembly = tgt / "src/example_part/assembly.py"
             parts = "PARTS = ra.Parts(dist=PROG, names={})\n"
@@ -952,7 +953,10 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertNotIn("skipped", out)
             current = added
             for name, house, keys, needle in (
-                    ("版", _fake_contracts(base / "old", version="0.25.0"), None, "の版が versions.yaml と違います"),
+                    ("撮像側の版", _fake_contracts(base / "old", engine="0.28.0"), None,
+                     "mirumeai-gdm-inspection-engine-contract の版が versions.yaml と違います"),
+                    ("判定側の版", _fake_contracts(base / "judge", judge="0.28.1"), None,
+                     "mirumeai-gdm-inspection-contract の版が versions.yaml と違います"),
                     ("公開の面", _fake_contracts(base / "public", drop=("Plan",)), None, "test_the_public_face_table"),
                     ("問わない版の名指しの鍵", _fake_contracts(base / "keys", designations=("extra_checks",), asks=False),
                      added, "test_the_part_designations"),
@@ -1029,14 +1033,15 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         _need_yaml(self)
         unset = "    DIST_IA: None,\n"
         cases = {("0.19.0", "0.20"): "より前です", ("0.12.0", "0.13"): "より前です", ("0.20.0", "0.21"): "より前です",
-                 ("0.27.0", "0.28"): "より前です", ("0.28.0", "0.29"): None, ("0.29.0", "0.30"): None}
+                 ("0.27.0", "0.28"): "より前です", ("0.28.0", "0.29"): "より前です", ("0.28.1", "0.29"): None,
+                 ("0.29.0", "0.30"): None}
         with tempfile.TemporaryDirectory() as td:
             tgt = Path(td) / "target"
             _materialize(PLAN.tree, tgt)
             cores = tgt / "src/example_part/cores.py"
             text = cores.read_text(encoding="utf-8")
             self.assertEqual(text.count(unset), 1)
-            self.assertIn('BASE_SINCE = "0.28.0"\n', text)
+            self.assertIn('BASE_SINCE = "0.28.1"\n', text)
             for ia, needle in cases.items():
                 with self.subTest(ia=ia):
                     cores.write_text(text.replace(unset, f"    DIST_IA: {ia!r},\n"), encoding="utf-8")
@@ -1084,11 +1089,12 @@ def installed(forget=()):
 """
 
 
-def _fake_contracts(dst: Path, version: str = "0.28.0", drop: tuple = (),
+def _fake_contracts(dst: Path, engine: str = "0.28.1", judge: str = "0.28.0", drop: tuple = (),
                     designations: tuple = ("extra_checks", "extract_methods", "web_extensions"),
                     asks: bool = True) -> Path:
-    """試験の作り物の両 Core の約束の配布物の置き場（PYTHONPATH に渡す。 版は dist-info の METADATA）。"""
-    for name in ("mirumeai_gdm_inspection_engine_contract", "mirumeai_gdm_inspection_contract"):
+    """試験の作り物の両 Core の約束の配布物の置き場（PYTHONPATH に渡す。 版は dist-info の METADATA。 `engine` は撮像側・
+    `judge` は判定側の版）。"""
+    for name, version in (("mirumeai_gdm_inspection_engine_contract", engine), ("mirumeai_gdm_inspection_contract", judge)):
         (dst / name).mkdir(parents=True)
         (dst / name / "__init__.py").write_text("", encoding="utf-8")
         info = dst / f"{name}-{version}.dist-info"

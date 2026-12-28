@@ -11,6 +11,7 @@ development-docs#621）。
     python3 release_bundle.py fetch --repo <顧客 Repository の clone か作業ツリー> [--core <Core の鍵>]...
     python3 release_bundle.py verify --core <Core の鍵> --tag vX.Y.Z --record <Core の releases/vX.Y.Z.json> \\
         [--work <一時の置き場を作る dir>]
+    python3 release_bundle.py resume --core <Core の鍵> --tag vX.Y.Z --out <stage の出力の dir>
 
   Core の鍵は `gdm_inspection_engine`（撮像側。 MirumeAI/GDM-inspection-engine）と `gdm_inspection`（判定側。
   MirumeAI/GDM-inspection）。 どちらの子の命令も `--from-dir <dir>` で、 GitHub の Release の代わりに手元の dir の
@@ -29,8 +30,9 @@ stage（プラットフォームのセッションが、 記録の PR の merge 
      取る側と同じ道の決まり・載った物を持たない dir が無い・`SHA256SUMS` の sha256 と行の数が記録の `sha256sums_sha256`・
      `files` と同じ・`release.json` の `version`・`tag`・`tag_object`・`commit`・`wheel`・`wheel_sha256`・
      `sha256sums_sha256`・`files` が記録と同じ・本体の wheel の行が記録の `wheel_sha256`
-  3. 名前を写す（`upload_names`）: 写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json`
-     と同じになる・頭か終わりが英数字にならない物があれば、 何も作らない
+  3. 名前を写す（`upload_names`）: 写した名前が重なる・`SHA256SUMS` か `release.json` と同じになる（どちらも大文字と小文字を
+     区別せずに、 GitHub が続く `.` を 1 つにした名前〔`github_name`〕でも数える。 #729）・頭か終わりが英数字にならない物が
+     あれば、 何も作らない
   4. 限り（`check_limits`。 621-4-a）: 載せる物が 1000 個まで・各ファイルが 2 GiB 未満。 空の物は取る側が落とすので、
      載せずに止める
   5. 出力の dir（まだ無い dir。 本人だけが読み書きできる形で作る）に、 確かめの道具（`release_identity_check.py check`
@@ -39,8 +41,9 @@ stage（プラットフォームのセッションが、 記録の PR の merge 
      途中で落ちたら出力の dir を残さない
   6. 出す物: 載せる物の数・合計の大きさ・`SHA256SUMS` の sha256 と、 人（Core の maintainer）が出力の dir の中で 1 回だけ
      流す `gh release create` の命令の案（`--repo`・`--verify-tag`〔remote にタグが無ければ作らずに止める〕・題
-     `Product Release vX.Y.Z`・`--notes-file notes.md`・`assets/` の全部。 出力の dir の中からの相対の道。 `command_plan`）。
-     道具は命令を流さない
+     `Product Release vX.Y.Z`・`--notes-file notes.md`・`assets/` の全部。 出力の dir の中からの相対の道。 `command_plan`）と、
+     同じ命令を端末から切り離して流し、 出力と終わりの行を出力の dir の中のログ（`release.log`）に書き足す形（`detached`。
+     #728）。 道具は命令を流さない。 命令が途中で止まったら、 流し直さずに resume で照らして続ける
 
 取る側（621-6-a）: 取った物は名前に頼らず、 取った物の sha256 で `SHA256SUMS` の道に戻す（`match_assets`）。
 `SHA256SUMS` と `release.json` だけは名前で取る。 `SHA256SUMS` の行と取った物（`SHA256SUMS`・`release.json` を除く）が
@@ -77,9 +80,29 @@ verify（プラットフォームのセッションが、 人が Release を作�
   物の数・`SHA256SUMS` の sha256・名前が写し方と違う物の数・合否）を出す。 落ちても Release を直さない（直し方は人に
   聞く。 手順 8 の 5）
 
+resume（stage の命令〔人が流す `gh release create`〕が途中で止まり、 Release が下書きのまま一部の物だけを載せて残ったときに。
+#728。 development-docs#1448 の 2-a・3-a）: Release を読むだけで照らし、 続きの命令の案を出す。 Release を作らない・載せない・
+公開しない・消さない。
+  1. stage の出力の dir の写し（`assets/`）を照らす（`read_copies`）: 物が `SHA256SUMS` の各行の写した名前と
+     `SHA256SUMS`・`release.json` とちょうど同じ普通のファイル・各物の sha256 が行と同じ・`release.json` の `tag` が照らす
+     タグで、 `sha256sums_sha256` と `files` が `SHA256SUMS` と同じ・空の物と限りを超える物が無い。 写した名前を GitHub の
+     名前（`github_name`。 GitHub は続く `.` を 1 つにする）にしても重ならない（stage の 3 と同じ照らし）
+  2. Release の一覧（`gh api --paginate repos/<持ち主>/<Core>/releases`。 下書きは `releases/tags/<タグ>` では返らない。
+     下書きは push の権限のある人にだけ見える）から、 同じタグの物が、 下書きちょうど 1 つ（公開した物・下書きかが分からない
+     物が無い）で、 題が `Product Release vX.Y.Z`・pre-release でない（stage の命令の案で作った形）こと（`pick_draft`）
+  3. 下書きの物の一覧（`gh api --paginate .../releases/<下書き>/assets`）が、 どれも載せ終えた形（`uploaded`）・写しの名前か
+     その GitHub の名前・写しと同じ大きさ・GitHub が digest（`sha256:<hex>`）を返す物は写しの sha256 と同じで、 同じ写しの
+     物が 2 つ無いこと（`check_draft_assets`。 digest で照らした数と大きさだけで照らした数を出す）
+  4. どれかに外れたら、 命令の案を出さずに止まる（終了コード 1。 消す・差し替える〔`--clobber`〕案は出さない。 人が確かめる）。
+     通れば、 足りない物があれば足りない物だけを載せる `gh release upload` の案（載せ終えたら、 もう一度 resume で照らす）、
+     そろっていれば下書きを公開する `gh release edit --tag vX.Y.Z --verify-tag --draft=false` の案（`--latest` を付けない。
+     stage の命令が載せ終えた後に送る公開の要求と同じ形で、 latest の扱いも同じになる。 公開した後に verify で照らす）を、
+     端末から切り離して `release.log` に書き足す形と一緒に出す。 案は「足す → resume をもう一度 → 公開」の順
+
 GitHub に書かない。 この道具が流す gh は、 `gh release view`（`--json tagName,isDraft,assets`）と
-`gh release download`（取るだけ）の 2 つだけ（`GhRelease`）。 Release を作る・変える・消すのは Core の maintainer（人）。
-stage は gh を流さない（流すのは、 Core の clone の `git show` と確かめの道具だけ）。
+`gh release download`（取るだけ）の 2 つ（`GhRelease`）と、 resume の `gh api --paginate`（Release の一覧と物の一覧を
+読む GET だけ。 `GhApi`）だけ。 Release を作る・変える・消すのは Core の maintainer（人）。 stage は gh を流さない
+（流すのは、 Core の clone の `git show` と確かめの道具だけ）。
 
 **道と顧客の値を出さない。** 出すのは Core の鍵・`vX.Y.Z` の形のタグ・数・sha256・案件のフォルダの中の相対の置き場だけ。
 照らしの道具（make_venvs.py）の文に入る手元の道は、 `<案件のフォルダ>` などの記号に替えて出す（`Redact`）。
@@ -171,6 +194,18 @@ def expected_name(rel: str) -> "str | None":
         return upload_name(rel)
     except Fail:
         return None
+
+
+#: GitHub が Release の物の名前で 1 つにする、 続く `.`（束の中の `<dir>/.gitkeep` の写した名前 `<dir>..gitkeep` が、 載せると
+#: `<dir>.gitkeep` になった。 2026-12-28）
+DOTS = re.compile(r"\.{2,}")
+
+
+def github_name(name: str) -> str:
+    """写した名前（`upload_name`）の物を載せたときに、 GitHub が付ける名前。 写した名前は英数字と `.`・`_`・`-` だけで、 頭と
+    終わりが英数字なので、 GitHub が替えるのは続く `.` だけ（1 つにする）。 stage の名前の重なり（`upload_names`。 #729）と
+    resume の名前の照らし（`name_index`。 #728）が使う。"""
+    return DOTS.sub(".", name)
 
 
 def sums_lines(data: bytes) -> "list[tuple[str, str]]":
@@ -285,12 +320,12 @@ def check_meta(meta: object, tag: str) -> "list[dict]":
     return assets
 
 
-def collect(top: Path) -> "dict[str, Path]":
-    """dir の直下の物（名前 → 道）。 普通のファイルでない物（リンク・dir など）があれば Fail。"""
+def collect(top: Path, what: str = "取った物") -> "dict[str, Path]":
+    """dir の直下の物（名前 → 道）。 普通のファイルでない物（リンク・dir など）があれば Fail（文の頭は what）。"""
     out: "dict[str, Path]" = {}
     for entry in sorted(os.scandir(top), key=lambda e: e.name):
         if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-            raise Fail("取った物に、 普通のファイルでない物（リンク・dir など）がある")
+            raise Fail(f"{what}に、 普通のファイルでない物（リンク・dir など）がある")
         out[entry.name] = Path(entry.path)
     return out
 
@@ -669,22 +704,26 @@ def check_bundle(bundle: Path, key: str, tag: str, rec: dict, wheel: str,
 
 def upload_names(lines: "list[tuple[str, str]]", tag: str) -> "list[tuple[str, str, str]]":
     """載せる物の（sha256, 束の中の道, 載せる名前）。 `SHA256SUMS`・`release.json` はそのままの名前で頭に置く（sha256 は空）。
-    写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json` と同じになる・頭か終わりが
-    英数字にならなければ Fail（#684 の 3）。"""
+    写した名前が重なる・`SHA256SUMS` か `release.json` と同じになる（どちらも大文字と小文字を区別せず、 GitHub が続く `.` を
+    1 つにした名前〔`github_name`〕でも数える。 resume の `name_index` と同じ規則。 #729）・頭か終わりが英数字にならなければ
+    Fail（#684 の 3）。"""
     out = [("", name, name) for name in SPECIAL]
     seen: "set[str]" = set()
     special = clash = 0
     for sha, rel in lines:
         name = upload_name(rel)
-        if name.lower() in SPECIAL_LOWER:
+        # GitHub の名前の小文字で数える（写した名前の小文字で重なる物は、 GitHub の名前の小文字でも重なるので、 これ 1 つで
+        # 両方を数える。 `SHA256SUMS`・`release.json` には続く `.` が無いので、 GitHub の名前で同じになる物も数える。 #729）
+        folded = github_name(name).lower()
+        if folded in SPECIAL_LOWER:
             special += 1
-        elif name.lower() in seen:
+        elif folded in seen:
             clash += 1
-        seen.add(name.lower())
+        seen.add(folded)
         out.append((sha, rel, name))
     if special or clash:
-        raise Fail(f"{tag}: 写した名前が SHA256SUMS か release.json と同じになる物 {special} 個・ほかの物と重なる"
-                   f"（大文字と小文字を区別せずに）物 {clash} 個がある")
+        raise Fail(f"{tag}: 写した名前が SHA256SUMS か release.json と同じになる物 {special} 個・ほかの物と重なる物 {clash} 個が"
+                   "ある（大文字と小文字を区別せずに、 GitHub が続く `.` を 1 つにした名前でも数える）")
     return out
 
 
@@ -723,6 +762,22 @@ def command_plan(key: str, tag: str, names: "list[str]") -> str:
     argv = ["gh", "release", "create", tag, "--repo", f"{ORG}/{mv.CORES[key]}", "--verify-tag",
             "--title", f"Product Release {tag}", "--notes-file", OUT_NOTES, *[f"{OUT_ASSETS}/{n}" for n in names]]
     return shlex.join(argv)
+
+
+#: 端末から切り離して流す形が、 命令の出力と始めと終わりの行を書き足すログ（出力の dir の中。 命令の案は出力の dir の中で
+#: 流す。 `assets/` の外なので載せる物に混ざらない。 #728）
+OUT_LOG = "release.log"
+#: 切り離す形の前に出す説明の行
+DETACHED_LABEL = (f"端末から切り離して流す形（大きい物を載せる間も端末がふさがらない。 出力の dir の中で流す。 出力は {OUT_LOG} に"
+                  "書き足し、 終わると最後の行が「== 終わり（終了コード N）」になる。 前で流すなら上の 1 行）:")
+
+
+def detached(command: str) -> str:
+    """命令の案（1 行）を、 端末から切り離して流す形（#728。 development-docs#1448 の 3-a）。 新しい session で流すので、 端末を
+    閉じても止まらない。 標準の入力は読まず、 出力と、 始めと終わり（終了コード）の行を、 出力の dir の中の `OUT_LOG` に書き足す。"""
+    head = " ".join(shlex.split(command)[:3])
+    inner = f'echo "== 始め（{head}）"; {command}; rc=$?; echo "== 終わり（終了コード $rc）"; exit $rc'
+    return f"setsid sh -c {shlex.quote(inner)} >>{OUT_LOG} 2>&1 </dev/null &"
 
 
 def cmd_stage(a: argparse.Namespace, say, red: Redact, plan=print) -> int:
@@ -782,7 +837,252 @@ def cmd_stage(a: argparse.Namespace, say, red: Redact, plan=print) -> int:
     say(f"OK: {tag} の束を照らし、 載せる写し {len(rows)} 個（合計 {total} バイト）と {OUT_NOTES} を出力の dir に作った"
         "（正本の束は変えていない。 Release は作っていない）")
     say("命令の案（Core の maintainer〔人〕が、 出力の dir の中で 1 回だけ流す。 道具は流さない。 載せた後に verify で照らす）:")
-    plan(command_plan(key, tag, names), flush=True)    # 道の記号に替えない（命令の案は道を持たない。 名前を崩さない）
+    command = command_plan(key, tag, names)
+    plan(command, flush=True)    # 道の記号に替えない（命令の案は道を持たない。 名前を崩さない）
+    say(DETACHED_LABEL)
+    plan(detached(command), flush=True)   # stage の切り離す形（#728）
+    say("途中で止まったら（Release が下書きのまま残る）、 同じ命令を流し直さず、 resume で照らして続ける（同じタグの 2 つ目の"
+        "下書きを作らない）")
+    return 0
+
+
+# ---------------------------------------------------------------- resume（#728）
+
+#: GitHub が Release の物に返す digest の形（sha256 だけを照らす。 ほかの形は読めない digest として止める）
+DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})")
+#: Release の一覧と物の一覧の 1 ページの数（GitHub の上限）
+PER_PAGE = 100
+
+
+class Copy(NamedTuple):
+    """stage の出力の dir の写し 1 つ。"""
+    name: str       # 写した名前（`assets/` の中の名前。 載せる命令の案はこの名前で書く）
+    size: int
+    sha256: str
+
+
+def read_copies(out: Path, tag: str) -> "list[Copy]":
+    """stage の出力の dir の写し（`assets/`）を読み、 stage が作った形かを照らす（頭の説明の resume の 1）。 返すのは stage が
+    載せる順（`upload_names`。 `SHA256SUMS`・`release.json` が頭）。 外れたら Fail（Release を読む前に止める）。"""
+    house = out / OUT_ASSETS
+    if out.is_symlink() or not out.is_dir() or house.is_symlink() or not house.is_dir():
+        raise Fail("--out が stage の出力の dir でない（dir でない・リンク・assets/ が無い）")
+    files = collect(house, "出力の dir の写し")
+    absent = [name for name in SPECIAL if name not in files]
+    if absent:
+        raise Fail(f"出力の dir の assets/ に {'・'.join(absent)} が無い（stage の出力の dir を渡す）")
+    data = files[SUMS].read_bytes()
+    rec = parse_json(files[RECORD].read_bytes())
+    if rec.get("tag") != tag:
+        raise Fail(f"{tag}: 出力の dir の release.json のタグが、 照らすタグと違う（そのタグの stage の出力の dir を渡す）")
+    lines = sums_lines(data)
+    if rec.get("sha256sums_sha256") != hashlib.sha256(data).hexdigest() or type(rec.get("files")) is not int \
+            or rec["files"] != len(lines):
+        raise Fail(f"{tag}: 出力の dir の SHA256SUMS が、 release.json の sha256sums_sha256・files と合わない")
+    rows = upload_names(lines, tag)
+    names = {name for _sha, _rel, name in rows}
+    short, extra = len(names - set(files)), len(set(files) - names)
+    if short or extra:
+        raise Fail(f"{tag}: 出力の dir の assets/ が、 stage の写しの形と違う（足りない物 {short} 個・余る物 {extra} 個）")
+    if len(rows) > MAX_COUNT:
+        raise Fail(f"{tag}: 写しが {len(rows)} 個で、 限りの {MAX_COUNT} 個を超える")
+    copies: "list[Copy]" = []
+    differ = bad = 0
+    for sha, _rel, name in rows:
+        size = os.lstat(files[name]).st_size
+        actual = mv.sha256_file(files[name])
+        if sha and actual != sha:
+            differ += 1
+        if size <= 0 or size >= MAX_SIZE:
+            bad += 1
+        copies.append(Copy(name, size, actual))
+    if differ or bad:
+        raise Fail(f"{tag}: 出力の dir の写しに、 sha256 が SHA256SUMS と違う物 {differ} 個・空か限りの大きさ（{MAX_SIZE} バイト"
+                   f"未満）を超える物 {bad} 個がある（この写しで続けない。 人が確かめる）")
+    return copies
+
+
+def pick_draft(releases: "list", tag: str) -> dict:
+    """Release の一覧から、 そのタグの下書きをちょうど 1 つ選ぶ（頭の説明の resume の 2）。 公開した物（か、 下書きかが
+    分からない物）がある・下書きが無い・2 つ以上・stage の命令の案で作った形（題・pre-release でない）でなければ Fail。"""
+    if not all(isinstance(r, dict) for r in releases):
+        raise Fail(f"{tag}: Release の一覧の形が読めない")
+    same = [r for r in releases if r.get("tag_name") == tag]
+    drafts = [r for r in same if r.get("draft") is True]
+    published = len(same) - len(drafts)
+    if published:
+        raise Fail(f"{tag}: 同じタグに、 公開した（か、 下書きかが分からない）Release が {published} 個ある（続きは無い。 公開した"
+                   " Release は verify で照らす。 下書きもあれば人が確かめる）")
+    if not drafts:
+        raise Fail(f"{tag}: 同じタグの下書きが無い（作る命令が下書きを作る前に止まったか、 載せるのに落ちて gh が下書きを"
+                   "消したか、 読む人に下書きを読む権限〔push〕が無い。 人が確かめる）")
+    if len(drafts) > 1:
+        raise Fail(f"{tag}: 同じタグの下書きが {len(drafts)} 個ある（どれを続けるか決められない。 人が確かめる）")
+    draft = drafts[0]
+    if draft.get("name") != f"Product Release {tag}" or draft.get("prerelease") is not False:
+        raise Fail(f"{tag}: 下書きが、 stage の命令の案で作った形でない（題が Product Release {tag} でないか、 pre-release。"
+                   " 人が確かめる）")
+    if type(draft.get("id")) is not int:
+        raise Fail(f"{tag}: 下書きの形が読めない")
+    return draft
+
+
+def name_index(copies: "list[Copy]", tag: str) -> "dict[str, int]":
+    """下書きの物の名前 → 写しの番号（写した名前と、 その GitHub の名前の両方）。 GitHub の名前にすると、 ほかの写しの名前か
+    その GitHub の名前と重なる（大文字と小文字を区別せずに数える）写しがあれば Fail（どの写しの物か決められない）。
+    resume では、 先に `read_copies` の `upload_names` が同じ規則で止める（#729）。 ここでも照らすのは、 索引が重なりの無い
+    写しを前に置くため。"""
+    index: "dict[str, int]" = {}
+    folded: "dict[str, int]" = {}
+    clash = 0
+    for i, c in enumerate(copies):
+        for key in dict.fromkeys((c.name, github_name(c.name))):
+            if folded.setdefault(key.lower(), i) != i:
+                clash += 1
+            index[key] = i
+    if clash:
+        raise Fail(f"{tag}: 写した名前を GitHub の名前（続く `.` を 1 つにする）にすると、 ほかの写しと重なる物が {clash} 個ある"
+                   "（大文字と小文字を区別せずに数える。 どの写しの物か決められない。 人が確かめる）")
+    return index
+
+
+def check_draft_assets(assets: object, copies: "list[Copy]", index: "dict[str, int]",
+                       tag: str) -> "tuple[list[Copy], int, int]":
+    """下書きの物の一覧を写しと照らし、 （足りない写し〔stage の順〕, digest で照らした数, 大きさだけで照らした数）を返す
+    （頭の説明の resume の 3）。 載せ終えた形でない物・写しに無い物（名前は `name_index` の物とだけ、 大文字と小文字も区別して
+    合わせる）・同じ写しの物が 2 つ・大きさか digest が写しと違う物（読めない digest も）が 1 つでもあれば、 その数を言って
+    Fail。"""
+    if not isinstance(assets, list) or not all(isinstance(x, dict) for x in assets):
+        raise Fail(f"{tag}: 下書きの物の一覧の形が読めない")
+    if len(assets) > MAX_COUNT:
+        raise Fail(f"{tag}: 下書きの物が {len(assets)} 個で、 限りの {MAX_COUNT} 個を超える")
+    seen: "set[int]" = set()
+    open_ = stray = twice = size_differ = digest_differ = by_digest = by_size = 0
+    for x in assets:
+        if x.get("state") != "uploaded":
+            open_ += 1
+        name = x.get("name")
+        i = index.get(name) if isinstance(name, str) else None
+        if i is None:
+            stray += 1
+            continue
+        if i in seen:
+            twice += 1
+            continue
+        seen.add(i)
+        if type(x.get("size")) is not int or x["size"] != copies[i].size:
+            size_differ += 1
+            continue
+        digest = x.get("digest")
+        if digest is None:
+            by_size += 1
+            continue
+        m = DIGEST_RE.fullmatch(digest) if isinstance(digest, str) else None
+        if not m or m.group(1) != copies[i].sha256:
+            digest_differ += 1
+        else:
+            by_digest += 1
+    if open_ or stray or twice or size_differ or digest_differ:
+        raise Fail(f"{tag}: 下書きの物に、 載せ終えた形（uploaded）でない物 {open_} 個・写しに無い物 {stray} 個・同じ写しの物"
+                   f" {twice} 個・大きさが写しと違う物 {size_differ} 個・digest が写しの sha256 と違う（か読めない）物 "
+                   f"{digest_differ} 個がある（命令の案を出さない。 消す・差し替える案も出さない。 人が確かめる）")
+    missing = [c for i, c in enumerate(copies) if i not in seen]
+    return missing, by_digest, by_size
+
+
+def json_pages(text: str, tag: str) -> list:
+    """`gh api --paginate` の出力（ページごとの JSON の配列が続く形。 1 つの配列にまとまった形も受ける）を、 1 つの一覧に
+    する。 読めない形・配列でないページは Fail。"""
+    dec = json.JSONDecoder()
+    out: list = []
+    pos = 0
+    while True:
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text):
+            return out
+        try:
+            page, pos = dec.raw_decode(text, pos)
+        except ValueError:
+            raise Fail(f"{tag}: Release の一覧の形が読めない") from None
+        if not isinstance(page, list):
+            raise Fail(f"{tag}: Release の一覧の形が読めない（配列でないページ）")
+        out.extend(page)
+
+
+class GhApi:
+    """Core の GitHub の Release の一覧と物の一覧を読む（`gh api --paginate` の GET だけ。 書かない。 #728）。"""
+
+    def __init__(self, gh: str, repo: str, tag: str) -> None:
+        self.gh, self.repo, self.tag = gh, repo, tag
+
+    def _get(self, path: str) -> list:
+        r = subprocess.run([self.gh, "api", "--paginate", path], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+        if r.returncode != 0:
+            raise Fail(f"{self.tag}: Release の一覧を読めない（読む権限が無い・網に出られない）")
+        return json_pages(r.stdout, self.tag)
+
+    def releases(self) -> list:
+        return self._get(f"repos/{self.repo}/releases?per_page={PER_PAGE}")
+
+    def assets(self, release_id: int) -> list:
+        return self._get(f"repos/{self.repo}/releases/{release_id}/assets?per_page={PER_PAGE}")
+
+
+def open_api(a: argparse.Namespace, key: str) -> GhApi:
+    """Core（鍵）の Release の一覧を読む物。"""
+    return GhApi(a.gh, f"{ORG}/{mv.CORES[key]}", a.tag)
+
+
+def upload_plan(key: str, tag: str, names: "list[str]") -> str:
+    """足りない写しだけを下書きに載せる命令の案（出力の dir の中で流す。 `--clobber` を付けない。 道具は流さない）。"""
+    return shlex.join(["gh", "release", "upload", tag, "--repo", f"{ORG}/{mv.CORES[key]}",
+                       *[f"{OUT_ASSETS}/{n}" for n in names]])
+
+
+def publish_plan(key: str, tag: str) -> str:
+    """そろった下書きを公開する命令の案（道具は流さない）。 `--verify-tag` は `--tag` と一緒のときだけ効くので、 同じタグを
+    `--tag` で渡す（remote にタグが無ければ公開せずに止まる）。 `--latest` を付けない（stage の `gh release create` が
+    載せ終えた後に送る公開の要求と同じく `make_latest` を送らず、 latest の扱いを GitHub の既定のまま同じにする）。"""
+    return shlex.join(["gh", "release", "edit", tag, "--repo", f"{ORG}/{mv.CORES[key]}", "--tag", tag, "--verify-tag",
+                       "--draft=false"])
+
+
+def cmd_resume(a: argparse.Namespace, say, red: Redact, plan=print) -> int:
+    key, tag = a.core, a.tag
+    if ric.parse_tag(tag) is None:
+        raise Usage("--tag は vX.Y.Z の形で渡す")
+    out = Path(os.path.abspath(a.out))
+    red.add(out, "<出力の dir>")
+    copies = read_copies(out, tag)                 # 写しを先に照らす（外れたら Release を読まない）
+    index = name_index(copies, tag)
+    api = open_api(a, key)
+    draft = pick_draft(api.releases(), tag)
+    missing, by_digest, by_size = check_draft_assets(api.assets(draft["id"]), copies, index, tag)
+    have = len(copies) - len(missing)
+    say(f"core={key}")
+    say(f"tag={tag}")
+    say(f"assets={len(copies)}")
+    say(f"uploaded={have}")
+    say(f"missing={len(missing)}")
+    say(f"checked_by_digest={by_digest}")
+    say(f"checked_by_size={by_size}")
+    head = (f"OK: {tag} の下書きは 1 つで、 載った物 {have} 個はどれも載せ終えた形で写しと合う（digest で {by_digest} 個・大きさ"
+            f"だけで {by_size} 個を照らした。 Release は変えていない）")
+    if missing:
+        say(f"{head}。 足りない物が {len(missing)} 個ある")
+        say("命令の案（Core の maintainer〔人〕が、 出力の dir の中で流す。 道具は流さない。 足りない物だけを載せる。 載せ終えたら"
+            "〔ログなら最後の行が終了コード 0〕、 もう一度 resume で照らす。 そろえば公開の命令の案を出す）:")
+        command = upload_plan(key, tag, [c.name for c in missing])
+    else:
+        say(f"{head}。 写し {len(copies)} 個がそろった")
+        say("命令の案（Core の maintainer〔人〕が、 出力の dir の中で、 この照らしの後に流す。 道具は流さない。 下書きを公開する。"
+            " 公開した後に verify で照らす）:")
+        command = publish_plan(key, tag)
+    plan(command, flush=True)
+    say(DETACHED_LABEL)
+    plan(detached(command), flush=True)    # resume の切り離す形
     return 0
 
 
@@ -796,8 +1096,8 @@ class _Parser(argparse.ArgumentParser):
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    p = _Parser(description="Product Release の配布物の束を、 Core の GitHub の Release に載せる写しを作り・取って照らす"
-                            "（#681・#684）")
+    p = _Parser(description="Product Release の配布物の束を、 Core の GitHub の Release に載せる写しを作り・取って照らし・"
+                            "途中で止まった下書きの続きを照らす（#681・#684・#728）")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     f = sub.add_parser("fetch", help="versions.yaml と照らして、 案件のフォルダの wheelhouse/ に置く")
     f.add_argument("--repo", required=True, help="案件のフォルダの中の顧客 Repository の clone か作業ツリー")
@@ -819,8 +1119,14 @@ def main(argv: "list[str] | None" = None) -> int:
     v.add_argument("--tag", required=True, help="vX.Y.Z")
     v.add_argument("--record", required=True, help="その Core の main の記録 releases/vX.Y.Z.json")
     v.add_argument("--work", help="取った物の一時の置き場を作る dir（既定はシステムの一時の置き場）")
+    r = sub.add_parser("resume", help="作る命令が途中で止まった下書きの Release を、 stage の写しと読むだけで照らし、 続きの"
+                                      "命令の案を出す（Release は変えない。 #728）")
+    r.add_argument("--core", required=True, choices=tuple(mv.CORES), help="Core の鍵")
+    r.add_argument("--tag", required=True, help="vX.Y.Z")
+    r.add_argument("--out", required=True, help="stage の --out に渡した出力の dir（写しを読むだけ）")
     for sp in (f, v):
         sp.add_argument("--from-dir", help="GitHub の Release の代わりに読む手元の dir（試験と、 網に出ない確かめ）")
+    for sp in (f, v, r):
         sp.add_argument("--gh", default="gh", help="gh の命令（既定は PATH の gh）")
     a = p.parse_args(argv)
     red = Redact()
@@ -833,7 +1139,7 @@ def main(argv: "list[str] | None" = None) -> int:
             raise Usage("--core に同じ鍵を 2 度渡さない")
         if a.cmd == "fetch" and a.from_dir and len(a.core or ()) != 1:
             raise Usage("--from-dir は --core を 1 つだけ渡して使う")
-        return {"fetch": cmd_fetch, "stage": cmd_stage, "verify": cmd_verify}[a.cmd](a, say, red)
+        return {"fetch": cmd_fetch, "stage": cmd_stage, "verify": cmd_verify, "resume": cmd_resume}[a.cmd](a, say, red)
     except Usage as e:
         print(f"使い方の誤り: {e}", file=sys.stderr)
         return 2

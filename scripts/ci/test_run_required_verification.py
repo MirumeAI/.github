@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -33,6 +34,9 @@ from unittest import mock
 # ほかの Repository に効く。 子の処理にも渡らない（git の名前と設定は、 試験の中で自分で置く）
 for _name in [n for n in os.environ if n.startswith("GIT_")]:
     os.environ.pop(_name, None)
+# 機械の全部の利用者が分け合う置き場（#726）も外す。 流す人の環境にあっても、 試験は本物の置き場の錠を取らない・待たない
+# （分け合う置き場の試験は、 試験ごとの一時の置き場を渡す。 SharedPlaceTest）
+os.environ.pop("MIRUME_SHARED_DIR", None)
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / "run_required_verification.py"
@@ -5510,6 +5514,267 @@ class ContractJobTest(E2E):
                         canonical=self.canonical())
         self.assertRefused(p, "--wheelhouse に渡した置き場が dir ではありません")
         self.assertNotIn(self.MARK, p.stdout + p.stderr)
+
+
+class SharedPlaceTest(unittest.TestCase):
+    """機械の全部の利用者が分け合う置き場（`MIRUME_SHARED_DIR`。 #726。 MirumeAI/development-docs#1449 の決定 E-3-a）。
+
+    置き場は試験ごとの一時の置き場で、 本物の置き場に触れない。 本物の別の利用者は使わず、 この利用者の番号の見え方
+    （`R._uid`）と、 錠の記録の利用者の番号を差し替えて、 ほかの利用者の物を照らす（ファイルの持ち主は、 この利用者のまま）。
+    PyYAML が無くても流れる（同じ process で錠の部品を呼ぶ）。"""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = Path(os.path.realpath(td.name))
+        self.shared = self.root / "shared"
+        self.shared.mkdir()
+        os.chmod(self.shared, 0o2770)
+        if not self.shared.stat().st_mode & stat.S_ISGID:
+            self.skipTest("この file system では dir に setgid を置けない")
+        self.lock_dir = self.root / "lock"
+        patcher = mock.patch.dict(os.environ, {LOCK_ENV: str(self.lock_dir), R.SHARED_ENV: str(self.shared),
+                                               R.SLOTS_ENV: "2", R.WAIT_REPORT_ENV: "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        old = os.umask(0o022)           # 作る物の権限が umask によらないこと（道具が決める）
+        self.addCleanup(os.umask, old)
+        self.state: dict = {"locks": []}
+        self.addCleanup(R._release_lock, self.state)
+        self.fds: list = []
+        self.addCleanup(lambda: [os.close(fd) for fd in self.fds])
+        self.info = {"repository": "ExampleOrg/customer-alpha-part", "head": "a" * 40, "pid": os.getpid(),
+                     "started": "2026-12-28 10:00:00"}
+        self.other = os.geteuid() + 1  # 記録に書く、 ほかの利用者の番号
+
+    @property
+    def pool(self) -> Path:
+        return self.shared / R.SLOT_DIR
+
+    def place(self, name: str, mode: int = 0o660) -> Path:
+        """錠の dir に、 名前 name のファイルを mode で置く（錠の dir は道具に作らせる）。"""
+        R._pool_dir_fd(self.state)
+        path = self.pool / name
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, mode)
+        os.fchmod(fd, mode)
+        os.close(fd)
+        return path
+
+    def other_holds(self, name: str, record: dict | None = None) -> int:
+        """ほかの利用者の検査として、 錠 name の flock を持ち、 記録を書く（閉じれば外れる）。"""
+        path = self.pool / name if (self.pool / name).exists() else self.place(name)
+        fd = os.open(path, os.O_RDWR)
+        self.fds.append(fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rec = record if record is not None else {"uid": self.other, "pid": 4242, "started": "2026-12-28 09:00:00"}
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, json.dumps(rec).encode("utf-8"), 0)
+        return fd
+
+    def test_the_locks_are_shared_and_hold_no_names(self):
+        """順番・番号札・枠の錠は分け合う置き場の下の 3770 の dir に、 群が読み書きの 660 で置き、 記録に Repository・head
+        を書かない。 同じ Repository のロックは、 今までどおり利用者ごとの置き場に置く。"""
+        self.assertTrue(R._take_queue(self.state, self.info, wait=False))
+        self.assertEqual(R._take_slots(self.state, self.info, 2, wait=False), (2, 2, 0))
+        st = self.pool.stat()
+        self.assertEqual(stat.S_IMODE(st.st_mode), R.SHARED_POOL_MODE)
+        self.assertEqual(st.st_gid, self.shared.stat().st_gid)
+        names = sorted(os.listdir(self.pool))
+        self.assertEqual(names, sorted([R.QUEUE_NAME, f"{R.SLOT_PREFIX}0.lock", f"{R.SLOT_PREFIX}1.lock"]),
+                         "番号札を残した・ほかの物を置いた")
+        for name in names:
+            text = (self.pool / name).read_text(encoding="utf-8")
+            self.assertEqual(stat.S_IMODE((self.pool / name).stat().st_mode), R.SHARED_FILE_MODE, name)
+            self.assertEqual(set(json.loads(text)), {"uid", "pid", "started"}, name)
+            self.assertNotIn("alpha", text)
+            self.assertNotIn("a" * 40, text)
+        self.assertFalse(self.lock_dir.exists(), "順番と枠の錠を、 利用者ごとの置き場に置いた")
+        repo = R._repo_lock_path("ExampleOrg/customer-alpha-part")
+        self.assertEqual(repo.parent, self.lock_dir / R.SLOT_DIR)
+        self.assertTrue(R._take_lock(self.state, self.info, False, repo, same_repo=True))
+        self.assertEqual(stat.S_IMODE(repo.parent.stat().st_mode), 0o700)
+        self.assertIn("alpha", repo.read_text(encoding="utf-8"), "利用者ごとの置き場の記録は今までどおり")
+        self.assertEqual(R._share_label(), "この機械の全部の利用者の検査で分け合う枠")
+        R._release_lock(self.state)
+        self.assertEqual((self.pool / f"{R.SLOT_PREFIX}0.lock").read_bytes(), b"", "外したら持ち主の記録を消す")
+
+    def test_without_the_env_the_place_is_per_user(self):
+        """置き場を渡さなければ、 今までどおり利用者ごとの置き場（利用者が 1 人の機械・GitHub Actions）。"""
+        os.environ.pop(R.SHARED_ENV)
+        self.assertEqual(R._pool_dir_path(), R._slot_dir_path())
+        self.assertTrue(R._take_queue(self.state, self.info, wait=False))
+        self.assertEqual(R._take_slots(self.state, self.info, 1, wait=False), (1, 2, 0))
+        slot = self.lock_dir / R.SLOT_DIR / f"{R.SLOT_PREFIX}0.lock"
+        self.assertEqual(json.loads(slot.read_text(encoding="utf-8"))["repository"], self.info["repository"])
+        self.assertFalse(self.pool.exists())
+        self.assertEqual((R._share_label(), R._users_note(self.state)), ("同じ利用者の検査で分け合う枠", ""))
+
+    def refused(self, raw: str, word: str) -> None:
+        state: dict = {"locks": []}
+        with mock.patch.dict(os.environ, {R.SHARED_ENV: raw}):
+            with self.assertRaises(OSError) as cm:
+                R._pool_dir_fd(state)
+            R._release_lock(state)
+        self.assertIn(word, str(cm.exception))
+        self.assertNotIn(str(self.root), str(cm.exception), "道を出した")
+        self.assertNotIn("pool_fd", state)
+
+    def test_the_shape_of_the_shared_place_is_checked(self):
+        """分け合う形でない置き場は、 利用者ごとに戻さずに断り、 何も作らず、 権限を変えない。"""
+        for mode, word in ((0o2777, "others が書けます"), (0o0770, "setgid"), (0o2750, "群が書けて")):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.shared, mode)
+                self.refused(str(self.shared), word)
+                self.assertEqual(stat.S_IMODE(self.shared.stat().st_mode), mode, "権限を変えた")
+                self.assertFalse(self.pool.exists(), "断る置き場に錠の dir を作った")
+        os.chmod(self.shared, 0o2770)
+        link = self.root / "link"
+        link.symlink_to(self.shared)
+        self.refused(str(link), "リンク")
+        self.refused("shared", "絶対の道")
+        self.refused(str(self.root / "none"), "ありません")
+        up = self.root / "open"
+        up.mkdir()
+        (up / "shared").mkdir()
+        os.chmod(up / "shared", 0o2770)
+        os.chmod(up, 0o777)
+        self.refused(str(up / "shared"), "上の dir に others が書けます")
+        self.assertFalse((up / "shared" / R.SLOT_DIR).exists())
+        os.chmod(up, 0o1777)                    # sticky なら、 ほかの人は置き場の名前を替えられない
+        with mock.patch.dict(os.environ, {R.SHARED_ENV: str(up / "shared")}):
+            R._pool_dir_fd(self.state)
+            R._release_lock(self.state)
+        self.assertTrue((up / "shared" / R.SLOT_DIR).is_dir())
+        os.chmod(up, 0o700)
+        with mock.patch.object(R, "_uid", return_value=self.other):
+            self.refused(str(self.shared), "持ち主が、 root でもこの利用者でもありません")
+        with mock.patch.object(R.os, "getgroups", return_value=[]), \
+                mock.patch.object(R.os, "getegid", return_value=self.shared.stat().st_gid + 1):
+            self.refused(str(self.shared), "群に、 この利用者が入っていません")
+        self.assertFalse(self.pool.exists())
+        os.chmod(self.shared, 0o3770)           # 置き場の sticky（3775 など）は使う
+        R._pool_dir_fd(self.state)
+        self.assertEqual(stat.S_IMODE(self.pool.stat().st_mode), R.SHARED_POOL_MODE)
+        R._release_lock(self.state)
+
+    def test_the_shape_of_the_lock_dir_is_checked(self):
+        """置き場の下の錠の dir も照らす（symlink・others が書ける・群が読み書きできない物は使わず、 既にある物の権限は
+        変えない）。"""
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        os.chmod(elsewhere, 0o3770)
+        self.pool.symlink_to(elsewhere)
+        self.refused(str(self.shared), "を開けません")
+        self.assertEqual(os.listdir(elsewhere), [], "リンクの先に錠を作った")
+        self.pool.unlink()
+        self.pool.mkdir()
+        for mode, word in ((0o3777, "others が書けます"), (0o2700, "群が読み書きできる setgid")):
+            with self.subTest(mode=oct(mode)), mock.patch.object(R, "SHARED_SETTLE", 0.2):
+                os.chmod(self.pool, mode)
+                self.refused(str(self.shared), word)
+                self.assertEqual(stat.S_IMODE(self.pool.stat().st_mode), mode, "既にある錠の dir の権限を変えた")
+        os.chmod(self.pool, 0o2770)             # sticky の無い錠の dir も使う
+        R._pool_dir_fd(self.state)
+
+    def test_other_users_are_shown_only_by_count(self):
+        """ほかの利用者の検査は、 名前・道・中身・process の番号を出さず、 使っている枠の数だけを出す。"""
+        self.other_holds(f"{R.SLOT_PREFIX}0.lock")
+        self.assertEqual(R._take_slots(self.state, self.info, 2, wait=False), (1, 2, 1))
+        self.assertEqual(self.state["other_users"], 1)
+        self.assertEqual(R._users_note(self.state), "〔うちほかの利用者の検査 1〕")
+        R._release_lock(self.state)
+        self.other_holds(f"{R.SLOT_PREFIX}1.lock")
+        state: dict = {"locks": [], "wait_report": 1}
+        err = io.StringIO()
+        try:
+            with mock.patch.object(sys, "stderr", err):
+                self.assertIsNone(R._take_slots(state, self.info, 1, wait=False))
+        finally:
+            R._release_lock(state)
+        text = err.getvalue()
+        self.assertIn("流せません: この機械の別の検査が流れています（ほかの利用者の検査が使っている枠 2）。 --no-wait", text)
+        for word in ("4242", "09:00:00", "alpha", str(self.root)):
+            self.assertNotIn(word, text)
+        fd = os.open(self.pool / f"{R.SLOT_PREFIX}0.lock", os.O_RDONLY)
+        self.fds.append(fd)
+        self.assertEqual(R._holder(fd, "ExampleOrg/tool-a"), R.OTHER_USERS)
+        # 同じ利用者の記録は、 始めた時刻と process の番号まで出す（同じコンテナの process）
+        mine = self.place("mine.lock")
+        mine.write_text(json.dumps({"uid": os.geteuid(), "pid": 777, "started": "2026-12-28 11:00:00"}))
+        fd = os.open(mine, os.O_RDONLY)
+        self.fds.append(fd)
+        self.assertEqual(R._holder(fd, "ExampleOrg/tool-a"), "この利用者の別の検査か手元の試験・2026-12-28 11:00:00 に始めた・process 777")
+        # 読めない形の利用者の番号は、 ほかの利用者の物として扱う（中身を出さない）
+        for uid in ("0", True, None, [os.geteuid()]):
+            mine.write_text(json.dumps({"uid": uid, "pid": 777, "started": "2026-12-28 11:00:00"}))
+            self.assertEqual(R._holder(fd, "ExampleOrg/tool-a"), R.OTHER_USERS, uid)
+
+    def test_the_life_of_a_lock_of_another_user_is_read_only_from_flock(self):
+        """ほかの利用者の錠の生死は flock だけで読み、 記録と番号札の名前の process の番号を読まない（その process は別の
+        コンテナの番号の並びにあり、 `kill -0` は生きていても EPERM になる）。 どの錠にも合図を送らず、 ほかの利用者の生きた
+        錠を外さず、 記録を書き換えない。"""
+        here_pid = f"{R.TICKET_PREFIX}{'0' * 20}-{os.getpid()}.lock"         # process は生きている・flock は無い
+        gone_pid = f"{R.TICKET_PREFIX}{'0' * 19}1-{2 ** 22 + 7}.lock"        # process は無い・flock を持つ
+        self.place(here_pid)
+        self.place(gone_pid)
+        self.place(f"{R.SLOT_PREFIX}1.lock")
+        self.other_holds(gone_pid)
+        busy = self.other_holds(f"{R.SLOT_PREFIX}0.lock", {"uid": self.other, "pid": os.getpid(), "started": "x"})
+        before = os.pread(busy, 4096, 0)
+        eperm = PermissionError(1, "Operation not permitted")
+        with mock.patch.object(R, "_uid", return_value=self.other + 1), \
+                mock.patch("os.kill", side_effect=eperm) as kill, mock.patch("os.killpg", side_effect=eperm) as killpg:
+            self.assertIs(R._ticket_alive(self.state, here_pid), False)
+            self.assertFalse((self.pool / here_pid).exists(), "持ち主のいない札を消さなかった")
+            self.assertIs(R._ticket_alive(self.state, gone_pid), True)
+            self.assertTrue((self.pool / gone_pid).exists(), "生きている札を消した")
+            self.assertEqual(R._grab_free_slots(self.state, self.info, 0), (0, 1))
+            R._release_lock(self.state)
+        kill.assert_not_called()
+        killpg.assert_not_called()
+        self.assertEqual(os.pread(busy, 4096, 0), before, "ほかの利用者の記録を書き換えた")
+        probe = os.open(self.pool / f"{R.SLOT_PREFIX}0.lock", os.O_RDONLY)
+        self.fds.append(probe)
+        with self.assertRaises(BlockingIOError):    # ほかの利用者の錠は持たれたまま
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_the_order_is_kept_across_users(self):
+        """ほかの利用者の生きている番号札（先に来た物）も数え、 その後に順番を取る。 持ち主がいなくなれば消して進む。"""
+        older = f"{R.TICKET_PREFIX}{'0' * 20}-1.lock"
+        self.place(older)
+        fd = self.other_holds(older)
+        mine = f"{R.TICKET_PREFIX}{'9' * 20}-2.lock"
+        with mock.patch.object(R, "_uid", return_value=self.other):
+            self.assertFalse(R._is_first(self.state, mine), "ほかの利用者の先に来た検査を追い越した")
+            self.assertTrue(R._someone_waiting(self.state))
+            self.fds.remove(fd)
+            os.close(fd)
+            self.assertTrue(R._is_first(self.state, mine))
+        self.assertFalse((self.pool / older).exists())
+
+    def test_a_lock_file_of_another_user_keeps_its_mode(self):
+        """ほかの利用者の錠のファイルの権限は変えず、 群で読み書きできない物は使わない。 この利用者の物は 660 にする。
+        symlink・hard link の錠のファイルは使わず、 先のファイルを切り詰めない。"""
+        slot = self.place(f"{R.SLOT_PREFIX}0.lock", 0o640)
+        with mock.patch.object(R, "_uid", return_value=self.other), mock.patch.object(R, "SHARED_SETTLE", 0.2):
+            with self.assertRaises(OSError) as cm:
+                R._open_lock(self.state, R._slot_path(0))
+        self.assertIn("群で読み書きできて others が書けない形ではありません", str(cm.exception))
+        self.assertEqual(stat.S_IMODE(slot.stat().st_mode), 0o640, "ほかの利用者の錠のファイルの権限を変えた")
+        R._open_lock(self.state, R._slot_path(0))
+        self.assertEqual(stat.S_IMODE(slot.stat().st_mode), R.SHARED_FILE_MODE)
+        R._release_lock(self.state)
+        victim = self.root / "victim"
+        victim.write_text("大事な中身")
+        slot.unlink()
+        os.link(victim, slot)
+        with self.assertRaises(OSError):
+            R._open_lock(self.state, R._slot_path(0))
+        slot.unlink()
+        slot.symlink_to(victim)
+        with self.assertRaises(OSError):
+            R._open_lock(self.state, R._slot_path(0))
+        self.assertEqual(victim.read_text(), "大事な中身")
 
 
 if __name__ == "__main__":

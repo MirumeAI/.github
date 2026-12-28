@@ -48,7 +48,10 @@ Pull Request は移すだけにする（#1465 の決めること B の a・E の
      和）が基準と同じか少ない。 表の設定（packages・目安）が基準と同じ。 足した行に `reason` がある（#1465 の E の a）
   4. 変異の表（`scripts/ci/mutation_check.py` の `MUTATIONS`。 import せず字と括弧のデータとして読む）: 元を名指して
      いた行が、 head で説明・置換前・置換後・検査を変えずに 1 つだけあり、 対象ファイルが子で、 置換前が 1 回だけある
-     （基準で 2 回以上あった行は、 基準の回数まで）。 置換前の初めの当たりが、 基準と同じ定義の中にある
+     （基準で 2 回以上あった行は、 基準の回数まで）。 置換前の初めの当たりが、 基準と同じ定義の中にある。 子の別名の
+     属性で読む形に移した所（申告 `--via`）を名指す行は、 head の行の置換前・置換後に照らし 1 と同じ読み替え
+     （`<子>.<名前>` → `<名前>`）を当てた字が元の行と同じなら「読み替えだけ」と数える（数を出す。 置換前の回数と当たりは
+     head の行の字で照らす。 MirumeAI/.github#740）。 説明・検査の違いと、 読み替えで説明できない字の違いは NG
 
 **申告**（Pull Request の本文に理由を書いて渡す。 渡した申告は記録の行に出て、 当たらなかった申告は NG）:
 
@@ -56,7 +59,9 @@ Pull Request は移すだけにする（#1465 の決めること B の a・E の
     あれば、 書き換えを申告した物と読む
   ・`--copy <名前>`: 2 つ以上の子に同じ AST で置いてよい定義（例: `logger = logging.getLogger(__name__)`）
   ・`--via <子>.<名前>`: 子の中の `<子>.<名前>` の読みを `<名前>` と読み替えて比べる（例: 置き場の定数を 1 つの子に
-    置き、 ほかの子が `<子>.<名前>` で読む形。 #1465 の 2.1）
+    置き、 ほかの子が `<子>.<名前>` で読む形。 #1465 の 2.1）。 照らし 4 の変異の行の字にも同じ読み替えを当てる。 字では、
+    識別子の境でだけ当て（ほかの名前の一部と、 点の後ろの `x.<子>.<名前>` は読み替えない）、 代入・`del`・`for`・
+    `with … as` の先は読み替えない（照らし 1 と同じく読む所だけ）
 
 **出すもの。** 照らしごとの OK・NG と数と、 NG の所（Repository の根からの道・定義の名前・変異の行の説明の頭）。 全部
 OK のときだけ、 Pull Request の本文に写す記録の行（基準と head の commit・元の道・数・申告）を出す。 `--repo` の道と
@@ -444,6 +449,35 @@ class Via(ast.NodeTransformer):
             self.used[pair] += 1
             return ast.copy_location(ast.Name(id=node.attr, ctx=ast.Load()), node)
         return node
+
+
+#: 読み替えない、 代入の先（`=` と `+=` などの後ろ。 `==`・`<=`・`>=`・`!=` は読む所）
+_STORE_AFTER = re.compile(r"\s*(?:\*\*|//|>>|<<|[-+*/%@&|^])?=(?!=)")
+#: 読み替えない、 del・for・with の as の先
+_STORE_BEFORE = re.compile(r"\b(?:del|for|as)\s+$")
+
+
+def via_text(text: str, pairs: "set[tuple[str, str]]") -> "tuple[str, int]":
+    """字の中の `<子>.<名前>` の読みを `<名前>` と読み替えた字と、 読み替えた数（申告 `--via`。 照らし 4 の変異の行の字）。
+
+    照らし 1 の `Via` と同じく読む所だけを読み替える。 字の境（識別子の境）でだけ当て、 前が識別子の字か点
+    （`x_子.名前`・`a.子.名前`）・後ろが識別子の字（`子.名前2`）の所は、 ほかの名前の一部なので読み替えない。
+    代入・`del`・`for`・`with … as` の先（`子.名前 = …`・`子.名前 += …`）も読み替えない（`子.名前.属性 = …` と
+    `子.名前[…] = …` の `子.名前` は読む所なので読み替える）。
+    """
+    if not pairs or not text:
+        return text, 0
+    pat = re.compile(r"(?<![\w.])(" + "|".join(re.escape(f"{m}.{n}") for m, n in sorted(pairs)) + r")(?!\w)")
+    count = 0
+
+    def one(m: "re.Match[str]") -> str:
+        nonlocal count
+        if _STORE_AFTER.match(text, m.end()) or _STORE_BEFORE.search(text, 0, m.start()):
+            return m.group(0)
+        count += 1
+        return m.group(1).partition(".")[2]
+
+    return pat.sub(one, text), count
 
 
 def dump(st: ast.AST) -> str:
@@ -969,60 +1003,81 @@ def unit_at(tree: ast.Module, text: str, offset: int) -> "str | None":
     return None
 
 
-def check_mutations(base: Snap, head: Snap, lay: Layout, base_text: str, base_tree: ast.Module) -> "tuple[Part, dict]":
+def check_mutations(base: Snap, head: Snap, lay: Layout, base_text: str, base_tree: ast.Module,
+                    via: "set[tuple[str, str]]" = frozenset()) -> "tuple[Part, dict]":
     part = Part("変異の表")
     a, b = read_mutations(base, "基準"), read_mutations(head, "head ")
     if a is None and b is None:
         part.summary = f"{MUTATION_TABLE} が基準にも head にも無い（照らす表なし）"
-        return part, {"mutations": 0}
+        return part, {"mutations": 0, "via_rows": 0}
     if a is None or b is None:
         part.problems.append(f"{MUTATION_TABLE} が{'基準' if a is None else ' head'} に無い")
         part.summary = "表の有る無しが違う"
         return part, {}
     mine = [r for r in a if r[1] == lay.path]
-    index: "dict[tuple, list[str]]" = {}
-    for r in b:
-        index.setdefault((r[0], r[2], r[3], r[4]), []).append(r[1])
     base_keys = {(r[0], r[2], r[3], r[4]) for r in a}
-    added = [r for r in b if r[1] in lay.locations and (r[0], r[2], r[3], r[4]) not in base_keys]
+    # head の行（番号）を、 そのままの字と、 申告した --via の読み替えを置換前・置換後に当てた字で引く。 読み替えの
+    # 引きには、 基準のどれかの行とそのまま同じ行を入れない（その行は、 基準のその行が移った物）
+    index: "dict[tuple, list[int]]" = {}
+    via_index: "dict[tuple, list[int]]" = {}
+    for i, r in enumerate(b):
+        key = (r[0], r[2], r[3], r[4])
+        index.setdefault(key, []).append(i)
+        if key in base_keys:
+            continue
+        (before, n1), (after, n2) = via_text(r[2], via), via_text(r[3], via)
+        if n1 + n2:
+            via_index.setdefault((r[0], before, after, r[4]), []).append(i)
     trees: "dict[str, tuple[str, ast.Module]]" = {}
-    moved = 0
+    moved = by_via = 0
+    claimed: "set[int]" = set()
     for r in mine:
         label = _short(r[0])
-        got = index.get((r[0], r[2], r[3], r[4]), [])
+        key = (r[0], r[2], r[3], r[4])
+        same, renamed = index.get(key, []), via_index.get(key, [])
+        got = same + renamed
+        claimed.update(renamed)
         if not got:
-            part.problems.append(f"行が消えたか、 説明・置換前・置換後・検査を変えた: 「{label}」")
+            part.problems.append(f"行が消えたか、 説明・置換前・置換後・検査を変えた: 「{label}」"
+                                 + ("（申告した --via の読み替えを当てても合わない）" if via else ""))
             continue
         if len(got) > 1:
-            part.problems.append(f"行が head に {len(got)} つある: 「{label}」")
+            part.problems.append(f"行が head に {len(got)} つある: 「{label}」"
+                                 + ("（読み替えで合う行を含む）" if renamed else ""))
             continue
-        target = got[0]
+        h = b[got[0]]
+        target, before = h[1], h[2]
+        mark = "。 読み替えで合わせた行" if renamed else ""
         if target not in head.files:
-            part.problems.append(f"対象ファイルが head に無い: 「{label}」（{target}）")
+            part.problems.append(f"対象ファイルが head に無い: 「{label}」（{target}{mark}）")
             continue
         if target not in lay.locations:
-            part.problems.append(f"対象ファイルが子でない: 「{label}」（{target}）")
+            part.problems.append(f"対象ファイルが子でない: 「{label}」（{target}{mark}）")
             continue
         if target not in trees:
             text = head.text(target) or ""
             trees[target] = (text, head.tree(target, "head "))
         text, tree = trees[target]
-        nb, nh = base_text.count(r[2]), text.count(r[2])
+        nb, nh = base_text.count(r[2]), text.count(before)
         if nh == 0:
-            part.problems.append(f"置換前が対象ファイルに無い: 「{label}」（{target}）")
+            part.problems.append(f"置換前が対象ファイルに無い: 「{label}」（{target}{mark}）")
             continue
         if nh > max(nb, 1):
-            part.problems.append(f"置換前が対象ファイルに {nh} 回ある（基準は {nb} 回）: 「{label}」（{target}）")
+            part.problems.append(f"置換前が対象ファイルに {nh} 回ある（基準は {nb} 回）: 「{label}」（{target}{mark}）")
             continue
         was = unit_at(base_tree, base_text, base_text.find(r[2])) if nb else None
-        now = unit_at(tree, text, text.find(r[2]))
+        now = unit_at(tree, text, text.find(before))
         if was != now:
             part.problems.append(f"置換前の初めの当たりが別の定義にある（{was or '上の段の文の外'} → {now or '上の段の文の外'}）:"
-                                 f" 「{label}」（{target}）")
+                                 f" 「{label}」（{target}{mark}）")
             continue
         moved += 1
-    part.summary = f"元を名指す行 {len(mine)}（子に置換前が 1 回だけある {moved}）・子を名指して足した行 {len(added)}"
-    return part, {"mutations": len(mine)}
+        by_via += bool(renamed)
+    added = [r for i, r in enumerate(b) if r[1] in lay.locations and i not in claimed
+             and (r[0], r[2], r[3], r[4]) not in base_keys]
+    part.summary = (f"元を名指す行 {len(mine)}（子に置換前が 1 回だけある {moved}"
+                    + (f"・うち --via の読み替えだけ {by_via}" if via else "") + f"）・子を名指して足した行 {len(added)}")
+    return part, {"mutations": len(mine), "via_rows": by_via}
 
 
 # ------------------------------------------------------------------ 入口
@@ -1076,7 +1131,7 @@ def run(repo: Path, base_rev: str, head_rev: str, path: str, changed: "set[str]"
     p1, i1 = check_definitions(base.tree(path, "基準"), loc_trees, lay, head, mod, patched, changed, copies, via)
     p2, i2 = check_exports(head, base_tree, lay, mod, refs_base, refs_head)
     p3, i3 = check_baseline(base, head)
-    p4, i4 = check_mutations(base, head, lay, base_text, base.tree(path, "基準"))
+    p4, i4 = check_mutations(base, head, lay, base_text, base.tree(path, "基準"), via)
     parts = [p1, p2, p3, p4]
     out = ["移しただけの照らし（MirumeAI/.github の scripts/platform/split_move_check.py。 #738）",
            f"元: {path}（{mod}）→ {lay.label}" + (f"（入口 {lay.entry}）" if lay.entry and lay.kind == "package" else ""),
@@ -1096,7 +1151,8 @@ def run(repo: Path, base_rev: str, head_rev: str, path: str, changed: "set[str]"
     out += ["", "Pull Request の本文に書く記録の行:",
             f"{RECORD_HEAD} — 基準 {base_sha}・head {head_sha}・元 {path}（{lay.label}）・定義 {i1['units']}"
             f"（申告: {'；'.join(decl) if decl else 'なし'}）・出し直し {i2['exports']} 名・基準の表の和 {i3['baseline']}・"
-            f"変異の行 {i4['mutations']}・{tool_note()}（MirumeAI/.github の scripts/platform/split_move_check.py。 #738）"]
+            f"変異の行 {i4['mutations']}" + (f"（読み替えだけ {i4['via_rows']}）" if i4["via_rows"] else "") +
+            f"・{tool_note()}（MirumeAI/.github の scripts/platform/split_move_check.py。 #738）"]
     return 0, out
 
 
@@ -1113,7 +1169,7 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--copy", action="append", default=[], metavar="名前",
                     help="2 つ以上の子に同じ AST で置いてよい定義の名前（申告）")
     ap.add_argument("--via", action="append", default=[], metavar="子.名前",
-                    help="子の中の <子>.<名前> の読みを <名前> と読み替えて比べる（申告）")
+                    help="子の中の <子>.<名前> の読みを <名前> と読み替えて比べる（申告。 変異の行の字にも当てる）")
     a = ap.parse_args(argv)
     via: "set[tuple[str, str]]" = set()
     try:

@@ -20,7 +20,8 @@
     守りと、 その決まりの例外（マシンビジョンの案件）を壊す行（#705）
   ・Core の決め打ちの検査（`hardcode_check.py`）の、 基準の表と照らす守り・表の形の守り・守りの印・Web の経路の登録の
     見分け（2026-12-22 の利用者の決定 3-a）を壊す行（#585）と、 ほかのモジュールの NamedTuple・dataclass の見分け
-    （2026-12-25 の利用者の決定 62-1-a）を壊す行（#659）
+    （2026-12-25 の利用者の決定 62-1-a）を壊す行（#659）と、 ほかのモジュールの経路の表の見分け（決定 3-a の読みを
+    包みに広げる）を壊す行（#741）
   ・版の選びの照らし（`release_record_check.py`）の、 撮像側の lock の GDM の節を新しい名前と前の名前の両方で読む守りを
     壊す行（#589）
   ・据え付けの道具（`deploy/bundle/install_venvs.py`）・開発の venv の道具（`dev/make_venvs.py`）・試しの束を作る道具
@@ -672,8 +673,8 @@ MUTATIONS = [
      "scripts.ci.test_hardcode_check.ClosedTableTest.test_tables_compared_in_functions_hit_and_others_do_not"),
     ("決め打ちの検査: アプリの上の経路の飾りも数えない（経路の表と見分けない。 決定 3-a）",
      "scripts/ci/hardcode_check.py",
-     "                and isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers)\n",
-     "                and isinstance(d.func.value, ast.Name))\n",
+     "                and (isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers\n",
+     "                and (isinstance(d.func.value, ast.Name)\n",
      "scripts.ci.test_hardcode_check.WebRouteTest.test_route_declarations_are_not_counted_and_app_additions_are"),
     ("決め打ちの検査: 経路の表のほかの物も置いた名前を経路の表と読む（決定 3-a）",
      "scripts/ci/hardcode_check.py",
@@ -689,8 +690,8 @@ MUTATIONS = [
     # ほかのモジュールの型（2026-12-25 の利用者の決定 62-1-a。 #659）: 照らすパッケージの中の型に辿れる物だけを数えない
     ("決め打ちの検査: import したほかのモジュールの名前の呼び出しを、 型かを辿らずに全部数えない（決定 62-1-a）",
      "scripts/ci/hardcode_check.py",
-     '        return self.types.is_record(self.here, self.links[f.id] + "".join(f".{a}" for a in reversed(attrs)))\n',
-     "        return True\n",
+     "        return target is not None and self.types.is_record(self.here, target)\n",
+     "        return target is not None\n",
      "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_records_of_other_modules_are_not_counted "
      "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
     ("決め打ちの検査: ほかのモジュールの関数とふつうのクラスも型と読む（決定 62-1-a）",
@@ -715,8 +716,8 @@ MUTATIONS = [
      "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
     ("決め打ちの検査: ほかのモジュールの型の上のメソッドの呼び出し（Row.make()）も作る呼び出しと読む（決定 62-1-a）",
      "scripts/ci/hardcode_check.py",
-     "            if not rest and head in records:\n",
-     "            if head in records:\n",
+     "            if not rest and head in defined[kind]:\n",
+     "            if head in defined[kind]:\n",
      "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_functions_plain_classes_and_what_cannot_be_followed_are_counted"),
     ("決め打ちの検査: import の受け渡しの輪で辿る段の上限を見ない（止まらない。 決定 62-1-a）",
      "scripts/ci/hardcode_check.py",
@@ -728,6 +729,28 @@ MUTATIONS = [
      '    while top > 0 and (d / "__init__.py").is_file() and not (d / "__init__.py").is_symlink():\n',
      "    while top > 0:\n",
      "scripts.ci.test_hardcode_check.OtherModuleTypesTest.test_the_module_names_follow_the_init_files"),
+    # 包みの子の経路の表（決定 3-a の読みを包みに広げる。 #741）: 照らすパッケージの中の経路の表に辿れる物の上の経路の
+    # 飾りだけを数えない
+    ("決め打ちの検査: import した名前の上の経路の飾りを、 経路の表かを辿らずに全部数えない（#741）",
+     "scripts/ci/hardcode_check.py",
+     "        return target is not None and self.types.is_router(self.here, target)\n",
+     "        return target is not None\n",
+     "scripts.ci.test_hardcode_check.PackageRouterTest.test_what_is_not_a_router_of_the_package_is_counted"),
+    ("決め打ちの検査: ほかのモジュールのアプリ・経路の表でない名前も、 import する経路の表と読む（#741）",
+     "scripts/ci/hardcode_check.py",
+     '        self.shared_routers = set() if "*" in counts else {n for n in self.routers if counts.get(n) == 1}\n',
+     '        self.shared_routers = set() if "*" in counts else {n for n in counts if counts.get(n) == 1}\n',
+     "scripts.ci.test_hardcode_check.PackageRouterTest.test_what_is_not_a_router_of_the_package_is_counted"),
+    ("決め打ちの検査: 縛り直した経路の表も、 ほかのモジュールが import する経路の表と読む（#741）",
+     "scripts/ci/hardcode_check.py",
+     '        self.shared_routers = set() if "*" in counts else {n for n in self.routers if counts.get(n) == 1}\n',
+     '        self.shared_routers = set() if "*" in counts else set(self.routers)\n',
+     "scripts.ci.test_hardcode_check.PackageRouterTest.test_what_is_not_a_router_of_the_package_is_counted"),
+    ("決め打ちの検査: * の import のあるモジュールの経路の表も、 ほかのモジュールが import する経路の表と読む（#741）",
+     "scripts/ci/hardcode_check.py",
+     '        self.shared_routers = set() if "*" in counts else {',
+     '        self.shared_routers = set() if False else {',
+     "scripts.ci.test_hardcode_check.PackageRouterTest.test_what_is_not_a_router_of_the_package_is_counted"),
     ("決め打ちの検査: Python として読めないファイルを飛ばして照らす",
      "scripts/ci/hardcode_check.py",
      "        raise CannotCount(f\"{rel} の {e.lineno or '?'} 行を Python として読めません\") from None\n",

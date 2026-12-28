@@ -21,7 +21,7 @@
 
     {
      "schema": 1,
-     "method": 3,
+     "method": 4,
      "packages": ["src/<パッケージ>"],
      "function_lines": 100,
      "module_lines": 1000,
@@ -92,14 +92,19 @@
    のクラスのときだけ。 照らすパッケージの外の物・ほかのモジュールの関数とふつうのクラス・クラスの上のメソッド
    （`Row.make()`）・辿れない物は今どおり数える。 大域の状態（`global_state`）の、 呼び出しの結果を小文字の名前に置く物は、
    今どおり同じモジュールの NamedTuple だけを数えない（決定 62-1-a は読み込みの時の呼び出しの扱い）。
-   **Web の経路の登録**（2026-12-22 の利用者の決定 3-a。 #585）: 経路の飾り（同じモジュールの段で `ROUTER_CALLS` の
-   呼び出しだけを置いた名前〔経路の表〕の上の、 `ROUTE_METHODS` の飾り。 `@router.get(...)` など）・経路の表を作る
-   呼び出し（`APIRouter(...)`）・`Depends(...)`（`WEB_DECLARATIONS`。 飾りの引数と同じく、 引数の中の呼び出しも宣言の
-   設定と読んで数えない）は数えない。 FastAPI のアプリ（経路の表でない物。
-   `app = FastAPI()` など）への足し込み（`include_router`・`add_middleware`・`mount` の呼び出しと、 `middleware`・
-   `on_event`・`exception_handler`・経路の飾り）は今までどおり数える。 見分けは名前によらず、 同じモジュールで何を
-   置いたかで行う（import した物・ほかの物も置いた名前は、 経路の表と読まない）。 経路の表の上でも、 経路の飾りの
-   ほかの呼び出し（`router.include_router(...)`・`router.dependencies.append(...)` など）は数える
+   **Web の経路の登録**（2026-12-22 の利用者の決定 3-a。 #585）: 経路の飾り（経路の表の上の `ROUTE_METHODS` の飾り。
+   `@router.get(...)` など）・経路の表を作る呼び出し（`APIRouter(...)`）・`Depends(...)`（`WEB_DECLARATIONS`。 飾りの
+   引数と同じく、 引数の中の呼び出しも宣言の設定と読んで数えない）は数えない。 経路の表は、 同じモジュールの段で
+   `ROUTER_CALLS` の呼び出しだけを置いた名前と、 照らすパッケージの中のほかのモジュールのそれを import した名前
+   （包みの子で作った 1 つの表に、 ほかの子が経路を足す形。 決定 3-a の読みを包みに広げる。 #741）。 import した名前は、
+   上の「ほかのモジュールの型」と同じに辿る: 頭の名前がモジュールの段で 1 回だけ import で縛った名前（`*` の import の
+   あるモジュールは辿らない）で、 import の先（絶対・相対・別名・モジュールの属性〔`_router.router`〕。 import で受け
+   渡した名前は `RESOLVE_DEPTH` 段まで辿る）が、 そのモジュールの段で `ROUTER_CALLS` の呼び出しだけを 1 回だけ置いた名前
+   （ほかの代入・`global` で縛り直していない）のときだけ。 FastAPI のアプリ（経路の表でない物。 `app = FastAPI()` など）
+   への足し込み（`include_router`・`add_middleware`・`mount` の呼び出しと、 `middleware`・`on_event`・`exception_handler`・
+   経路の飾り）は今までどおり数える。 見分けは名前によらず、 何を置いたかで行う（辿れない物・照らすパッケージの外の物・
+   ほかの物も置いた名前・縛り直した名前は、 経路の表と読まない）。 経路の表の上でも、 経路の飾りのほかの呼び出し
+   （`router.include_router(...)`・`router.dependencies.append(...)`・`@router.on_event(...)` など）は数える
 5. `function_length`・`module_length`: `def` の行から終わりまでが目安（既定 100。 決定 6-3）を超える関数と、 行の数が
    目安（既定 1,000）を超えるモジュール。 数の代わりに長さを出す
 
@@ -134,8 +139,9 @@ SCHEMA = 1
 #: 基準の表の形の版（形を変えたら上げる）
 BASELINE_SCHEMA = 1
 #: 数え方の版（規則・許す物の表・当て方を変えたら上げる。 2 は Web の経路の登録の扱い〔決定 3-a。 #585〕、 3 は
-#: ほかのモジュールの NamedTuple・dataclass を作る呼び出しの扱い〔決定 62-1-a。 #659〕）
-METHOD = 3
+#: ほかのモジュールの NamedTuple・dataclass を作る呼び出しの扱い〔決定 62-1-a。 #659〕、 4 はほかのモジュールの経路の表を
+#: import して足す経路の飾りの扱い〔決定 3-a の読みを包みに広げる。 #741〕）
+METHOD = 4
 #: 各 Core の基準の表（設定と表）の道（Core の根から）
 BASELINE = "scripts/ci/hardcode_baseline.json"
 #: 長さの目安（MirumeAI/development-docs#1242 の決定 6-3 の a）。 各 Core の表はこれより緩められない
@@ -451,7 +457,7 @@ class Module:
     """1 つのモジュールの、 名前を読む材料: import の別名・モジュールの段で入れ物の字を置いた名前（import で縛った名前は
     除く）・同じモジュールの段の NamedTuple と dataclass（作る呼び出しは表を作るだけと読む）・経路の表（同じモジュールの
     段で `ROUTER_CALLS` の呼び出しだけを置いた名前。 import で縛った名前は除く。 決定 3-a）・モジュールの段で 1 回だけ
-    import で縛った名前とその先（ほかのモジュールの型を辿る。 決定 62-1-a）。"""
+    import で縛った名前とその先（ほかのモジュールの型と経路の表を辿る。 決定 62-1-a・#741）。"""
 
     def __init__(self, tree: ast.Module, stmts: list, types: "Types | None" = None, here: "str | None" = None) -> None:
         self.al = import_aliases(tree)
@@ -484,28 +490,45 @@ class Module:
         # 縛り直した名前と、 `*` の import のあるモジュールの名前は辿らない（何を指すか読めない）
         self.links = {} if "*" in counts else {n: t for n, t in links.items() if counts.get(n) == 1}
         self.records = set() if "*" in counts else {n for n in self.data if counts.get(n) == 1}
+        # ほかのモジュールが import して経路を足してよい経路の表（1 回だけ置いた物。 決定 3-a の読みを包みに広げる。 #741）
+        self.shared_routers = set() if "*" in counts else {n for n in self.routers if counts.get(n) == 1}
 
-    def other_record(self, f: ast.AST) -> bool:
-        """ほかのモジュールの NamedTuple・dataclass を作る呼び出しの、 呼び出す物（決定 62-1-a）。 頭の名前がモジュールの
-        段で 1 回だけ import で縛った名前で、 その先が照らすパッケージの中の型のときだけ。"""
+    def import_target(self, f: ast.AST) -> "str | None":
+        """名前（`Row`）か属性（`shapes.Row`）の頭が、 モジュールの段で 1 回だけ import で縛った名前なら、 その import の先に
+        属性を付けた名前（ほかのモジュールを辿る。 決定 62-1-a・#741）。 辿れないときは None。"""
         if self.types is None:
-            return False
+            return None
         attrs = []
         while isinstance(f, ast.Attribute):
             attrs.append(f.attr)
             f = f.value
         if not isinstance(f, ast.Name) or f.id not in self.links:
-            return False
-        return self.types.is_record(self.here, self.links[f.id] + "".join(f".{a}" for a in reversed(attrs)))
+            return None
+        return self.links[f.id] + "".join(f".{a}" for a in reversed(attrs))
+
+    def other_record(self, f: ast.AST) -> bool:
+        """ほかのモジュールの NamedTuple・dataclass を作る呼び出しの、 呼び出す物（決定 62-1-a）。 頭の名前がモジュールの
+        段で 1 回だけ import で縛った名前で、 その先が照らすパッケージの中の型のときだけ。"""
+        target = self.import_target(f)
+        return target is not None and self.types.is_record(self.here, target)
+
+    def other_router(self, v: ast.AST) -> bool:
+        """ほかのモジュールの経路の表（`from ._router import router` の `router`・`_router.router`。 決定 3-a の読みを
+        包みに広げる。 #741）。 頭の名前がモジュールの段で 1 回だけ import で縛った名前で、 その先が照らすパッケージの中の
+        経路の表（そのモジュールの段で `ROUTER_CALLS` の呼び出しだけを 1 回だけ置いた名前）のときだけ。"""
+        target = self.import_target(v)
+        return target is not None and self.types.is_router(self.here, target)
 
     def web_declaration(self, n: ast.AST) -> bool:
         """Web の宣言の呼び出し（`APIRouter(...)`・`Depends(...)`。 決定 3-a で、 引数の中も数えない）。"""
         return isinstance(n, ast.Call) and dotted(n.func, self.al) in WEB_DECLARATIONS
 
     def route_decorator(self, d: ast.AST) -> bool:
-        """経路の表の上の経路の飾り（`@router.get(...)`。 決定 3-a で数えない）。 アプリの上の飾りは当たらない。"""
+        """経路の表の上の経路の飾り（`@router.get(...)`。 決定 3-a で数えない）。 経路の表は、 同じモジュールの物と、
+        ほかのモジュールの物を import した物（#741）。 アプリの上の飾りは当たらない。"""
         return (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ROUTE_METHODS
-                and isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers)
+                and (isinstance(d.func.value, ast.Name) and d.func.value.id in self.routers
+                     or self.other_router(d.func.value)))
 
     def _path_chain(self, f: ast.AST) -> bool:
         """pathlib の呼び出しの結果の上の、 道を組むだけのメソッド。"""
@@ -549,16 +572,16 @@ class Module:
 
 
 class Types:
-    """照らすパッケージの中のモジュールの、 モジュールの段の NamedTuple・dataclass と、 import で受け渡す名前（決定
-    62-1-a）。 ほかのモジュールの名前が NamedTuple・dataclass かを、 コードを読み込まずに決める。 モジュールの名前 →
-    (パッケージか, 型の名前, 受け渡す名前 → 先)。"""
+    """照らすパッケージの中のモジュールの、 モジュールの段の NamedTuple・dataclass（決定 62-1-a）と経路の表（#741）と、
+    import で受け渡す名前。 ほかのモジュールの名前が NamedTuple・dataclass か・経路の表かを、 コードを読み込まずに決める。
+    モジュールの名前 → (パッケージか, {種類: 名前}, 受け渡す名前 → 先)。 種類は `record`（型）と `router`（経路の表）。"""
 
     def __init__(self) -> None:
-        self.modules: "dict[str, tuple[bool, set, dict]]" = {}
+        self.modules: "dict[str, tuple[bool, dict, dict]]" = {}
 
     def add(self, name: str, package: bool, mod: Module) -> None:
         if name:
-            self.modules[name] = (package, mod.records, mod.links)
+            self.modules[name] = (package, {"record": mod.records, "router": mod.shared_routers}, mod.links)
 
     def absolute(self, here: "str | None", name: str) -> "str | None":
         """相対の名前（頭の点）を、 `here` のモジュールから絶対の名前にする（パッケージの外へ出るなら None）。"""
@@ -573,9 +596,17 @@ class Types:
         rest = name[level:]
         return ".".join(pkg[:len(pkg) - (level - 1)] + ([rest] if rest else []))
 
-    def is_record(self, here: "str | None", name: str, depth: int = 0) -> bool:
-        """`here` のモジュールで import の先として書いた名前が、 照らすパッケージの中の NamedTuple・dataclass か。 一番長い
-        モジュールの名前を頭に取り、 残りが型の名前 1 つか、 受け渡した名前の先を辿って決める。"""
+    def is_record(self, here: "str | None", name: str) -> bool:
+        """`here` のモジュールで import の先として書いた名前が、 照らすパッケージの中の NamedTuple・dataclass か。"""
+        return self.defines(here, name, "record")
+
+    def is_router(self, here: "str | None", name: str) -> bool:
+        """`here` のモジュールで import の先として書いた名前が、 照らすパッケージの中の経路の表か（#741）。"""
+        return self.defines(here, name, "router")
+
+    def defines(self, here: "str | None", name: str, kind: str, depth: int = 0) -> bool:
+        """`here` のモジュールで import の先として書いた名前が、 照らすパッケージの中の `kind` の名前か。 一番長い
+        モジュールの名前を頭に取り、 残りが名前 1 つか、 受け渡した名前の先を辿って決める。"""
         full = self.absolute(here, name)
         if full is None or depth > RESOLVE_DEPTH:
             return False
@@ -584,12 +615,12 @@ class Types:
             mod = ".".join(parts[:i])
             if mod not in self.modules:
                 continue
-            _, records, links = self.modules[mod]
+            _, defined, links = self.modules[mod]
             head, rest = parts[i], parts[i + 1:]
-            if not rest and head in records:
+            if not rest and head in defined[kind]:
                 return True
             if head in links:
-                return self.is_record(mod, links[head] + "".join(f".{r}" for r in rest), depth + 1)
+                return self.defines(mod, links[head] + "".join(f".{r}" for r in rest), kind, depth + 1)
             return False
         return False
 

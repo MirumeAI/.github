@@ -5,7 +5,7 @@
 | `product/` | 製品のパッケージの、Core の本体を使わない試験。この Repository の検査が流す（約束の配布物のある版を選ぶまでは `.github/workflows/basic-checks.yml` の `product` の job、選んだ後は再利用 workflow の製品の job）。手元では `python3 -m unittest discover -s tests/product`（PyYAML が要る。約束の配布物のある版を選んだら、その約束の配布物も。下の「Core の部品は偽物に置き換える」） |
 | `mutation_table.py` | 変異の表（守りを 1 つ壊すと、その守りの試験が落ちることを確かめる行）。この Repository の検査は流さない。手元で、正本（`MirumeAI/.github`）の clone の道具で流す（下の「変異の表」） |
 
-`product/` には、どの案件にも当てはまる守り（製品のパッケージと試しの道具のコード〔`experiments/`〕が Core の内部を import しない・`doctor` が Core を読み込まない・`pyproject.toml` に Core の名前を書かない・`doctor` が動く・起動の命令と組み立て器が土台と部品を呼ぶ・レシピの骨組みのまま（人が決めて書く値が空）では組み立てない・ずれを直す命令が部品を呼び、名指しの製品だけを開発の機体で上書きする・組める版の範囲・門番の設定の見本の形・門番の設定の元と見本の照らし・偽物の出どころの選び方と、選んだ版の約束の配布物との照らし）があります。外さずに足していきます。
+`product/` には、どの案件にも当てはまる守り（製品のパッケージと試しの道具のコード〔`experiments/`〕が Core の内部を import しない・`doctor` が Core を読み込まない・`pyproject.toml` に Core の名前を書かない・`doctor` が動く・起動の命令と組み立て器が土台と部品を呼ぶ・レシピの骨組みのまま（人が決めて書く値が空）では組み立てない・ずれを直す命令が部品を呼び、名指しの製品だけを開発の機体で上書きする・組める版の範囲・門番の設定の見本の形・門番の設定の元と見本の照らし・偽物の出どころの選び方と、選んだ版の約束の配布物との照らし・製品の画面が両 Core の公開の HTTP と製品の口だけを呼ぶ）があります。外さずに足していきます。
 
 ## Core の版を直に書かない
 
@@ -49,11 +49,19 @@
 1. `versions.yaml` の選んだ各 Core の節に `sha256sums_sha256`（Core の記録 `releases/vX.Y.Z.json` から写す）を書く。無いと版の記録の照らしが落ちる
 2. `.github/workflows/basic-checks.yml` の `product` の job を外し、`checks` の `with` に、注にある `run-product-tests: true` と `product-python-version`（選んだ束の `release.json` の `build.python` の X.Y。`v0.26.0` は 3.12）を足す。正本の検査の道具が、案件のフォルダの `wheelhouse/` の束を `sha256sums_sha256` から照らし、両 Core の約束の配布物と撮像側の束の Web の lock の依存を入れて、再利用 workflow の製品の job で `tests/product/` を流す（束が無い・照らせない・Python が束と違うときは落ちる。GitHub Actions では渡す物が無いので落ちる）
 3. Python の版が変わる版（`v0.26.0` は 3.12）では、`pyproject.toml` の `requires-python` と `src/case_package/cli.py` の `MIN_PYTHON` も同じ版にする
-4. 試験のコードは変えない（`product/core_testing.py` が `versions.yaml` を読んで、約束の配布物の偽物に替える）。雛形の前に作った案件は、雛形の `product/core_testing.py` と `product/test_contract.py` を写し、試験の `core_fakes` の読み込みを `core_testing` に替える。群に部品を登録した案件は、部品の形を照らす試験を足す（下の「約束の配布物で部品の形を照らす」）
+4. 試験のコードは変えない（`product/core_testing.py` が `versions.yaml` を読んで、約束の配布物の偽物に替える）。雛形の前に作った案件は、雛形の `product/core_testing.py` と `product/test_contract.py` を写し（公開の HTTP の表のある版〔両 Core の `v0.27.0` から〕を選ぶときは `product/test_screen_calls.py` も写して `SPACES` を書き）、試験の `core_fakes` の読み込みを `core_testing` に替える。群に部品を登録した案件は、部品の形を照らす試験を足す（下の「約束の配布物で部品の形を照らす」）
 
 ### 約束の配布物を手元で入れる
 
 手元で流すときは、案件の試験の venv（選んだ束の `release.json` の `build.python` と同じ版の Python。PyYAML を入れた物）に、選んだ版の両 Core の Product Release の束の `contract/` の wheel を、束の `SHA256SUMS` と照らしてから index を使わずに入れます（`pip install --no-index --no-deps <wheel>`）。約束の配布物の照らしのうち依存の要る物（製品の画面と API の照らしの fastapi と starlette など）を流すときは、撮像側の束の Web の lock（`requirements-web.lock`）の依存も、同じ形で束の `wheelhouse/` から入れます。案件の製品のコードは、動く時に約束の配布物を読みません（試験だけで使う。`pyproject.toml` の依存にも書かない）。変異の表の道具を流す python（上の「変異の表」の「案件の試験の依存を入れた python」）も、この venv にします。
+
+### 製品の画面が呼ぶ口を照らす
+
+製品の画面が呼んでよいのは、自分が載る Core の公開の HTTP・自分の製品の口・もう一方の Core の公開の HTTP（判定側へは門番を通す）だけです（両 Core の `docs/public_api.md` の「呼んでよい口」。`MirumeAI/development-docs#1329` の決定 59-7-a）。`product/test_screen_calls.py` が、製品のパッケージ（`src/` の下）の画面のファイル（HTML・JS）に書いた道を、選んだ版の約束の配布物の `check_screen_calls`（両 Core の `http`。両 Core の `v0.27.0` から）で照らします（`MirumeAI/.github#736`）。
+
+- 照らす表は、公開の HTTP の表のある版を選んだ Core の表の和です。片方だけ選んだら、その Core の表だけで照らします。どちらも選ぶまでは照らす相手がありません
+- 製品の画面と API の足す関数で経路を足したら、同じ Pull Request で、足した経路の名前の範囲（`/api/<名前>` など）を `product/test_screen_calls.py` の `SPACES` に足します（Core の名前の範囲・門番の範囲・根は、照らしが断ります）
+- 照らしは推し量りです（拾うのは引用符で囲んだ道と、それを置いた定数に道を足した形だけで、組み立てた道と答えが返す URL は見ない）。外れたときは、Core の内部の口を呼ばない形に直します。公開の面に無い口が要るときは、改善依頼にします
 
 ### 約束の配布物で部品の形を照らす
 

@@ -932,7 +932,7 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (tgt / "tests/product").glob("test_*.py")),
                              ["test_contract.py", "test_doctor.py", "test_drift.py", "test_guard_policy_sample.py",
                               "test_guard_policy_source.py", "test_launch.py", "test_main.py", "test_no_core_import.py",
-                              "test_pyproject.py"])
+                              "test_pyproject.py", "test_screen_calls.py"])
             # 偽物は、 約束の配布物のある版を選ぶまでの雛形の物と、 選び手（#648。 雛形の偽物は全部の案件が移るまで残す）
             for name in ("core_fakes.py", "core_testing.py"):
                 self.assertTrue((tgt / "tests/product" / name).is_file(), name)
@@ -945,7 +945,8 @@ class ItPassesTheFirstCITest(unittest.TestCase):
         配布物が無ければ、 雛形の偽物に戻さずに落ちる。 試験の作り物の約束の配布物（雛形の偽物を、 約束の配布物の名前と形で
         出す物。 Core のコードを写さない）を入れると、 その偽物で流れて通り、 入った版（Core ごと）・公開の面の表・部品の名指しの
         鍵の照らし・判定の venv に問う形（`AssembleRequest.ai_python`）に外れると落ちる。 判定側で足した群（受けの表に無い鍵）の
-        名指しは、 問う形の版では落とさない（#699）。 本物の束の約束の配布物で通るかは、 作成者が正本の検査の道具の
+        名指しは、 問う形の版では落とさない（#699）。 製品の画面に書いた道は、 両 Core の公開の表の和と製品の口の範囲
+        （`SPACES`）の中なら通り、 外れたら落ちる（#736）。 本物の束の約束の配布物で通るかは、 作成者が正本の検査の道具の
         `--wheelhouse` で確かめる（Pull Request の本文）。"""
         _need_yaml(self)
         a40, sums = "a" * 40, "b" * 64
@@ -1009,6 +1010,28 @@ class ItPassesTheFirstCITest(unittest.TestCase):
                     code, out = run(house)
                     self.assertNotEqual(code, 0, out[-2000:])
                     self.assertIn(needle, out)
+            # 製品の画面が書く道（#736）: 両 Core の公開の表の和と、 製品の口の範囲（SPACES）の中なら通り、 外れたら落ちる
+            assembly.write_text(assembly.read_text(encoding="utf-8").replace(current, parts), encoding="utf-8")
+            screens = tgt / "tests/product/test_screen_calls.py"
+            unset_spaces = 'SPACES: "tuple[str, ...]" = ()\n'
+            self.assertEqual(screens.read_text(encoding="utf-8").count(unset_spaces), 1)
+            screen = tgt / "src/example_part/static/screen.html"
+            screen.parent.mkdir(parents=True)
+            both = '<script>fetch("/api/engine_public"); fetch("/api/judge_public");</script>\n'
+            screen.write_text(both, encoding="utf-8")
+            house = _fake_contracts(base / "screens")
+            code, out = run(house)
+            self.assertEqual(code, 0, out[-2000:])
+            self.assertNotIn("skipped", out)
+            screen.write_text(both + '<script>fetch("/api/example_part/items");</script>\n', encoding="utf-8")
+            code, out = run(house)
+            self.assertNotEqual(code, 0, out[-2000:])
+            self.assertIn("test_the_screens_call_only_public_routes", out)
+            self.assertIn("/api/example_part/items", out)
+            screens.write_text(screens.read_text(encoding="utf-8").replace(
+                unset_spaces, 'SPACES: "tuple[str, ...]" = ("/api/example_part",)\n'), encoding="utf-8")
+            code, out = run(house)
+            self.assertEqual(code, 0, out[-2000:])
 
     def test_the_range_test_holds_both_ends(self) -> None:
         """**雛形の範囲の試験は、 選んだ版を含むだけでなく、 下限が選んだ版と同じ MAJOR.MINOR の版（「.0」から選んだ版まで。
@@ -1127,6 +1150,30 @@ def installed(forget=()):
 """
 
 
+#: 試験の作り物の約束の配布物の公開の HTTP の表と画面の照らし（両 Core。 表は口 1 つだけ。 照らしは、 引用符で囲んだ `/api/`
+#: の下の道が、 表・`also`・`spaces` のどれかの中かだけを見る小さな物で、 Core のコードを写さない。 MirumeAI/.github#736）
+FAKE_CONTRACT_HTTP = """\
+import re
+import types
+from pathlib import Path
+
+PUBLIC_HTTP = (types.SimpleNamespace(path={path!r}),)
+
+
+def check_screen_calls(files, *, spaces=(), also=()):
+    known = {{row.path for row in PUBLIC_HTTP + tuple(also)}}
+    seen, outside = [], []
+    for f in files:
+        for path in re.findall("[\\\\x22\\\\x27](/api/[^\\\\x22\\\\x27?]*)", Path(f).read_text(encoding="utf-8")):
+            seen.append((str(f), path))
+            if path not in known and not any(path == s or path.startswith(s + "/") for s in spaces):
+                outside.append(path)
+    if outside:
+        raise ValueError("公開の表に無い道: " + " ".join(outside))
+    return seen
+"""
+
+
 def _fake_contracts(dst: Path, engine: str = "0.28.1", judge: str = "0.28.0", drop: tuple = (),
                     designations: tuple = ("extra_checks", "extract_methods", "web_extensions"),
                     asks: bool = True) -> Path:
@@ -1141,6 +1188,9 @@ def _fake_contracts(dst: Path, engine: str = "0.28.1", judge: str = "0.28.0", dr
                                        encoding="utf-8")
     (dst / "mirumeai_gdm_inspection_engine_contract" / "testing.py").write_text(
         FAKE_CONTRACT_TESTING.format(drop=drop, designations=designations, asks=asks), encoding="utf-8")
+    for name, path in (("mirumeai_gdm_inspection_engine_contract", "/api/engine_public"),
+                       ("mirumeai_gdm_inspection_contract", "/api/judge_public")):
+        (dst / name / "http.py").write_text(FAKE_CONTRACT_HTTP.format(path=path), encoding="utf-8")
     return dst
 
 

@@ -54,6 +54,28 @@ MUTATIONS = [
      "    package = LOADED.get(key, core_fakes)\n",
      "tests.product.test_contract.ChoiceTest.test_this_run"),
 
+    # 製品の画面が書く道の照らし（tests/product/test_screen_calls.py。 MirumeAI/.github#736）
+    ("画面の照らし: 公開の HTTP の表のある最初の版を、 後の版に上げる",
+     "tests/product/test_screen_calls.py",
+     "HTTP_SINCE = (0, 27, 0)\n",
+     "HTTP_SINCE = (0, 28, 0)\n",
+     "tests.product.test_screen_calls.ReaderTest.test_the_versions_with_the_table"),
+    ("画面の照らし: 製品のパッケージの下の dir の画面を拾わない",
+     "tests/product/test_screen_calls.py",
+     '    return sorted(p for p in base.rglob("*") if p.is_file() and p.suffix.lower() in SCREEN_SUFFIXES)\n',
+     '    return sorted(p for p in base.glob("*") if p.is_file() and p.suffix.lower() in SCREEN_SUFFIXES)\n',
+     "tests.product.test_screen_calls.ReaderTest.test_the_screen_files"),
+    ("画面の照らし: もう一方の Core の公開の表を渡さない",
+     "tests/product/test_screen_calls.py",
+     '    also = tuple(row for key in cores[1:] for row in load(key, "http").PUBLIC_HTTP)\n',
+     "    also = ()\n",
+     "tests.product.test_screen_calls.ReaderTest.test_the_tables_are_joined"),
+    ("画面の照らし: 製品の口の範囲を渡さない",
+     "tests/product/test_screen_calls.py",
+     "    return own.check_screen_calls(files, spaces=spaces, also=also)\n",
+     "    return own.check_screen_calls(files, spaces=(), also=also)\n",
+     "tests.product.test_screen_calls.ReaderTest.test_the_tables_are_joined"),
+
     # Core の内部を読まない試験の、 試しの道具のコードの置き場（experiments/）の照らし（MirumeAI/.github#586）
     ("Core の内部を読まない試験: 試しの道具のコードの置き場を、 照らす置き場から外す",
      "tests/product/test_no_core_import.py",

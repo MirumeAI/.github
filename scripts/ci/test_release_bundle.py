@@ -12,12 +12,13 @@ GitHub に出ない。 Release の代わりに手元の dir（`--from-dir`）か
             道を出さない
     verify: 記録と同じ・記録と違う・物の数・下書き・状態・空の物・どこにも置かない（落ちても）
     stage:  写し・ノート・命令の案（--verify-tag）・往復（verify と fetch）・束の照らしに落ちる各形・記録の値・main の記録・
-            名前の重なりと特別な名前・限りと空の物・識別の確かめに落ちる・出力の dir・写す間の替わり・gh を流さない・道を出さない・
-            切り離す形と resume への案内（#728）
+            名前の重なりと特別な名前（GitHub が続く `.` を 1 つにした名前でも。 #729）・限りと空の物・識別の確かめに落ちる・
+            出力の dir・写す間の替わり・gh を流さない・道を出さない・切り離す形と resume への案内（#728）
     resume: そろった下書き（公開の案）・足りない物がある下書き（足りない物だけを載せる案。 物の無い下書きも）・下書きが無い・
             同じタグの下書きが 2 つ・公開した物がある（下書きかが分からない物も）・stage の形でない下書き・載せ終えていない物・
             写しに無い物・大きさの違い・digest の違いと読めない digest（digest の無い物は大きさだけ）・同じ写しの物が 2 つ・
-            GitHub の名前で重なる写し・stage の形でない写し（Release を読まない）・読む gh だけ・読めない一覧（#728）。
+            GitHub の名前で重なる写し（名前の索引も）・stage の形でない写し（Release を読まない）・読む gh だけ・読めない一覧
+            （#728）。
             gh は偽の `subprocess.run` で差し替え、 本物の GitHub に要求を送らない。 切り離す形は、 引数を書き出すだけの偽の
             gh を手元で流して、 ログに出力と終わりの行が書き足されることを確かめる
 """
@@ -896,6 +897,34 @@ class StageTest(Base):
         self.assert_made_nothing(code, out, bundle, before)
         self.assertIn("重なる", out)
 
+    def test_names_that_github_would_make_the_same_make_nothing(self) -> None:
+        """GitHub は載せた物の名前の続く `.` を 1 つにする（#729）。 写した名前が続く `.` の数だけ違う物と、 GitHub の名前で
+        SHA256SUMS か release.json と同じになる物は、 写しを作らずに止める。 重ならない物は、 写した名前のまま通る。"""
+        z = "0" * 64
+        for lines, said in (([(z, "x/.y"), (z, "x.y")], "ほかの物と重なる物 1 個"),          # x..y と x.y
+                            ([(z, "x.y"), (z, "x/.y")], "ほかの物と重なる物 1 個"),          # 並びが逆でも
+                            ([(z, "x/..y"), (z, "x/.y")], "ほかの物と重なる物 1 個"),        # x...y と x..y
+                            ([(z, "X/.Y"), (z, "x.y")], "ほかの物と重なる物 1 個"),          # 大文字と小文字も
+                            ([(z, "release/.json")], "SHA256SUMS か release.json と同じになる物 1 個"),
+                            ([(z, "Release/..JSON")], "SHA256SUMS か release.json と同じになる物 1 個")):
+            with self.subTest(lines=lines), self.assertRaisesRegex(rb.Fail, said):
+                rb.upload_names(lines, TAG)
+        rows = rb.upload_names([(z, "x/.y"), (z, "x.z"), (z, "y/.x")], TAG)
+        self.assertEqual([name for _sha, _rel, name in rows[2:]], ["x..y", "x.z", "y..x"])
+        files = {**bundle_files(), "contract/.x.txt": b"one"}                      # 重ならない物は通る
+        bundle = self.prepare(files=files, label="-dots")
+        code, out = self.stage(bundle=bundle)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.out / "assets" / "contract..x.txt").is_file())
+        rb.remove(self.out)
+        files = {**files, "contract.x.txt": b"two"}                                 # contract..x.txt と contract.x.txt
+        bundle = self.prepare(files=files, label="-dots-clash")
+        before = tree_of(bundle)
+        code, out = self.stage(bundle=bundle)
+        self.assert_made_nothing(code, out, bundle, before)
+        self.assertIn("ほかの物と重なる物 1 個", out)
+        self.assertIn("GitHub が続く `.` を 1 つにした名前でも", out)
+
     def test_the_limits_and_empty_files_make_nothing(self) -> None:
         count = self.rec["files"] + 2
         biggest = max(p.stat().st_size for p in self.bundle.rglob("*") if p.is_file())
@@ -1267,8 +1296,18 @@ class ResumeTest(Base):
         to_assets(top, self.out / "assets")
         self.on_draft = []
         code, out = self.resume()
-        self.assert_stopped(code, out, "ほかの写しと重なる物が 1 個ある")
+        # 写しの照らし（read_copies）の、 stage と同じ名前の重なりの照らし（upload_names。 #729）で止まる
+        self.assert_stopped(code, out, "ほかの物と重なる物 1 個がある（大文字と小文字を区別せずに、 GitHub が続く `.`")
         self.assertEqual(self.calls, [])
+
+    def test_the_index_refuses_copies_that_github_would_name_the_same(self) -> None:
+        """名前の索引（name_index）は、 写しの照らしを通った後にも、 GitHub の名前で重なる写しを断る（索引の前提。 #728）。"""
+        z = "0" * 64
+        for names in (["d..gitkeep", "d.gitkeep"], ["d.gitkeep", "d...gitkeep"], ["D..gitkeep", "d.gitkeep"]):
+            with self.subTest(names=names), self.assertRaisesRegex(rb.Fail, "ほかの写しと重なる物が 1 個ある"):
+                rb.name_index([rb.Copy(n, 1, z) for n in names], TAG)
+        index = rb.name_index([rb.Copy("d..gitkeep", 1, z), rb.Copy("e.gitkeep", 1, z)], TAG)
+        self.assertEqual(index, {"d..gitkeep": 0, "d.gitkeep": 0, "e.gitkeep": 1})
 
     def test_copies_that_are_not_what_stage_made_stop_before_reading(self) -> None:
         def alter(house: Path) -> None:

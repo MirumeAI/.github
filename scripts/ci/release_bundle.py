@@ -30,8 +30,9 @@ stage（プラットフォームのセッションが、 記録の PR の merge 
      取る側と同じ道の決まり・載った物を持たない dir が無い・`SHA256SUMS` の sha256 と行の数が記録の `sha256sums_sha256`・
      `files` と同じ・`release.json` の `version`・`tag`・`tag_object`・`commit`・`wheel`・`wheel_sha256`・
      `sha256sums_sha256`・`files` が記録と同じ・本体の wheel の行が記録の `wheel_sha256`
-  3. 名前を写す（`upload_names`）: 写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json`
-     と同じになる・頭か終わりが英数字にならない物があれば、 何も作らない
+  3. 名前を写す（`upload_names`）: 写した名前が重なる・`SHA256SUMS` か `release.json` と同じになる（どちらも大文字と小文字を
+     区別せずに、 GitHub が続く `.` を 1 つにした名前〔`github_name`〕でも数える。 #729）・頭か終わりが英数字にならない物が
+     あれば、 何も作らない
   4. 限り（`check_limits`。 621-4-a）: 載せる物が 1000 個まで・各ファイルが 2 GiB 未満。 空の物は取る側が落とすので、
      載せずに止める
   5. 出力の dir（まだ無い dir。 本人だけが読み書きできる形で作る）に、 確かめの道具（`release_identity_check.py check`
@@ -85,7 +86,7 @@ resume（stage の命令〔人が流す `gh release create`〕が途中で止ま
   1. stage の出力の dir の写し（`assets/`）を照らす（`read_copies`）: 物が `SHA256SUMS` の各行の写した名前と
      `SHA256SUMS`・`release.json` とちょうど同じ普通のファイル・各物の sha256 が行と同じ・`release.json` の `tag` が照らす
      タグで、 `sha256sums_sha256` と `files` が `SHA256SUMS` と同じ・空の物と限りを超える物が無い。 写した名前を GitHub の
-     名前（`github_name`。 GitHub は続く `.` を 1 つにする）にしても重ならない
+     名前（`github_name`。 GitHub は続く `.` を 1 つにする）にしても重ならない（stage の 3 と同じ照らし）
   2. Release の一覧（`gh api --paginate repos/<持ち主>/<Core>/releases`。 下書きは `releases/tags/<タグ>` では返らない。
      下書きは push の権限のある人にだけ見える）から、 同じタグの物が、 下書きちょうど 1 つ（公開した物・下書きかが分からない
      物が無い）で、 題が `Product Release vX.Y.Z`・pre-release でない（stage の命令の案で作った形）こと（`pick_draft`）
@@ -193,6 +194,18 @@ def expected_name(rel: str) -> "str | None":
         return upload_name(rel)
     except Fail:
         return None
+
+
+#: GitHub が Release の物の名前で 1 つにする、 続く `.`（束の中の `<dir>/.gitkeep` の写した名前 `<dir>..gitkeep` が、 載せると
+#: `<dir>.gitkeep` になった。 2026-12-28）
+DOTS = re.compile(r"\.{2,}")
+
+
+def github_name(name: str) -> str:
+    """写した名前（`upload_name`）の物を載せたときに、 GitHub が付ける名前。 写した名前は英数字と `.`・`_`・`-` だけで、 頭と
+    終わりが英数字なので、 GitHub が替えるのは続く `.` だけ（1 つにする）。 stage の名前の重なり（`upload_names`。 #729）と
+    resume の名前の照らし（`name_index`。 #728）が使う。"""
+    return DOTS.sub(".", name)
 
 
 def sums_lines(data: bytes) -> "list[tuple[str, str]]":
@@ -691,22 +704,26 @@ def check_bundle(bundle: Path, key: str, tag: str, rec: dict, wheel: str,
 
 def upload_names(lines: "list[tuple[str, str]]", tag: str) -> "list[tuple[str, str, str]]":
     """載せる物の（sha256, 束の中の道, 載せる名前）。 `SHA256SUMS`・`release.json` はそのままの名前で頭に置く（sha256 は空）。
-    写した名前が重なる（大文字と小文字を区別せずに数える）・`SHA256SUMS` か `release.json` と同じになる・頭か終わりが
-    英数字にならなければ Fail（#684 の 3）。"""
+    写した名前が重なる・`SHA256SUMS` か `release.json` と同じになる（どちらも大文字と小文字を区別せず、 GitHub が続く `.` を
+    1 つにした名前〔`github_name`〕でも数える。 resume の `name_index` と同じ規則。 #729）・頭か終わりが英数字にならなければ
+    Fail（#684 の 3）。"""
     out = [("", name, name) for name in SPECIAL]
     seen: "set[str]" = set()
     special = clash = 0
     for sha, rel in lines:
         name = upload_name(rel)
-        if name.lower() in SPECIAL_LOWER:
+        # GitHub の名前の小文字で数える（写した名前の小文字で重なる物は、 GitHub の名前の小文字でも重なるので、 これ 1 つで
+        # 両方を数える。 `SHA256SUMS`・`release.json` には続く `.` が無いので、 GitHub の名前で同じになる物も数える。 #729）
+        folded = github_name(name).lower()
+        if folded in SPECIAL_LOWER:
             special += 1
-        elif name.lower() in seen:
+        elif folded in seen:
             clash += 1
-        seen.add(name.lower())
+        seen.add(folded)
         out.append((sha, rel, name))
     if special or clash:
-        raise Fail(f"{tag}: 写した名前が SHA256SUMS か release.json と同じになる物 {special} 個・ほかの物と重なる"
-                   f"（大文字と小文字を区別せずに）物 {clash} 個がある")
+        raise Fail(f"{tag}: 写した名前が SHA256SUMS か release.json と同じになる物 {special} 個・ほかの物と重なる物 {clash} 個が"
+                   "ある（大文字と小文字を区別せずに、 GitHub が続く `.` を 1 つにした名前でも数える）")
     return out
 
 
@@ -831,19 +848,10 @@ def cmd_stage(a: argparse.Namespace, say, red: Redact, plan=print) -> int:
 
 # ---------------------------------------------------------------- resume（#728）
 
-#: GitHub が Release の物の名前で 1 つにする、 続く `.`（束の中の `<dir>/.gitkeep` の写した名前 `<dir>..gitkeep` が、 載せると
-#: `<dir>.gitkeep` になった。 2026-12-28）
-DOTS = re.compile(r"\.{2,}")
 #: GitHub が Release の物に返す digest の形（sha256 だけを照らす。 ほかの形は読めない digest として止める）
 DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})")
 #: Release の一覧と物の一覧の 1 ページの数（GitHub の上限）
 PER_PAGE = 100
-
-
-def github_name(name: str) -> str:
-    """写した名前（`upload_name`）の物を載せたときに、 GitHub が付ける名前。 写した名前は英数字と `.`・`_`・`-` だけで、 頭と
-    終わりが英数字なので、 GitHub が替えるのは続く `.` だけ（1 つにする）。"""
-    return DOTS.sub(".", name)
 
 
 class Copy(NamedTuple):
@@ -921,7 +929,9 @@ def pick_draft(releases: "list", tag: str) -> dict:
 
 def name_index(copies: "list[Copy]", tag: str) -> "dict[str, int]":
     """下書きの物の名前 → 写しの番号（写した名前と、 その GitHub の名前の両方）。 GitHub の名前にすると、 ほかの写しの名前か
-    その GitHub の名前と重なる（大文字と小文字を区別せずに数える）写しがあれば Fail（どの写しの物か決められない）。"""
+    その GitHub の名前と重なる（大文字と小文字を区別せずに数える）写しがあれば Fail（どの写しの物か決められない）。
+    resume では、 先に `read_copies` の `upload_names` が同じ規則で止める（#729）。 ここでも照らすのは、 索引が重なりの無い
+    写しを前に置くため。"""
     index: "dict[str, int]" = {}
     folded: "dict[str, int]" = {}
     clash = 0

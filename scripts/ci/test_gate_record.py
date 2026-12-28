@@ -2304,6 +2304,26 @@ class CurrentGateTextsTest(unittest.TestCase):
                 self.assertIn(_flat(want), t[name])
 
 
+# 命令の語としての cd（命令の頭か、 空白・区切り・括弧の後ろの語）。 merge の命令の head（40 桁の 16 進）が `cd` で終わっても、
+# その後ろの空白と合わせて当たらない（#732。 前の `"cd " in line` は、 仮の head が `cd` で終わるとおよそ 256 回に 1 回落ちた）
+_RUNS_CD = re.compile(r"(?:^|[\s;&|(])cd(?:\s|$)")
+
+
+class RunsCdTest(unittest.TestCase):
+    """命令の行に cd が無いことの照らしが、 語の cd だけに当たり、 head の 16 進の字の並びに当たらない（#732）。"""
+
+    def test_a_head_ending_in_cd_is_not_a_cd(self) -> None:
+        head = "ef74d136ef27b9757cc9cd48420f1932047194cd"
+        line = f"gh pr merge 7 --squash --match-head-commit {head} > /dev/null 2>&1"
+        self.assertIn("cd ", line)  # 前の照らし（`assertNotIn("cd ", line)`）が落ちた形
+        self.assertNotRegex(line, _RUNS_CD)
+
+    def test_a_cd_word_is_found(self) -> None:
+        for line in ("cd /x && gh pr merge 7", "true && cd /x", "true;cd /x", "(cd /x)", "true || cd"):
+            with self.subTest(line=line):
+                self.assertRegex(line, _RUNS_CD)
+
+
 class CustomerRepositoryTest(unittest.TestCase):
     """顧客 Repository の名前を画面に出さない。"""
 
@@ -2334,7 +2354,7 @@ class CustomerRepositoryTest(unittest.TestCase):
         self.assertTrue(cmd.startswith("[ \"$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha 2>/dev/null)\""), cmd)
         self.assertTrue(post.startswith("[ \"$(gh pr view 7 --json headRefOid --jq .headRefOid 2>/dev/null)\""), post)
         for line in (post, cmd):
-            self.assertNotIn("cd ", line)
+            self.assertNotRegex(line, _RUNS_CD)
             self.assertNotIn("-R", line.split())
         # 作業ツリーの中で流せば、 投稿と merge まで進み、 何も画面に出さない
         self.assertEqual(self.w.run_merge(post, cwd=self.w.wt), 0, self.w.merge_output)

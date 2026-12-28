@@ -448,7 +448,8 @@ class ExportTest(_Base):
         rc, out, _ = self.check(*GOOD_ARGS)
         self.assertEqual(rc, 0, out)
         self.assertIn("知らせ: python -m pkg.web.big の字があるファイルが 1（scripts/serve.sh）。 包みに __main__.py が無い", out)
-        self.commit({PKG + "__main__.py": "from __future__ import annotations\n\nfrom . import _sub_main\n"})
+        # 定義を置かない子（import だけ）は from __future__ が元と違ってよい
+        self.commit({PKG + "__main__.py": "from . import _sub_main  # noqa: F401\n"})
         rc, out, _ = self.check(*GOOD_ARGS)
         self.assertEqual(rc, 0, out)
         self.assertNotIn("知らせ: python -m", out)

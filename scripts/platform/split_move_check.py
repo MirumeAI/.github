@@ -29,7 +29,8 @@ Pull Request は移すだけにする（#1465 の決めること B の a・E の
   1. 定義: 元の上の段の文（関数・class・代入と、 if・try などのほかの文。 import・説明の文・`__all__`・import だけの
      if と try は除く）が、 子のどこか 1 つに同じ AST で 1 回だけある。 同じさは、 位置と説明の文（モジュールの段の字の
      文と、 class・関数の頭の字）を除いた `ast.dump` で比べ、 飾り（`@...`）は比べに入れる。 子に足した文（元に無い物）・
-     入口に置いた中身（包みのとき）・元と違う `from __future__`・`global` で書き換える名前が子の間で別れる所（書き換える
+     入口に置いた中身（包みのとき）・元と違う `from __future__`（定義を置いた子）・`global` で書き換える名前が子の間で
+     別れる所（書き換える
      関数と名前が別の子）も NG。 `global` で書き換える名前と、 試験が差し替える置き場の定数（元の上の段の代入で、
      ほかのファイルが基準か head で、 元か子を名指して `patch`・`setattr`・代入で差し替える名前）を、 子が元・入口・
      ほかの子から from で写す所も NG（写しは古くなり、 差し替えが届かない。 #1465 の 2.1: ほかの子は属性で読む）
@@ -742,8 +743,8 @@ def check_definitions(base_tree: ast.Module, loc_trees: "dict[str, ast.Module]",
             part.problems.append(f"入口に中身: {label_of(st)}（入口は出し直しだけ。 中身は子へ）")
     fut = futures(base_tree)
     for p in lay.children:
-        if futures(loc_trees[p]) != fut:
-            part.problems.append(f"from __future__ が元と違う: {p}（注釈の読み方が変わる）")
+        if units(loc_trees[p]) and futures(loc_trees[p]) != fut:
+            part.problems.append(f"from __future__ が元と違う: {p}（定義を置いた子で、 注釈の読み方が変わる）")
     # global で書き換える名前と、 試験が差し替える置き場の定数
     base_defined = bound_names(base_tree.body, imports=False)
     base_assigned = {n for st in base_tree.body if isinstance(st, (ast.Assign, ast.AnnAssign, ast.AugAssign))

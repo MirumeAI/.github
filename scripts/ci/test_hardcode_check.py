@@ -553,6 +553,107 @@ class WebRouteTest(unittest.TestCase):
         self.assertEqual(set(by_name(res, "import_side_effect")), {"router.on_event"})
 
 
+#: 包みの子の経路の表の試験の作り物（#741）: 経路の表だけを置く子と、 それを受け渡す子と包みの入口
+ROUTER_MODULE = "from fastapi import APIRouter\n\nrouter = APIRouter(prefix=\"/api\")\n"
+
+
+def route(name: str, method: str = "get") -> str:
+    """`name` の上の経路の飾り 1 つと関数（関数の名前は飾りの相手から作る）。"""
+    fn = re.sub(r"\W", "_", name) + "_" + method
+    return f"\n\n@{name}.{method}(\"/{fn}\")\ndef {fn}():\n    pass\n"
+
+
+class PackageRouterTest(unittest.TestCase):
+    """包みの子で作った経路の表を import して足す経路の飾り（決定 3-a の読みを包みに広げる。 #741）: 照らすパッケージの
+    中で、 そのモジュールの段で `ROUTER_CALLS` の呼び出しだけを 1 回だけ置いた名前に辿れる物は経路の表と読み、 辿れない
+    物・ほかの物も置いた名前・アプリ・経路の表の上のほかの呼び出しは今どおり数える。"""
+
+    def effects_in(self, res: dict, rel: str) -> dict:
+        return {r["name"]: r["count"] for r in res["rows"] if r["rule"] == "import_side_effect" and r["file"] == rel}
+
+    def test_routers_of_other_modules_are_routers(self):
+        # 相対・絶対・別名・モジュールの属性・子と包みの入口での受け渡し
+        res = scan(self, {
+            "__init__.py": "",
+            "web/__init__.py": "from ._router import router\nfrom . import pages\n",
+            "web/_router.py": ROUTER_MODULE,
+            "web/relay.py": "from ._router import router\n",
+            "web/pages.py": "from fastapi import Depends\n"
+                            "from ._router import router\n"
+                            "from . import _router\n"
+                            "from . import _router as R\n"
+                            "from pkg.web._router import router as absolute\n"
+                            "import pkg.web._router\n"
+                            "from .relay import router as relayed\n"
+                            "from pkg.web import router as via_init\n"
+                            + route("router") + route("router", "websocket") + route("_router.router", "post")
+                            + route("R.router", "put") + route("absolute", "delete")
+                            + route("pkg.web._router.router", "patch") + route("relayed", "api_route")
+                            + route("via_init", "options"),
+        })
+        self.assertEqual(self.effects_in(res, "pkg/web/pages.py"), {})
+        self.assertEqual({r["file"] for r in res["rows"] if r["rule"] == "import_side_effect"}, set())
+        # 経路の飾りの引数の中も、 今どおり数えない
+        res = scan(self, {"__init__.py": "", "_router.py": ROUTER_MODULE,
+                          "m.py": "from fastapi import Depends\nfrom ._router import router\n\n\n"
+                                  "@router.get(\"/a\", dependencies=[Depends(make_guard())])\ndef a():\n    pass\n"})
+        self.assertEqual(self.effects_in(res, "pkg/m.py"), {})
+
+    def test_what_is_not_a_router_of_the_package_is_counted(self):
+        res = scan(self, {
+            "__init__.py": "",
+            "web/__init__.py": "",
+            "web/_router.py": ROUTER_MODULE,
+            "web/relay.py": "from ._router import router\n",
+            "web/app_mod.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
+            "web/mixed.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\nrouter = wrap(router)\n",
+            "web/rebound.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\ndef reset():\n"
+                              "    global router\n    router = None\n",
+            "web/star.py": "from fastapi import APIRouter\nfrom .helpers import *\n\nrouter = APIRouter()\n",
+            "web/made.py": "router = make_router()\n",
+            "web/loop_a.py": "from .loop_b import router\n",
+            "web/loop_b.py": "from .loop_a import router\n",
+            "web/pages.py": "from fastapi import Depends\n"
+                            "from outside.web import router as far\n"
+                            "from .app_mod import app\n"
+                            "from .mixed import router as mixed\n"
+                            "from .rebound import router as rebound\n"
+                            "from .star import router as starred\n"
+                            "from .made import router as made\n"
+                            "from .missing import router as missing\n"
+                            "from .loop_a import router as looped\n"
+                            "from ._router import router\n"
+                            "from .relay import router as again\n"
+                            "try:\n    from ._router import router as maybe\nexcept ImportError:\n    maybe = None\n"
+                            "router.include_router(other)\n"
+                            "router.dependencies.append(Depends(check))\n"
+                            "app.include_router(router)\n"
+                            "\n\ndef reset():\n    global again\n    again = None\n"
+                            + route("far") + route("app") + route("app", "middleware") + route("mixed")
+                            + route("rebound") + route("starred") + route("made") + route("missing")
+                            + route("looped") + route("router", "on_event") + route("again") + route("maybe"),
+        })
+        self.assertEqual(self.effects_in(res, "pkg/web/pages.py"), {
+            "outside.web.router.get": 1, ".app_mod.app.get": 1, ".app_mod.app.middleware": 1,
+            ".app_mod.app.include_router": 1, ".mixed.router.get": 1, ".rebound.router.get": 1,
+            ".star.router.get": 1, ".made.router.get": 1, ".missing.router.get": 1, ".loop_a.router.get": 1,
+            "._router.router.on_event": 1, "._router.router.include_router": 1,
+            "._router.router.dependencies.append": 1, ".relay.router.get": 1, "._router.router.get": 1})
+
+    def test_routers_outside_the_scanned_packages_are_not_routers(self):
+        # 照らすパッケージの外（同じ clone の中でも）のモジュールの経路の表は辿らない
+        root = make_root(self, {
+            "__init__.py": "",
+            "web/__init__.py": "",
+            "web/pages.py": "from ..other._router import router\n" + route("router"),
+            "other/__init__.py": "",
+            "other/_router.py": ROUTER_MODULE,
+        })
+        self.assertEqual(self.effects_in(H.count(root, ["pkg/web"]), "pkg/web/pages.py"),
+                         {"..other._router.router.get": 1})
+        self.assertEqual(self.effects_in(H.count(root, ["pkg"]), "pkg/web/pages.py"), {})
+
+
 class LengthTest(unittest.TestCase):
     def test_functions_and_modules_over_the_limits(self):
         long_fn = "def long():\n" + "    x = 1\n" * 100
@@ -595,7 +696,7 @@ class CountOutputTest(unittest.TestCase):
         rc, out, err = self.count()
         self.assertEqual(rc, 0, err)
         data = json.loads((self.out / "h.json").read_text(encoding="utf-8"))
-        self.assertEqual((data["schema"], data["method"], data["files"], data["packages"]), (1, 3, 4, ["pkg"]))
+        self.assertEqual((data["schema"], data["method"], data["files"], data["packages"]), (1, 4, 4, ["pkg"]))
         self.assertEqual(data["tool"], "scripts/ci/hardcode_check.py")
         self.assertEqual(set(data["counts"]), set(H.RULES))
         keys = [(r["file"], r["name"], r["rule"]) for r in data["rows"]]
@@ -773,7 +874,7 @@ class BaselineTest(unittest.TestCase):
         ], method=1)
         rc, out, err = check(root, "--shrink")
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("表を減る向きにだけ直した（行 5 → 3。数え方の版 3）", out)
+        self.assertIn("表を減る向きにだけ直した（行 5 → 3。数え方の版 4）", out)
         data = table_of(root)
         self.assertEqual(data["method"], H.METHOD)
         self.assertEqual(data["entries"], [
@@ -799,7 +900,7 @@ class BaselineTest(unittest.TestCase):
         (root / H.BASELINE).write_text(json.dumps(data), encoding="utf-8")
         rc, out, err = check(root)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("表は数え方の版 1 で作った（道具は版 3", out)
+        self.assertIn("表は数え方の版 1 で作った（道具は版 4", out)
 
     def test_the_findings_and_the_table_have_no_values(self):
         root = drafted(self, {"m.py": base()})
@@ -908,7 +1009,7 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(keys, sorted(keys))
         self.assertFalse([e for e in data["entries"] if "reason" in e])
         self.assertEqual({k: data[k] for k in ("schema", "method", "packages", "function_lines", "module_lines")},
-                         {"schema": 1, "method": 3, "packages": ["pkg"], "function_lines": 100, "module_lines": 1000})
+                         {"schema": 1, "method": 4, "packages": ["pkg"], "function_lines": 100, "module_lines": 1000})
 
     def test_the_draft_does_not_write_over_a_file(self):
         root = drafted(self, {"m.py": base()})

@@ -13,7 +13,9 @@ commit を比べる。 本物の Core・案件のフォルダは読まない。
     照らしで NG。 `python -m` の字があるのに `__main__.py` が無いのは知らせ。 読む形（相対と別名の import・属性・
     差し替えの呼び出し・字の中の点の名前）を拾う
   ・基準の表の和の増え（長さ・行・数）・理由の無い足した行・設定の変えは NG
-  ・変異の行の消え・書き換え・子でない対象・置換前の消え・2 回以上・別の定義への当たりは NG
+  ・変異の行の消え・書き換え・子でない対象・置換前の消え・2 回以上・別の定義への当たりは NG。 申告した --via の
+    読み替えだけの行は OK で数を出し、 説明・検査の違いと読み替えで説明できない字の違い（識別子の境の外・申告の外・
+    代入の先）は NG（MirumeAI/.github#740）
   ・照らせない物（元が基準に無い・道の誤り・git でない・読めない commit）は終了コード 2
   ・出力に一時の dir の道を出さない。 流す人の環境の GIT_ の変数に引かれない
 """
@@ -597,6 +599,117 @@ def helper(x):
         self.assertEqual(S.unit_at(tree, text, text.find("return 1")), "f")
         self.assertEqual(S.unit_at(tree, text, text.find("X = 2")), "X")
         self.assertIsNone(S.unit_at(tree, text, text.find("os")))
+
+
+#: 子の別名の属性で読む形に移した所（calc.py の `_roots.PROJECT_ROOT`。 申告 --via _roots.PROJECT_ROOT）を名指す行
+ROW_ROOT = ("守り: 根を数えない", MODULE, "len(str(PROJECT_ROOT))", "len(str(PROJECT_ROOT)) * 0", "tests.test_big")
+
+
+def root_row(**over) -> tuple:
+    """ROW_ROOT を子へ移し、 置換前・置換後に子の別名を付けた行（over で欄を差し替える）。"""
+    row = {"desc": ROW_ROOT[0], "target": PKG + "calc.py", "before": "len(str(_roots.PROJECT_ROOT))",
+           "after": "len(str(_roots.PROJECT_ROOT)) * 0", "check": ROW_ROOT[4]}
+    row.update(over)
+    return (row["desc"], row["target"], row["before"], row["after"], row["check"])
+
+
+class ViaMutationTest(_Base):
+    """照らし 4 で、 申告した --via の読み替えを変異の行の字にも当てる（MirumeAI/.github#740）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        rows = [ROW_GUARD, ROW_ADD, ROW_OTHER, ROW_ROOT]
+        self.base = self.commit({"scripts/ci/mutation_check.py": mutation_text(rows)})
+
+    def split_rows(self, *extra) -> str:
+        moved = [(r[0], PKG + "calc.py", *r[2:]) for r in (ROW_GUARD, ROW_ADD)]
+        return self.split(mutation=mutation_text(moved + [ROW_OTHER, *extra]))
+
+    def test_a_row_moved_to_the_declared_alias_read_is_ok_and_counted(self) -> None:
+        head = self.split_rows(root_row())
+        rc, out, err = self.check(*GOOD_ARGS)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("4. 変異の表: OK — 元を名指す行 3（子に置換前が 1 回だけある 3・うち --via の読み替えだけ 1）"
+                      "・子を名指して足した行 0", out)
+        record = [ln for ln in out.splitlines() if ln.startswith(S.RECORD_HEAD)]
+        self.assertEqual(len(record), 1, out)
+        self.assertIn(f"head {head}", record[0])
+        self.assertIn("変異の行 3（読み替えだけ 1）", record[0])
+
+    def test_rows_without_aliases_count_zero_and_keep_the_record_line(self) -> None:
+        self.base = self.commit({"scripts/ci/mutation_check.py": mutation_text([ROW_GUARD, ROW_ADD, ROW_OTHER])})
+        self.split_rows()
+        rc, out, _ = self.check(*GOOD_ARGS)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("・うち --via の読み替えだけ 0）", out)
+        record = [ln for ln in out.splitlines() if ln.startswith(S.RECORD_HEAD)][0]
+        self.assertIn("変異の行 2・道具", record)
+
+    def test_without_the_declaration_the_alias_row_is_ng(self) -> None:
+        self.split_rows(root_row())
+        out = self.ng("行が消えたか、 説明・置換前・置換後・検査を変えた: 「守り: 根を数えない」\n", "--copy", "logger")
+        self.assertIn("・子を名指して足した行 1", out)
+        out = self.ng("行が消えたか、 説明・置換前・置換後・検査を変えた: 「守り: 根を数えない」",
+                      "--copy", "logger", "--via", "_roots.LIMIT")
+        self.assertIn("申告した --via の読み替えを当てても合わない", out)
+
+    def test_description_check_and_other_text_changes_stay_ng(self) -> None:
+        want = "行が消えたか、 説明・置換前・置換後・検査を変えた: 「守り: 根を数えない」（申告した --via の読み替えを当てても合わない）"
+        for over in ({"desc": "守り: 根を数えない（子）"}, {"check": "tests.test_other"},
+                     {"after": "len(str(_roots.PROJECT_ROOT)) * 1"},
+                     {"before": "len(str( _roots.PROJECT_ROOT))"},
+                     {"before": "len(str(x_roots.PROJECT_ROOT))"},
+                     {"before": "len(str(a._roots.PROJECT_ROOT))"},
+                     {"before": "len(str(_other.PROJECT_ROOT))"}):
+            with self.subTest(over=over):
+                self.split_rows(root_row(**over))
+                self.ng(want, *GOOD_ARGS)
+
+    def test_the_later_checks_read_the_head_row_text(self) -> None:
+        self.split_rows(root_row(target=PKG + "_roots.py"))
+        self.ng("置換前が対象ファイルに無い: 「守り: 根を数えない」（src/pkg/web/big/_roots.py。 読み替えで合わせた行）",
+                *GOOD_ARGS)
+        # 子の別名が無い元の字のままの行は、 子に置換前が無い（今までどおり）
+        self.split_rows(root_row(before=ROW_ROOT[2], after=ROW_ROOT[3]))
+        self.ng("置換前が対象ファイルに無い: 「守り: 根を数えない」（src/pkg/web/big/calc.py）", *GOOD_ARGS)
+
+    def test_a_row_and_its_renamed_copy_are_two_rows(self) -> None:
+        self.split_rows(root_row(), root_row(before=ROW_ROOT[2], after=ROW_ROOT[3]))
+        self.ng("行が head に 2 つある: 「守り: 根を数えない」（読み替えで合う行を含む）", *GOOD_ARGS)
+        self.split_rows(root_row(), root_row(target=PKG + "_roots.py"))
+        self.ng("行が head に 2 つある: 「守り: 根を数えない」（読み替えで合う行を含む）", *GOOD_ARGS)
+
+    def test_via_text(self) -> None:
+        pairs = {("_roots", "ROOT"), ("_run", "_last")}
+        cases = {
+            "_roots.ROOT + 1": ("ROOT + 1", 1),
+            "f(_roots.ROOT, _run._last)": ("f(ROOT, _last)", 2),
+            "_run._last.shot = _run._last": ("_last.shot = _last", 2),
+            "_run._last[0] = 1": ("_last[0] = 1", 1),
+            "_roots.ROOT == 1 and _roots.ROOT <= 2 and _roots.ROOT != 3": ("ROOT == 1 and ROOT <= 2 and ROOT != 3", 3),
+            # 識別子の境でだけ当てる（ほかの名前の一部・点の後ろ・申告の外は読み替えない）
+            "_roots.ROOTS": ("_roots.ROOTS", 0),
+            "my_roots.ROOT": ("my_roots.ROOT", 0),
+            "a._roots.ROOT": ("a._roots.ROOT", 0),
+            "_roots._ROOT": ("_roots._ROOT", 0),
+            "_roots . ROOT": ("_roots . ROOT", 0),
+            "_roots.LIMIT": ("_roots.LIMIT", 0),
+            "根_roots.ROOT": ("根_roots.ROOT", 0),
+            # 代入・del・for・with の先は読み替えない（照らし 1 と同じく読む所だけ）
+            "_roots.ROOT = 1": ("_roots.ROOT = 1", 0),
+            "_roots.ROOT  += 1": ("_roots.ROOT  += 1", 0),
+            "_roots.ROOT **= 2": ("_roots.ROOT **= 2", 0),
+            "_roots.ROOT //= 2": ("_roots.ROOT //= 2", 0),
+            "del _roots.ROOT": ("del _roots.ROOT", 0),
+            "for _roots.ROOT in x:": ("for _roots.ROOT in x:", 0),
+            "with f() as _roots.ROOT:": ("with f() as _roots.ROOT:", 0),
+            "for x in _roots.ROOT:": ("for x in ROOT:", 1),
+            "has _roots.ROOT": ("has ROOT", 1),
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(S.via_text(text, pairs), want)
+        self.assertEqual(S.via_text("_roots.ROOT", set()), ("_roots.ROOT", 0))
 
 
 class StopTest(_Base):

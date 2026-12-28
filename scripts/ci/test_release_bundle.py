@@ -12,7 +12,14 @@ GitHub に出ない。 Release の代わりに手元の dir（`--from-dir`）か
             道を出さない
     verify: 記録と同じ・記録と違う・物の数・下書き・状態・空の物・どこにも置かない（落ちても）
     stage:  写し・ノート・命令の案（--verify-tag）・往復（verify と fetch）・束の照らしに落ちる各形・記録の値・main の記録・
-            名前の重なりと特別な名前・限りと空の物・識別の確かめに落ちる・出力の dir・写す間の替わり・gh を流さない・道を出さない
+            名前の重なりと特別な名前・限りと空の物・識別の確かめに落ちる・出力の dir・写す間の替わり・gh を流さない・道を出さない・
+            切り離す形と resume への案内（#728）
+    resume: そろった下書き（公開の案）・足りない物がある下書き（足りない物だけを載せる案。 物の無い下書きも）・下書きが無い・
+            同じタグの下書きが 2 つ・公開した物がある（下書きかが分からない物も）・stage の形でない下書き・載せ終えていない物・
+            写しに無い物・大きさの違い・digest の違いと読めない digest（digest の無い物は大きさだけ）・同じ写しの物が 2 つ・
+            GitHub の名前で重なる写し・stage の形でない写し（Release を読まない）・読む gh だけ・読めない一覧（#728）。
+            gh は偽の `subprocess.run` で差し替え、 本物の GitHub に要求を送らない。 切り離す形は、 引数を書き出すだけの偽の
+            gh を手元で流して、 ログに出力と終わりの行が書き足されることを確かめる
 """
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +50,7 @@ import release_bundle as rb  # noqa: E402
 mv = rb.mv
 FAKE_ID = "zzfakecaseidentifier"  # 案件の名前の代わり（実在しない語）
 IA, PDM = "gdm_inspection_engine", "gdm_inspection"
+REPO_IA = "MirumeAI/GDM-inspection-engine"
 TAG = "v0.27.0"
 COMMIT = {IA: "1" * 40, PDM: "3" * 40}
 TAG_OBJECT = {IA: "2" * 40, PDM: "4" * 40}
@@ -1022,6 +1031,374 @@ class StageTest(Base):
         self.assertEqual(calls[1][3], "check")
         for c in calls:
             self.assertNotIn("gh", [Path(x).name for x in c])
+
+    def test_the_plan_has_a_detached_form_and_points_to_resume(self) -> None:
+        """命令の案（前で流す 1 行）のあとに、 同じ命令を端末から切り離してログに書き足す形と、 止まったら resume で続ける
+        案内を出す（#728）。"""
+        code, out = self.stage()
+        self.assertEqual(code, 0, out)
+        assert_detached(self, out, self.plan_of(out))
+        self.assertIn("resume で照らして続ける", out)
+
+
+def detached_line(out: str) -> str:
+    """出力の、 切り離す形の行（説明の行の次の行）。"""
+    lines = out.splitlines()
+    return lines[lines.index(next(x for x in lines if x.startswith("端末から切り離して流す形"))) + 1]
+
+
+def assert_detached(test: unittest.TestCase, out: str, plan: "list[str]") -> None:
+    """切り離す形が、 前で流す命令の案と同じ命令を setsid の新しい session で流し、 標準の入力を読まず、 出力の dir の中の
+    release.log に書き足す形か。"""
+    line = detached_line(out)
+    words = shlex.split(line)
+    test.assertEqual(words[:3], ["setsid", "sh", "-c"], line)
+    test.assertIn(f"; {shlex.join(plan)}; rc=$?;", words[3])
+    test.assertTrue(line.endswith(" >>release.log 2>&1 </dev/null &"), line)
+    test.assertEqual(line, rb.detached(shlex.join(plan)))
+
+
+class ResumeTest(Base):
+    """stage の命令が途中で止まった下書きの続きを、 Release を読むだけで照らす形（resume。 #728）。 gh は偽の
+    `subprocess.run` で差し替え、 Release の一覧（1 件ずつのページを続けた形）と下書きの物の一覧（2 つのページ）を返す。
+    本物の GitHub に要求を送らない。 下書きの物の名前は GitHub の名前（続く `.` を 1 つにした物）にする。"""
+
+    DRAFT = 7
+    GITKEEP = "configs.template/x/.gitkeep"     # 写した名前に続く `.` ができる物
+
+    def setUp(self) -> None:
+        super().setUp()
+        files = bundle_files(IA)
+        files[self.GITKEEP] = b"keep\n"
+        top = self.root / "bundle-resume"
+        top.mkdir()
+        make_bundle(top, IA, files=files)
+        self.out = self.root / f"{FAKE_ID}-out"
+        self.out.mkdir()
+        to_assets(top, self.out / "assets")
+        (self.out / "notes.md").write_text("notes\n", encoding="utf-8")
+        lines = rb.sums_lines((top / "SHA256SUMS").read_bytes())
+        self.names = ["SHA256SUMS", "release.json", *[rb.upload_name(rel) for _sha, rel in lines]]
+        self.keep = rb.upload_name(self.GITKEEP)
+        self.on_draft = [self.asset(n) for n in self.names]
+        # そのタグの下書きを頭に置く（最後のページだけを読むと見つからない）。 ほかのタグの公開した物と下書きも混ぜる
+        self.releases = [self.release(TAG, True), self.release("v0.26.0", False, 5), self.release("v0.28.0", True, 8)]
+        self.calls: "list[list[str]]" = []
+        self.fail_gh = False
+        self.raw: "str | None" = None
+
+    def asset(self, name: str, **over) -> dict:
+        path = self.out / "assets" / name
+        data = {"name": rb.github_name(name), "label": "", "size": path.stat().st_size, "state": "uploaded",
+                "digest": f"sha256:{sha(path.read_bytes())}"}
+        data.update(over)
+        return data
+
+    def release(self, tag: str, draft: object, rid: int = DRAFT, **over) -> dict:
+        data = {"id": rid, "tag_name": tag, "draft": draft, "prerelease": False, "name": f"Product Release {tag}",
+                "assets": []}
+        data.update(over)
+        return data
+
+    def fake_run(self, argv, **kw):
+        self.calls.append([str(x) for x in argv])
+        if self.fail_gh:
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
+        if argv[-1] == f"repos/{REPO_IA}/releases?per_page=100":
+            text = self.raw if self.raw is not None else "".join(json.dumps([r]) for r in self.releases)
+        elif argv[-1] == f"repos/{REPO_IA}/releases/{self.DRAFT}/assets?per_page=100":
+            half = len(self.on_draft) // 2
+            text = json.dumps(self.on_draft[:half]) + "\n" + json.dumps(self.on_draft[half:])
+        else:
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
+        return subprocess.CompletedProcess(argv, 0, text, "")
+
+    def resume(self, *extra: str, key: str = IA) -> "tuple[int, str]":
+        with mock.patch.object(rb.subprocess, "run", self.fake_run):
+            return run(["resume", "--core", key, "--tag", TAG, "--out", str(self.out), *extra])
+
+    def plan_of(self, out: str) -> "list[str]":
+        lines = out.splitlines()
+        return shlex.split(lines[lines.index(next(x for x in lines if x.startswith("命令の案"))) + 1])
+
+    def assert_stopped(self, code: int, out: str, why: str) -> None:
+        """止まった: 終了コード 1・理由の文・命令の案を出さない・道を出さない。"""
+        self.assertEqual(code, 1, out)
+        self.assertIn(why, out)
+        self.assertEqual([x for x in out.splitlines() if x.startswith(("命令の案", "端末から", "gh ", "setsid "))], [], out)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertNotIn(str(self.root), out)
+
+    def fresh(self, label: str) -> Path:
+        """出力の dir を写して、 写しを照らす先にする（壊す形ごとに）。"""
+        top = self.root / f"{FAKE_ID}-out-{label}"
+        shutil.copytree(self.root / f"{FAKE_ID}-out", top, symlinks=True)
+        self.out = top
+        return top / "assets"
+
+    def test_a_complete_draft_shows_only_the_publish_plan(self) -> None:
+        self.assertNotEqual(rb.github_name(self.keep), self.keep)          # GitHub の名前の替わる物を含む
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        n = len(self.names)
+        for line in (f"core={IA}", f"tag={TAG}", f"assets={n}", f"uploaded={n}", "missing=0", f"checked_by_digest={n}",
+                     "checked_by_size=0"):
+            self.assertIn(line, out.splitlines())
+        plan = self.plan_of(out)
+        self.assertEqual(plan, ["gh", "release", "edit", TAG, "--repo", REPO_IA, "--tag", TAG, "--verify-tag",
+                                "--draft=false"])
+        assert_detached(self, out, plan)
+        for word in ("--latest", "--clobber", "release upload", "delete"):
+            self.assertNotIn(word, out)
+        self.assertIn("公開した後に verify で照らす", out)
+        self.assertNotIn(FAKE_ID, out)
+        self.assertNotIn(str(self.root), out)
+
+    def test_only_the_missing_assets_are_uploaded(self) -> None:
+        present = self.names[:4]
+        self.assertIn(self.keep, present)
+        self.on_draft = [self.asset(n) for n in present]
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        missing = self.names[4:]
+        for line in (f"assets={len(self.names)}", f"uploaded={len(present)}", f"missing={len(missing)}"):
+            self.assertIn(line, out.splitlines())
+        plan = self.plan_of(out)
+        self.assertEqual(plan, ["gh", "release", "upload", TAG, "--repo", REPO_IA, *[f"assets/{x}" for x in missing]])
+        assert_detached(self, out, plan)
+        self.assertIn("もう一度 resume で照らす", out)
+        for word in ("--clobber", "--draft=false", "--latest", "delete"):
+            self.assertNotIn(word, out)
+        # 載っていない、 GitHub の名前の替わる物は、 写しの名前で載せる
+        self.on_draft = [self.asset(x) for x in self.names if x != self.keep]
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.plan_of(out)[6:], [f"assets/{self.keep}"])
+        # 物の無い下書き（作った直後に止まった形）は、 全部を stage の順で載せる
+        self.on_draft = []
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.plan_of(out)[6:], [f"assets/{x}" for x in self.names])
+        self.assertIn("uploaded=0", out.splitlines())
+
+    def test_no_draft_stops(self) -> None:
+        for releases in ([self.release("v0.26.0", False, 5), self.release("v0.28.0", True, 8)], []):
+            with self.subTest(releases=len(releases)):
+                self.releases = releases
+                code, out = self.resume()
+                self.assert_stopped(code, out, "同じタグの下書きが無い")
+
+    def test_two_drafts_of_the_tag_stop(self) -> None:
+        self.releases.append(self.release(TAG, True, 9))
+        code, out = self.resume()
+        self.assert_stopped(code, out, "同じタグの下書きが 2 個ある")
+        self.assertEqual(len(self.calls), 1)                                 # 物の一覧を読まない
+
+    def test_a_published_release_of_the_tag_stops(self) -> None:
+        for releases in ([self.release(TAG, False)], [self.release(TAG, True), self.release(TAG, False, 9)],
+                         [self.release(TAG, None)], [self.release(TAG, "true")]):
+            with self.subTest(draft=[r["draft"] for r in releases]):
+                self.releases = releases
+                code, out = self.resume()
+                self.assert_stopped(code, out, "公開した（か、 下書きかが分からない）Release が")
+
+    def test_the_draft_must_be_the_one_stage_made(self) -> None:
+        for over in ({"name": "Release"}, {"name": None}, {"prerelease": True}, {"prerelease": None}):
+            with self.subTest(over=over):
+                self.releases = [self.release(TAG, True, **over)]
+                code, out = self.resume()
+                self.assert_stopped(code, out, "stage の命令の案で作った形でない")
+
+    def test_an_asset_not_uploaded_stops(self) -> None:
+        for state in ("starter", "open", None):
+            with self.subTest(state=state):
+                self.on_draft = [self.asset(n) for n in self.names]
+                self.on_draft[3]["state"] = state
+                code, out = self.resume()
+                self.assert_stopped(code, out, "載せ終えた形（uploaded）でない物 1 個・写しに無い物 0 個")
+
+    def test_an_asset_not_in_the_copies_stops(self) -> None:
+        extra = dict(self.asset(self.names[3]), name="other-1.0-py3-none-any.whl")
+        upper = dict(self.asset("SHA256SUMS"), name="sha256sums")             # 大文字と小文字だけが違う名前も
+        for assets in ([*map(self.asset, self.names), extra], [*map(self.asset, self.names[1:]), upper],
+                       [*map(self.asset, self.names[1:]), dict(self.asset("SHA256SUMS"), name=None)]):
+            with self.subTest(names=[x["name"] for x in assets[-1:]]):
+                self.on_draft = assets
+                code, out = self.resume()
+                self.assert_stopped(code, out, "写しに無い物 1 個")
+
+    def test_a_size_that_differs_stops(self) -> None:
+        for size in (lambda s: s + 1, lambda s: s - 1, str, lambda s: None):
+            with self.subTest(size=size):
+                self.on_draft = [self.asset(n) for n in self.names]
+                self.on_draft[4]["size"] = size(self.on_draft[4]["size"])
+                code, out = self.resume()
+                self.assert_stopped(code, out, "大きさが写しと違う物 1 個")
+
+    def test_a_digest_that_differs_stops_and_a_missing_digest_checks_the_size(self) -> None:
+        for digest in ("sha256:" + "0" * 64, "sha256:" + sha(b"other"), "md5:" + "0" * 32,
+                       "sha256:" + sha((self.out / "assets" / self.names[5]).read_bytes()).upper(), 1, ""):
+            with self.subTest(digest=digest):
+                self.on_draft = [self.asset(n) for n in self.names]
+                self.on_draft[5]["digest"] = digest
+                code, out = self.resume()
+                self.assert_stopped(code, out, "digest が写しの sha256 と違う（か読めない）物 1 個")
+        self.on_draft = [self.asset(n) for n in self.names]
+        self.on_draft[5]["digest"] = None                                    # 前の物（digest を返さない）は大きさだけ
+        del self.on_draft[6]["digest"]
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        for line in (f"checked_by_digest={len(self.names) - 2}", "checked_by_size=2", "missing=0"):
+            self.assertIn(line, out.splitlines())
+
+    def test_the_same_copy_twice_stops(self) -> None:
+        self.on_draft = [*map(self.asset, self.names), dict(self.asset(self.keep), name=self.keep)]   # 写しの名前のままの物も
+        code, out = self.resume()
+        self.assert_stopped(code, out, "同じ写しの物 1 個")
+
+    def test_copies_that_github_would_name_the_same_stop_before_reading(self) -> None:
+        files = bundle_files(IA)
+        files.update({"d/.gitkeep": b"1\n", "d.gitkeep": b"2\n"})           # d..gitkeep と d.gitkeep
+        top = self.root / "bundle-clash"
+        top.mkdir()
+        make_bundle(top, IA, files=files)
+        self.out = self.root / f"{FAKE_ID}-clash"
+        self.out.mkdir()
+        to_assets(top, self.out / "assets")
+        self.on_draft = []
+        code, out = self.resume()
+        self.assert_stopped(code, out, "ほかの写しと重なる物が 1 個ある")
+        self.assertEqual(self.calls, [])
+
+    def test_copies_that_are_not_what_stage_made_stop_before_reading(self) -> None:
+        def alter(house: Path) -> None:
+            (house / self.names[4]).write_bytes(b"other bytes")
+
+        def extra(house: Path) -> None:
+            (house / "extra.whl").write_bytes(b"extra")
+
+        def drop(house: Path) -> None:
+            (house / self.names[4]).unlink()
+
+        def tag(house: Path) -> None:
+            data = json.loads((house / "release.json").read_text(encoding="utf-8"))
+            (house / "release.json").write_text(json.dumps(dict(data, tag="v0.27.1")), encoding="utf-8")
+
+        def sums(house: Path) -> None:
+            (house / "SHA256SUMS").write_bytes((house / "SHA256SUMS").read_bytes() + b"\n")
+
+        def empty(house: Path) -> None:
+            data = (house / "SHA256SUMS").read_text(encoding="utf-8").replace(
+                sha((house / self.names[4]).read_bytes()), sha(b""))
+            (house / self.names[4]).write_bytes(b"")
+            (house / "SHA256SUMS").write_text(data, encoding="utf-8")
+            rec = json.loads((house / "release.json").read_text(encoding="utf-8"))
+            rec["sha256sums_sha256"] = sha(data.encode())
+            (house / "release.json").write_text(json.dumps(rec), encoding="utf-8")
+
+        def link_house(house: Path) -> None:
+            shutil.move(str(house), str(house.parent / "real"))
+            house.symlink_to(house.parent / "real")
+
+        def link_copy(house: Path) -> None:
+            (house / self.names[4]).unlink()
+            (house / self.names[4]).symlink_to(house / self.names[5])
+
+        def no_house(house: Path) -> None:
+            shutil.rmtree(house)
+
+        for label, edit, why in (("alter", alter, "sha256 が SHA256SUMS と違う物 1 個"),
+                                 ("extra", extra, "足りない物 0 個・余る物 1 個"),
+                                 ("drop", drop, "足りない物 1 個・余る物 0 個"),
+                                 ("tag", tag, "release.json のタグが、 照らすタグと違う"),
+                                 ("sums", sums, "release.json の sha256sums_sha256・files と合わない"),
+                                 ("empty", empty, "空か限りの大きさ"),
+                                 ("link-house", link_house, "stage の出力の dir でない"),
+                                 ("link-copy", link_copy, "出力の dir の写しに、 普通のファイルでない物"),
+                                 ("no-house", no_house, "stage の出力の dir でない")):
+            with self.subTest(label=label):
+                house = self.fresh(label)
+                edit(house)
+                self.calls = []
+                code, out = self.resume()
+                self.assert_stopped(code, out, why)
+                self.assertEqual(self.calls, [])                              # Release を読まない
+
+    def test_it_runs_only_the_reading_gh_api(self) -> None:
+        code, out = self.resume("--gh", "gh-x")
+        self.assertEqual(code, 0, out)
+        listed = f"repos/{REPO_IA}/releases"
+        self.assertEqual(self.calls, [["gh-x", "api", "--paginate", f"{listed}?per_page=100"],
+                                      ["gh-x", "api", "--paginate", f"{listed}/{self.DRAFT}/assets?per_page=100"]])
+        self.on_draft = self.on_draft[:2]
+        self.calls = []
+        code, out = self.resume()
+        self.assertEqual(code, 0, out)
+        writes = {"release", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+        for c in self.calls:
+            self.assertEqual(c[:3], ["gh", "api", "--paginate"])
+            self.assertEqual(writes & set(c), set(), c)
+        # 判定側は自分の Repository を読む（偽の一覧には無いので、 読めずに止まる）
+        self.calls = []
+        code, out = self.resume(key=PDM)
+        self.assert_stopped(code, out, "読めない")
+        self.assertEqual(self.calls,
+                         [["gh", "api", "--paginate", "repos/MirumeAI/GDM-inspection/releases?per_page=100"]])
+
+    def test_unreadable_lists_stop(self) -> None:
+        self.fail_gh = True
+        code, out = self.resume()
+        self.assert_stopped(code, out, "Release の一覧を読めない")
+        self.fail_gh = False
+        for raw, why in (("not json", "形が読めない"), ('{"message": "x"}', "配列でないページ"),
+                         ("[1]", "Release の一覧の形が読めない"), ("[][", "形が読めない")):
+            with self.subTest(raw=raw):
+                self.raw = raw
+                code, out = self.resume()
+                self.assert_stopped(code, out, why)
+        self.raw = None
+        self.on_draft = ["x"]
+        code, out = self.resume()
+        self.assert_stopped(code, out, "下書きの物の一覧の形が読めない")
+
+
+@unittest.skipUnless(shutil.which("setsid") and shutil.which("sh") and shutil.which("bash"), "setsid が無い")
+class DetachedTest(unittest.TestCase):
+    """切り離す形が、 流した端末を待たずに戻り、 命令の出力と、 始めと終わり（終了コード）の行を、 流した dir の中のログに
+    書き足すこと（#728）。 gh は引数を書き出すだけの偽の命令（PATH の頭に置く）で、 GitHub に出ない。 名前に空白と `'` の
+    ある物で、 引用が崩れないことも確かめる。"""
+
+    def run_detached(self, code: int) -> "list[str]":
+        with tempfile.TemporaryDirectory() as td:
+            top = Path(td)
+            bin_dir = top / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "gh"
+            fake.write_text(f'#!/bin/sh\necho "args: $*"\nexit {code}\n', encoding="utf-8")
+            fake.chmod(0o755)
+            work = top / "out"
+            work.mkdir()
+            line = rb.detached(rb.upload_plan(IA, TAG, ["a b.whl", "c'd.whl"]))
+            env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            r = subprocess.run(["bash", "-c", line], cwd=work, env=env, capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            log = work / "release.log"
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = log.read_text(encoding="utf-8") if log.exists() else ""
+                if "== 終わり" in text:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.1)                         # 終わりの行の後の exit を待つ
+            return text.splitlines()
+
+    def test_it_writes_the_output_and_the_exit_code_to_the_log(self) -> None:
+        self.assertEqual(self.run_detached(0), [
+            "== 始め（gh release upload）", f"args: release upload {TAG} --repo {REPO_IA} assets/a b.whl assets/c'd.whl",
+            "== 終わり（終了コード 0）"])
+        self.assertEqual(self.run_detached(3)[-1], "== 終わり（終了コード 3）")
 
 
 class PinsTest(Base):

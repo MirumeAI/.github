@@ -101,7 +101,8 @@
   ・置いた束から Release に載せる写しを作る道具（`release_bundle.py stage`。 #684。 development-docs#621 の 621-4-a・621-5-a・
     621-6-a・621-7-a）の守りを壊す行: 記録が Core の main の木の記録と同じで記録の dir の中にあること・束の SHA256SUMS の
     sha256 と行の数を記録と照らし、 照らす間の替わりと載った物を持たない dir を断ること・release.json の値と本体の wheel の行・
-    写した名前の重なり（大文字と小文字を区別せずに）と SHA256SUMS・release.json と同じ名前・数と大きさの限りと空の物・
+    写した名前の重なりと SHA256SUMS・release.json と同じ名前（大文字と小文字を区別せずに、 GitHub が続く `.` を 1 つにした
+    名前でも。 #729）・数と大きさの限りと空の物・
     識別の確かめの `OK:` の行・命令の案の --verify-tag・既にある出力の dir と束の中の出力の dir を断ること・写しとノートの権限・
     リンクに替わった物と写した物の sha256 を照らし直すこと・落ちたら出力の dir を残さないこと
   ・作る命令が途中で止まった下書きの続きを照らす子の命令（`release_bundle.py resume`。 #728。 development-docs#1448 の 2-a・
@@ -2540,19 +2541,31 @@ MUTATIONS = [
      'scripts.ci.test_release_bundle.StageTest.test_the_wheel_line_must_have_the_wheel_sha256'),
     ("載せる写しの道具（#684）: 写した名前が SHA256SUMS か release.json と同じになる物を数えない",
      "scripts/ci/release_bundle.py",
-     '        if name.lower() in SPECIAL_LOWER:\n            special += 1\n',
+     '        if folded in SPECIAL_LOWER:\n            special += 1\n',
      '        if False:\n            special += 1\n',
      'scripts.ci.test_release_bundle.StageTest.test_names_that_clash_or_match_the_special_names_make_nothing'),
     ("載せる写しの道具（#684）: 写した名前の重なりを数えない",
      "scripts/ci/release_bundle.py",
-     '        elif name.lower() in seen:\n',
+     '        elif folded in seen:\n',
      '        elif False:\n',
      'scripts.ci.test_release_bundle.StageTest.test_names_that_clash_or_match_the_special_names_make_nothing'),
     ("載せる写しの道具（#684）: 写した名前の重なりを、 大文字と小文字を区別して数える",
      "scripts/ci/release_bundle.py",
-     '        seen.add(name.lower())\n',
-     '        seen.add(name)\n',
+     '        folded = github_name(name).lower()\n',
+     '        folded = github_name(name)\n',
      'scripts.ci.test_release_bundle.StageTest.test_names_that_clash_or_match_the_special_names_make_nothing'),
+    ("載せる写しの道具（#729）: 写した名前の重なりと SHA256SUMS・release.json との重なりを、 GitHub が続く `.` を 1 つにした"
+     "名前で数えない（写した名前の小文字だけで数える）",
+     "scripts/ci/release_bundle.py",
+     '        folded = github_name(name).lower()\n',
+     '        folded = name.lower()\n',
+     'scripts.ci.test_release_bundle.StageTest.test_names_that_github_would_make_the_same_make_nothing'
+     ' scripts.ci.test_release_bundle.ResumeTest.test_copies_that_github_would_name_the_same_stop_before_reading'),
+    ("載せる写しの道具（#729）: SHA256SUMS・release.json との重なりだけを、 GitHub の名前で数えない",
+     "scripts/ci/release_bundle.py",
+     '        if folded in SPECIAL_LOWER:\n',
+     '        if name.lower() in SPECIAL_LOWER:\n',
+     'scripts.ci.test_release_bundle.StageTest.test_names_that_github_would_make_the_same_make_nothing'),
     ("載せる写しの道具（#684）: 載せる物の数の限りを照らさない",
      "scripts/ci/release_bundle.py",
      '    if len(rows) > MAX_COUNT:\n',
@@ -2701,7 +2714,7 @@ MUTATIONS = [
      "scripts/ci/release_bundle.py",
      '            if folded.setdefault(key.lower(), i) != i:\n',
      '            if False:\n',
-     'scripts.ci.test_release_bundle.ResumeTest.test_copies_that_github_would_name_the_same_stop_before_reading'),
+     'scripts.ci.test_release_bundle.ResumeTest.test_the_index_refuses_copies_that_github_would_name_the_same'),
     ("下書きの続き（#728）: 公開の案に --verify-tag を入れない（remote にタグが無くても公開しうる）",
      "scripts/ci/release_bundle.py",
      '"--tag", tag, "--verify-tag",\n',

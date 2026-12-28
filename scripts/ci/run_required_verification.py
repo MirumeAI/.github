@@ -47,6 +47,31 @@ merge の前提は、 **PR で動く workflow の段そのものを、 merge す
     `MIRUME_RV_SLOTS`、 まだ待っていることを出す間隔（秒）は `MIRUME_RV_WAIT_REPORT` で変えられる（試験用。
     置き場と枠の数を変えると、 ほかの検査と重なる。 枠の数と間隔が 1 以上の数でないときは、 `--list` でも
     1 行で止める）
+  ・**機械の全部の利用者が分け合う置き場（環境変数 `MIRUME_SHARED_DIR`）を渡すと、 枠を機械の全部の利用者で分け合う**
+    （#726。 MirumeAI/development-docs#1449 の決定 E-3-a。 開発の機械を複数の利用者で使うと、 利用者ごとの錠では機械全体で
+    枠を超えて重なる）。 順番のロック・番号札・枠の錠を、 置き場の下に道具が作る `rv-locks/`（sticky・setgid・群が読み書き
+    の 3770。 錠のファイルは群が読み書きの 660）に置き、 同じ Repository のロックは今までどおり利用者ごとの置き場に置く（名前の
+    hash から、 流した Repository を群のほかの利用者に照らさせない）。 手元の試験の枠の道具（`rv_slot.py`）も同じ置き場を使う。
+    渡さなければ（利用者が 1 人の機械・GitHub Actions）、 今までどおり利用者ごと。 渡すのは人（各コンテナの環境。 既定の道は
+    決め打ちしない）で、 置き場は人が作る。
+      ・使う置き場は、 絶対の道で、 道にリンクが無く、 dir で、 持ち主が root かこの利用者で、 群が書けて setgid（例 2775。
+        sticky の 3775 も使う）で、 others が書けず、 この利用者がその群に入っている物だけ。 上の dir は、 どれも持ち主が root か
+        この利用者で、 others が書けない（sticky なら書けてもよい）物だけ。 下の `rv-locks/` は、 symlink を辿らずに開き、 群が
+        置き場の群で、 setgid で群が読み書きでき、 others が書けない物だけを使う（作った物だけ 3770 にし、 既にある物の権限は
+        変えない）。 錠のファイルは、 symlink・hard link・群の違う物を使わず、 この利用者の物だけを 660 にする（ほかの利用者の
+        物の権限は変えない）。 ほかの利用者が作った直後で権限を決める前の物は、 2 秒まで見直す。 既にある錠のファイルは
+        O_CREAT を付けずに開く（sticky の dir のほかの利用者のファイルを O_CREAT で開くと、 Linux の protected_regular が断る）。
+        **使えない形なら、 利用者ごとに戻さずに、 何も流さずに止める**（終了コード 2。 道は出さない）
+      ・錠の記録は群のほかの利用者も読み書きできるので、 利用者の番号・process の番号・始めた時刻だけを書き、 Repository・
+        head・道を書かない。 待つ間の知らせと枠の行には、 **ほかの利用者の検査は「ほかの利用者の検査」と使っている枠の数だけ**
+        を出す（process の番号と時刻は、 同じ利用者の物だけ）
+      ・**錠の生死は flock だけで読む**（道具が終われば OS が外す。 コンテナをまたいでも、 同じ file system の同じファイルなら
+        効く）。 記録と番号札の名前の process の番号は読まない（ほかの利用者の process は別のコンテナの番号の並びにあり、
+        `kill -0` の答え〔EPERM・ESRCH・成功〕は生死を表さない）。 どの錠の記録の process にも合図を送らない。 ほかの
+        利用者の持ち主のいない番号札は、 試した物と名前の先が同じときだけ消し、 sticky の dir で消せないときは残して数えない
+      ・群のほかの利用者が錠のファイルや dir を消す・替えると、 枠を超えて重なるか、 錠を取れずに止まる（何も流さない）
+        だけで、 流している処理は止まらない（合図を送らない）。 作業の場所と同じ Repository のロックは利用者ごとの置き場に
+        あり、 触れない
   ・`needs` を満たした job は、 `--jobs` まで同時に流す（GitHub も、 待ち合わせの無い job は
     別の機械で同時に流す。 1 つずつ流すと、 変異の表を分けた job の時間が足し算になった。 #149）。
     `--jobs` を渡さないときは、 この機械に合わせて決める（#219）: 使える CPU の数 − 2 と、 空きメモリ
@@ -281,6 +306,21 @@ SLOT_PREFIX = "required-verification-slot-"
 #: 本人だけが読める dir（0700）でなければ使わない（Repository ごとの錠の名前の hash から、 流した Repository を
 #: ほかの人に照らさせない）
 SLOT_DIR = "rv-locks"
+#: 機械の全部の利用者が分け合う置き場を渡す環境変数（#726。 MirumeAI/development-docs#1449 の決定 E-3-a）。 渡すと、 順番の
+#: ロック・番号札・枠の錠を、 その下に道具が作る `rv-locks/` に置き、 機械の全部の利用者の検査と手元の試験（`rv_slot.py`）が
+#: 同じ枠を分け合う。 同じ Repository のロックは、 今までどおり利用者ごとの置き場（`mirumeai/rv-locks/`）に置く。 渡さなければ
+#: 今までどおり利用者ごと。 渡した置き場が分け合う形（`_shared_root_problem`）でなければ、 利用者ごとに戻さずに止める
+#: （戻すと、 機械全体で枠を超えて重なる）。 検査の段の process には渡さない（`_PASS_ENV` に入れない）
+SHARED_ENV = "MIRUME_SHARED_DIR"
+#: 分け合う置き場の下に道具が作る錠の dir の権限（sticky・setgid・群が読み書き・others なし）。 sticky なので、 群のほかの
+#: 利用者の錠のファイルを、 その持ち主と dir の持ち主のほかは消せず、 名前を替えられない（置き場の sticky の有無によらない）
+SHARED_POOL_MODE = 0o3770
+#: 分け合う置き場の錠のファイルの権限（群が読み書き。 others なし）
+SHARED_FILE_MODE = 0o660
+#: ほかの利用者が作った直後（権限を決める前）の錠の dir とファイルを見たとき、 見直しを待つ長さ（秒）
+SHARED_SETTLE = 2.0
+#: ほかの利用者の検査を、 待つ間の知らせと枠の行に出す形（名前・道・中身・process の番号を出さない。 数だけを添える）
+OTHER_USERS = "ほかの利用者の検査"
 SLOTS_ENV = "MIRUME_RV_SLOTS"
 #: 順番のロックのファイルの名前（#358）
 QUEUE_NAME = "required-verification-queue.lock"
@@ -1485,6 +1525,94 @@ def _lock_base() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mirumeai"
 
 
+def _uid() -> int:
+    """この利用者の番号（錠の持ち主の見分け。 #726。 試験は、 別の利用者に見せるときに差し替える）。"""
+    return os.geteuid()
+
+
+def _shared_root() -> "str | None":
+    """機械の全部の利用者が分け合う置き場（環境変数 SHARED_ENV。 #726）。 渡していない・空なら None（利用者ごと）。"""
+    return os.environ.get(SHARED_ENV) or None
+
+
+def _shared_dir_problem(st: os.stat_result) -> "str | None":
+    """分け合う置き場の dir そのものの stat（lstat・開いた fd の fstat）が使えない理由。 使えるなら None（#726）。
+
+    dir で（symlink でない）、 持ち主が root かこの利用者で、 others が書けず、 群が書けて setgid（中に作る物の群を置き場の
+    群に揃える）で、 この利用者がその群に入っている物だけを使う。 sticky（例 3775）は有っても無くてもよい（錠は、 道具が
+    sticky で作る下の dir に置く）。"""
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return "が dir ではありません（リンクの先は使いません）"
+    if st.st_uid not in (0, _uid()):
+        return "の持ち主が、 root でもこの利用者でもありません"
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & stat.S_IWOTH:
+        return "に others が書けます"
+    if mode & 0o030 != 0o030 or not mode & stat.S_ISGID:
+        return "が、 群が書けて setgid の dir（例 2775）ではありません"
+    if st.st_gid != os.getegid() and st.st_gid not in os.getgroups():
+        return "の群に、 この利用者が入っていません"
+    return None
+
+
+def _shared_root_problem(raw: str) -> "str | None":
+    """分け合う置き場（SHARED_ENV の値 raw）が使えない理由。 使えるなら None（#726）。 権限は変えず、 道は出さない。
+
+    絶対の道で、 道にリンクが無く（リンクをたどった道を渡す）、 `_shared_dir_problem` を通る物だけを使う。 上の dir は、
+    どれも持ち主が root かこの利用者で、 others が書けない（sticky なら書けてもよい）物だけ（ほかの人が置き場の名前を
+    替えられない）。 上の dir に群が書けるときは使う（置き場そのものも群が書ける。 群の利用者は同じ扱い）。"""
+    if not os.path.isabs(raw):
+        return "が絶対の道ではありません"
+    path = os.path.normpath(raw)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "がありません（人が作る置き場です）"
+    except OSError as e:
+        return f"を確かめられません（{_show(e.strerror or e)}）"
+    if os.path.realpath(path) != path:
+        return "の道にリンクがあります（リンクをたどった道を渡してください）"
+    why = _shared_dir_problem(st)
+    if why:
+        return why
+    for up in Path(path).parents:
+        try:
+            ust = os.lstat(up)
+        except OSError as e:
+            return f"の上の dir を確かめられません（{_show(e.strerror or e)}）"
+        umode = stat.S_IMODE(ust.st_mode)
+        if ust.st_uid not in (0, _uid()):
+            return "の上の dir の持ち主が、 root でもこの利用者でもありません（ほかの人が置き場の名前を替えられます）"
+        if umode & stat.S_IWOTH and not umode & stat.S_ISVTX:
+            return "の上の dir に others が書けます（sticky でないので、 ほかの人が置き場の名前を替えられます）"
+    return None
+
+
+def _lock_place_words(repo: bool = True) -> str:
+    """錠を取れないときに出す、 錠の置き場の言い方（道は出さない。 #726）。 repo なら同じ Repository のロックの置き場も入れる。"""
+    own = f"利用者の cache の下の mirumeai/{SLOT_DIR}/"
+    if _shared_root() is None:
+        return own
+    return f"{SHARED_ENV} の下の {SLOT_DIR}/" + (f" と、 {own}" if repo else "")
+
+
+def _share_label() -> str:
+    """枠を取ったときの行の頭（#726）。 利用者ごとの置き場なら今までどおり。"""
+    return "同じ利用者の検査で分け合う枠" if _shared_root() is None else "この機械の全部の利用者の検査で分け合う枠"
+
+
+def _others_kind() -> str:
+    """順番と枠を待つ間の知らせの、 何を待つかの言い方（#726）。 利用者ごとの置き場なら今までどおり。"""
+    return "同じ利用者の別の検査" if _shared_root() is None else "この機械の別の検査"
+
+
+def _users_note(state: dict) -> str:
+    """枠の行に添える、 ほかの利用者の検査が使っている枠の数（数だけ。 #726）。 利用者ごとの置き場なら添えない。"""
+    if _shared_root() is None:
+        return ""
+    return f"〔うち{OTHER_USERS} {state.get('other_users', 0)}〕"
+
+
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 
 
@@ -1519,8 +1647,15 @@ def _holder(fd: int, own: str) -> str:
     head = d.get("head")
     started = d.get("started")
     pid = d.get("pid")
-    parts = [_holder_repo(repo, own) if isinstance(repo, str) and repo else "Repository は不明"]
-    parts.append(f"head {head[:12]}" if isinstance(head, str) and _HEX40.fullmatch(head) else "head は不明")
+    if "uid" in d:
+        # 分け合う置き場の記録（`_shared_record`。 #726）。 **ほかの利用者の物は、 名前・道・中身・process の番号を出さない**
+        # （記録は群のほかの利用者も書き換えられる。 process の番号は、 その利用者のコンテナの中の番号で、 ここでは意味が無い）
+        if not _is_mine(d):
+            return OTHER_USERS
+        parts = ["この利用者の別の検査か手元の試験"]
+    else:
+        parts = [_holder_repo(repo, own) if isinstance(repo, str) and repo else "Repository は不明"]
+        parts.append(f"head {head[:12]}" if isinstance(head, str) and _HEX40.fullmatch(head) else "head は不明")
     parts.append(f"{started} に始めた" if isinstance(started, str)
                  and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", started) else "始めた時刻は不明")
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
@@ -1535,6 +1670,10 @@ def _open_lock(state: dict, path: Path) -> int:
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
     # 錠は、 照らした dir の fd から開く（照らした後に名前の先を差し替えられても、 照らした dir を使う。 #365。 #358 の
     # Reviewer B）。 **錠の置き場の外の道は開かない**（照らしの弱い開き方を残さない。 #371 の Reviewer B）
+    if _shared_root() is not None and path.parent == _pool_dir_path():
+        fd = _open_shared_lock(state, path.name)        # 分け合う置き場の錠（#726）
+        state.setdefault("locks", []).append({"fd": fd, "held": False, "path": path, "shared": True})
+        return fd
     if path.parent != _slot_dir_path():
         raise OSError(f"錠は mirumeai/{SLOT_DIR} の下にだけ置きます")
     fd = os.open(path.name, flags, 0o600, dir_fd=_slot_dir_fd(state))
@@ -1547,13 +1686,28 @@ def _open_lock(state: dict, path: Path) -> int:
     return fd
 
 
+def _shared_record(info: dict) -> dict:
+    """分け合う置き場の錠に書く持ち主の記録（#726）。 **群のほかの利用者も読めるので、 Repository・head・道を書かない。**
+    利用者の番号（持ち主の見分け）・process の番号・始めた時刻だけ（process の番号と時刻は、 同じ利用者にだけ出す）。"""
+    return {"uid": _uid(), "pid": info.get("pid"), "started": info.get("started")}
+
+
+def _is_mine(record: dict) -> bool:
+    """分け合う置き場の記録が、 この利用者の物か（#726。 記録の利用者の番号で見る。 読めない形はほかの利用者の物）。"""
+    uid = record.get("uid")
+    return isinstance(uid, int) and not isinstance(uid, bool) and uid == _uid()
+
+
 def _hold(state: dict, fd: int, info: dict) -> None:
-    """取ったロックに持ち主の記録を書く。"""
+    """取ったロックに持ち主の記録を書く（分け合う置き場の錠には `_shared_record` の形で。 #726）。"""
+    shared = False
     for e in state.get("locks", []):
         if e["fd"] == fd:
             e["held"] = True
+            shared = e.get("shared", False)
+    record = _shared_record(info) if shared else info
     os.ftruncate(fd, 0)
-    os.pwrite(fd, json.dumps(info, ensure_ascii=False).encode("utf-8", "backslashreplace"), 0)
+    os.pwrite(fd, json.dumps(record, ensure_ascii=False).encode("utf-8", "backslashreplace"), 0)
 
 
 def _try(fd: int) -> bool:
@@ -1613,8 +1767,134 @@ def _slot_dir_fd(state: dict) -> int:
     return fd
 
 
+def _pool_dir_path() -> Path:
+    """順番のロック・番号札・枠の錠の dir（#726）。 分け合う置き場（SHARED_ENV）があれば、 その下の `rv-locks/`。 無ければ
+    利用者ごとの錠の dir（`_slot_dir_path`。 今までどおり）。"""
+    raw = _shared_root()
+    return Path(os.path.normpath(raw)) / SLOT_DIR if raw is not None else _slot_dir_path()
+
+
+def _pool_dir() -> Path:
+    """`_pool_dir_path` の dir。 利用者ごとの置き場なら、 今までどおり作って照らす（`_slot_dir`）。 分け合う置き場の dir は、
+    錠を開くときに `_pool_dir_fd` が作って照らす（#726）。"""
+    return _slot_dir() if _shared_root() is None else _pool_dir_path()
+
+
+def _pool_problem(st: os.stat_result, gid: int) -> "tuple[str, bool] | None":
+    """分け合う置き場の下の錠の dir の fstat が使えない理由と、 見直しを待つか（ほかの検査が作った直後で、 権限を決める前の
+    見込み）。 使えるなら None（#726）。 dir で、 群が置き場の群で、 setgid で群が読み書きでき、 others が書けない物だけを
+    使う（sticky は道具が作るときに付ける。 既にある物に無くても使う）。"""
+    if not stat.S_ISDIR(st.st_mode):
+        return "が dir ではありません（リンクの先は使いません）", False
+    mode = stat.S_IMODE(st.st_mode)
+    if st.st_gid != gid:
+        return "の群が、 置き場の群と違います", False
+    if mode & stat.S_IWOTH:
+        return "に others が書けます", False
+    if mode & 0o2070 != 0o2070:
+        return "が、 群が読み書きできる setgid の dir ではありません", True
+    return None
+
+
+def _pool_dir_fd(state: dict) -> int:
+    """順番・番号札・枠の錠の dir を開いた fd（#726）。 分け合う置き場が無ければ、 利用者ごとの錠の dir（`_slot_dir_fd`）。
+
+    分け合う置き場があれば、 置き場を照らし（`_shared_root_problem`。 使えなければ利用者ごとに戻さずに OSError）、
+    symlink を辿らずに開いた置き場の fd の下の `rv-locks/` を 1 度だけ開いて（無ければ作り、 作った物だけ SHARED_POOL_MODE
+    にする。 既にある物の権限は変えない）、 開いた物を照らして `state["pool_fd"]` に置く（群を `state["pool_gid"]` に）。
+    ほかの検査が作った直後で権限を決める前の dir は、 SHARED_SETTLE 秒まで見直す。"""
+    raw = _shared_root()
+    if raw is None:
+        return _slot_dir_fd(state)
+    fd = state.get("pool_fd")
+    if fd is not None:
+        return fd
+    why = _shared_root_problem(raw)
+    if why:
+        raise OSError(f"{SHARED_ENV} の置き場{why}（権限は変えません）")
+    rfd = os.open(os.path.normpath(raw), _DIR_FLAGS)
+    try:
+        rst = os.fstat(rfd)
+        why = _shared_dir_problem(rst)              # 照らした後に名前の先を差し替えられても、 開いた物を照らす
+        if why:
+            raise OSError(f"{SHARED_ENV} の置き場{why}（権限は変えません）")
+        made = False
+        try:
+            os.mkdir(SLOT_DIR, 0o770, dir_fd=rfd)   # 群は置き場の setgid で揃う
+            made = True
+        except FileExistsError:
+            pass
+        end = time.monotonic() + SHARED_SETTLE
+        while True:
+            try:
+                fd = os.open(SLOT_DIR, _DIR_FLAGS, dir_fd=rfd)
+            except OSError as e:                    # symlink（ELOOP）・dir でない物など
+                raise OSError(f"{SHARED_ENV} の下の {SLOT_DIR}/ を開けません（リンクの先は使いません。"
+                              f" {_show(e.strerror or e)}）") from None
+            st = os.fstat(fd)
+            if made and st.st_uid == _uid() and stat.S_IMODE(st.st_mode) != SHARED_POOL_MODE:
+                os.fchmod(fd, SHARED_POOL_MODE)     # umask によらない（作った物だけ）
+                st = os.fstat(fd)
+            bad = _pool_problem(st, rst.st_gid)
+            if bad is None:
+                state["pool_fd"], state["pool_gid"] = fd, st.st_gid
+                return fd
+            os.close(fd)
+            if not bad[1] or time.monotonic() >= end:
+                raise OSError(f"{SHARED_ENV} の下の {SLOT_DIR}/ {bad[0]}（権限は変えません）")
+            time.sleep(0.05)
+    finally:
+        os.close(rfd)
+
+
+def _open_shared_lock(state: dict, name: str) -> int:
+    """分け合う置き場の錠のファイル name を、 照らした錠の dir の fd から開く（#726）。
+
+    symlink は辿らず、 普通のファイルで、 ほかの名前とつながっておらず（hard link でない）、 群が錠の dir の群の物だけを
+    使う（置いた symlink・hard link の先のファイルを切り詰めない）。 この利用者の物は SHARED_FILE_MODE にし、 **ほかの利用者の
+    物の権限は変えない**（群が読み書きできて others が書けない物だけを使う）。 既にある物は O_CREAT を付けずに開き、 無ければ
+    O_EXCL で作る（sticky の dir で、 ほかの利用者のファイルを O_CREAT で開くと、 Linux の protected_regular が断る）。
+    ほかの利用者が作った直後で権限を決める前の物は、 SHARED_SETTLE 秒まで見直す。"""
+    dfd = _pool_dir_fd(state)
+    gid = state["pool_gid"]
+    flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
+    end = time.monotonic() + SHARED_SETTLE
+    while True:
+        why, fd = "を開けません（同じ時にほかの検査が作り直した見込み）", None
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=dfd)
+            except FileNotFoundError:
+                fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, SHARED_FILE_MODE, dir_fd=dfd)
+        except FileExistsError:
+            pass                                        # 同じ時にほかの検査が作った（次の回で開く）
+        except PermissionError:
+            why = "を、 群で読み書きできません"
+        if fd is not None:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_gid != gid:
+                os.close(fd)
+                raise OSError(f"{SHARED_ENV} の下の錠のファイルが、 錠の dir の群の普通のファイル（ほかの名前とつながって"
+                              "いない物）ではありません")
+            mode = stat.S_IMODE(st.st_mode)
+            if st.st_uid == _uid():
+                if mode != SHARED_FILE_MODE:
+                    os.fchmod(fd, SHARED_FILE_MODE)
+                return fd
+            if mode & 0o062 == 0o060:
+                return fd
+            os.close(fd)
+            why = "の権限が、 群で読み書きできて others が書けない形ではありません"
+        if time.monotonic() >= end:
+            raise OSError(f"{SHARED_ENV} の下のほかの利用者の錠のファイル{why}（権限は変えません。 持ち主か人が"
+                          f" {SHARED_FILE_MODE:o} にしてください）")
+        time.sleep(0.05)
+
+
 def _repo_lock_path(slug: str) -> Path:
-    """同じ Repository の検査を重ねないロック（#358）。 名前は Repository の名前の hash（名前を置き場に出さない）。"""
+    """同じ Repository の検査を重ねないロック（#358）。 名前は Repository の名前の hash（名前を置き場に出さない）。
+    **分け合う置き場があっても、 利用者ごとの置き場に置く**（#726。 群のほかの利用者に、 名前の hash から流した Repository を
+    照らさせない。 別の利用者の検査は別のコンテナの process の組で、 印で数える process は重ならない）。"""
     return _slot_dir() / f"{REPO_PREFIX}{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:16]}.lock"
 
 
@@ -1682,7 +1962,7 @@ def _wait_end(state: dict, w: dict) -> None:
 
 
 def _slot_path(i: int) -> Path:
-    return _slot_dir() / f"{SLOT_PREFIX}{i}.lock"
+    return _pool_dir() / f"{SLOT_PREFIX}{i}.lock"
 
 
 def _held_slots(state: dict) -> list:
@@ -1690,10 +1970,12 @@ def _held_slots(state: dict) -> list:
 
 
 def _grab_free_slots(state: dict, info: dict, want: int) -> tuple:
-    """空いている枠を、 持っている枠と合わせて want まで取る。 (持っている枠の数, ほかの検査が使っている枠の数)。"""
+    """空いている枠を、 持っている枠と合わせて want まで取る。 (持っている枠の数, ほかの検査が使っている枠の数)。
+    分け合う置き場では、 そのうちほかの利用者の検査が使っている枠の数を `state["other_users"]` に置く（記録の利用者の番号で
+    数える。 数だけを出す。 #726）。"""
     total = _slot_total()
     held = {e["path"].name for e in _held_slots(state)}
-    others = 0
+    others = users = 0
     for i in range(total):
         path = _slot_path(i)
         if path.name in held:
@@ -1707,8 +1989,20 @@ def _grab_free_slots(state: dict, info: dict, want: int) -> tuple:
             fcntl.flock(fd, fcntl.LOCK_UN)
         else:
             others += 1
+            users += _held_by_other_user(fd)
         _drop(state, fd)
+    state["other_users"] = users
     return len(held), others
+
+
+def _held_by_other_user(fd: int) -> bool:
+    """持たれている錠の記録が、 分け合う置き場のほかの利用者の物か（#726。 記録を書く前の空の物・利用者ごとの置き場の記録は
+    数えない）。 中身は数えるだけで、 出さない。"""
+    try:
+        d = json.loads(os.pread(fd, 4096, 0).decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(d, dict) and "uid" in d and not _is_mine(d)
 
 
 def _others_using(state: dict) -> "int | None":
@@ -1746,7 +2040,7 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool, exact: bool = Fa
     足りなければ None（取った分は呼ぶ側が返す）。"""
     total = _slot_total()
     need = max(1, min(need, total))
-    w = _wait_start(state, "同じ利用者の別の検査")
+    w = _wait_start(state, _others_kind())
     while True:
         got, others = _grab_free_slots(state, info, need)
         if got >= (need if exact else 1):
@@ -1755,6 +2049,10 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool, exact: bool = Fa
         fd = _open_lock(state, _slot_path(next((i for i in range(total) if _slot_path(i).name not in held), 0)))
         who = _holder(fd, info["repository"])
         _drop(state, fd)
+        users = state.get("other_users", 0)
+        if users:                       # ほかの利用者の検査は、 使っている枠の数だけを出す（#726）
+            note = f"{OTHER_USERS}が使っている枠 {users}"
+            who = note if who == OTHER_USERS else f"{who}・{note}"
         if not _waiting(state, w, who, wait):
             return None
     _wait_end(state, w)
@@ -1762,33 +2060,44 @@ def _take_slots(state: dict, info: dict, need: int, wait: bool, exact: bool = Fa
 
 
 def _queue_path() -> Path:
-    return _slot_dir() / QUEUE_NAME
+    return _pool_dir() / QUEUE_NAME
 
 
 def _ticket_names(state: dict) -> list:
-    return sorted(n for n in os.listdir(_slot_dir_fd(state)) if n.startswith(TICKET_PREFIX) and n.endswith(".lock"))
+    return sorted(n for n in os.listdir(_pool_dir_fd(state)) if n.startswith(TICKET_PREFIX) and n.endswith(".lock"))
 
 
 def _ticket_alive(state: dict, name: str) -> "bool | None":
     """札 name の持ち主が生きている（flock を持つ）なら True。 持ち主がいなければ札を消して False。 札でない物（無い・
     普通のファイルでない・この利用者の物でない）は None で、 触らない（#365）。 FIFO で止まらないよう O_NONBLOCK で
-    開き、 symlink は辿らない。"""
-    dfd = _slot_dir_fd(state)
+    開き、 symlink は辿らない。
+
+    分け合う置き場（#726）では、 錠の dir の群の札は、 ほかの利用者の物も札と数える（来た順を利用者をまたいで守る）。
+    **生死は flock だけで読み、 札の名前と記録の process の番号は読まない**（ほかの利用者の process は別のコンテナの
+    process の番号の並びにあり、 `kill -0` の答え〔EPERM・ESRCH・成功〕は、 その process の生死を表さない。 生きている
+    ほかの利用者の process でも EPERM になる）。 どの札にも合図を送らない。
+    持ち主のいない札は、 試した物と名前の先が同じ（dev と inode）ときだけ消し、 消せない（sticky の dir のほかの利用者の
+    札）ときは消さずに、 持ち主のいない札として数えない。"""
+    dfd = _pool_dir_fd(state)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except FileNotFoundError:
         return None
-    except OSError:                         # symlink（ELOOP）など。 札として数えない
+    except OSError:                         # symlink（ELOOP）・読めない物など。 札として数えない
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+        if not stat.S_ISREG(st.st_mode):
             return None
+        if st.st_uid != _uid() and st.st_gid != state.get("pool_gid"):
+            return None                     # 利用者ごとの置き場では、 今までどおりこの利用者の札だけを数える
         if not _try(fd):
             return True
         try:
-            os.unlink(name, dir_fd=dfd)     # 持ち主のいない札（止められた検査の残り）
-        except FileNotFoundError:
+            now = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            if (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino):
+                os.unlink(name, dir_fd=dfd)     # 持ち主のいない札（止められた検査の残り）
+        except OSError:
             pass
         return False
     finally:
@@ -1798,7 +2107,7 @@ def _ticket_alive(state: dict, name: str) -> "bool | None":
 def _sweep_tmp_tickets(state: dict) -> None:
     """札の名前へ移す前に止められた検査の、 仮の札（持ち主のいない物）を消す（#365）。 **TMP_TICKET_AGE 秒より古い
     物だけ**（作ってから flock を持つまでの、 作っている途中の別の検査の仮の札を消さない）。"""
-    dfd = _slot_dir_fd(state)
+    dfd = _pool_dir_fd(state)
     for name in os.listdir(dfd):
         if name.startswith("." + TICKET_PREFIX) and name.endswith(".lock.tmp"):
             try:
@@ -1829,20 +2138,21 @@ def _take_queue(state: dict, info: dict, wait: bool) -> bool:
     """順番のロックを、 来た順に取る（#365）。 札を置いて flock を持ち、 自分より前に生きている札が無くなってから
     順番のロックを取る。 札は仮の名前で作って flock を持ってから札の名前に移す（作ってから flock を持つ間に、 ほかの
     検査が持ち主のいない札と見て消さない）。 取ったら札を消す。 道具が終われば（止められても）flock は外れ、 残った
-    札は後から来た検査が消す。"""
-    dfd = _slot_dir_fd(state)
+    札は後から来た検査が消す。 分け合う置き場（#726）では、 札と順番のロックも機械の全部の利用者で分け合う（単調な時計は
+    コンテナをまたいで同じ。 名前の番号の順が、 利用者をまたいで着いた順になる）。"""
+    dfd = _pool_dir_fd(state)
     _sweep_tmp_tickets(state)
     mine = f"{TICKET_PREFIX}{time.monotonic_ns():020d}-{os.getpid()}.lock"
     tmp = f".{mine}.tmp"
-    tfd = _open_lock(state, _slot_dir_path() / tmp)
+    tfd = _open_lock(state, _pool_dir_path() / tmp)
     fcntl.flock(tfd, fcntl.LOCK_EX)
     os.rename(tmp, mine, src_dir_fd=dfd, dst_dir_fd=dfd)
     for e in state["locks"]:
         if e["fd"] == tfd:
-            e["path"] = _slot_dir_path() / mine
+            e["path"] = _pool_dir_path() / mine
     try:
         qfd = _open_lock(state, _queue_path())
-        w = _wait_start(state, "同じ利用者の別の検査")
+        w = _wait_start(state, _others_kind())
         while True:
             first = _is_first(state, mine)
             if first and _try(qfd):
@@ -2186,9 +2496,11 @@ def _release_lock(state: dict) -> None:
     """ロックを全部外す（fd を閉じる）。 持っていたときだけ、 持ち主の記録を消す（待つ途中なら、 持ち主の記録を消さない）。"""
     for e in list(state.get("locks", [])):
         _drop(state, e["fd"])
-    dfd = state.pop("dir_fd", None)
-    if dfd is not None:
-        os.close(dfd)
+    for key in ("dir_fd", "pool_fd"):       # 分け合う置き場の錠の dir も（#726）
+        dfd = state.pop(key, None)
+        if dfd is not None:
+            os.close(dfd)
+    state.pop("pool_gid", None)
 
 
 # ------------------------------------------------------------------ 時間の上限を機械の混み具合で延ばす（#598）
@@ -3892,7 +4204,7 @@ def _main(argv: list | None, state: dict) -> int:
                          " 今の値が N 以上なら変えない〔優先度は上げない〕。 0 なら下げない）")
     ap.add_argument("--jobs", type=int, default=None, metavar="N",
                     help=f"needs を満たした job を同時に流す数の上限（既定は使える CPU の数 − {SPARE_CPUS} と 空きメモリ ÷ "
-                         f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ。 実際に流すのは、 同じ利用者の検査で分け合う枠のうち持っている数まで）")
+                         f"{JOB_MEMORY / 1024 ** 3:g} GiB の小さい方。 1 なら 1 つずつ。 実際に流すのは、 同じ利用者の検査〔MIRUME_SHARED_DIR を渡せば機械の全部の利用者の検査〕で分け合う枠のうち持っている数まで）")
     ap.add_argument("--no-wait", action="store_true",
                     help="同じ Repository の別の検査が流れている・枠が空いていなければ、 待たずに止める（終了コード 2）")
     ap.add_argument("--wait-limit", type=int, default=None, metavar="秒",
@@ -4112,7 +4424,7 @@ def _main(argv: list | None, state: dict) -> int:
         _shrink_slots(state, min(a.jobs, first_ready))   # 空きメモリで絞った分の枠は返す
         got = len(_held_slots(state))
         # 順番のロックを外す前に出す（後から来た検査は、 この行の後に枠を取る。 試験が順を照らす）
-        print(f"同じ利用者の検査で分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}。"
+        print(f"{_share_label()}: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}{_users_note(state)}。"
               f" 同時に流す数 {min(a.jobs, len(jobs), total)} まで、 空いた枠を足す）", flush=True)
         _drop(state, queue)
         decide_threads(others)
@@ -4120,8 +4432,8 @@ def _main(argv: list | None, state: dict) -> int:
         print("\n止めました（job を流す前。 何も流していません）", file=sys.stderr)
         return 128 + stopped.get("got", signal.SIGINT)
     except OSError as e:
-        print(f"流せません: 同じ利用者の検査の錠を取れません（{_show(e.strerror or e)}。"
-              f" 置き場は利用者の cache の下の mirumeai/{SLOT_DIR}/）", file=sys.stderr)
+        print(f"流せません: {'同じ利用者の' if _shared_root() is None else ''}検査の錠を取れません（{_show(e.strerror or e)}。"
+              f" 置き場は{_lock_place_words()}）", file=sys.stderr)
         return 2
     finally:
         signal.signal(signal.SIGTERM, old_term)

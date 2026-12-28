@@ -16,6 +16,9 @@
     追い越さず、 待っている間は流している検査が枠を足さない
   ・`--slots N`（既定 1。 1 から枠の数まで）は、 N 個の枠が**全部**取れるまで待つ（命令が N 個の CPU を使うとき。 正本の
     検査と違い、 空いた分だけでは流し始めない）。 取ったら順番のロックを外す。 流している間は枠を足さず・返さない
+  ・機械の全部の利用者が分け合う置き場（環境変数 `MIRUME_SHARED_DIR`。 #726）を渡すと、 正本の検査と同じく、 その下の錠で
+    機械の全部の利用者の検査と手元の試験が同じ枠を分け合う（置き場の照らしも、 正本の検査の道具の部品 `_pool_dir_fd` の物。
+    使えない形なら、 利用者ごとに戻さずに 125 で止める）。 ほかの利用者の検査は、 使っている枠の数だけを出す
   ・同じ Repository のロックは取らない（手元の試験は、 検査する Repository を持たない）
   ・優先度は、 正本の検査と同じく nice 10 まで下げる（`--nice`。 0 から 19。 今の値がそれ以上なら変えない。 0 なら下げない）
   ・命令は、 この道具を流した環境（道具が正本の検査の道具を読み込む前の物）と今の dir のまま、 新しい process の組で流す。
@@ -227,16 +230,17 @@ def _run(a, command: list, state: dict, total: int, hold: dict) -> int:
             if took is None:
                 return TOOL_FAIL
     except OSError as e:
-        print(f"流せません: 正本の検査の錠を取れません（{rv._show(e.strerror or e)}。 置き場は利用者の cache の下の"
-              f" mirumeai/{rv.SLOT_DIR}/）", file=sys.stderr)
+        print(f"流せません: 正本の検査の錠を取れません（{rv._show(e.strerror or e)}。 置き場は"
+              f"{rv._lock_place_words(repo=False)}）", file=sys.stderr)
         return TOOL_FAIL
     queue = rv._queue_path()
     for e in list(state.get("locks", [])):
         if e["path"] == queue:
             rv._drop(state, e["fd"])    # 順番のロックを外す（後から来た検査は、 空いた枠を取れる）
     got, _total, others = took
-    print(f"正本の検査と分け合う枠: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}）。 命令を流します",
-          file=sys.stderr, flush=True)
+    where = "" if rv._shared_root() is None else "（この機械の全部の利用者）"     # #726
+    print(f"正本の検査と分け合う枠{where}: {got} を取った（枠 {total}・ほかの検査が使っている枠 {others}"
+          f"{rv._users_note(state)}）。 命令を流します", file=sys.stderr, flush=True)
     hold["defer"] = True
     try:
         proc = subprocess.Popen(command, env=_ENV, start_new_session=True)

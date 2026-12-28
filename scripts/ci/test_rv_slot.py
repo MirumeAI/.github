@@ -13,8 +13,11 @@
   ・引数の誤り・枠の数を超える `--slots`・使えない枠の数の環境変数は 125、 見つからない命令は 127
   ・`count` は、 流れている正本の検査の上の層の数だけを出す。 包みの shell・名前が命令の文に入っただけの process・
     上の層の検査の子孫（試験の中で起こす検査）は数えない（#619）
+  ・機械の全部の利用者が分け合う置き場（`MIRUME_SHARED_DIR`。 #726）を渡すと、 その下の錠で枠を取り、 ほかの利用者の
+    検査は使っている枠の数だけを出す。 使えない形の置き場では、 利用者ごとに戻さずに流さずに 125
 
-錠の置き場は試験ごとの一時の置き場（`MIRUME_RV_LOCK_DIR`）で、 本物の利用者の置き場に触れない。
+錠の置き場は試験ごとの一時の置き場（`MIRUME_RV_LOCK_DIR`・`MIRUME_SHARED_DIR`）で、 本物の利用者の置き場と、 本物の
+分け合う置き場に触れない。
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import fcntl
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -60,7 +64,7 @@ class Base(unittest.TestCase):
         self.addCleanup(td.cleanup)
         self.root = Path(td.name)
         self.locks = self.root / "locks"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MIRUME_RV_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MIRUME_RV_") and k != R.SHARED_ENV}
         self.env.update(MIRUME_RV_LOCK_DIR=str(self.locks), MIRUME_RV_SLOTS="2", MIRUME_RV_WAIT_REPORT="1")
         self.held: list = []
         self.addCleanup(self.release_all)
@@ -250,6 +254,68 @@ class StopTest(Base):
         self.assertIn("命令を流す前。 何も流していません", err.read_text(encoding="utf-8"))
         self.assertFalse(mark.exists())
         self.assertFalse([n for n in os.listdir(self.locks / "rv-locks") if n.startswith(R.TICKET_PREFIX)], "番号札を残した")
+
+
+class SharedTest(Base):
+    """機械の全部の利用者が分け合う置き場（#726）。 ほかの利用者の検査は、 記録の利用者の番号を差し替えてまねる。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = Path(os.path.realpath(self.root))
+        self.locks = self.root / "locks"
+        self.shared = self.root / "shared"
+        self.shared.mkdir()
+        os.chmod(self.shared, 0o2770)
+        if not self.shared.stat().st_mode & stat.S_ISGID:
+            self.skipTest("この file system では dir に setgid を置けない")
+        self.env.update({R.SHARED_ENV: str(self.shared), "MIRUME_RV_LOCK_DIR": str(self.locks)})
+
+    def pool_file(self, i: int) -> Path:
+        d = self.shared / R.SLOT_DIR
+        d.mkdir(exist_ok=True)
+        os.chmod(d, R.SHARED_POOL_MODE)
+        return d / f"{R.SLOT_PREFIX}{i}.lock"
+
+    def other_holds(self, i: int) -> int:
+        """枠 i を、 ほかの利用者の検査として持つ（この試験の process の flock。 記録の利用者の番号だけが違う）。"""
+        fd = os.open(self.pool_file(i), os.O_RDWR | os.O_CREAT, 0o660)
+        os.fchmod(fd, 0o660)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, json.dumps({"uid": os.geteuid() + 1, "pid": 4242, "started": "2026-12-28 09:00:00"}).encode(), 0)
+        self.held.append(fd)
+        return fd
+
+    def test_the_slot_is_taken_in_the_shared_place(self) -> None:
+        count = COUNT_HELD.replace("os.environ['MIRUME_RV_LOCK_DIR']", "os.environ['MIRUME_SHARED_DIR']")
+        p = self.run_tool("run", "--", sys.executable, "-c", count)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "1"), p.stderr)
+        self.assertIn("正本の検査と分け合う枠（この機械の全部の利用者）: 1 を取った（枠 2・ほかの検査が使っている枠 0"
+                      "〔うちほかの利用者の検査 0〕）", p.stderr)
+        self.assertEqual(stat.S_IMODE((self.shared / R.SLOT_DIR).stat().st_mode), R.SHARED_POOL_MODE)
+        self.assertFalse(self.locks.exists(), "利用者ごとの置き場に錠を置いた")
+
+    def test_other_users_are_shown_only_by_count(self) -> None:
+        self.other_holds(0)
+        self.other_holds(1)
+        mark = self.root / "ran"
+        p = self.run_tool("run", "--no-wait", "--", "touch", str(mark))
+        self.assertEqual(p.returncode, S.TOOL_FAIL, p.stderr)
+        self.assertIn("流せません: この機械の別の検査が流れています（ほかの利用者の検査が使っている枠 2）", p.stderr)
+        for word in ("4242", "09:00:00", str(self.root)):
+            self.assertNotIn(word, p.stderr)
+        self.assertFalse(mark.exists())
+
+    def test_a_shared_place_of_a_wrong_shape_stops_without_running(self) -> None:
+        os.chmod(self.shared, 0o2777)
+        mark = self.root / "ran"
+        p = self.run_tool("run", "--", "touch", str(mark))
+        self.assertEqual(p.returncode, S.TOOL_FAIL, p.stderr)
+        self.assertIn(f"流せません: 正本の検査の錠を取れません（{R.SHARED_ENV} の置き場に others が書けます", p.stderr)
+        self.assertNotIn(str(self.root), p.stderr)
+        self.assertFalse(mark.exists())
+        self.assertFalse(self.locks.exists(), "利用者ごとの置き場に戻した")
+        self.assertEqual(stat.S_IMODE(self.shared.stat().st_mode), 0o2777, "権限を変えた")
 
 
 class ArgumentTest(Base):

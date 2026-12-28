@@ -53,6 +53,10 @@
     手元の試験の枠の道具（`rv_slot.py`）と、 それが使う正本の検査の道具の枠の部品（`run_required_verification.py`）
   ・流れている正本の検査の上の層の数（`rv_slot.py count`。 #619）の守りを壊す行: 上の層の検査の子孫・python でない
     process を数えないこと・旗の値を script と読まないこと・本物の process の親を読むこと・数を出すこと
+  ・正本の検査の道具の、 機械の全部の利用者が分け合う置き場（`MIRUME_SHARED_DIR`。 #726）の守りを壊す行: 分け合う形でない置き場
+    （others が書ける・上の dir に others が書ける）を断る・断るときに利用者ごとの錠に戻さない・群の利用者が読める記録に
+    Repository と head を書かない・ほかの利用者の検査の記録を出さない・ほかの利用者の番号札を数える・ほかの利用者の錠の
+    ファイルの権限を変えない・ほかの利用者の検査が使っている枠を数える
   ・merge の列の道具（`merge_queue.py`）の守りを壊す行（#606）: main の取り込みを確かめた head に 1 回だけにする・衝突で
     取り込みをやめる・止まった Pull Request だけを外して続ける・顧客 Repository の列は知らせの引数を待つ・列の順・人の判断の
     名指しの照らし・同じ Repository の列の錠・.github の正本の検査が読む物の Pull Request はほかの列を待つ・検査の FAIL で
@@ -1568,6 +1572,49 @@ MUTATIONS = [
      "        print(len(top_checks(_procs())))\n",
      "        pass\n",
      "scripts.ci.test_rv_slot.CountTest.test_the_command_prints_one_number"),
+    # ---- 機械の全部の利用者が分け合う置き場（#726）。 壊すのは「分け合う形でない置き場を断る」「断るときに利用者ごとに
+    # 戻さない」「群の利用者に名前を書かない・出さない」「ほかの利用者の番号札を数える」「ほかの利用者の錠の権限を変えない」
+    # 「ほかの利用者の検査の枠を数える」の守り ----
+    ("分け合う置き場（#726）: others が書ける置き場も使う",
+     "scripts/ci/run_required_verification.py",
+     '    mode = stat.S_IMODE(st.st_mode)\n    if mode & stat.S_IWOTH:\n        return "に others が書けます"\n',
+     '    mode = stat.S_IMODE(st.st_mode)\n    if False:\n        return "に others が書けます"\n',
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_the_shape_of_the_shared_place_is_checked"),
+    ("分け合う置き場（#726）: 上の dir に others が書けて sticky でなくても使う",
+     "scripts/ci/run_required_verification.py",
+     "        if umode & stat.S_IWOTH and not umode & stat.S_ISVTX:\n",
+     "        if False:\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_the_shape_of_the_shared_place_is_checked"),
+    ("分け合う置き場（#726）: 使えない形の置き場で、 止めずに利用者ごとの錠に戻す",
+     "scripts/ci/run_required_verification.py",
+     '    if why:\n        raise OSError(f"{SHARED_ENV} の置き場{why}（権限は変えません）")\n    rfd = ',
+     "    if why:\n        return _slot_dir_fd(state)\n    rfd = ",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_the_shape_of_the_shared_place_is_checked"),
+    ("分け合う置き場（#726）: 群のほかの利用者も読める錠の記録に、 Repository と head を書く",
+     "scripts/ci/run_required_verification.py",
+     "    record = _shared_record(info) if shared else info\n",
+     "    record = info\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_the_locks_are_shared_and_hold_no_names"),
+    ("分け合う置き場（#726）: ほかの利用者の検査の記録（process の番号・時刻）を出す",
+     "scripts/ci/run_required_verification.py",
+     "        if not _is_mine(d):\n            return OTHER_USERS\n",
+     "        if False:\n            return OTHER_USERS\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_other_users_are_shown_only_by_count"),
+    ("分け合う置き場（#726）: ほかの利用者の番号札を数えない（先に来たほかの利用者の検査を追い越す）",
+     "scripts/ci/run_required_verification.py",
+     '        if st.st_uid != _uid() and st.st_gid != state.get("pool_gid"):\n',
+     "        if st.st_uid != _uid():\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_the_order_is_kept_across_users"),
+    ("分け合う置き場（#726）: ほかの利用者の錠のファイルの権限を変える",
+     "scripts/ci/run_required_verification.py",
+     "            if st.st_uid == _uid():\n                if mode != SHARED_FILE_MODE:\n",
+     "            if True:\n                if mode != SHARED_FILE_MODE:\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_a_lock_file_of_another_user_keeps_its_mode"),
+    ("分け合う置き場（#726）: ほかの利用者の検査が使っている枠を数えない",
+     "scripts/ci/run_required_verification.py",
+     "            users += _held_by_other_user(fd)\n",
+     "            pass\n",
+     "scripts.ci.test_run_required_verification.SharedPlaceTest.test_other_users_are_shown_only_by_count"),
     # ---- merge の列の道具（#606）。 壊すのは「取り込みは 1 回だけ」「止まった Pull Request だけを外して続ける」
     # 「顧客 Repository の知らせを待つ」「列の順」「人の判断の名指し」「錠」「検査の FAIL で止める」の守り ----
     ("merge の列: 確かめた head の後に取り込みがあっても、 2 回目の取り込みをする",

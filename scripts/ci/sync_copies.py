@@ -181,10 +181,12 @@ RV_TOOL = "run_required_verification.py"
 #: マシンビジョンの 2 つの Core（顧客の名前ではない）は 2026-12-09 に足した（利用者の選択 4-a。 #383）。 その前に
 #: 伏せる名前として付けた別名（`aliases.json` の `o<数>`）があれば、 clone の道なのでそれを使い続ける
 #: 開発サーバの入口の Repository（dev-portal。 顧客の名前ではない）は 2026-12-11 に足した（#422。 development-docs#1003）
+#: 開発サーバのコンテナの雛形の Repository（docker-setup。 顧客の名前ではない）は 2026-12-29 に足した（#757。
+#: development-docs#1495。 利用者の決定 DS-1-a）
 KNOWN = {"development-docs": "dd", ".github-private": "private",
          "GDM-inspection": "pdm", "GDM-inspection-engine": "ia",
          "GDM-machine-vision": "mv", "GDM-machine-vision-engine": "mve",
-         "dev-portal": "dp"}
+         "dev-portal": "dp", "docker-setup": "ds"}
 
 #: Pull Request の雛形の見出し。 **雛形が変わったら止まる**（本文の形を雛形に合わせ直す）。
 PR_HEADINGS = ("関連Issue", "変更目的", "変更内容", "確認結果", "影響範囲",

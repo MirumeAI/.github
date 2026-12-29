@@ -2663,6 +2663,11 @@ class FormerCoreNamesTest(unittest.TestCase):
         self.assertEqual(S.KNOWN.get("dev-portal"), "dp")
         self.assertEqual(len(set(S.KNOWN.values())), len(S.KNOWN))   # 別名は重ならない
 
+    def test_the_docker_setup_is_known(self) -> None:
+        """開発サーバのコンテナの雛形の Repository は名前を伏せない（#757）。 別名は ds。"""
+        self.assertEqual(S.KNOWN.get("docker-setup"), "ds")
+        self.assertEqual(len(set(S.KNOWN.values())), len(S.KNOWN))   # 別名は重ならない
+
     def test_machine_vision_cores_are_known_and_keep_an_older_alias(self) -> None:
         """マシンビジョンの 2 つの Core は名前を伏せない（#383）。 前に伏せる名前として付けた別名は clone の道なので使い続ける。"""
         self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= set(S.KNOWN))

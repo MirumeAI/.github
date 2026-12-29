@@ -79,7 +79,7 @@ STANDARD = "development-docs の 01_getting_started/development_standard.md の 
 
 #: 名前を出してよい Repository（顧客の名前ではない）。 写しの同期の道具の `KNOWN` と正本（試験が比べる）
 CORES = ("GDM-inspection", "GDM-inspection-engine", "GDM-machine-vision", "GDM-machine-vision-engine")
-INFRA = ("development-docs", ".github", ".github-private", "dev-portal")
+INFRA = ("development-docs", ".github", ".github-private", "dev-portal", "docker-setup")
 #: 決まりの文書の Repository
 RULES_REPO = "development-docs"
 #: 顧客 Repository の名前の頭（標準の置き場の検査・Organization 監査と同じ）

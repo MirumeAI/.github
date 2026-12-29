@@ -79,6 +79,7 @@ NAME = "customer-example-part"
 REPO = f"/repos/MirumeAI/{NAME}"
 PR_LIST = f"{REPO}/pulls?state=all&head=MirumeAI:{N.BRANCH}"
 DIRECT = f"{REPO}/collaborators?affiliation=direct&per_page=100"
+OUTSIDE = f"{REPO}/collaborators?affiliation=outside&per_page=100"
 PLAN_LIMIT = ("Upgrade to GitHub Pro or make this repository public to "
               "enable this feature.")
 
@@ -434,6 +435,7 @@ def _created(**repo_over) -> dict:
         ("GET", f"{REPO}/contents/CLAUDE.md?ref=main"):
             (200, {"content": claude}),
         ("GET", DIRECT): (200, []),
+        ("GET", OUTSIDE): (200, []),
     }
     for f in A.REQUIRED_FILES:
         r[("GET", f"{REPO}/contents/{f}")] = (200, {"content": ""})

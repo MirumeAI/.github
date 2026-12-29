@@ -95,9 +95,16 @@ PLAN_LIMITED = {
     "branch_protection": "Private Repository の branch protection は "
                          "GitHub Pro 以上で利用できる",
     "rulesets": "Private Repository の ruleset は GitHub Pro 以上で利用できる",
+    "outside_collaborator_invites": "外の協力者の招待を Owner だけに絞るのは GitHub Enterprise Cloud の"
+                                    "機能（member が作った Repository は、 作った人が admin の間に招待"
+                                    "できる。 作る道具の手順 7 が直の権限を外し、 外の協力者のいる"
+                                    "Repository は監査が出す）",
 }
 
 CRITICAL, WARNING, INFO = "Critical", "Warning", "Info"
+
+#: GitHub Enterprise Cloud の Organization の Plan の名前（`GET /orgs/{org}` の `plan.name`）
+ENTERPRISE_PLAN = "enterprise"
 
 
 class Gh:
@@ -241,12 +248,19 @@ def audit_repos(gh: Gh) -> dict:
             "plan_limited": [],
             # 直の協力者の人数（None は取れなかった）。 権限は Team だけに付ける
             "direct": None,
+            # 外の協力者（Organization の member でない人）の人数。 None は取れなかった
+            "outside": None,
         }
         direct = gh.get(f"/repos/{ORG}/{name}/collaborators"
                         "?affiliation=direct&per_page=100",
                         f"{name} の直の協力者")
         if direct is not None:
             info["direct"] = len(direct)
+        outside = gh.get(f"/repos/{ORG}/{name}/collaborators"
+                         "?affiliation=outside&per_page=100",
+                         f"{name} の外の協力者")
+        if outside is not None:
+            info["outside"] = len(outside)
         for f in REQUIRED_FILES:
             got = gh.get(f"/repos/{ORG}/{name}/contents/{f}",
                          f"{name} の {f}")
@@ -340,12 +354,17 @@ def _check_boundary(name: str, info: dict, group: "str | None", add,
             "値を入れるか、 顧客案件の Repository なら名前を合わせる）")
 
 
-def _check_member_privileges(mp: dict, add) -> None:
+def _check_member_privileges(mp: dict, plan: "str | None", add, exceptions: list) -> None:
     """member の権限が、 Private の顧客 Repository だけを作れる形か（読めない値は所見にしない）。
 
     **True と読めた物だけを所見にする。** 読めない値（None）は監査の入口が
     UNKNOWN に数える。 削除・移譲と外の協力者の招待は、 member が作れる
     ときだけ見る（member が作れないうちは、 admin は管理者チームと Owner だけ）。
+
+    外の協力者の招待を Owner だけに絞れるのは GitHub Enterprise Cloud の Organization だけ
+    （公式の文書の Setting permissions for adding outside collaborators）。 ほかの Plan では
+    直せないので、 所見でなく Exception に数え、 外の協力者のいる Repository を Repository
+    ごとに出して補う（MirumeAI/.github#749）。
     """
     where = f"(org) {ORG}"
     if mp.get(MEMBER_PUBLIC) is True:
@@ -362,7 +381,10 @@ def _check_member_privileges(mp: dict, add) -> None:
         add(CRITICAL, "member_delete_with_creation", where,
             "member が Repository を作れるのに、 削除と移譲も member にできる"
             "（作った人が admin のうちに消す・外へ移すことができる。 Owner だけにする）")
-    if mp.get(MEMBER_INVITE) is True:
+    if mp.get(MEMBER_INVITE) is True and plan != ENTERPRISE_PLAN:
+        exceptions.append({"repo": where, "capability": "outside_collaborator_invites",
+                           "reason": PLAN_LIMITED["outside_collaborator_invites"]})
+    elif mp.get(MEMBER_INVITE) is True:
         add(CRITICAL, "member_invite_with_creation", where,
             "member が Repository を作れるのに、 Repository の admin が外の"
             "協力者を招待できる（顧客の値を Organization の外の人が読みうる。 Owner だけにする）")
@@ -399,6 +421,15 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
             add(WARNING, "direct_collaborator", name,
                 f"直の協力者が {info['direct']} 人いる（権限は Team だけに付ける。"
                 " 作る道具で作った Repository なら --apply --resume の手順 7 が外す）")
+        # --- 外の協力者 ---
+        # 決まりは「使わない。 要るときは Repository を限って理由と期限を記録する」。 招待を Owner だけに
+        # 絞れない Plan では、 member が作った Repository の admin が招待できるので、 ここで見つける（#749）
+        if info.get("outside"):
+            customer = group == CUSTOMER_GROUP or name.lower().startswith(CUSTOMER_PREFIX)
+            add(CRITICAL if customer else WARNING, "outside_collaborator", name,
+                f"外の協力者（Organization の member でない人）が {info['outside']} 人いる"
+                + ("（顧客の値を Organization の外の人が読みうる）" if customer else "")
+                + "。 決まりは使わないこと。 要るときは Repository を限って理由と期限を記録する")
         # --- 保護 ---
         for cap in info["plan_limited"]:
             exceptions.append({"repo": name, "capability": cap,
@@ -457,7 +488,7 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                     f"分類 {PROPERTY} の選べる値が決めた並びと違う"
                     f"（無い: {', '.join(lack) or 'なし'}・"
                     f"多い: {', '.join(extra) or 'なし'}）")
-    _check_member_privileges(org.get("member_privileges") or {}, add)
+    _check_member_privileges(org.get("member_privileges") or {}, org.get("plan"), add, exceptions)
     if org.get("plan") in ("free",):
         exceptions.append({
             "repo": f"(org) {ORG}", "capability": "org_rulesets",

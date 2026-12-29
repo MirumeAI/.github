@@ -563,13 +563,33 @@ class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
     def test_each_opening_is_critical(self) -> None:
         for change, code in (({A.MEMBER_PUBLIC: True}, "member_public_creation"),
                              ({A.MEMBER_VISIBILITY: True}, "member_visibility_change"),
-                             ({A.MEMBER_DELETE: True}, "member_delete_with_creation"),
-                             ({A.MEMBER_INVITE: True}, "member_invite_with_creation")):
+                             ({A.MEMBER_DELETE: True}, "member_delete_with_creation")):
             with self.subTest(code=code):
                 findings = self._find({**DECIDED, **change})
                 self.assertEqual(_codes(findings), [code])
                 self.assertEqual(findings[0]["severity"], A.CRITICAL)
                 self.assertEqual(findings[0]["repo"], "(org) MirumeAI")
+
+    def test_invites_are_a_plan_limit_outside_enterprise_cloud(self) -> None:
+        """**招待を Owner だけに絞れるのは GitHub Enterprise Cloud だけ**（MirumeAI/.github#749）。
+
+        ほかの Plan では直せないので、 所見でなく Exception に数える（所見 / Exception を混ぜない）。
+        """
+        mp = {**DECIDED, A.MEMBER_INVITE: True}
+        for plan in ("free", "team", None):
+            with self.subTest(plan=plan):
+                findings, exceptions = A.classify(_org(plan=plan, member_privileges=mp), {}, {})
+                self.assertEqual(findings, [])
+                caps = [e for e in exceptions if e["capability"] == "outside_collaborator_invites"]
+                self.assertEqual(len(caps), 1, exceptions)
+                self.assertIn("Enterprise Cloud", caps[0]["reason"])
+        findings, exceptions = A.classify(_org(plan="enterprise", member_privileges=mp), {}, {})
+        self.assertEqual(_codes(findings), ["member_invite_with_creation"])
+        self.assertEqual(findings[0]["severity"], A.CRITICAL)
+        self.assertFalse([e for e in exceptions if e["capability"] == "outside_collaborator_invites"])
+        # member が作れないうちは、 招待ができても数えない（admin は管理者チームと Owner だけ）
+        findings, exceptions = A.classify(_org(plan="free", member_privileges=TODAY), {}, {})
+        self.assertFalse([e for e in exceptions if e["capability"] == "outside_collaborator_invites"])
 
     def test_public_and_visibility_are_found_even_when_members_cannot_create(self) -> None:
         self.assertEqual(_codes(self._find({**TODAY, A.MEMBER_PUBLIC: True, A.MEMBER_VISIBILITY: True})),
@@ -606,12 +626,42 @@ class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
         routes = {"/orgs/MirumeAI/repos?per_page=100": [{"name": name, "private": True,
                                                          "default_branch": "main"}],
                   "/orgs/MirumeAI/properties/values": [],
-                  f"{base}/collaborators?affiliation=direct&per_page=100": [{"login": "worker"}]}
-        self.assertEqual(A.audit_repos(_FakeGh(routes))[name]["direct"], 1)
+                  f"{base}/collaborators?affiliation=direct&per_page=100": [{"login": "worker"}],
+                  f"{base}/collaborators?affiliation=outside&per_page=100": [{"login": "guest"}, {"login": "x"}]}
+        got = A.audit_repos(_FakeGh(routes))[name]
+        self.assertEqual((got["direct"], got["outside"]), (1, 2))
+        del routes[f"{base}/collaborators?affiliation=outside&per_page=100"]
+        gh = _FakeGh(routes)
+        self.assertIsNone(A.audit_repos(gh)[name]["outside"])
+        self.assertTrue([u for u in gh.unknown if u.startswith(f"{name} の外の協力者")], gh.unknown)
         del routes[f"{base}/collaborators?affiliation=direct&per_page=100"]
         gh = _FakeGh(routes)
         self.assertIsNone(A.audit_repos(gh)[name]["direct"])
         self.assertTrue([u for u in gh.unknown if u.startswith(f"{name} の直の協力者")], gh.unknown)
+
+
+class ItFindsOutsideCollaboratorsTest(unittest.TestCase):
+    """**外の協力者は使わない。** 招待を絞れない Plan の補いとして、 Repository ごとに出す（#749）。"""
+
+    def test_a_customer_repository_is_critical(self) -> None:
+        for name, props in (("r", {"group": "customer"}), ("customer-a-b", {"group": "customer"})):
+            with self.subTest(name=name):
+                findings, _ = A.classify(_org(), {name: _repo(properties=props, outside=1)}, {})
+                f = [x for x in findings if x["code"] == "outside_collaborator"]
+                self.assertEqual(len(f), 1, findings)
+                self.assertEqual(f[0]["severity"], A.CRITICAL)
+                self.assertIn("顧客の値", f[0]["message"])
+
+    def test_another_repository_is_a_warning(self) -> None:
+        findings, _ = A.classify(_org(), {"r": _repo(outside=2)}, {})
+        self.assertEqual(_codes(findings), ["outside_collaborator"])
+        self.assertEqual(findings[0]["severity"], A.WARNING)
+
+    def test_none_or_unread_is_not_a_finding(self) -> None:
+        for outside in (None, 0):
+            with self.subTest(outside=outside):
+                findings, _ = A.classify(_org(), {"r": _repo(outside=outside)}, {})
+                self.assertEqual(findings, [])
 
 
 class ItNeverWritesTest(unittest.TestCase):

@@ -47,7 +47,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 ## 顧客の間の混入の検査（customer-profile.yaml）
 
 - `config/`・`dev/config/`・`deploy/`・`versions.yaml` を変える Pull Request では、必要なら同じ Pull Request で `customer-profile.yaml` も直す
-- 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ
+- 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ。ただし、作る道具（`MirumeAI/.github` の `new_customer_repo.py`）が作った最初の中身の Pull Request（宣言が雛形の値の無い初期形のまま）だけは、作成者が自分で確かめて記録を書いてよい（development-docs#1485 の WK-1-a）
 - `run-isolation-check` を `true` にするのは、状態が `VERIFIED` になり、`--report-only` を付けずに流して `結果: PASS` になった後だけ
 - 宣言と設定の値を、出力・Issue・Pull Request の本文・検査の記録に書かない
 - 製品のパッケージ（`src/`・`tests/`・`pyproject.toml`）・試しの道具のコード（`experiments/`）・`dev/config/` の外の `dev/` は検査の範囲の外なので、Pull Request で作成者（Reviewer B を立てたときは Reviewer B も）が見る。`evaluation/` は、宣言に無い IP と `trig_` で始まる語・リンク・submodule だけを照らす（`docs/` と同じ。`MirumeAI/.github#404`）ので、ほかの書かない物は作成者が見る

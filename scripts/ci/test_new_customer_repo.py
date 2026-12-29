@@ -1457,7 +1457,8 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(w[7][2]["parents"], ["b" * 40])
         self.assertIn(f"{NAME}/pull/1", out)
         self.assertIn("--check", out)
-        self.assertIn("作成者と別の人が customer-profile.yaml が雛形の値の無い初期形のまま", out)
+        self.assertIn("customer-profile.yaml が雛形の値の無い初期形のままであることを確かめたら", out)
+        self.assertIn("作成者が自分で確かめてよい", out)
 
     def test_the_classification_goes_with_the_creation(self) -> None:
         """**作る要求に、 計画の分類の値を全部入れる**（#179）。 明示の値を要する
@@ -2006,7 +2007,7 @@ class TheIsolationStartsOffTest(unittest.TestCase):
         self.assertIn("`customer-profile.yaml`", body)
         self.assertIn("（顧客の間の混入の検査の宣言）は値の無い初期形で、状態は人の確認待ち", body)
         self.assertIn("`run-isolation-check: false`", body)
-        self.assertIn("雛形の値の無い初期形のままである（作成者と別の人が確かめる", body)
+        self.assertIn("雛形の値の無い初期形のままである（人が確かめる。この最初の中身の Pull Request だけは作成者が自分で確かめてよい", body)
         self.assertIn("顧客の間の混入の検査を始める",
                       PLAN.tree["README.md"][1].decode("utf-8"))
 

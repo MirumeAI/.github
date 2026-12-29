@@ -545,10 +545,11 @@ DECIDED = {**TODAY, A.MEMBER_PRIVATE: True, A.MEMBER_DELETE: False, A.MEMBER_INV
 
 
 class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
-    """**作業者が作れるのは Private の顧客 Repository だけ**（2026-12-29 の利用者の決定 a）。
+    """**作業者が作るのは Private の顧客 Repository だけ**（2026-12-29 の利用者の決定 a・NR3-1-b・NR3-2-d）。
 
-    GitHub は作る権利を Team ごとにも名前ごとにも絞れない。 Organization の設定で
-    Private だけを許し、 作った人が admin のうちに効く物を Owner だけに絞る。
+    GitHub は作る権利を Team ごとにも名前ごとにも絞れず、 Free では Private だけにも絞れない。
+    Public も作れる形は人が受け入れ（Exception）、 並びに無い Public を Critical で見つける（#753）。
+    作った人が admin のうちに効く物は Owner だけに絞る。
     """
 
     @staticmethod
@@ -561,8 +562,7 @@ class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
         self.assertEqual(self._find(DECIDED), [])
 
     def test_each_opening_is_critical(self) -> None:
-        for change, code in (({A.MEMBER_PUBLIC: True}, "member_public_creation"),
-                             ({A.MEMBER_VISIBILITY: True}, "member_visibility_change"),
+        for change, code in (({A.MEMBER_VISIBILITY: True}, "member_visibility_change"),
                              ({A.MEMBER_DELETE: True}, "member_delete_with_creation")):
             with self.subTest(code=code):
                 findings = self._find({**DECIDED, **change})
@@ -591,9 +591,43 @@ class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
         findings, exceptions = A.classify(_org(plan="free", member_privileges=TODAY), {}, {})
         self.assertFalse([e for e in exceptions if e["capability"] == "outside_collaborator_invites"])
 
-    def test_public_and_visibility_are_found_even_when_members_cannot_create(self) -> None:
+    def test_visibility_is_found_even_when_members_cannot_create(self) -> None:
         self.assertEqual(_codes(self._find({**TODAY, A.MEMBER_PUBLIC: True, A.MEMBER_VISIBILITY: True})),
-                         ["member_public_creation", "member_visibility_change"])
+                         ["member_visibility_change"])
+
+    def test_public_creation_is_the_accepted_decision(self) -> None:
+        """**人が受け入れた形は所見でなく Exception**（理由に決定の場所。 #753）。"""
+        for mp in ({**DECIDED, A.MEMBER_PUBLIC: True}, {**TODAY, A.MEMBER_PUBLIC: True}):
+            with self.subTest(private=mp[A.MEMBER_PRIVATE]):
+                findings, exceptions = A.classify(_org(plan="free", member_privileges=mp), {}, {})
+                self.assertEqual(findings, [])
+                got = [e for e in exceptions if e["capability"] == "member_public_creation"]
+                self.assertEqual(len(got), 1, exceptions)
+                self.assertIn("MirumeAI/development-docs#1477", got[0]["reason"])
+                self.assertIn("NR3-1-b", got[0]["reason"])
+        _, exceptions = A.classify(_org(member_privileges=DECIDED), {}, {})
+        self.assertFalse([e for e in exceptions if e["capability"] == "member_public_creation"])
+
+    def test_an_unexpected_public_repo_is_critical_while_members_can_create_public(self) -> None:
+        """**作業者が誤って Public を作ったら強く出す。** 読めない・作れないときは今どおり Warning。"""
+        public = {**DECIDED, A.MEMBER_PUBLIC: True}
+        for mp, sev in ((public, A.CRITICAL), (DECIDED, A.WARNING), ({}, A.WARNING),
+                        ({k: None for k in A.MEMBER_PRIVILEGES}, A.WARNING)):
+            for archived in (False, True):
+                with self.subTest(mp=mp.get(A.MEMBER_PUBLIC), archived=archived):
+                    findings, _ = A.classify(_org(member_privileges=mp), {"new-repo": _repo(
+                        private=False, archived=archived,
+                        properties={"group": "tools"})}, {})
+                    hit = [f for f in findings if f["code"] == "public_unexpected"]
+                    self.assertEqual(len(hit), 1, findings)
+                    self.assertEqual(hit[0]["severity"], sev)
+                    self.assertEqual("作業者が誤って" in hit[0]["message"], sev == A.CRITICAL)
+        # 並びの中の Public（.github）と、 顧客の Public（前から Critical）は変わらない
+        findings, _ = A.classify(_org(member_privileges=public), {".github": _repo(
+            private=False, properties={"group": "infrastructure"})}, {})
+        self.assertFalse([f for f in findings if f["code"] == "public_unexpected"])
+        findings, _ = A.classify(_org(member_privileges=public), {"customer-a-b": _repo(private=False)}, {})
+        self.assertEqual([f["severity"] for f in findings if f["code"] == "public_customer_repo"], [A.CRITICAL])
 
     def test_what_cannot_be_read_is_unknown_not_a_finding(self) -> None:
         """Owner でない資格では応答に入らない。 **推測で埋めない。**"""

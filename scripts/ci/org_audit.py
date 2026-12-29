@@ -103,6 +103,13 @@ PLAN_LIMITED = {
 
 CRITICAL, WARNING, INFO = "Critical", "Warning", "Info"
 
+#: member が Public の Repository も作れる形を、 人が受け入れた決定（Exception の理由に出す。 MirumeAI/.github#753）。
+#: GitHub Free では member の作成を Private だけに絞れない。 決まりで止め、 監査で見つける
+MEMBER_PUBLIC_DECISION = ("MirumeAI/development-docs#1477 の 2026-12-29 の利用者の決定 NR3-1-b・NR3-2-d"
+                          "（Free では member の作成を Private だけに絞れないので、 両方を作れる設定のまま、"
+                          " 顧客 Repository は作る道具でだけ作る決まりで止め、 並びに無い Public の Repository"
+                          "を監査が Critical で見つける）")
+
 #: GitHub Enterprise Cloud の Organization の Plan の名前（`GET /orgs/{org}` の `plan.name`）
 ENTERPRISE_PLAN = "enterprise"
 
@@ -317,12 +324,13 @@ def _check_group(name: str, info: dict, defined: "dict | None",
 
 
 def _check_boundary(name: str, info: dict, group: "str | None", add,
-                    public_only: bool = False) -> None:
+                    public_only: bool = False, members_public: bool = False) -> None:
     """**Public への混入は取り消せない。** 分類・名前と公開範囲を照らす。
 
     名前でも見るのは、 分類を付け忘れた・取れなかった顧客の Repository も
     見落とさないため。 `public_only` は公開範囲だけを見る（archived の
-    Repository。 archived でも Public なら中身は読める）。
+    Repository。 archived でも Public なら中身は読める）。 `members_public` は member が
+    Public の Repository を作れると読めたとき（並びに無い Public を Critical にする。 #753）。
     """
     customer_name = name.lower().startswith(CUSTOMER_PREFIX)
     if not info["private"]:
@@ -335,9 +343,12 @@ def _check_boundary(name: str, info: dict, group: "str | None", add,
                 f"Public なのに{'・'.join(why)}"
                 "（顧客の値が外へ出ている可能性がある）")
         elif name not in PUBLIC_OK:
-            add(WARNING, "public_unexpected", name,
+            add(CRITICAL if members_public else WARNING, "public_unexpected", name,
                 "Public であってよい Repository の並びに無いのに Public"
-                "（Private のはずの Repository が公開された可能性がある）")
+                "（Private のはずの Repository が公開された可能性がある"
+                + ("。 member が Public を作れるので、 作業者が誤って作った物かもしれない。"
+                   " 中身を push していなければ Private に戻し、 顧客の値が入っていれば漏れとして扱う）"
+                   if members_public else "）"))
     if public_only:
         return
     if customer_name and group is not None and group != CUSTOMER_GROUP:
@@ -355,7 +366,10 @@ def _check_boundary(name: str, info: dict, group: "str | None", add,
 
 
 def _check_member_privileges(mp: dict, plan: "str | None", add, exceptions: list) -> None:
-    """member の権限が、 Private の顧客 Repository だけを作れる形か（読めない値は所見にしない）。
+    """member の権限が、 決めた形か（読めない値は所見にしない）。
+
+    member が Public の Repository も作れる形は、 Free では絞れないので人が受け入れた
+    （MEMBER_PUBLIC_DECISION）。 Exception に数え、 並びに無い Public を Critical で出す。
 
     **True と読めた物だけを所見にする。** 読めない値（None）は監査の入口が
     UNKNOWN に数える。 削除・移譲と外の協力者の招待は、 member が作れる
@@ -368,9 +382,9 @@ def _check_member_privileges(mp: dict, plan: "str | None", add, exceptions: list
     """
     where = f"(org) {ORG}"
     if mp.get(MEMBER_PUBLIC) is True:
-        add(CRITICAL, "member_public_creation", where,
-            "member が Public の Repository を作れる（顧客の名前と値が Public に"
-            "出うる。 作れるのは Private だけにする）")
+        # 人が受け入れた形（直す所見でない）。 代わりに並びに無い Public を Critical で出す（#753）
+        exceptions.append({"repo": where, "capability": "member_public_creation",
+                           "reason": "member が Public の Repository も作れる。 " + MEMBER_PUBLIC_DECISION})
     if mp.get(MEMBER_VISIBILITY) is True:
         add(CRITICAL, "member_visibility_change", where,
             "member が Repository の公開・非公開を切り替えられる"
@@ -399,12 +413,13 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                          "repo": repo, "message": msg})
 
     defined = org.get("properties")
+    members_public = (org.get("member_privileges") or {}).get(MEMBER_PUBLIC) is True
     for name, info in repos.items():
         if info["archived"]:
             # 棚卸し対象外（GitHub の archived だけで分かる）。 ただし
             # Public の境は見る（archived でも Public なら中身は読める）
             _check_boundary(name, info, info["properties"].get(PROPERTY), add,
-                            public_only=True)
+                            public_only=True, members_public=members_public)
             continue
         # --- 必須ファイル ---
         for f, present in info["files"].items():
@@ -413,7 +428,7 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                     "missing_required_file", name, f"{f} が無い")
         # --- Custom Properties と Public の境 ---
         group = _check_group(name, info, defined, add)
-        _check_boundary(name, info, group, add)
+        _check_boundary(name, info, group, add, members_public=members_public)
         # --- 直の協力者 ---
         # 権限は Team だけに付ける（development-docs の github_rules.md の「Repository 権限」）。
         # member が作った Repository は、 作った人に直の admin が付きうる（作る道具の手順 7 が外す）

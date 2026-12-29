@@ -76,6 +76,20 @@ CUSTOMER_PREFIX = "customer-"
 #: 名前で持つ（前の `data_classification=public` の代わり。 #195 の Reviewer A・B）。
 PUBLIC_OK = (".github",)
 
+#: Organization の member の権限（`GET /orgs/{org}` の値。 Owner の資格でだけ読める）。
+#: 作業者も顧客 Repository を作れるようにした（2026-12-29 の利用者の決定 a。
+#: MirumeAI/development-docs#1477）。 GitHub は作る権利を Team ごとにも名前ごとにも
+#: 絞れないので、 作れる物を Private だけにし、 作った人が admin のうちに効く
+#: 削除・移譲と外の協力者の招待を Owner だけに絞る。 公開・非公開の切り替えは、
+#: member の作成を許すかに関わらず Owner だけ（Team の admin も切り替えられなくする）。
+MEMBER_PUBLIC = "members_can_create_public_repositories"
+MEMBER_PRIVATE = "members_can_create_private_repositories"
+MEMBER_VISIBILITY = "members_can_change_repo_visibility"
+MEMBER_DELETE = "members_can_delete_repositories"
+MEMBER_INVITE = "members_can_invite_outside_collaborators"
+MEMBER_PRIVILEGES = (MEMBER_PUBLIC, MEMBER_PRIVATE, MEMBER_VISIBILITY,
+                     MEMBER_DELETE, MEMBER_INVITE)
+
 #: Plan で使えない機能。 **未実施と区別する。**
 PLAN_LIMITED = {
     "branch_protection": "Private Repository の branch protection は "
@@ -160,7 +174,8 @@ def _form_types(repo_root: Path) -> dict:
 
 def audit_org(gh: Gh) -> dict:
     """Organization 側の実測値。"""
-    org = gh.get(f"/orgs/{ORG}", "Organization の Plan") or {}
+    got_org = gh.get(f"/orgs/{ORG}", "Organization の Plan")
+    org = got_org or {}
     out = {
         "plan": (org.get("plan") or {}).get("name"),
         # None は「取れなかった」。 {} や []（定義が無い）と区別する
@@ -168,7 +183,15 @@ def audit_org(gh: Gh) -> dict:
         "issue_types": None,         # 有効なものだけ
         "issue_fields": None,
         "teams": {},
+        # 値が無い鍵は None（Owner でない資格では応答に入らない。 推測しない）
+        "member_privileges": {k: org.get(k) for k in MEMBER_PRIVILEGES},
     }
+    if got_org is not None:
+        # 取れなかった応答は上で UNKNOWN に数えた（2 度数えない）
+        lack = [k for k in MEMBER_PRIVILEGES if type(org.get(k)) is not bool]
+        if lack:
+            gh.unknown.append(f"Organization の member の権限（{', '.join(lack)}）: "
+                              "値を読めない（Organization の Owner の資格で流す）")
     schema = gh.get(f"/orgs/{ORG}/properties/schema", "Custom Properties の定義")
     if schema is not None:
         out["properties"] = {
@@ -216,7 +239,14 @@ def audit_repos(gh: Gh) -> dict:
             "protection": None,
             "required_checks": None,
             "plan_limited": [],
+            # 直の協力者の人数（None は取れなかった）。 権限は Team だけに付ける
+            "direct": None,
         }
+        direct = gh.get(f"/repos/{ORG}/{name}/collaborators"
+                        "?affiliation=direct&per_page=100",
+                        f"{name} の直の協力者")
+        if direct is not None:
+            info["direct"] = len(direct)
         for f in REQUIRED_FILES:
             got = gh.get(f"/repos/{ORG}/{name}/contents/{f}",
                          f"{name} の {f}")
@@ -310,6 +340,34 @@ def _check_boundary(name: str, info: dict, group: "str | None", add,
             "値を入れるか、 顧客案件の Repository なら名前を合わせる）")
 
 
+def _check_member_privileges(mp: dict, add) -> None:
+    """member の権限が、 Private の顧客 Repository だけを作れる形か（読めない値は所見にしない）。
+
+    **True と読めた物だけを所見にする。** 読めない値（None）は監査の入口が
+    UNKNOWN に数える。 削除・移譲と外の協力者の招待は、 member が作れる
+    ときだけ見る（member が作れないうちは、 admin は管理者チームと Owner だけ）。
+    """
+    where = f"(org) {ORG}"
+    if mp.get(MEMBER_PUBLIC) is True:
+        add(CRITICAL, "member_public_creation", where,
+            "member が Public の Repository を作れる（顧客の名前と値が Public に"
+            "出うる。 作れるのは Private だけにする）")
+    if mp.get(MEMBER_VISIBILITY) is True:
+        add(CRITICAL, "member_visibility_change", where,
+            "member が Repository の公開・非公開を切り替えられる"
+            "（Private の顧客 Repository を Public にしうる。 Owner だけにする）")
+    if mp.get(MEMBER_PRIVATE) is not True:
+        return
+    if mp.get(MEMBER_DELETE) is True:
+        add(CRITICAL, "member_delete_with_creation", where,
+            "member が Repository を作れるのに、 削除と移譲も member にできる"
+            "（作った人が admin のうちに消す・外へ移すことができる。 Owner だけにする）")
+    if mp.get(MEMBER_INVITE) is True:
+        add(CRITICAL, "member_invite_with_creation", where,
+            "member が Repository を作れるのに、 Repository の admin が外の"
+            "協力者を招待できる（顧客の値を Organization の外の人が読みうる。 Owner だけにする）")
+
+
 def classify(org: dict, repos: dict, local: dict) -> tuple:
     """所見を組み立てる。 `(findings, exceptions)`。"""
     findings, exceptions = [], []
@@ -334,6 +392,13 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
         # --- Custom Properties と Public の境 ---
         group = _check_group(name, info, defined, add)
         _check_boundary(name, info, group, add)
+        # --- 直の協力者 ---
+        # 権限は Team だけに付ける（development-docs の github_rules.md の「Repository 権限」）。
+        # member が作った Repository は、 作った人に直の admin が付きうる（作る道具の手順 7 が外す）
+        if info.get("direct"):
+            add(WARNING, "direct_collaborator", name,
+                f"直の協力者が {info['direct']} 人いる（権限は Team だけに付ける。"
+                " 作る道具で作った Repository なら --apply --resume の手順 7 が外す）")
         # --- 保護 ---
         for cap in info["plan_limited"]:
             exceptions.append({"repo": name, "capability": cap,
@@ -392,6 +457,7 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                     f"分類 {PROPERTY} の選べる値が決めた並びと違う"
                     f"（無い: {', '.join(lack) or 'なし'}・"
                     f"多い: {', '.join(extra) or 'なし'}）")
+    _check_member_privileges(org.get("member_privileges") or {}, add)
     if org.get("plan") in ("free",):
         exceptions.append({
             "repo": f"(org) {ORG}", "capability": "org_rulesets",
@@ -440,6 +506,12 @@ def render(org, repos, findings, exceptions, unknown) -> int:
               + ("不明" if got is None else (", ".join(got) or "なし")))
     for slug, names in (org.get("teams") or {}).items():
         print(f"Team {slug}: {len(names)} Repository")
+    mp = org.get("member_privileges") or {}
+    print("member の権限: " + "・".join(
+        f"{label} {'可' if mp.get(k) is True else '不可' if mp.get(k) is False else '不明'}"
+        for k, label in ((MEMBER_PRIVATE, "Private の作成"), (MEMBER_PUBLIC, "Public の作成"),
+                         (MEMBER_VISIBILITY, "公開の切り替え"), (MEMBER_DELETE, "削除と移譲"),
+                         (MEMBER_INVITE, "外の協力者の招待"))))
     print()
 
     order = {CRITICAL: 0, WARNING: 1, INFO: 2}

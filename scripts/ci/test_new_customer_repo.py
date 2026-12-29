@@ -78,6 +78,7 @@ ISOLATION = HERE / "customer_isolation_check.py"
 NAME = "customer-example-part"
 REPO = f"/repos/MirumeAI/{NAME}"
 PR_LIST = f"{REPO}/pulls?state=all&head=MirumeAI:{N.BRANCH}"
+DIRECT = f"{REPO}/collaborators?affiliation=direct&per_page=100"
 PLAN_LIMIT = ("Upgrade to GitHub Pro or make this repository public to "
               "enable this feature.")
 
@@ -356,6 +357,8 @@ def _fresh(sha: str = "") -> dict:
     """まだ Repository が無い Organization（読み取り）。"""
     return {
         ("GET", "/user"): (200, {"login": "owner"}),
+        ("GET", "/orgs/MirumeAI/memberships/owner"):
+            (200, {"role": "admin", "state": "active"}),
         ("GET", "/repos/MirumeAI/.github/git/ref/heads/main"):
             (200, {"object": {"sha": sha or SRC.commit()}}),
         ("GET", REPO): (404, None),
@@ -392,6 +395,8 @@ def _writes_ok() -> dict:
         ("POST", f"{REPO}/git/refs"): (201, {}),
         ("POST", f"{REPO}/pulls"):
             (201, {"html_url": f"https://github.com/MirumeAI/{NAME}/pull/1"}),
+        # Owner が作ると直の協力者は付かない（2026-12-29 に今ある 14 件で読んだ）
+        ("GET", DIRECT): (200, []),
     }
 
 
@@ -428,6 +433,7 @@ def _created(**repo_over) -> dict:
         ("GET", f"{REPO}/branches/main/protection"): (403, PLAN_LIMIT),
         ("GET", f"{REPO}/contents/CLAUDE.md?ref=main"):
             (200, {"content": claude}),
+        ("GET", DIRECT): (200, []),
     }
     for f in A.REQUIRED_FILES:
         r[("GET", f"{REPO}/contents/{f}")] = (200, {"content": ""})
@@ -1522,6 +1528,59 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("--apply --resume", out)
         self.assertIn("Must have admin rights", out)
 
+    def test_the_owner_has_no_direct_permission_to_drop(self) -> None:
+        """Owner が作ると直の協力者は付かない。 手順 7 は読むだけで飛ばす。"""
+        code, out, fake = self._apply({**_fresh(), **_writes_ok()})
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("DELETE", [m for m, _, _ in fake.writes()])
+        self.assertIn("7/7  OK  直の権限: 直の協力者はいない（飛ばした）", out)
+
+    def test_a_member_drops_the_direct_permissions_last(self) -> None:
+        """**作業者が作ると、 作った人に直の admin が付きうる**（MirumeAI/development-docs#1477）。
+
+        権限は Team だけに残す。 流した人を最後に外す（先に外すと、 ほかの人を外す権限が無くなる）。
+        手順 6 までの書き込みの後に外す（途中で止まって `--resume` するときに権限が要る）。
+        """
+        routes = {**_fresh(), **_writes_ok()}
+        del routes[("GET", "/orgs/MirumeAI/memberships/owner")]
+        routes[("GET", "/user")] = (200, {"login": "worker"})
+        routes[("GET", "/orgs/MirumeAI/memberships/worker")] = (
+            200, {"role": "member", "state": "active"})
+        routes[("GET", DIRECT)] = (200, [{"login": "worker"}, {"login": "helper"}])
+        for who in ("worker", "helper"):
+            routes[("DELETE", f"{REPO}/collaborators/{who}")] = (204, None)
+        code, out, fake = self._apply(routes)
+        self.assertEqual(code, 0, out)
+        self.assertIn("MirumeAI の member（作れるのは、 Owner が Organization の設定で", out)
+        w = [(m, p) for m, p, _ in fake.writes()]
+        self.assertEqual(w[-3:], [("POST", f"{REPO}/pulls"),
+                                  ("DELETE", f"{REPO}/collaborators/helper"),
+                                  ("DELETE", f"{REPO}/collaborators/worker")])
+        self.assertIn("2 人の直の権限を外した（権限は Team だけ）。 流した人の直の権限も外した", out)
+
+    def test_who_may_not_create_is_stopped_before_any_write(self) -> None:
+        """member でない・招待を承認していない・役を読めない人は、 何も変えずに止める。"""
+        for got, word in (((404, None), "の member でない"),
+                          ((200, {"role": "member", "state": "pending"}), "招待がまだ承認されていない"),
+                          ((500, "error"), "役を確かめられない")):
+            with self.subTest(word=word):
+                routes = {**_fresh(), **_writes_ok()}
+                routes[("GET", "/orgs/MirumeAI/memberships/owner")] = got
+                code, out, fake = self._apply(routes)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(fake.writes(), [])
+                self.assertIn(word, out)
+
+    def test_a_refused_creation_tells_how_to_go_on(self) -> None:
+        """member の作成を Owner が許していないと、 GitHub が手順 1 で断る。 そこで止める。"""
+        routes = {**_fresh(), **_writes_ok()}
+        routes[("POST", "/orgs/MirumeAI/repos")] = (
+            403, "You need admin access to the organization before adding a repository to it.")
+        code, out, fake = self._apply(routes)
+        self.assertEqual(code, 1, out)
+        self.assertEqual([m for m, _, _ in fake.writes()], ["POST"])
+        self.assertIn("1/7  NG  Repository", out)
+
     def test_the_body_follows_the_pull_request_template(self) -> None:
         tpl = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(
             encoding="utf-8")
@@ -1676,6 +1735,15 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("分類が作ったときの値と違う: group=platform", out)
         self.assertIn("customer- で始まる）なのに group=platform", out)
+
+    def test_a_direct_collaborator_is_found_by_the_audit(self) -> None:
+        """作った人の直の admin が残っていれば、 監査の所見として出る（判定を 2 つにしない）。"""
+        routes = _created()
+        routes[("GET", DIRECT)] = (200, [{"login": "worker"}])
+        code, out = _main([NAME, "--check"], FakeGh(routes))
+        self.assertEqual(code, 1, out)
+        self.assertIn("直の協力者が 1 人いる", out)
+        self.assertEqual(out.count("直の協力者が"), 1, out)
 
 
 class TheIsolationStartsOffTest(unittest.TestCase):

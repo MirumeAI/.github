@@ -524,6 +524,96 @@ class ItComparesTheDocumentWithTheImplementationTest(unittest.TestCase):
         self.assertIsNone(A._documented_case_count("件数の記載なし"))
 
 
+class _FakeGh:
+    """`Gh` と同じ形（`get` と `unknown`）。 道ごとの値を返し、 無い道は取れなかったとする。"""
+
+    def __init__(self, routes: dict) -> None:
+        self.routes, self.unknown = routes, []
+
+    def get(self, path: str, why: str):
+        if path not in self.routes:
+            self.unknown.append(f"{why}: Not Found (HTTP 404)")
+            return None
+        return self.routes[path]
+
+
+#: 2026-12-29 に読んだ Organization の値（member の作成は不可。 削除・移譲と外の協力者の招待は member にもできる）
+TODAY = {A.MEMBER_PUBLIC: False, A.MEMBER_PRIVATE: False, A.MEMBER_VISIBILITY: False,
+         A.MEMBER_DELETE: True, A.MEMBER_INVITE: True}
+#: 作業者も Private の顧客 Repository を作れるようにした後の形（MirumeAI/development-docs#1477）
+DECIDED = {**TODAY, A.MEMBER_PRIVATE: True, A.MEMBER_DELETE: False, A.MEMBER_INVITE: False}
+
+
+class ItKeepsMemberCreationToPrivateCustomerReposTest(unittest.TestCase):
+    """**作業者が作れるのは Private の顧客 Repository だけ**（2026-12-29 の利用者の決定 a）。
+
+    GitHub は作る権利を Team ごとにも名前ごとにも絞れない。 Organization の設定で
+    Private だけを許し、 作った人が admin のうちに効く物を Owner だけに絞る。
+    """
+
+    @staticmethod
+    def _find(mp: dict) -> list:
+        findings, _ = A.classify(_org(member_privileges=mp), {}, {})
+        return findings
+
+    def test_today_and_the_decided_form_have_no_findings(self) -> None:
+        self.assertEqual(self._find(TODAY), [])
+        self.assertEqual(self._find(DECIDED), [])
+
+    def test_each_opening_is_critical(self) -> None:
+        for change, code in (({A.MEMBER_PUBLIC: True}, "member_public_creation"),
+                             ({A.MEMBER_VISIBILITY: True}, "member_visibility_change"),
+                             ({A.MEMBER_DELETE: True}, "member_delete_with_creation"),
+                             ({A.MEMBER_INVITE: True}, "member_invite_with_creation")):
+            with self.subTest(code=code):
+                findings = self._find({**DECIDED, **change})
+                self.assertEqual(_codes(findings), [code])
+                self.assertEqual(findings[0]["severity"], A.CRITICAL)
+                self.assertEqual(findings[0]["repo"], "(org) MirumeAI")
+
+    def test_public_and_visibility_are_found_even_when_members_cannot_create(self) -> None:
+        self.assertEqual(_codes(self._find({**TODAY, A.MEMBER_PUBLIC: True, A.MEMBER_VISIBILITY: True})),
+                         ["member_public_creation", "member_visibility_change"])
+
+    def test_what_cannot_be_read_is_unknown_not_a_finding(self) -> None:
+        """Owner でない資格では応答に入らない。 **推測で埋めない。**"""
+        self.assertEqual(self._find({k: None for k in A.MEMBER_PRIVILEGES}), [])
+        gh = _FakeGh({"/orgs/MirumeAI": {"plan": {"name": "free"}}})
+        out = A.audit_org(gh)
+        self.assertEqual(out["member_privileges"], {k: None for k in A.MEMBER_PRIVILEGES})
+        self.assertEqual(len([u for u in gh.unknown if "member の権限" in u]), 1, gh.unknown)
+        gh = _FakeGh({"/orgs/MirumeAI": {"plan": {"name": "free"}, **DECIDED}})
+        self.assertEqual(A.audit_org(gh)["member_privileges"], DECIDED)
+        self.assertFalse([u for u in gh.unknown if "member の権限" in u], gh.unknown)
+
+    def test_an_unread_organization_is_counted_once(self) -> None:
+        gh = _FakeGh({})
+        A.audit_org(gh)
+        self.assertEqual(len([u for u in gh.unknown if u.startswith("Organization の")]), 1, gh.unknown)
+
+    def test_a_direct_collaborator_is_found(self) -> None:
+        """**権限は Team だけに付ける。** 作った人に直の admin が残っていれば出す。"""
+        for direct, codes in ((None, []), (0, []), (1, ["direct_collaborator"])):
+            with self.subTest(direct=direct):
+                findings, _ = A.classify(_org(), {"r": _repo(direct=direct)}, {})
+                self.assertEqual(_codes(findings), codes)
+        findings, _ = A.classify(_org(), {"r": _repo(direct=2, archived=True)}, {})
+        self.assertEqual(findings, [], "archived は棚卸し対象外")
+
+    def test_the_count_is_read_for_each_repository(self) -> None:
+        name = "customer-example-part"
+        base = f"/repos/MirumeAI/{name}"
+        routes = {"/orgs/MirumeAI/repos?per_page=100": [{"name": name, "private": True,
+                                                         "default_branch": "main"}],
+                  "/orgs/MirumeAI/properties/values": [],
+                  f"{base}/collaborators?affiliation=direct&per_page=100": [{"login": "worker"}]}
+        self.assertEqual(A.audit_repos(_FakeGh(routes))[name]["direct"], 1)
+        del routes[f"{base}/collaborators?affiliation=direct&per_page=100"]
+        gh = _FakeGh(routes)
+        self.assertIsNone(A.audit_repos(gh)[name]["direct"])
+        self.assertTrue([u for u in gh.unknown if u.startswith(f"{name} の直の協力者")], gh.unknown)
+
+
 class ItNeverWritesTest(unittest.TestCase):
     """**監査が設定を変えないこと。**
 

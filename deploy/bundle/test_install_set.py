@@ -97,9 +97,9 @@ class InstallSet(unittest.TestCase):
         (self.repo / "deploy" / "notes" / "x.txt").write_text("x\n", encoding="utf-8")
         pdm_sums, pdm_wheel = TV.make_bundle(
             self.wh / "pdm" / "v2.0.0",
-            {"mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm",
-             "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np"},
-            "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl",
+            {"mirumeai_gdm_inspection-2.0.0-cp312-cp312-linux_x86_64.whl": b"pdm",
+             "numpy-2.2.6-cp312-cp312-linux_x86_64.whl": b"np"},
+            "mirumeai_gdm_inspection-2.0.0-cp312-cp312-linux_x86_64.whl",
             {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": TV.PDM_COMMIT})
         lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
         ia_sums, ia_wheel = TV.make_bundle(
@@ -304,7 +304,7 @@ class InstallSet(unittest.TestCase):
         self.refuses("この Repository にありません")
 
     def test_refuses_a_core_bundle_that_does_not_match_versions(self):
-        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp310-cp310-linux_x86_64.whl").write_bytes(b"other")
+        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp312-cp312-linux_x86_64.whl").write_bytes(b"other")
         self.refuses("SHA256SUMS と違います")
 
     def test_copies_only_what_the_bundle_lists(self):

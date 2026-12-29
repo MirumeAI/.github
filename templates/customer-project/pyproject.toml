@@ -15,6 +15,8 @@ build-backend = "setuptools.build_meta"
 name = "<案件の名前>"
 dynamic = ["version"]
 description = "この案件の製品のパッケージ"
+# Core を選ぶ前の下限（マシンビジョンの Core の版）。 外観検査の Core（v0.26.0 から Python 3.12）を選んだら ">=3.12" にし、
+# src/case_package/cli.py の MIN_PYTHON も同じ版にする（tests/README.md の「製品の試験を約束の配布物で流す」）
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6.0,<7"]
 

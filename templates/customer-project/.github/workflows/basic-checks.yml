@@ -22,7 +22,8 @@ jobs:
       # 製品のパッケージの試験を、 選んだ版の両 Core の約束の配布物で流す形（MirumeAI/.github#648。 2026-12-25 の利用者の
       # 決定 58）。 versions.yaml で約束の配布物のある版（v0.25.0 から）を選ぶ Pull Request で、 下の product の job を外し、
       # ここに次の 3 行を足す（# を外す）。 product-python-version は、 選んだ Core の束の release.json の build.python の
-      # X.Y（v0.26.0 は 3.12。 両 Core で同じ。 字として書く。 v0.25.0 の 3.10 なら、 この行を書かなくてよい）。 正本の検査の
+      # X.Y（外観検査の Core は v0.26.0 から 3.12。 両 Core で同じ。 字として書く。 3.10 の外観検査の束〔v0.25.0 まで〕は、
+      # MirumeAI/.github#765 から道具が入れない。 再利用 workflow の既定は 3.10）。 正本の検査の
       # 道具が、 案件のフォルダの wheelhouse/ の Product Release の束を versions.yaml の sha256sums_sha256 から照らし、
       # 約束の配布物と、 撮像側の束の Web の lock の依存を入れて、 再利用 workflow の製品の job で tests/product/ を流す
       # （Python が束と違う・束が無い・照らせないときは落ちる。 GitHub Actions では渡す物が無いので落ちる）:
@@ -46,8 +47,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # 機体の venv と同じ版で見る（選んだ Core の束の build.python の X.Y。 約束の配布物の無い前の版の束と、 版を
-          # 選ぶまでは 3.10。 字として書く。 数として読むと 3.1 になる）
+          # 機体の venv と同じ版で見る（選んだ Core の束の build.python の X.Y。 版を選ぶまでは 3.10〔マシンビジョンの
+          # Core の版〕。 外観検査の Core〔v0.26.0 から 3.12〕を選んだら、 この job を外して上の checks の with に移る。
+          # 字として書く。 数として読むと 3.1 になる）
           python-version: >-
             3.10
       # 製品のパッケージの依存（PyYAML。 入れる先の venv の lock の版）

@@ -152,9 +152,9 @@ class InstallVenvs(unittest.TestCase):
         (self.repo / "release").mkdir()
         self.pdm_sums, self.pdm_wheel = make_bundle(
             self.wh / "pdm" / "v2.0.0",
-            {"mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl": b"pdm", "numpy-2.2.6-cp310-cp310-linux_x86_64.whl": b"np",
-             "torch-2.10.0+cu128-cp310-cp310-linux_x86_64.whl": b"torch"},
-            "mirumeai_gdm_inspection-2.0.0-cp310-cp310-linux_x86_64.whl",
+            {"mirumeai_gdm_inspection-2.0.0-cp312-cp312-linux_x86_64.whl": b"pdm", "numpy-2.2.6-cp312-cp312-linux_x86_64.whl": b"np",
+             "torch-2.10.0+cu128-cp312-cp312-linux_x86_64.whl": b"torch"},
+            "mirumeai_gdm_inspection-2.0.0-cp312-cp312-linux_x86_64.whl",
             {"product": "gdm-inspection", "version": "2.0.0", "tag": "v2.0.0", "commit": PDM_COMMIT})
         lock = "fastapi==0.128.0 \\\n    --hash=sha256:" + "1" * 64 + "\n"
         self.ia_sums, self.ia_wheel = make_bundle(
@@ -205,7 +205,7 @@ class InstallVenvs(unittest.TestCase):
         data.update(over)
         rel.write_text(json.dumps(data), encoding="utf-8")
 
-    def main(self, *args, run=FakeRun, python=(3, 10, 20), given="python3.10", found=None):
+    def main(self, *args, run=FakeRun, python=(3, 12, 9), given="python3.12", found=None):
         """道具の main を流す。 python は venv の Python を照らす答え（None なら本物の python_version を流す）、 given は
         --python に渡す物（None なら渡さない）、 found は PATH の python<版> の答え（名前 → 道。 shutil.which の代わり）。"""
         import contextlib
@@ -383,11 +383,11 @@ class InstallVenvs(unittest.TestCase):
         self.refuses("本体の wheel の sha256")
 
     def test_a_changed_wheel_is_refused(self):
-        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp310-cp310-linux_x86_64.whl").write_bytes(b"x")
+        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp312-cp312-linux_x86_64.whl").write_bytes(b"x")
         self.refuses("SHA256SUMS と違います")
 
     def test_a_missing_wheel_is_refused(self):
-        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp310-cp310-linux_x86_64.whl").unlink()
+        (self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp312-cp312-linux_x86_64.whl").unlink()
         self.refuses("SHA256SUMS に書いたファイルが無い")
 
     def test_an_unlisted_wheel_is_refused(self):
@@ -395,7 +395,7 @@ class InstallVenvs(unittest.TestCase):
         self.refuses("SHA256SUMS に無いファイル")
 
     def test_a_link_in_the_bundle_is_refused(self):
-        target = self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp310-cp310-linux_x86_64.whl"
+        target = self.wh / "pdm" / "v2.0.0" / "wheelhouse" / "numpy-2.2.6-cp312-cp312-linux_x86_64.whl"
         moved = self.tmp / "np.whl"
         shutil.move(target, moved)
         target.symlink_to(moved)
@@ -455,13 +455,13 @@ class InstallVenvs(unittest.TestCase):
         self.assertIs(want["judge"], True)                    # 判定の venv は PDM の版も照らす
         self.assertIs(IV.expectations("web", p)["judge"], False)
 
-    # ---- venv の Python の版（選んだ PDM の束の記録から。 3.10 と 3.12 を受ける。 #632）
+    # ---- venv の Python の版（選んだ PDM の束の記録から。 3.12 を受ける。 #632。 3.10 は段 6〔#765〕で外した）
 
     def test_the_venv_python_is_read_from_the_pdm_bundle_record(self):
         """venv の Python は、 PDM の束の記録の build.python（無い前の束は本体の wheel の札）の版で、 --python が無ければ PATH の
-        python<版> を使う。 3.10 の束も 3.12 の束も入れる（前の 3.10 の Release も入れられる）。"""
-        for tags, build, want in (("cp310-cp310", "3.10.22", (3, 10)), ("cp312-cp312", "3.12.16", (3, 12)),
-                                  ("cp312-cp312", None, (3, 12)), ("cp310-cp310", None, (3, 10))):
+        python<版> を使う。 3.12 の束を入れ、 前の 3.10 の Release の束は、 PATH に python3.10 があっても何も作らずに断る
+        （MirumeAI/development-docs#1073 の段 6。 #765）。"""
+        for tags, build, want in (("cp312-cp312", "3.12.16", (3, 12)), ("cp312-cp312", None, (3, 12))):
             with self.subTest(tags=tags, build=build):
                 shutil.rmtree(self.root / ".venvs", ignore_errors=True)
                 self.remake_pdm(tags, build, ia_build=None if build is None else f"{want[0]}.{want[1]}.20")
@@ -477,11 +477,17 @@ class InstallVenvs(unittest.TestCase):
                 rc, out, err, made = self.main(python=(*want, 1), given="/elsewhere/python", found={})
                 self.assertEqual(rc, 0, out + err)
                 self.assertEqual({c[0] for c in made[-1].calls if c[1:4] == ["-I", "-m", "venv"]}, {"/elsewhere/python"})
+        for build in ("3.10.22", None):
+            with self.subTest(tags="cp310-cp310", build=build):
+                shutil.rmtree(self.root / ".venvs", ignore_errors=True)
+                self.remake_pdm("cp310-cp310", build)
+                self.refuses("pdm v2.0.0 は Python 3.10 の束です（venv の Python として受ける版は 3.12）", python=(3, 10, 20),
+                             given=None, found={"python3.10": "/opt/py/bin/python3.10"})
 
     def test_a_missing_or_other_python_stops_before_anything_is_made(self):
         """版の Python が PATH に無ければ、 何を入れればよいか（python<版> と python<版>-venv。 その版を標準に持つ OS）を出して、
         何も作らずに止まる（この道具は入れない）。 --check は止めずに知らせる。 版の違う --python も止まる。"""
-        for tags, v, os_name in (("cp312-cp312", "3.12", "Ubuntu 24.04"), ("cp310-cp310", "3.10", "Ubuntu 22.04")):
+        for tags, v, os_name in (("cp312-cp312", "3.12", "Ubuntu 24.04"),):
             with self.subTest(v):
                 self.remake_pdm(tags, f"{v}.1")
                 err = self.refuses(f"Python {v} がありません（PATH に python{v} が無い。 PDM の束 v2.0.0 は Python {v} で"
@@ -494,7 +500,7 @@ class InstallVenvs(unittest.TestCase):
                 self.assertIn(f"venv の Python: {v}（", out)
                 self.assertIn(f"PATH に python{v} がありません", out)
                 self.assertFalse((self.root / ".venvs").exists())
-                other = (3, 10, 20) if v == "3.12" else (3, 12, 9)
+                other = (3, 10, 20)
                 self.refuses(f"--python が Python {v} ではありません（{'.'.join(map(str, other))}", python=other)
 
     def test_a_python_without_the_venv_parts_is_refused(self):
@@ -533,7 +539,9 @@ class InstallVenvs(unittest.TestCase):
                                                       "ありません"),
                 ({"tags": "cp312-abi3"}, "CPython の版の札（cpXY-cpXY）ではありません"),
                 ({"tags": "cp311-cp311", "build": "3.11.9"}, "pdm v2.0.0 は Python 3.11 の束です（venv の Python として受ける版は"
-                                                             " 3.10・3.12）"),
+                                                             " 3.12）"),
+                ({"tags": "cp310-cp310", "build": "3.10.22"}, "pdm v2.0.0 は Python 3.10 の束です（venv の Python として受ける版は"
+                                                              " 3.12）"),
                 ({"ia_build": "3.10.20"}, "撮像側の束（ia v1.0.0）は Python 3.10 で組んだ物で、 PDM の束（pdm v2.0.0）の Python"
                                           " 3.12 と違います"),
                 ({"deps": ("numpy-2.2.6-cp310-cp310-linux_x86_64.whl",)},
@@ -1638,7 +1646,7 @@ class MakeProductBundle(unittest.TestCase):
     def make(self, out, run=None):
         self.place_build_wheels(out)
         with mock.patch.dict(os.environ, self.env, clear=True):
-            return PB.make(self.repo, out, "python3.10", run=run or self.fake_run)
+            return PB.make(self.repo, out, "python3.12", run=run or self.fake_run)
 
     def test_the_bundle_is_written_and_read_only(self):
         out = self.tmp / "wheelhouse"
@@ -1738,7 +1746,7 @@ class MakeProductBundle(unittest.TestCase):
         store.symlink_to(self.tmp)
         with self.assertRaisesRegex(PB.Stop, "組み立ての道具の置き場がありません"):
             with mock.patch.dict(os.environ, self.env, clear=True):
-                PB.make(self.repo, out, "python3.10", run=self.fake_run)
+                PB.make(self.repo, out, "python3.12", run=self.fake_run)
 
     def test_the_build_declaration_must_pin_every_build_tool(self):
         """[build-system].requires は、どれも版を固定した `名前==版` で、[tool.mirumeai.build-wheels] にその名前と版の wheel が
@@ -1806,12 +1814,12 @@ class MakeProductBundle(unittest.TestCase):
         return out / "gdm-inspection" / "v2.0.0"
 
     def test_the_build_python_is_read_from_the_chosen_pdm_bundle(self):
-        """wheel を作る Python は、 versions.yaml が選んだ PDM の束の記録の版（3.10 も 3.12 も。 build.python の無い前の束は
-        本体の wheel の札）で、 --python が無ければ PATH の python<版>。 無い・版が違えば止める（入れる物を出す）。 #632"""
+        """wheel を作る Python は、 versions.yaml が選んだ PDM の束の記録の版（3.12。 build.python の無い前の束は本体の wheel の
+        札）で、 --python が無ければ PATH の python<版>。 無い・版が違えば止める（入れる物を出す）。 前の 3.10 の Release の束は
+        断る（段 6〔#765〕）。 #632"""
         out = self.tmp / "wheelhouse"
         iv = PB.install_tool()
-        for tags, build, v in (("cp310-cp310", "3.10.22", (3, 10)), ("cp312-cp312", "3.12.16", (3, 12)),
-                               ("cp312-cp312", None, (3, 12))):
+        for tags, build, v in (("cp312-cp312", "3.12.16", (3, 12)), ("cp312-cp312", None, (3, 12))):
             with self.subTest(tags=tags, build=build):
                 shutil.rmtree(out, ignore_errors=True)
                 self.pdm_bundle(out, tags, build)
@@ -1823,10 +1831,15 @@ class MakeProductBundle(unittest.TestCase):
                 with mock.patch.object(PB.shutil, "which", lambda n: None), \
                         self.assertRaisesRegex(PB.Stop, rf"Python {v[0]}\.{v[1]} がありません.*{name} と {name}-venv の package"):
                     PB.build_python(self.repo, out, None)
-                other = (3, 12, 1) if v == (3, 10) else (3, 10, 1)
-                with mock.patch.object(iv, "python_version", return_value=other), \
+                with mock.patch.object(iv, "python_version", return_value=(3, 10, 1)), \
                         self.assertRaisesRegex(PB.Stop, rf"--python が Python {v[0]}\.{v[1]} ではありません"):
                     PB.build_python(self.repo, out, "/given/python")
+        shutil.rmtree(out, ignore_errors=True)
+        self.pdm_bundle(out, "cp310-cp310", "3.10.22")
+        with mock.patch.object(PB.shutil, "which", lambda n: f"/opt/py/{n}"), \
+                mock.patch.object(iv, "python_version", return_value=(3, 10, 3)), \
+                self.assertRaisesRegex(PB.Stop, r"Python 3\.10 の束です（venv の Python として受ける版は 3\.12）"):
+            PB.build_python(self.repo, out, None)
 
     def test_the_chosen_pdm_bundle_is_checked_against_versions(self):
         """wheel を作る Python を読む PDM の束は、 SHA256SUMS の sha256・release.json の tag と commit・本体の wheel を
@@ -1884,8 +1897,8 @@ class MakeProductBundle(unittest.TestCase):
         for f, body in BUILD_WHEELS.items():
             (named / f).write_bytes(body)
         with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaisesRegex(PB.Stop, "組み立ての道具の置き場がありません"):
-            PB.make(self.repo, self.tmp / "wheelhouse", "python3.10", run=self.fake_run, build_store=link)
-        PB.make(self.repo, self.tmp / "wheelhouse", "python3.10", run=self.fake_run, build_store=named)
+            PB.make(self.repo, self.tmp / "wheelhouse", "python3.12", run=self.fake_run, build_store=link)
+        PB.make(self.repo, self.tmp / "wheelhouse", "python3.12", run=self.fake_run, build_store=named)
 
     def test_build_tools_whose_dependencies_are_missing_stop(self):
         """組み立ての道具の依存が足りないとき（pip check が落ちる）は止め、作りかけの束を残さない。"""

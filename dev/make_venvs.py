@@ -38,8 +38,8 @@ venv の Python（MirumeAI/.github#632。 MirumeAI/development-docs#1073 の段 
 載せた PDM の試しの束〔#642〕なら、 その束の依存の版〔try.json の deps.python〕）の記録から決めた版の Python で作る。 版は束の
 release.json の build.python（X.Y.Z）で、 束の wheelhouse の PDM の配布物の wheel の札
 （cpXY-cpXY）と同じでなければ止める（build.python の無い前の束は wheel の札で決める）。 PDM の束を使わない Web の venv だけ
-（--only web）のときは、 撮像側の束の release.json の build.python で決める（無ければ止める）。 受ける版は 3.10 と 3.12
-（PYTHONS。 前の 3.10 の Release も入れられる。 3.10 は全部の案件が移った後の段 6 で外す）。 撮像側の束の build.python があれば
+（--only web）のときは、 撮像側の束の release.json の build.python で決める（無ければ止める）。 受ける版は 3.12
+（PYTHONS。 段 1〜段 5 は前の 3.10 の Release も受け、 全部の案件が移った後の段 6〔#765〕で外した）。 撮像側の束の build.python があれば
 同じ版でなければ止め、 使う束の wheel と試しの束の wheel の CPython の版に縛られた札（abi の cpXY）がほかの版なら止める。
 --python を渡さなければ PATH の python<版>（例: python3.12）を使い、 無ければ、 何を入れればよいか（Ubuntu では python<版> と
 python<版>-venv の package）を出して止める（この道具は Python を入れない）。 版の違う Python も、 何も作る前に止める（--check
@@ -438,8 +438,8 @@ MARK = ".mirume-dev-venv.json"
 #: （venv_state の 'former'）
 SCHEMA = 2
 #: 外観検査の組の venv の Python として受ける版（使う判定側の束の記録から決める。 MirumeAI/development-docs#1073 の段 1・
-#: MirumeAI/.github#632。 3.10 は、 全部の案件が 3.12 へ移った後の段 6 で外す）。 据え付けの道具と同じ
-PYTHONS = ((3, 10), (3, 12))
+#: MirumeAI/.github#632。 3.10 は、 全部の案件が 3.12 へ移った後の段 6〔#765〕で外した）。 据え付けの道具と同じ
+PYTHONS = ((3, 12),)
 #: 版ごとの、 その版を標準の python3 に持つ OS（版の Python が無いときの案内に出す）
 OS_PYTHONS = {(3, 10): "Ubuntu 22.04", (3, 12): "Ubuntu 24.04"}
 #: 束の記録の build.python（X.Y.Z。 X.Y も読む）

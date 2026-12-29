@@ -28,7 +28,8 @@ from case_package import __version__, cores
 
 #: 命令の名前（`pyproject.toml` の `[project.scripts]` と同じ）
 PROG = "<案件の名前>"
-#: 動く Python の下限（`pyproject.toml` の `requires-python` と同じ）
+#: 動く Python の下限（`pyproject.toml` の `requires-python` と同じ。 Core を選ぶ前はマシンビジョンの Core の 3.10。 外観検査の
+#: Core〔v0.26.0 から 3.12〕を選んだら 3.12 にする）
 MIN_PYTHON = (3, 10)
 #: PyYAML の系列（`pyproject.toml` の `dependencies` と同じ）
 YAML_MAJOR = "6"

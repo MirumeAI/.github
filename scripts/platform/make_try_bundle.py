@@ -40,7 +40,7 @@ Core の wheel を 1 つ作り、 記録（`try.json`）と `SHA256SUMS` を付�
   - 組み立ての Python の版が決まる（MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1）: 判定側は、 祖先の Release の
     記録（`releases/<タグ>.json`）の `build.python` と本体の wheel の札（cpXY-cpXY。 `build.python` の無い前の記録は札だけ）。
     撮像側は、 commit の lock が選ぶ判定側の wheel の札（祖先の撮像側の Release の記録の `build.python` があれば同じでなければ
-    止める。 依存は祖先の束から入れるので、 版が違うと試しの venv を組めない）。 受ける版は 3.10 と 3.12（`PYTHONS`）
+    止める。 依存は祖先の束から入れるので、 版が違うと試しの venv を組めない）。 受ける版は 3.12（`PYTHONS`。 3.10 は段 6〔#765〕で外した）
   - 判定側の commit の依存の lock（`requirements-lock.txt`。 MirumeAI/.github#642）: lock に書いた wheel の CPython の版に縛られた
     abi の札（cpXY）が 2 つ以上の版なら止める。 1 つの版で、 それが祖先の Release の版と違えば（例: 3.12 に移した commit と 3.10 の
     祖先の Release）、 組み立ての Python はその版にし、 依存を commit の lock から取って束に載せる（下の「依存を載せる」。 祖先の
@@ -174,8 +174,8 @@ CONTRACT_LINE = re.compile(rf"\./{CONTRACT_HOUSE}/(?P<wheel>mirumeai_gdm_inspect
                            r"\.[0-9]+)-py3-none-any\.whl) --hash=sha256:(?P<sha256>[0-9a-f]{64})")
 CONTRACT_SCHEMA = 3
 #: 組み立ての Python として受ける版（開発の venv の道具と据え付けの道具の PYTHONS と同じ。 MirumeAI/.github#632。 3.10 は
-#: 全部の案件が 3.12 へ移った後の段 6 で外す）
-PYTHONS = ((3, 10), (3, 12))
+#: 全部の案件が 3.12 へ移った後の段 6〔#765〕で外した）
+PYTHONS = ((3, 12),)
 #: Release の記録の build.python（X.Y.Z。 X.Y も読む）と、 CPython の版に縛られた wheel の札（cpXY。 後ろの印も版で読む）
 PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
 CP_TAG = re.compile(r"cp([0-9])([0-9]+)[a-z]*")

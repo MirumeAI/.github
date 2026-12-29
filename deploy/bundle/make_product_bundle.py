@@ -32,7 +32,7 @@
 - 終わりに、 System Release の記録の `product_package` に写す 3 つ（name・version・wheel_sha256）を出す
 - wheel を作る Python は、 この Repository の versions.yaml が選んだ PDM（判定側）の束（束の置き場の `gdm-inspection/<タグ>/`。
   前の名前の置き場 `pdm/<タグ>/` も）の記録から、 入れる道具と同じ決まりで版を決める（release.json の build.python と本体の
-  wheel の札〔cpXY-cpXY〕。 受ける版は 3.10 と 3.12。 MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1）。 束は
+  wheel の札〔cpXY-cpXY〕。 受ける版は 3.12。 MirumeAI/.github#632・MirumeAI/development-docs#1073 の段 1。 3.10 は段 6〔#765〕で外した）。 束は
   SHA256SUMS の sha256・release.json の tag と commit・本体の wheel の sha256 を versions.yaml と照らす。 `--python` を渡さなければ
   PATH の `python<版>`（例: python3.12）。 無い・版が違う・venv を作る部品（ensurepip）が無ければ、 何を入れればよいかを出して
   止める（この道具は Python を入れない）

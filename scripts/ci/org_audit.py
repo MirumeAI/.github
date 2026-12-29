@@ -79,8 +79,9 @@ PUBLIC_OK = (".github",)
 #: Organization の member の権限（`GET /orgs/{org}` の値。 Owner の資格でだけ読める）。
 #: 作業者も顧客 Repository を作れるようにした（2026-12-29 の利用者の決定 a。
 #: MirumeAI/development-docs#1477）。 GitHub は作る権利を Team ごとにも名前ごとにも
-#: 絞れないので、 作れる物を Private だけにし、 作った人が admin のうちに効く
-#: 削除・移譲と外の協力者の招待を Owner だけに絞る。 公開・非公開の切り替えは、
+#: 絞れず、 GitHub Free では作れる物を Private だけにも絞れない（下の MEMBER_PUBLIC_DECISION。
+#: 両方を作れる設定のまま決まりで止める）。 作った人が admin のうちに効く削除・移譲は
+#: Owner だけに絞る（外の協力者の招待は PLAN_LIMITED）。 公開・非公開の切り替えは、
 #: member の作成を許すかに関わらず Owner だけ（Team の admin も切り替えられなくする）。
 MEMBER_PUBLIC = "members_can_create_public_repositories"
 MEMBER_PRIVATE = "members_can_create_private_repositories"

@@ -83,4 +83,11 @@ gh issue create --repo MirumeAI/<repository> --type <Issue の種別> --title "<
 `--type` を省くと種別の無い Issue になる。`unknown flag: --type` と出たら gh が古い（2.94.0 以降が必要）。
 `--type` を外して作らず、gh の更新をユーザーに依頼する。
 
+`--type` を付けた時だけ、権限が無いと断られたら（作業者のアカウントなど、種別を付ける権限が無い。MirumeAI/development-docs#1513）、次のとおりにする。権限を足す頼みはしない。
+
+1. 同じ題の Issue ができていないかを見る（`gh issue list --repo MirumeAI/<repository> --author @me --state all --search "<要約> in:title"`）。できていたら、作り直さずにその番号を使う
+2. できていなければ、`--type` だけを外して、同じ題と本文で作る（題の接頭辞はそのまま）
+3. 作った Issue に、付けるはずだった種別をコメントで残す（`種別: <Issue の種別>（作成者の権限では付けられませんでした）`）。区切りの報告の `## Remaining Issues` にも書く
+4. 種別は、権限のある人かプラットフォームのセッションが `gh issue edit <番号> --repo MirumeAI/<repository> --type <Issue の種別>` で付ける
+
 発行された番号を報告する。Issue 番号が確定するまで Branch は作らない。

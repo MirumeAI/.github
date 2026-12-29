@@ -4,8 +4,9 @@ MirumeAI/development-docs#1465 の X0。 #1239 の段 4。 読むだけ）。
 
 段 4 では、 両 Core の大きいモジュールを同じ名前の包み（package）と入口（`__init__.py`）の出し直しに分け、 分けの
 Pull Request は移すだけにする（#1465 の決めること B の a・E の a）。 数千行の差から、 移す途中の書き換え・定義の
-取りこぼし・入口の出し直しの漏れ・決め打ちの基準の表の和の増え・変異の表の置き換え元の消えを人の目で見つけるのは
-難しいので、 基準の commit と head の中身を比べて照らし、 Pull Request の本文に貼る 1 行の記録を出す。
+取りこぼし・入口の出し直しの漏れ・決め打ちの基準の表の和の増え・変異の表の置き換え元の消えと、 付け替えた変異の行の
+置換後が子で読めない名前を使う所（変異が狙った守りでなく名前の誤りで落ちる。 #748）を人の目で見つけるのは難しいので、
+基準の commit と head の中身を比べて照らし、 Pull Request の本文に貼る 1 行の記録を出す。
 
     python3 scripts/platform/split_move_check.py --repo <Core の作業ツリー> --base <基準の commit> \\
         --module <元の道（根から。 例 src/<パッケージ>/web_utils/<名前>.py）> [--head <commit>（既定 HEAD）] \\
@@ -51,7 +52,16 @@ Pull Request は移すだけにする（#1465 の決めること B の a・E の
      （基準で 2 回以上あった行は、 基準の回数まで）。 置換前の初めの当たりが、 基準と同じ定義の中にある。 子の別名の
      属性で読む形に移した所（申告 `--via`）を名指す行は、 head の行の置換前・置換後に照らし 1 と同じ読み替え
      （`<子>.<名前>` → `<名前>`）を当てた字が元の行と同じなら「読み替えだけ」と数える（数を出す。 置換前の回数と当たりは
-     head の行の字で照らす。 MirumeAI/.github#740）。 説明・検査の違いと、 読み替えで説明できない字の違いは NG
+     head の行の字で照らす。 MirumeAI/.github#740）。 説明・検査の違いと、 読み替えで説明できない字の違いは NG。
+     照らしを通った行（元を名指していた行。 元を残す形で元に残った行も）は、 置換後の字が読む名前が、 置換を当てた子で
+     読めるかも照らし、 読めない名前があれば**知らせる**（NG にしない。 MirumeAI/.github#748）。 子の全体に置換を当て
+     （変異の確かめと同じく初めの当たりに 1 回）、 `ast` で読んで、 置換後の所で読む名前（`x.y` は `x` だけ）のうち、
+     置換前の所に出る名前・子の上の段で付く名前（`global` と、 head の中のモジュールからの `*` の import の名前も）・
+     名前を読む所を囲む関数（入れ子なら外も。 lambda と内包も）の引数と中で付く名前・囲む class の本体で付く名前
+     （本体で読むときだけ）・置換後の所で付く名前（関数の中の import・代入・内包の変数・`:=` など）・組み込みの
+     どれでもない物を、 行の説明の頭・表の番（0 から）・対象ファイルと名前で出す。 置換を当てた子を解析できない行は
+     「解析できない」と出す。 届かない所（`return` の後ろなど）の名前と、 狙いで前の名前を呼ぶ行も出る（直す要は
+     無い）ので、 人が見る。 置換で消した名前を置換の外が読む形は見ない（置換後の字が読む名前だけを見る）
 
 **申告**（Pull Request の本文に理由を書いて渡す。 渡した申告は記録の行に出て、 当たらなかった申告は NG）:
 
@@ -63,9 +73,10 @@ Pull Request は移すだけにする（#1465 の決めること B の a・E の
     識別子の境でだけ当て（ほかの名前の一部と、 点の後ろの `x.<子>.<名前>` は読み替えない）、 代入・`del`・`for`・
     `with … as` の先は読み替えない（照らし 1 と同じく読む所だけ）
 
-**出すもの。** 照らしごとの OK・NG と数と、 NG の所（Repository の根からの道・定義の名前・変異の行の説明の頭）。 全部
-OK のときだけ、 Pull Request の本文に写す記録の行（基準と head の commit・元の道・数・申告）を出す。 `--repo` の道と
-絶対の道は出さない。 定義の値（字・数）は出さない（名前の無い文は、 種類と縛る名前と基準の行の番号で出す）。
+**出すもの。** 照らしごとの OK・NG と数と、 NG と知らせの所（Repository の根からの道・定義の名前・変異の行の説明の頭）。
+全部 OK のときだけ、 Pull Request の本文に写す記録の行（基準と head の commit・元の道・数・申告。 照らし 4 の知らせが
+あれば、 その数も）を出す。 `--repo` の道と絶対の道は出さない。 定義の値（字・数）は出さない（名前の無い文は、 種類と
+縛る名前と基準の行の番号で出す）。
 
 終了コード: 0 = 全部 OK、 1 = NG がある、 2 = 照らせない（引数・git・読めない元と子・表の形）
 
@@ -78,6 +89,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import importlib.util
 import json
 import os
@@ -973,7 +985,134 @@ def check_baseline(base: Snap, head: Snap) -> "tuple[Part, dict]":
     return part, {"baseline": f"増えない（足した行 {len(added)}・消した行 {len(gone)}）"}
 
 
-# ------------------------------------------------------------------ 4. 変異の表
+# ------------------------------------------------------------------ 4. 変異の表（置換後が読む名前。 #748）
+#: 縛らずに読める名前（この道具を流す Python の組み込みと、 モジュール・class の中で縛らずに読める名前）
+FREE_NAMES = frozenset(dir(builtins)) | frozenset({"__file__", "__path__", "__cached__", "__builtins__",
+                                                   "__annotations__", "__class__"})
+#: 名前を縛る囲み（関数・lambda・内包と、 class の本体）
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+           ast.GeneratorExp)
+
+
+def _line_starts(text: str) -> "list[int]":
+    """行の頭の UTF-8 のバイトの位置（ast の列はバイトで数える）。"""
+    out, n = [0], 0
+    for line in text.split("\n")[:-1]:
+        n += len(line.encode("utf-8")) + 1
+        out.append(n)
+    return out
+
+
+def _span(starts: "list[int]", node: ast.AST) -> "tuple[int, int]":
+    """節の初めと終わりのバイトの位置（飾り〔`@...`〕のある定義は飾りから）。"""
+    first = min([node] + list(getattr(node, "decorator_list", [])), key=lambda d: (d.lineno, d.col_offset))
+    end_line = getattr(node, "end_lineno", None) or node.lineno
+    end_col = getattr(node, "end_col_offset", None)
+    return (starts[first.lineno - 1] + first.col_offset,
+            starts[end_line - 1] + (end_col if end_col is not None else node.col_offset))
+
+
+def _binds(node: ast.AST) -> "set[str]":
+    """1 つの節が縛る名前（代入・del・for・with の先と :=・引数・def と class・import・except の as・global と
+    nonlocal・match の捕え・型の引数）。"""
+    if isinstance(node, ast.Name):
+        return {node.id} if isinstance(node.ctx, (ast.Store, ast.Del)) else set()
+    if isinstance(node, ast.arg):
+        return {node.arg}
+    if isinstance(node, _DEFS):
+        return {node.name}
+    if isinstance(node, ast.Import):
+        return {a.asname or a.name.split(".")[0] for a in node.names}
+    if isinstance(node, ast.ImportFrom):
+        return {a.asname or a.name for a in node.names if a.name != "*"}
+    if isinstance(node, ast.ExceptHandler):
+        return {node.name} if node.name else set()
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return set(node.names)
+    kind = type(node).__name__
+    if kind in ("MatchAs", "MatchStar", "TypeVar", "ParamSpec", "TypeVarTuple") and node.name:
+        return {node.name}
+    if kind == "MatchMapping" and node.rest:
+        return {node.rest}
+    return set()
+
+
+def _over(tree: ast.Module, starts: "list[int]", lo: int, hi: int) -> "list[ast.stmt]":
+    """バイトの位置の [lo, hi) に掛かる上の段の文。"""
+    return [st for st in tree.body for a, b in [_span(starts, st)] if b >= lo and a < hi]
+
+
+def _in_span(stmts: "list[ast.stmt]", starts: "list[int]", lo: int, hi: int) -> "list[ast.AST]":
+    """文の並びの中で、 バイトの位置が [lo, hi) で始まる節。"""
+    return [n for st in stmts for n in ast.walk(st) if hasattr(n, "lineno") and lo <= _span(starts, n)[0] < hi]
+
+
+def _star_names(head: "Snap", path: str, tree: ast.Module) -> "tuple[set[str], bool]":
+    """子の上の段の `from x import *` で付く名前と、 読めない（head に無いモジュールの）`*` があるか。"""
+    names: "set[str]" = set()
+    unknown = False
+    for st in tree.body:
+        if isinstance(st, ast.ImportFrom) and any(a.name == "*" for a in st.names):
+            src = head.modules.get(resolve(package_of(path, head.files), st.level, st.module) or "")
+            if src is None:
+                unknown = True
+            else:
+                names |= public_names(head.tree(src, "head "))
+    return names, unknown
+
+
+def unread_names(text: str, tree: ast.Module, before: str, after: str,
+                 module_extra: "frozenset[str] | set[str]" = frozenset()) -> "list[str] | None":
+    """変異の行の置換後の字が読む名前のうち、 置換を当てた子で読めない物（当てた子を解析できなければ None）。
+
+    子の全体の字に置換を当て（変異の確かめと同じく初めの当たりに 1 回）、 `ast` で読む。 置換後の所で読む名前
+    （`ast.Name` の読み。 `x.y` は `x` だけ）のうち、 次のどれでもない物を返す: 置換前の所（当てる前の子）に出る名前・
+    子の上の段で付く名前（`global` の名前と module_extra も）・名前を読む所を囲む関数（入れ子なら外も。 lambda と
+    内包も）の引数と中で付く名前・囲む class の本体で付く名前（class の本体で読むときだけ）・置換後の所で付く名前・
+    組み込み。 届かない所（`return` の後ろ）の名前も字のとおり出す（知らせにとどめ、 人が見る）。
+    """
+    pos = text.find(before)
+    if pos < 0 or not after or not re.search(r"[^\W\d]", after):
+        return []
+    new = text[:pos] + after + text[pos + len(before):]
+    try:
+        mtree = ast.parse(new)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    lo = len(text[:pos].encode("utf-8"))
+    s0, s1 = _line_starts(text), _line_starts(new)
+    b_hi, a_hi = lo + len(before.encode("utf-8")), lo + len(after.encode("utf-8"))
+    seen: "set[str]" = set()
+    for n in _in_span(_over(tree, s0, lo, b_hi), s0, lo, b_hi):
+        seen |= _binds(n) | ({n.id} if isinstance(n, ast.Name) else set())
+    near = _over(mtree, s1, lo, a_hi)
+    region = _in_span(near, s1, lo, a_hi)
+    # 上の段で付く名前（`global` で付ける名前は、 当てる前の子の全体から。 置換後の所の global は下の region で拾う）
+    known = seen | FREE_NAMES | bound_names(mtree.body) | global_names(tree) | set(module_extra)
+    for n in region:
+        known |= _binds(n)
+    scopes = [(*_span(s1, s), s) for st in near for s in ast.walk(st) if isinstance(s, _SCOPES)]
+    inner: "dict[int, set[str]]" = {}
+    out: "set[str]" = set()
+    for n in region:
+        if not (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)) or n.id in known:
+            continue
+        at = _span(s1, n)[0]
+        around = sorted((s for s in scopes if s[0] <= at < s[1]), key=lambda s: s[0])
+        names: "set[str]" = set()
+        for i, (_, _, s) in enumerate(around):
+            if isinstance(s, ast.ClassDef):
+                if i == len(around) - 1:            # class の本体の名前は、 本体で読むときだけ読める
+                    names |= bound_names(s.body)
+                continue
+            if id(s) not in inner:
+                inner[id(s)] = set().union(*(_binds(x) for x in ast.walk(s)))
+            names |= inner[id(s)]
+        if n.id not in names:
+            out.add(n.id)
+    return sorted(out)
+
+
 def read_mutations(snap: Snap, what: str) -> "list[tuple] | None":
     """変異の表の行（無ければ None）。 import せず、 字と括弧のデータとして読む（`case_mutation.read_table` と同じ向き）。"""
     if MUTATION_TABLE not in snap.files:
@@ -1009,7 +1148,7 @@ def check_mutations(base: Snap, head: Snap, lay: Layout, base_text: str, base_tr
     a, b = read_mutations(base, "基準"), read_mutations(head, "head ")
     if a is None and b is None:
         part.summary = f"{MUTATION_TABLE} が基準にも head にも無い（照らす表なし）"
-        return part, {"mutations": 0, "via_rows": 0}
+        return part, {"mutations": 0, "via_rows": 0, "name_notes": 0}
     if a is None or b is None:
         part.problems.append(f"{MUTATION_TABLE} が{'基準' if a is None else ' head'} に無い")
         part.summary = "表の有る無しが違う"
@@ -1029,6 +1168,8 @@ def check_mutations(base: Snap, head: Snap, lay: Layout, base_text: str, base_tr
         if n1 + n2:
             via_index.setdefault((r[0], before, after, r[4]), []).append(i)
     trees: "dict[str, tuple[str, ast.Module]]" = {}
+    stars: "dict[str, tuple[set[str], bool]]" = {}
+    name_notes: "list[str]" = []
     moved = by_via = 0
     claimed: "set[int]" = set()
     for r in mine:
@@ -1073,11 +1214,29 @@ def check_mutations(base: Snap, head: Snap, lay: Layout, base_text: str, base_tr
             continue
         moved += 1
         by_via += bool(renamed)
+        # 置換後が読む名前が、 当てた子で読めるか（知らせ。 #748）
+        if target not in stars:
+            stars[target] = _star_names(head, target, tree)
+        star, unknown_star = stars[target]
+        miss = unread_names(text, tree, before, h[3], star)
+        if miss is None:
+            name_notes.append(f"置換後を解析できない: 「{label}」（表の {got[0]} 番・{target}。 置換を当てた子を"
+                              " Python として読めないので、 名前を照らしていない）")
+        elif miss:
+            name_notes.append(f"置換後が子で読めない名前を使う: 「{label}」（表の {got[0]} 番・{target}）: {_list(miss, 6)}"
+                              + ("（子が head に無いモジュールを * で読むので、 その名前は読み切れない）"
+                                 if unknown_star else ""))
     added = [r for i, r in enumerate(b) if r[1] in lay.locations and i not in claimed
              and (r[0], r[2], r[3], r[4]) not in base_keys]
+    if name_notes:
+        part.notes.append(f"置換後に、 当てた子で読めない名前を使う行が {len(name_notes)}（NG にしない。 名前の誤りで落ちる"
+                          "変異は守りを確かめない。 届かない所〔return の後ろなど〕の名前と、 狙いで前の名前を呼ぶ行は"
+                          "直さなくてよい。 番は表の 0 から数えた行の番号）")
+        part.notes += name_notes
     part.summary = (f"元を名指す行 {len(mine)}（子に置換前が 1 回だけある {moved}"
-                    + (f"・うち --via の読み替えだけ {by_via}" if via else "") + f"）・子を名指して足した行 {len(added)}")
-    return part, {"mutations": len(mine), "via_rows": by_via}
+                    + (f"・うち --via の読み替えだけ {by_via}" if via else "") + f"）・子を名指して足した行 {len(added)}"
+                    + f"・置換後の名前の知らせ {len(name_notes)}")
+    return part, {"mutations": len(mine), "via_rows": by_via, "name_notes": len(name_notes)}
 
 
 # ------------------------------------------------------------------ 入口
@@ -1142,6 +1301,8 @@ def run(repo: Path, base_rev: str, head_rev: str, path: str, changed: "set[str]"
         out += ["", "NG: 照らしに外れた所があります。 記録の行は出しません（直すか、 移す時に直した所は申告して流し直す）"]
         return 1, out
     decl = []
+    mut = [f"読み替えだけ {i4['via_rows']}"] if i4["via_rows"] else []
+    mut += [f"置換後の名前の知らせ {i4['name_notes']}"] if i4["name_notes"] else []
     if i1["changed"]:
         decl.append("書き換え " + "、".join(i1["changed"]))
     if i1["copy"]:
@@ -1151,7 +1312,7 @@ def run(repo: Path, base_rev: str, head_rev: str, path: str, changed: "set[str]"
     out += ["", "Pull Request の本文に書く記録の行:",
             f"{RECORD_HEAD} — 基準 {base_sha}・head {head_sha}・元 {path}（{lay.label}）・定義 {i1['units']}"
             f"（申告: {'；'.join(decl) if decl else 'なし'}）・出し直し {i2['exports']} 名・基準の表の和 {i3['baseline']}・"
-            f"変異の行 {i4['mutations']}" + (f"（読み替えだけ {i4['via_rows']}）" if i4["via_rows"] else "") +
+            f"変異の行 {i4['mutations']}" + (f"（{'・'.join(mut)}）" if mut else "") +
             f"・{tool_note()}（MirumeAI/.github の scripts/platform/split_move_check.py。 #738）"]
     return 0, out
 

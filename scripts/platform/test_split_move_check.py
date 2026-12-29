@@ -16,6 +16,11 @@ commit を比べる。 本物の Core・案件のフォルダは読まない。
   ・変異の行の消え・書き換え・子でない対象・置換前の消え・2 回以上・別の定義への当たりは NG。 申告した --via の
     読み替えだけの行は OK で数を出し、 説明・検査の違いと読み替えで説明できない字の違い（識別子の境の外・申告の外・
     代入の先）は NG（MirumeAI/.github#740）
+  ・付け替えた変異の行の置換後が、 当てた子で読めない名前を使うと知らせる（NG にしない。 数を記録の行にも出す）。 子の
+    別名の属性で読む形（`_roots._STATE`）・関数の中の import・引数と囲む関数の中で付く名前・内包の変数と `:=`・子の
+    上の段の名前と `global`・head の中のモジュールからの `*`・組み込みは出さない。 class の本体の名前はメソッドの中では
+    出す。 届かない所（`return` の後ろ）の名前も字のとおり出る（知らせなので出てよい）。 当てた子を読めない行は
+    「解析できない」と出す（MirumeAI/.github#748）
   ・照らせない物（元が基準に無い・道の誤り・git でない・読めない commit）は終了コード 2
   ・出力に一時の dir の道を出さない。 流す人の環境の GIT_ の変数に引かれない
 """
@@ -710,6 +715,177 @@ class ViaMutationTest(_Base):
             with self.subTest(text=text):
                 self.assertEqual(S.via_text(text, pairs), want)
         self.assertEqual(S.via_text("_roots.ROOT", set()), ("_roots.ROOT", 0))
+
+
+#: 置換後が、 元のモジュールでは読めて子（calc.py）では読めない名前を使う行（`_STATE` は _roots.py に移り、 calc.py は
+#: `_roots` の別名と `LIMIT` だけを読み込む）
+ROW_STATE = ("守り: 足す数を状態から取る", MODULE, "    return x + LIMIT\n", "    return x + _STATE['n']\n", "tests.test_big")
+#: ROW_STATE の行の知らせの頭（head の表の 3 番）
+NAME_NOTE = "知らせ: 置換後が子で読めない名前を使う: 「守り: 足す数を状態から取る」（表の 3 番・src/pkg/web/big/calc.py）: "
+
+
+def state_row(after: str) -> tuple:
+    """ROW_STATE の置換後を差し替えた行。"""
+    return (ROW_STATE[0], MODULE, ROW_STATE[2], after, ROW_STATE[4])
+
+
+class NameMutationTest(_Base):
+    """照らし 4 で、 付け替えた行の置換後が、 当てた子で読めない名前を使うかを知らせる（NG にしない。 MirumeAI/.github#748）。"""
+
+    def run_rows(self, base_row: tuple, head_row: "tuple | None" = None, *args: str, **over) -> str:
+        """基準の表に base_row（元を名指す行）を足し、 head で対象を calc.py に付け替えて照らす（照らしは OK のはず）。
+
+        head_row を渡すと、 その字（置換前・置換後）で付け替える（--via の読み替えの形）。
+        """
+        # 同じ試験の中で流し直すときは、 分ける前の木に戻してから基準にする
+        table = mutation_text([ROW_GUARD, ROW_ADD, ROW_OTHER, base_row])
+        self.base = self.commit({**BASE, "scripts/ci/mutation_check.py": table},
+                                delete=[PKG + n for n in ("__init__.py", "_roots.py", "calc.py")])
+        moved = [(r[0], PKG + "calc.py", *r[2:]) for r in (ROW_GUARD, ROW_ADD, head_row or base_row)]
+        self.split(mutation=mutation_text(moved[:2] + [ROW_OTHER, moved[2]]), **over)
+        rc, out, err = self.check(*(args or GOOD_ARGS))
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def record(self, out: str) -> str:
+        lines = [ln for ln in out.splitlines() if ln.startswith(S.RECORD_HEAD)]
+        self.assertEqual(len(lines), 1, out)
+        return lines[0]
+
+    def test_a_name_the_child_cannot_read_is_told(self) -> None:
+        out = self.run_rows(ROW_STATE)
+        self.assertIn("4. 変異の表: OK — 元を名指す行 3（子に置換前が 1 回だけある 3・うち --via の読み替えだけ 0）"
+                      "・子を名指して足した行 0・置換後の名前の知らせ 1", out)
+        self.assertIn("知らせ: 置換後に、 当てた子で読めない名前を使う行が 1（NG にしない。", out)
+        self.assertIn(NAME_NOTE + "_STATE\n", out)
+        self.assertIn("変異の行 3（置換後の名前の知らせ 1）・道具", self.record(out))
+
+    def test_a_row_moved_by_the_alias_read_that_keeps_the_old_name_is_told(self) -> None:
+        # 置換前だけに子の別名を付け、 置換後は元の名前のまま（MirumeAI/GDM-inspection-engine#1452 で直した形）
+        out = self.run_rows(ROW_ROOT, root_row(after=ROW_ROOT[3]))
+        self.assertIn("・うち --via の読み替えだけ 1）・子を名指して足した行 0・置換後の名前の知らせ 1", out)
+        self.assertIn("知らせ: 置換後が子で読めない名前を使う: 「守り: 根を数えない」（表の 3 番・src/pkg/web/big/calc.py）:"
+                      " PROJECT_ROOT\n", out)
+        self.assertIn("変異の行 3（読み替えだけ 1・置換後の名前の知らせ 1）・道具", self.record(out))
+
+    def test_names_the_child_can_read_are_not_told(self) -> None:
+        cases = {
+            "子の別名の属性で読む": state_row("    return x + _roots._STATE['n']\n"),
+            "関数の中の import": state_row("    from ._roots import _STATE\n    return x + _STATE['n']\n"),
+            "引数と組み込み": state_row("    return x * len(str(x))\n"),
+            "内包の変数": state_row("    return sum(i for i in range(x)) + LIMIT\n"),
+            ":= で付ける名前": state_row("    return (y := x) + y\n"),
+            "子の上の段の定義": state_row("    return helper(x - 1) if x else run(x)\n"),
+            "属性の名前は見ない": state_row("    return x + LIMIT.denominator.real\n"),
+            "名前の無い置換後": state_row(""),
+        }
+        for why, row in cases.items():
+            with self.subTest(why=why):
+                out = self.run_rows(row)
+                self.assertIn("・置換後の名前の知らせ 0", out)
+                self.assertNotIn("知らせ: 置換後", out)
+                self.assertIn("変異の行 3・道具", self.record(out))
+        with self.subTest(why="--via の読み替えで子の別名を付けた置換後"):
+            out = self.run_rows(ROW_ROOT, root_row())
+            self.assertIn("・うち --via の読み替えだけ 1）・子を名指して足した行 0・置換後の名前の知らせ 0", out)
+
+    def test_names_after_a_return_are_told_too(self) -> None:
+        # 届かない所（return の後ろ）の名前も、 字のとおり知らせに出る（知らせなので出てよい。 落ちない変異の名前なので、
+        # 直す要が無いかを人が見る）
+        out = self.run_rows(state_row("    return x\n    return x + _STATE['n'] + _CURRENT\n"))
+        self.assertIn(NAME_NOTE + "_CURRENT、_STATE\n", out)
+
+    def test_a_row_that_breaks_the_child_cannot_be_read(self) -> None:
+        out = self.run_rows(state_row("    return x +\n"))
+        self.assertIn("知らせ: 置換後を解析できない: 「守り: 足す数を状態から取る」（表の 3 番・src/pkg/web/big/calc.py。", out)
+        self.assertIn("・置換後の名前の知らせ 1", out)
+
+    def test_names_from_star_imports(self) -> None:
+        star = CALC.replace("from . import _roots\n", "from . import _roots\nfrom ..roots import *\n")
+        out = self.run_rows(state_row("    return x + len(get_root())\n"), calc=star)
+        self.assertIn("・置換後の名前の知らせ 0", out)
+        outside = CALC.replace("from . import _roots\n", "from . import _roots\nfrom os.path import *\n")
+        out = self.run_rows(state_row("    return x + len(sep)\n"), calc=outside)
+        self.assertIn(NAME_NOTE + "sep（子が head に無いモジュールを * で読むので、 その名前は読み切れない）", out)
+
+
+class UnreadNamesTest(unittest.TestCase):
+    """置換後の名前の照らし（`unread_names`）の、 名前が付く所（MirumeAI/.github#748）。"""
+
+    TEXT = '''"""作り物の子。"""
+import os
+from . import _run
+
+G0 = 1
+
+
+def outer(a, *rest, k=1, **kw):
+    local = 1
+    try:
+        pass
+    except ValueError as err:
+        pass
+    for item in rest:
+        pass
+    with open(a) as fh:
+        pass
+
+    def inner(b):
+        return b
+
+    return local
+
+
+def setter():
+    global G1
+    G1 = 2
+
+
+class Box:
+    K = 1
+
+    def size(self):
+        return 0
+'''
+
+    def unread(self, before: str, after: str):
+        return S.unread_names(self.TEXT, ast.parse(self.TEXT), before, after)
+
+    def test_scopes(self) -> None:
+        cases = [
+            # 囲む関数（入れ子なら外も）の引数と中で付く名前・上の段の名前・global・組み込み・モジュールの名前
+            ("        return b\n", "        return (b, local, a, k, kw, rest, err, item, fh, inner, outer, G0, G1, os.sep,"
+                                    " _run._last, len, __file__, __name__)\n", []),
+            ("        return b\n", "        return b + nothing\n", ["nothing"]),
+            # class の本体の名前は、 本体で読むときだけ読める（メソッドの中では読めない）
+            ("        return 0\n", "        return K\n", ["K"]),
+            ("    K = 1\n", "    K = 1\n    J = K + len(dir())\n", []),
+            # lambda の引数・内包の変数・:=（内包の中の := は囲む関数に付く）
+            ("        return 0\n", "        return lambda q: q + self.K\n", []),
+            ("        return 0\n", "        return [m for m in range(2) if (w := m)] + [w]\n", []),
+            # 属性の読みは x だけを見る
+            ("        return 0\n", "        return missing.attr.deeper\n", ["missing"]),
+            # 関数の段の置換後で、 どこにも付かない名前
+            ("    return local\n", "    return local + never\n", ["never"]),
+        ]
+        for before, after, want in cases:
+            with self.subTest(after=after):
+                self.assertEqual(self.unread(before, after), want)
+
+    def test_before_names_and_unreadable_texts(self) -> None:
+        # 置換前の所に出る名前（ここでは子のどこにも付かない g）は、 読めると数える
+        text = "def f(x):\n    return g(x)\n"
+        tree = ast.parse(text)
+        self.assertEqual(S.unread_names(text, tree, "    return g(x)\n", "    return g(x) + h\n"), ["h"])
+        self.assertEqual(S.unread_names(text, tree, "g(x)", "g"), [])
+        self.assertIsNone(S.unread_names(text, tree, "g(x)", "g(x"))
+        self.assertEqual(S.unread_names(text, tree, "g(x)", ""), [])
+        self.assertEqual(S.unread_names(text, tree, "no such", "h"), [])
+        # 字の中・注釈の中の名前は読まない。 全角の字の後ろの列（ast はバイトで数える）も合う
+        text = 'def f(x):\n    s = "名前"; return x\n'
+        tree = ast.parse(text)
+        self.assertEqual(S.unread_names(text, tree, "return x", "return y  # z"), ["y"])
+        self.assertEqual(S.unread_names(text, tree, "return x", "return 'w'"), [])
 
 
 class StopTest(_Base):

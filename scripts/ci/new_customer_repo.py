@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""顧客案件の Repository を作る。 **Organization の Owner が実行する。**
+"""顧客案件の Repository を作る。 **Organization の Owner か、 作ることを許された member が実行する。**
+
+作業者（`developers` の member）も、 顧客 Repository だけを、 この道具でだけ作る（2026-12-29 の
+利用者の決定 a。 MirumeAI/development-docs#1477）。 GitHub は作る権利を Team ごとにも名前ごとにも
+絞れないので、 Owner が Organization の設定で member の作成を Private だけに許し、 削除・移譲・
+外の協力者の招待・公開の切り替えを Owner だけに絞る（Organization 監査 `org_audit.py` が照らす）。
 
 既定は**計画を表示するだけ**で、 何も変えない（読み取りで確かめるだけ）。
 
@@ -23,6 +28,9 @@
   4. Team の権限を付ける
   5. Dependabot Alerts を有効にする
   6. 最初の中身を **Pull Request** にする（main へ直接入れない）
+  7. 直の協力者の権限を外す（流した人は最後に。 権限は Team だけに残す。 member が
+     作ると、 作った人に直の admin が付きうる。 途中で止まって `--resume` するときに
+     権限が要るので、 最後に置く）
 
 Required Verification（正本の検査を手元で流す）が PASS し、 作成者と別の人が
 宣言（`customer-profile.yaml`）が雛形の値の無い初期形のままであることを確かめたら、 人が Squash and merge し、 そのあと
@@ -525,10 +533,28 @@ def preflight(api: Api, plan: Plan, resume: bool) -> tuple:
 
     try:
         _, me = api.get("/user")
-        add(OK, f"gh でログインしている（{(me or {}).get('login', '?')}）")
+        login = (me or {}).get("login", "?")
+        add(OK, f"gh でログインしている（{login}）")
     except ApiError as e:
         add(NG, f"gh でログインしていない: {e}")
         return res, None                 # これより先は確かめられない
+
+    # 流す人の Organization の役。 member の作成を許す設定は Owner の資格でだけ
+    # 読めるので、 ここでは読まない（許されていなければ、 手順 1 で GitHub が断る）
+    try:
+        st, m = api.get(f"/orgs/{ORG}/memberships/{login}")
+        m = m or {}
+        if st == "missing":
+            add(NG, f"{ORG} の member でない")
+        elif m.get("state") != "active":
+            add(NG, f"{ORG} への招待がまだ承認されていない")
+        elif m.get("role") == "admin":
+            add(OK, f"{ORG} の Owner")
+        else:
+            add(OK, f"{ORG} の member（作れるのは、 Owner が Organization の設定で member に"
+                    " Private の作成を許したときだけ。 許されていなければ手順 1 で断られる）")
+    except ApiError as e:
+        add(UNKNOWN, f"{ORG} での役を確かめられない: {e}")
 
     # 照合（byte の比較）は main の正本と比べる。 古い clone から写すと、
     # 最初の Pull Request の Required Verification で必ず落ちる
@@ -610,6 +636,7 @@ def show_plan(plan: Plan) -> None:
     print("  5. Dependabot Alerts を有効にする")
     print(f"  6. 最初の中身を Pull Request にする（Branch {BRANCH}。"
           " main へ直接入れない）")
+    print("  7. 直の協力者の権限を外す（流した人は最後に。 権限は Team だけに残す）")
     print()
     print(f"最初の中身（{len(plan.tree)} ファイル）")
     for kind, note in (("雛形", f"{TEMPLATE}/ から。 案件の題名と名前、 Python の名前を入れる"),
@@ -808,9 +835,25 @@ def apply(api: Api, plan: Plan, repo, resume: bool, sleep=time.sleep) -> int:
         msg, state["url"] = open_pull_request(api, plan, base, sleep)
         return msg
 
+    def direct():
+        # 権限は Team だけに付ける。 member が作ると作った人に直の admin が付きうるので外す。
+        # 流した人を最後に外す（先に外すと、 ほかの人を外す権限が無くなる）
+        _, me = api.get("/user")
+        login = (me or {}).get("login")
+        _, got = api.get(f"/repos/{ORG}/{name}/collaborators?affiliation=direct&per_page=100")
+        logins = [c.get("login") for c in got or [] if c.get("login")]
+        if not logins:
+            return "直の協力者はいない（飛ばした）"
+        order = sorted(x for x in logins if x != login) + [x for x in logins if x == login]
+        for who in order:
+            api.send("DELETE", f"/repos/{ORG}/{name}/collaborators/{who}")
+        return (f"{len(order)} 人の直の権限を外した（権限は Team だけ）"
+                + ("。 流した人の直の権限も外した" if login in logins else ""))
+
     steps = (("Repository", create), ("分類", classify),
              ("Merge の設定", merge_settings), ("Team の権限", teams),
-             ("Dependabot Alerts", dependabot), ("最初の中身", pull_request))
+             ("Dependabot Alerts", dependabot), ("最初の中身", pull_request),
+             ("直の権限", direct))
     print("作ります")
     for i, (label, step) in enumerate(steps, 1):
         try:
@@ -965,7 +1008,7 @@ def main(argv=None, env=None, api: "Api | None" = None,
                                     "（Core が引く鍵）はいつも Repository の名前から作る（→ example-part）")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true",
-                      help="作る（Organization の Owner が実行する）")
+                      help="作る（Organization の Owner か、 作ることを許された member が実行する）")
     mode.add_argument("--check", action="store_true",
                       help="作った結果を確かめる（読み取りだけ）")
     ap.add_argument("--resume", action="store_true",
@@ -978,7 +1021,8 @@ def main(argv=None, env=None, api: "Api | None" = None,
     if a.apply and env.get("CLAUDECODE"):
         print("--apply は Claude Code の中からは実行できません。 Repository の"
               "設定は人が変えます（development-docs の D5）。\n"
-              "ターミナルで Organization の Owner が実行してください。",
+              "ターミナルで、 Organization の Owner か、 作ることを許された member が"
+              "実行してください。",
               file=sys.stderr)
         return 2
 
@@ -1012,7 +1056,7 @@ def main(argv=None, env=None, api: "Api | None" = None,
             print("NG または不明があるので、 このままでは --apply できません。"
                   if blocked else
                   "問題が無ければ、 --apply を付けて実行してください"
-                  "（Organization の Owner）。")
+                  "（Organization の Owner か、 作ることを許された member）。")
             return 1 if blocked else 0
         if blocked:
             print("NG または不明があるので、 何も変えずに止めました。")

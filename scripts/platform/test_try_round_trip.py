@@ -38,7 +38,7 @@ def _load(name: str, path: Path):
 TMV = _load("test_make_venvs_for_round_trip", ROOT / "dev" / "test_make_venvs.py")
 MV = TMV.MV
 PDM_COMMIT = "b" * 40
-PDM_WHEEL = "mirumeai_gdm_inspection-0.1.0-cp310-cp310-linux_x86_64.whl"
+PDM_WHEEL = "mirumeai_gdm_inspection-0.1.0-cp312-cp312-linux_x86_64.whl"
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -61,16 +61,17 @@ class RoundTrip(tmtb.Base):
         self.addCleanup(lambda: TMV.writable(self.base))
 
     # ---- 作り物の案件のフォルダ
-    def pdm_release(self) -> "tuple[Path, str]":
-        """判定側の Product Release の束をまねた物（v0.1.0。 SHA256SUMS つき）と、 その SHA256SUMS の sha256。"""
+    def pdm_release(self, wheel: str = PDM_WHEEL) -> "tuple[Path, str]":
+        """判定側の Product Release の束をまねた物（v0.1.0。 本体の wheel は wheel。 SHA256SUMS つき）と、 その SHA256SUMS の
+        sha256。"""
         rel = self.case / "wheelhouse" / "gdm-inspection" / "v0.1.0"
         (rel / "wheelhouse").mkdir(parents=True)
-        (rel / "wheelhouse" / PDM_WHEEL).write_bytes(b"pdm")
+        (rel / "wheelhouse" / wheel).write_bytes(b"pdm")
         (rel / "release.json").write_text(json.dumps({"tag": "v0.1.0", "commit": PDM_COMMIT, "version": "0.1.0"}),
                                           encoding="utf-8")
         return rel, TMV.write_sums(rel)
 
-    def engine_release(self, pdm_sums: str, python: str = "3.10.20") -> "tuple[Path, str]":
+    def engine_release(self, pdm_sums: str, python: str = "3.12.9") -> "tuple[Path, str]":
         """撮像側の Product Release の束をまねた物（v0.1.0。 release.json の commit は後で書く。 build.python は python）と、 その
         SHA256SUMS の sha256。"""
         rel = TMV.ia_bundle(self.case / "wheelhouse" / "gdm-inspection-engine" / "v0.1.0", "0" * 40, tag="v0.1.0",
@@ -97,7 +98,7 @@ class RoundTrip(tmtb.Base):
             "schema_version: 1\n" + "".join(f"{k}: {v}\n" for k, v in dev.items()), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, capture_output=True, env=tmtb.ENV)
 
-    def fake_python(self, version: str = "3 10 20") -> str:
+    def fake_python(self, version: str = "3 12 9") -> str:
         py = self.base / "python-venvs"
         py.write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
         py.chmod(0o755)
@@ -110,7 +111,7 @@ class RoundTrip(tmtb.Base):
         self.assertEqual(lines["commit"], commit)
         return lines["try_bundle"], lines["sha256sums_sha256"]
 
-    def venvs(self, *args: str, python: str = "3 10 20") -> "tuple[int, str, str, list]":
+    def venvs(self, *args: str, python: str = "3 12 9") -> "tuple[int, str, str, list]":
         made = []
 
         def make(log):
@@ -208,9 +209,17 @@ class RoundTrip(tmtb.Base):
 
     def test_a_gdm_bundle_with_deps_is_placed_and_installed(self):
         """依存を載せた判定側の束（#642。 3.12 の lock の commit と 3.10 の祖先の Release）: 作る側が載せた lock の写しと deps/ を、
-        受ける側が照らして置き、 判定の venv を 3.12 で、 依存を束の deps/ から lock の hash で入れる（祖先の束から入れない）。"""
-        pdm_rel, pdm_sums = self.pdm_release()
-        tree, commit = self.core(mtb.GDM, release={"sha256sums_sha256": pdm_sums},
+        受ける側が照らして置き、 判定の venv を 3.12 で、 依存を束の deps/ から lock の hash で入れる（祖先の束から入れない）。
+        この仕組みは受ける版が 2 つある間だけ働くので、 2 つの道具の受ける版を前の移りの 2 つ（3.10・3.12）に替えて試す（段 6
+        〔#765〕の後の受ける版は 3.12 だけ。 次の版の移りに残す仕組み）。"""
+        for tool in (mtb, MV):
+            p = mock.patch.object(tool, "PYTHONS", ((3, 10), (3, 12)))
+            p.start()
+            self.addCleanup(p.stop)
+        wheel_310 = "mirumeai_gdm_inspection-0.1.0-cp310-cp310-linux_x86_64.whl"
+        pdm_rel, pdm_sums = self.pdm_release(wheel_310)
+        tree, commit = self.core(mtb.GDM, release={"sha256sums_sha256": pdm_sums, "wheel": wheel_310,
+                                                   "build": {"python": "3.10.22"}},
                                  try_files={"requirements-lock.txt": tmtb.lock_text(tmtb.DEPS_312)})
         self.set_release(pdm_rel, self.c1)
         pdm_sums = TMV.write_sums(pdm_rel)

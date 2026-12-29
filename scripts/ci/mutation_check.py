@@ -28,8 +28,8 @@
     （`scripts/platform/make_try_bundle.py`）の、 撮像側の lock と束の記録（`release.json`）の GDM の節を新しい名前と前の名前の
     両方で読む守りを壊す行（#591。 試しの束を作る道具の試験は、 その置き場から読み込むので `script:` で流す）
   ・据え付けの道具・製品の束の道具（`deploy/bundle/make_product_bundle.py`）・開発の venv の道具・試しの束を作る道具の、 venv
-    と組み立ての Python の版を判定側の束の記録（`build.python` と本体の wheel の札）から決め、 3.10 と 3.12 の両方を受ける守りを
-    壊す行（#632。 MirumeAI/development-docs#1073 の段 1）
+    と組み立ての Python の版を判定側の束の記録（`build.python` と本体の wheel の札）から決め、 受ける版（3.12。 段 1〜段 5 は
+    3.10 も受け、 段 6〔#765〕で外した）だけを受ける守りを壊す行（#632。 MirumeAI/development-docs#1073 の段 1・段 6）
   ・依存を載せた試しの束（#642）の守りを壊す行: 試しの束を作る道具が、 判定側の commit の lock の版が祖先の Release と違う
     ときに lock の版で組み、 依存を lock の hash で取って載せ、 lock の形と取った物を照らすこと・開発の venv の道具の --try が、
     依存を載せた束を照らし、 判定の venv の依存を束の deps/ から hash で入れ、 venv の Python を束の依存の版で決めること
@@ -812,9 +812,10 @@ MUTATIONS = [
      "    if False:\n",
      "script:scripts/platform/test_make_try_bundle.py"),
 
-    # ---- venv の Python の版を束の記録から読み、 3.10 と 3.12 の両方を受ける守り（#632。 MirumeAI/development-docs#1073 の
-    # 段 1）: 据え付けの道具・製品の束の道具・開発の venv の道具・試しの束を作る道具が、 判定側の束の記録（build.python と本体の
-    # wheel の札）から版を決め、 食い違い・受けない版・別の版の札の wheel・版の Python の無いときに止まる ----
+    # ---- venv の Python の版を束の記録から読み、 受ける版（3.12。 段 1〜段 5 は 3.10 も受け、 段 6〔#765〕で外した）だけを
+    # 受ける守り（#632。 MirumeAI/development-docs#1073 の段 1・段 6）: 据え付けの道具・製品の束の道具・開発の venv の道具・
+    # 試しの束を作る道具が、 判定側の束の記録（build.python と本体の wheel の札）から版を決め、 食い違い・受けない版（前の 3.10
+    # の束も）・別の版の札の wheel・版の Python の無いときに止まる ----
     ("据え付けの道具（#632）: venv の Python を PDM の束の記録で決めず、 3.10 に決め打つ",
      "deploy/bundle/install_venvs.py",
      "    python = bundle_python(releases[\"pdm\"], releases[\"pdm\"][\"wheel\"], f\"pdm {tags['pdm']}\")\n",
@@ -825,11 +826,16 @@ MUTATIONS = [
      "    if recorded is not None and recorded != tag:\n",
      "    if False:\n",
      "deploy.bundle.test_install_venvs.InstallVenvs.test_the_records_and_the_wheel_tags_are_checked"),
-    ("据え付けの道具（#632）: 受けない版（3.10・3.12 の外）の束を止めない",
+    ("据え付けの道具（#632）: 受けない版（3.12 の外）の束を止めない",
      "deploy/bundle/install_venvs.py",
      "    if tag not in PYTHONS:\n",
      "    if False:\n",
      "deploy.bundle.test_install_venvs.InstallVenvs.test_the_records_and_the_wheel_tags_are_checked"),
+    ("据え付けの道具（#765。 development-docs#1073 の段 6）: 受ける版に 3.10 を戻す（前の 3.10 の束を入れる）",
+     "deploy/bundle/install_venvs.py",
+     "PYTHONS = ((3, 12),)\n",
+     "PYTHONS = ((3, 10), (3, 12))\n",
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_venv_python_is_read_from_the_pdm_bundle_record"),
     ("据え付けの道具（#632）: 撮像側の束の build.python が PDM の束と違っても止めない",
      "deploy/bundle/install_venvs.py",
      "    if ia_python is not None and ia_python != python:\n",
@@ -881,6 +887,11 @@ MUTATIONS = [
      "            found[key] = bundle_python(data, mains[0], what)\n",
      "            found[key] = (3, 10)\n",
      "dev.test_make_venvs.PlanParts.test_the_venv_python_is_read_from_the_bundles"),
+    ("venv の道具（#765。 development-docs#1073 の段 6）: 受ける版に 3.10 を戻す（前の 3.10 の配布物で組を作る）",
+     "dev/make_venvs.py",
+     "PYTHONS = ((3, 12),)\n",
+     "PYTHONS = ((3, 10), (3, 12))\n",
+     "dev.test_make_venvs.PlanParts.test_the_venv_python_is_read_from_the_bundles"),
     ("venv の道具（#632）: 撮像側と PDM の配布物の版が違っても止めない",
      "dev/make_venvs.py",
      "    if pdm is not None and ia is not None and ia != pdm:\n",
@@ -912,6 +923,11 @@ MUTATIONS = [
      "scripts/platform/make_try_bundle.py",
      "        version = base_python\n",
      "        version = (3, 10)\n",
+     "script:scripts/platform/test_make_try_bundle.py"),
+    ("試しの束を作る道具（#765。 development-docs#1073 の段 6）: 受ける版に 3.10 を戻す（前の 3.10 の祖先の Release で組む）",
+     "scripts/platform/make_try_bundle.py",
+     "PYTHONS = ((3, 12),)\n",
+     "PYTHONS = ((3, 10), (3, 12))\n",
      "script:scripts/platform/test_make_try_bundle.py"),
     ("試しの束を作る道具（#632）: 祖先の撮像側の Release の版が lock の判定側の版と違っても止めない",
      "scripts/platform/make_try_bundle.py",

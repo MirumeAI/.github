@@ -3,8 +3,12 @@
 
 作業者（`developers` の member）も、 顧客 Repository だけを、 この道具でだけ作る（2026-12-29 の
 利用者の決定 a。 MirumeAI/development-docs#1477）。 GitHub は作る権利を Team ごとにも名前ごとにも
-絞れないので、 Owner が Organization の設定で member の作成を Private だけに許し、 削除・移譲・
-外の協力者の招待・公開の切り替えを Owner だけに絞る（Organization 監査 `org_audit.py` が照らす）。
+絞れず、 GitHub Free では member の作成を Private だけにも絞れない。 そこで、 Organization の設定は
+member が Public と Private の両方を作れる形のままにし、 顧客 Repository はこの道具でだけ（Private で）
+作る決まりで止める（2026-12-29 の利用者の決定 NR3-1-b・NR3-2-d。 MirumeAI/.github#753）。 削除・移譲と
+公開の切り替えは Owner だけに絞る。 外の協力者の招待は Free では絞れないので、 手順 7 が作った人の
+直の権限を外す。 並びに無い Public の Repository と外の協力者のいる Repository は、 Organization 監査
+`org_audit.py` が見つける。
 
 既定は**計画を表示するだけ**で、 何も変えない（読み取りで確かめるだけ）。
 

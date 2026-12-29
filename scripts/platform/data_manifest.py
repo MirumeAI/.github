@@ -2,13 +2,14 @@
 """**作業者の作業ルートへ写す Dataset の manifest を作り、 写す前と後を照らす**（MirumeAI/.github#734。 読むだけ）。
 
 学習用の Dataset を作業者の作業ルートへ写すときに、 写す前と後の照らしに使う（MirumeAI/development-docs の
-`03_customer_development/data_and_models.md` の「作業者の作業ルートへの写し」。 2026-12-28 の利用者の決定 630-2-a:
-写すのも消すのも、 案件の責任者の名指しと承認の後にホストの root が行い、 照らしはこの道具で行う）。
+`03_customer_development/data_and_models.md` の「作業者の作業ルートへの写し」。 2026-12-29 の利用者の決定
+MirumeAI/development-docs#1485 の WK-4-a: 写すのも消すのも、 案件の責任者の名指しと承認〔自分が責任者の案件は自分〕の
+後に作業者本人〔人〕が行い、 照らしはこの道具で行う。 Claude Code は写さず、 消さない。 前は 630-2-a でホストの root）。
 
 manifest は、 dir の中のファイルごとの sha256 と相対の道を、 道の順に `sha256sum` の形で並べたもの。 作り方は、 撮像側
 （`MirumeAI/GDM-inspection-engine`）の `scripts/data_manifest.py` と同じで、 同じ dir で同じ manifest の sha256・
 ファイルの数・大きさになる（System Release の記録の `dataset.manifest_sha256` と、 棚卸しの道具の hash とも同じ）。
-撮像側の道具は Core の配布物に入らず、 写す root も作業者も撮像側の clone を持つとは限らないので、 この Repository
+撮像側の道具は Core の配布物に入らず、 写す作業者は撮像側の clone を持つとは限らないので、 この Repository
 にも置く。 作り方を変えるときは、 両方を同じ PR の組で変える（試験は、 この道具の中の値を、 独りで作った期待の値と比べる）。
 
     # 写す前と後を 1 回で照らす（ファイルは書かない。 3 つの値が両方で同じなら OK）

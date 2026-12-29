@@ -32,8 +32,10 @@
      作ると、 作った人に直の admin が付きうる。 途中で止まって `--resume` するときに
      権限が要るので、 最後に置く）
 
-Required Verification（正本の検査を手元で流す）が PASS し、 作成者と別の人が
-宣言（`customer-profile.yaml`）が雛形の値の無い初期形のままであることを確かめたら、 人が Squash and merge し、 そのあと
+Required Verification（正本の検査を手元で流す）が PASS し、 宣言（`customer-profile.yaml`）が雛形の値の
+無い初期形のままであることを人が確かめたら（この最初の中身の Pull Request だけは、 作成者が自分で確かめてよい。
+MirumeAI/development-docs#1485 の WK-1-a。 値を足す・変える後の Pull Request は今どおり作成者と別の人）、
+人が Squash and merge し、 そのあと
 `--check` を実行する（読み取りだけ。 この Repository について Organization
 監査も行う）。
 途中で止まったら、 原因を直して `--apply --resume` で続きから実行する。
@@ -724,7 +726,7 @@ def pr_body(plan: Plan) -> str:
 ## 確認結果
 
 - [ ] Required Verification（`MirumeAI/.github` の `scripts/ci/run_required_verification.py` を手元で流す）が PASS した（記録の行を書く）
-- [ ] `{PROFILE}` が雛形の値の無い初期形のままである（作成者と別の人が確かめる。値を足さない）
+- [ ] `{PROFILE}` が雛形の値の無い初期形のままである（人が確かめる。この最初の中身の Pull Request だけは作成者が自分で確かめてよい〔MirumeAI/development-docs#1485 の WK-1-a〕。値を足さない）
 - [ ] merge した後に `python3 scripts/ci/new_customer_repo.py {plan.name} --check` を実行し、NG が無い
 
 ## 影響範囲
@@ -867,8 +869,9 @@ def apply(api: Api, plan: Plan, repo, resume: bool, sleep=time.sleep) -> int:
     print()
     if state["url"]:
         print(f"Pull Request: {state['url']}")
-    print(f"Required Verification が PASS し、 作成者と別の人が {PROFILE} が雛形の値の無い初期形のままで"
-          "あることを確かめたら Squash and merge し、 次を実行してください（読み取りだけ）:")
+    print(f"Required Verification が PASS し、 {PROFILE} が雛形の値の無い初期形のままであることを確かめたら"
+          "（この最初の中身の Pull Request だけは、 作成者が自分で確かめてよい。 MirumeAI/development-docs#1485 の"
+          " WK-1-a）、 Squash and merge し、 次を実行してください（読み取りだけ）:")
     print(f"    python3 scripts/ci/new_customer_repo.py {name} --check")
     return 0
 

@@ -2184,6 +2184,8 @@ class CoreNamesTest(unittest.TestCase):
         self.assertTrue({"GDM-machine-vision", "GDM-machine-vision-engine"} <= G.KNOWN)
         # 開発サーバの入口の Repository も名前を出してよい（写しの同期の道具と同じ。 #422）
         self.assertIn("dev-portal", G.KNOWN)
+        # 開発サーバのコンテナの雛形の Repository も名前を出してよい（写しの同期の道具と同じ。 #757）
+        self.assertIn("docker-setup", G.KNOWN)
 
 
 class PathWordsTest(unittest.TestCase):

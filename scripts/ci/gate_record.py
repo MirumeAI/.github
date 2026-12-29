@@ -107,7 +107,7 @@ FOLDER_NAMES = ("PDM",)
 #: 名前を出してよい Repository（顧客の名前ではない。 写しの同期の道具 `sync_copies.py` と同じ）。 **ここに無いものは顧客
 #: Repository として扱う**
 KNOWN = {"development-docs", ".github", ".github-private", "GDM-inspection", "GDM-inspection-engine",
-         "GDM-machine-vision", "GDM-machine-vision-engine", "dev-portal", *FORMER}
+         "GDM-machine-vision", "GDM-machine-vision-engine", "dev-portal", "docker-setup", *FORMER}
 
 #: 検査の道具が出す、 段ごとの記録の場所
 STEP_LOGS = re.compile(r"^段ごとの記録: (?P<dir>/.+)$", re.M)

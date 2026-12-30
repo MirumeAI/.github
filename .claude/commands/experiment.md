@@ -19,10 +19,10 @@ allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(bash ~/.cla
 ## 1. Experiment の Issue
 
 - 番号があれば `gh issue view <番号> --json number,title,state,issueType,body` で読み、次を確かめる。満たさないときは始めずに人に聞く。
-  - この顧客 Repository の Issue で、種別が Experiment で、開いている
+  - この顧客 Repository の Issue で、種別が Experiment（種別が無いときは題の接頭辞が `[Experiment]`。種別を付ける権限の無い人の Issue。`/issue` の「権限が無いと断られたら」）で、開いている
   - 成功条件が、結果を見る前に、判定できる数で書かれている
   - 評価データと評価条件が決まっている
-  - 結果記録先が `evaluation/<YYYY-MM-DD>_<題>.md` の形
+  - 結果記録先が `evaluation/<YYYY-MM-DD>_<題>.md` の形（Form が前は空欄を許していたので、空の Issue がある。空なら、5 で作る記録のファイルの名前を示して、Issue に書き足してもらってから始める）
 - 番号が無ければ、`/issue` の手順で、この顧客 Repository に Experiment の Issue を作る（`bash ~/.claude/scripts/issue-form.sh skeleton experiment`。Form の項目: 目的・仮説・Baseline・変更内容・評価データ・評価条件・評価指標・成功条件・担当領域・結果記録先）。結果記録先には 5 で作る記録のファイル（`evaluation/<YYYY-MM-DD>_<題>.md`）を書く。`check` が `OK` になるまで作らない。
 - 顧客の名前と値・秘密・資格情報は、報告・引き継ぎ・Issue と PR・commit の文・CI の記録のどれにも書かない（development-docs の `CLAUDE.md` の「報告の形」）。
 

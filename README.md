@@ -46,7 +46,7 @@ MirumeAI では、事業ごとの Core や顧客ごとの Repository など、�
 ## 変えるとき
 
 - 写し（一覧は `scripts/ci/copy_sync_check.py` の `SHARED`）は、各 Repository で直しません。この Repository で正本を直し、merge の後に同期します
-- 守りに関わる物（ガードとその試験、`.claude/settings.json`、CI の守りの検査とそれを流す workflow、[CLAUDE.md](CLAUDE.md) の「守りの境として扱う道具」など）を変えるときは、merge の前に人の判断が要ります。門の記録の道具は、Pull Request の差に守りの境のファイル（`scripts/ci/gate_record.py` の `GUARD_DIRS`・`GUARD_NAMES`）があれば、読みに関わらず人の判断を求めます
+- 守りに関わる物（ガードとその試験、`.claude/settings.json`、CI の守りの検査とそれを流す workflow、[CLAUDE.md](CLAUDE.md) の「守りの境として扱う道具」など）を変えるときは、merge の前に人の判断が要ります。門の記録の道具は、Pull Request の差に守りの境のファイル（`scripts/ci/gate_record.py` の `GUARD_DIRS`・`GUARD_NAMES`）があれば、読みに関わらず人の判断を求めます。人の判断は既定の承認（決定 64-1-a）で済ませられますが、守りの網そのもの（`gate_record.STANDING_DIRS`・`STANDING_NAMES`・`STANDING_RULES`）を変えるときは、名指しの人の承認が要ります（[CLAUDE.md](CLAUDE.md) の「守りの境として扱う道具」）
 - 変え方の流れは [CONTRIBUTING.md](CONTRIBUTING.md) と、この Repository の [CLAUDE.md](CLAUDE.md) の「変更時の手順」にあります
 
 ## 詳しい文書

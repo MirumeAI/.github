@@ -99,7 +99,7 @@ body:
     id: result_link
     attributes:
       label: 結果記録先
-      description: 実験後に結果ファイル、PR、Commit、レポート等のリンクを追記してください。
-      placeholder: 実験開始時点では空欄で構いません。
+      description: 始めるときに、評価の記録のファイル（evaluation/<YYYY-MM-DD>_<題>.md）を書きます。実験の後に、記録の PR などのリンクを追記してください。
+      placeholder: evaluation/2026-01-15_backbone-compare.md
     validations:
       required: false

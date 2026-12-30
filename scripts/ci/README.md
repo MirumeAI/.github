@@ -2,7 +2,7 @@
 
 MirumeAI の Repository が共通に使う検査と門の道具と、その試験（`test_*.py`・`test_*.sh`）の正本です。ここには、道具ごとに流し方と照らす物を書きます。引数と終了コードの細部は各道具の頭の説明と `--help`、決まり（Required Verification・Merge の門・人の判断が要る変更）の正本は development-docs の `02_github_workflow/pull_request_review.md` です。
 
-- `scripts/ci/` の下は、門の記録の道具の守りの境（`gate_record.GUARD_DIRS`）です。変える Pull Request は、試験だけの変更でも merge の前に人の判断が要ります
+- `scripts/ci/` の下は、門の記録の道具の守りの境（`gate_record.GUARD_DIRS`）です。変える Pull Request は、試験だけの変更でも merge の前に人の判断が要ります（既定の承認〔決定 64-1-a〕で済ませられる。`gate_record.py`・`test_gate_record.py` などの守りの網そのものは、名指しの人の承認。根の `CLAUDE.md` の「守りの境として扱う道具」）
 - 正本の検査が読まない物は `gate_record.CANON_NOT_READ` に並べます。ここに無い物（多くの検査の道具とその試験）を変えて固定の印を上げると、ほかの Repository の正本の検査が流し直しになります（下の「正本の検査の道具の版の固定」）
 
 ## 道具の一覧

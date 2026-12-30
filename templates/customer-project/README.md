@@ -31,7 +31,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | 場所 | 何のためか |
 |---|---|
 | `customer-profile.yaml` | 顧客の間の混入の検査の宣言 |
-| `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
+| `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定の `versions.dev.yaml` は、プラットフォームの試しの venv で試す Issue の作業ツリーだけに置く。この Repository の `main` に入れず、機体に配らない。根に足すと検査が止める。例外と正本は development-docs の `customer_specific_development.md` の「開発中の固定」） |
 | `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕と、作業ルートの製品の設定のずれを直す命令 `draft`・`overwrite`〔`drift.py`〕、組める Core の版の範囲 `cores.py`） |
 | `tests/product/`・`tests/mutation_table.py` | Core の本体を使わない試験（Core の起動の土台と組み立ての部品は偽物に置き換える。約束の配布物のある版を選んだら、その版の両 Core の約束の配布物の偽物と照らしで流し、選ぶまでは雛形の偽物で流す）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
 | `config/` | 案件の設定のうち、レシピの外に置く物（門番の設定の見本と、面ごとに判定する流れの面ごとの設定。カメラ・PLC・面などの案件の値はレシピに書く。中の `README.md`） |
@@ -40,7 +40,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | `deploy/` | 起動・配置の設定と、機体の記号の対応表 |
 | `evaluation/`・`experiments/`・`requirements/`・`acceptance/`・`release/`・`deployment/`・`validation/` | 評価と値を選んだ記録と、試しの道具のコード（`experiments/<Issue 番号>/`。採らなかった試しの物も記録の Pull Request で入れる。出力は作業ルートの同じ名前の置き場で Git の外。Core は公開の面だけを使い、`tests/product/` の試験が照らす。中の `README.md`）、顧客要求と検査仕様・受入の記録、System Release・配置・検証の記録 |
 | `docs/マニュアル_仕様書/` | 納品書類（仕様書・操作マニュアルなど）の作業場所。顧客の画像・完成版・Office の資料は Git に入れない（`.gitignore` は正本の写し）。作り方は中の `README.md`。社内向けの技術仕様書を作る案件は、ほかに `docs/技術仕様書/` を置き、md・py だけを通す（`素材/images/` の下は README だけ）`.gitignore` を正本から写す（雛形には無い） |
-| `.claude/`・`.github/workflows/` | 正本（`MirumeAI/.github`）の写し（ガードの入口と主の script。ガードの回帰テストと検査の道具は写さず、正本の検査と共通の検査が正本から流す）と正本から作る `settings.json`、共通の検査を呼ぶ workflow。ここでは直さない（`.claude/skills/` の下の案件の分は案件の物。共通の command は置かず、個人の設定に置いた正本を使う） |
+| `.claude/`・`.github/workflows/` | `.claude/` は正本（`MirumeAI/.github`）の写し（ガードの入口と主の script。ガードの回帰テストと検査の道具は写さず、正本の検査と共通の検査が正本から流す）と正本から作る `settings.json` で、ここでは直さない（`.claude/skills/` の下の案件の分は案件の物。共通の command は置かず、個人の設定に置いた正本を使う）。`.github/workflows/` は共通の検査を呼ぶ workflow で、写しの同期の外（案件が中の注釈のとおりに直す。人の判断が要る） |
 
 Core の Source とその写しと、出所か版の分からない Core の Binary（配布物を含む）、顧客データ（画像を含む）、画像・Dataset・モデルと Model Weight の本体（試験用の小さなダミーは `tests/README.md`）、個人情報・機密契約資料、データの manifest そのものとデータの置き場の実際の道、ライセンスファイル（`*.lic`）・資格情報（パスワードを含む）は置きません（正本は development-docs の `customer_repository_structure.md` の「保持しない対象」と `05_security/secrets_and_data.md`。各フォルダの README に、置く物と置かない物があります）。
 

@@ -350,11 +350,33 @@ class Plan:
 
     @property
     def description(self) -> str:
-        # 雛形の今の置き場に合わせる（`plugins/` は外した。 #181）
-        return f"{self.title} 向けの顧客固有の設定・記録・開発"
+        """Repository の説明（About）。 組み立てた README の冒頭の 1 文と同じ言葉にする
+        （About と README がずれないように、 README から取る。 #769）。"""
+        return readme_lead(self.tree["README.md"][1].decode("utf-8"))
 
     def count(self, origin: str) -> int:
         return sum(1 for o in self.origin.values() if o == origin)
+
+
+#: GitHub の Repository の説明（About）の字数の上限。
+DESCRIPTION_MAX = 350
+
+
+def readme_lead(text: str) -> str:
+    """README の冒頭の 1 文（最初の見出しの次の段落の、 最初の「。」まで）。 無ければ空の文字。"""
+    seen_heading = False
+    for line in text.lstrip("\ufeff").splitlines():
+        line = line.strip()
+        if not seen_heading:
+            seen_heading = line.startswith("# ")
+            continue
+        if not line:
+            continue
+        if line.startswith("#"):
+            return ""
+        end = line.find("。")
+        return line[:end + 1] if end >= 0 else line
+    return ""
 
 
 def check_name(name: str) -> None:
@@ -500,6 +522,13 @@ def build_tree(src: Source, title: str, case: str, package: str) -> tuple:
         if rel not in tree:
             raise SourceError(f"雛形に {rel} がありません")
     check_isolation_defaults(tree)
+    lead = readme_lead(tree["README.md"][1].decode("utf-8", "replace"))
+    if not lead:
+        raise SourceError("雛形の README.md に、 見出しの次の冒頭の 1 文がありません"
+                          "（Repository の説明は、 この文から作ります）")
+    if len(lead) > DESCRIPTION_MAX:
+        raise SourceError(f"雛形の README.md の冒頭の 1 文が {len(lead)} 字で、 Repository の説明の"
+                          f"上限 {DESCRIPTION_MAX} 字を超えます")
     for rel, (_, data) in tree.items():
         try:
             data.decode("utf-8")

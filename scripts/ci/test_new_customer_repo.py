@@ -630,8 +630,15 @@ class TheFirstContentTest(unittest.TestCase):
                 self.assertTrue(case[0].endswith("）は `example-part` です。"), case[0])
                 self.assertIn("`dev/config/gdm-inspection-engine/example-part.json`", claude)
                 self.assertIn("\n製品のパッケージの Python の名前は `example_part` です（`src/example_part/`）。\n", claude)
-                # Repository の説明も題名で作る（`plugins/` を外す前の言い方に戻さない）
-                self.assertEqual(plan.description, f"{title} 向けの顧客固有の設定・記録・開発")
+                # Repository の説明は、 組み立てた README の冒頭の 1 文と同じ言葉（#769）。
+                # 期待値は script の関数から取らず、 README の見出しの次の段落を字で切り出す
+                readme = plan.tree["README.md"][1].decode("utf-8").splitlines()
+                head = readme.index(f"# {title}")
+                para = next(ln for ln in readme[head + 1:] if ln.strip())
+                lead = para[:para.index("。") + 1]
+                self.assertEqual(plan.description, lead)
+                self.assertTrue(plan.description.startswith(f"{title} の案件だけの差分"), plan.description)
+                self.assertLessEqual(len(plan.description), 350)
         # 題名を変えたら、 既定の題名はどこにも残らない
         self.assertNotIn("example part", titled.tree["CLAUDE.md"][1].decode("utf-8"))
 
@@ -1843,6 +1850,22 @@ class TheIsolationStartsOffTest(unittest.TestCase):
                 with self.assertRaises(N.SourceError) as cm:
                     N.make_plan(NAME, None, N.PROPERTIES, _source_with({rel: None}))
                 self.assertIn(rel.replace("case_package", "example_part"), str(cm.exception))
+
+    def test_a_readme_without_a_lead_sentence_is_refused(self) -> None:
+        """**Repository の説明は README の冒頭の 1 文から作る**（#769）。 冒頭の文が無い・GitHub の上限を
+        超える雛形では作らずに止める（About と README がずれた形で作らない）。"""
+        readme = (SRC.root / N.TEMPLATE / "README.md").read_text(encoding="utf-8")
+        lines = readme.splitlines(keepends=True)
+        head = next(i for i, ln in enumerate(lines) if ln.startswith("# "))
+        lead = next(i for i in range(head + 1, len(lines)) if lines[i].strip())
+        no_lead = "".join(lines[:lead] + lines[lead + 1:])
+        too_long = "".join(lines[:lead] + ["あ" * 351 + "。\n"] + lines[lead + 1:])
+        for name, text, word in (("冒頭の文が無い", no_lead, "冒頭の 1 文がありません"),
+                                 ("上限を超える", too_long, "上限 350 字")):
+            with self.subTest(name=name):
+                with self.assertRaises(N.SourceError) as cm:
+                    N.make_plan(NAME, None, N.PROPERTIES, _source_with({"README.md": text}))
+                self.assertIn(word, str(cm.exception))
 
     def test_the_check_is_off_in_the_workflow(self) -> None:
         """呼び出し側の workflow は、 混入の照合を false で始める。 ほかは変えない。"""

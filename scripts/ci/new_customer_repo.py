@@ -903,6 +903,16 @@ class _AuditGh:
             return None
         return data
 
+    def enabled(self, path: str, why: str):
+        """`org_audit.Gh.enabled` と同じ形（204 は有効・404 は無効・ほかは確かめられない）。"""
+        try:
+            st, _ = self.api.get(path)
+        except ApiError as e:
+            if org_audit.Gh._PLAN_MSG not in str(e):
+                self.unknown.append(f"{why}: {e}")
+            return None
+        return st != "missing"
+
 
 def audit_one(api: Api, name: str) -> tuple:
     """Organization 監査のうち、 この Repository の分。

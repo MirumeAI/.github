@@ -1191,6 +1191,12 @@ def scenarios() -> "list[Scenario]":
         {"R-key"}, texts=("内訳: R-key 9",))
     add("N16d. paths を字で書いても断る（値の型によらず）", n_files(case=a_case(paths=SRV + "data")), 1,
         {"R-key"})
+    add("N16l. 組み立て器が組む新しい名前の鍵（model_dir・model_dir_master）はレシピに書かない",
+        n_files(case=a_case(model_dir=SRV + "work", model_dir_master=SRV + "work")), 1, {"R-key"},
+        texts=("内訳: R-key 2",))
+    add("N16m. 組み立て器が組む前の名前の鍵（pdm_dir・pdm_dir_master）もレシピに書かない",
+        n_files(case=a_case(pdm_dir=SRV + "work", pdm_dir_master=SRV + "work")), 1, {"R-key"},
+        texts=("内訳: R-key 2",))
     c = b_case()
     c["profile"]["plc"]["address"] = f"{B_PLC_HOST}:{B_PLC_PORT}"
     add("N16e. plc.address を字で書いても断る（値の型によらず）", nb_files(case=c), 1, {"R-key"})
@@ -2193,6 +2199,12 @@ MUTATIONS = [
      'if kind == "key" and _case_forbidden(path, doc.data):', "if False:"),
     ("R: 組み立て器が組む鍵（profile の根）を通す",
      '        return p[0] in CASE_ASSEMBLED or p[0] == "paths"\n', '        return p[0] == "paths"\n'),
+    ("R: 組み立て器が組む新しい名前の鍵（model_dir・model_dir_master）を通す（#767）",
+     'CASE_ASSEMBLED = ("model_dir", "model_dir_master", "pdm_dir", "pdm_dir_master")',
+     'CASE_ASSEMBLED = ("pdm_dir", "pdm_dir_master")'),
+    ("R: 組み立て器が組む前の名前の鍵（pdm_dir・pdm_dir_master）を通す（#767）",
+     'CASE_ASSEMBLED = ("model_dir", "model_dir_master", "pdm_dir", "pdm_dir_master")',
+     'CASE_ASSEMBLED = ("model_dir", "model_dir_master")'),
     ("R: カメラの機体だけの鍵を通す",
      "return p[2] in CASE_CAMERA_KEYS or", "return False or"),
     ("R: sdk を値によらず断る",

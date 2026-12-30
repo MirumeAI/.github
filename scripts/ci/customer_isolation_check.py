@@ -263,7 +263,8 @@ EXTRA_DIRS = ("config/", *NEW_PREFIXES)
 CASE_CAMERA_KEYS = ("serial_number", "ip_address", "device_index", "folder", "loop")
 #: 同じく、 組み立て器が組む鍵（`profile` の根）。 `paths` は、 下の鍵が `paths.work`（組み立て器が組む）も含めて
 #: すべて書かない鍵なので、 **`paths` そのものを断る**（値の型によらず。 字や一覧で書いても当たる）。
-CASE_ASSEMBLED = ("pdm_dir", "pdm_dir_master")
+#: 撮像側の組み立て器が書く新しい名前（`model_dir`・`model_dir_master`）と、 前の形の案件が使う前の名前の両方。
+CASE_ASSEMBLED = ("model_dir", "model_dir_master", "pdm_dir", "pdm_dir_master")
 #: 同じく、 そのほかの機体だけの鍵（`profile` の下の道）。 PLC の宛先は `plc.address` そのものを断る
 #: （下の `host`・`port` は機体だけの鍵。 字で書いても当たるように、 値の型によらず）。
 CASE_MACHINE_PATHS = (("plc", "address"), ("nas", "mount_path"))

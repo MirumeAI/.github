@@ -207,6 +207,12 @@ jobs:
       - name: 標準の置き場と生成物の検査
         run: python scripts/ci/test_standard_layout.py
 
+      # **文書の大きさの検査**（#774。 MirumeAI/development-docs#1540 の SM-1-a・SM-5-a）。 表の欄・長い行・CLAUDE.md・Core の
+      # README の型の外れを数え、 Pull Request が増やしたファイルだけを止め、 今ある外れは止めないことを、 一時の Repository で
+      # 確かめる。 再利用 workflow からはまだ流さない（足すときは、 門の記録の試験の正本が読む物の並びも同じ PR で直す）
+      - name: 文書の大きさの検査
+        run: python scripts/ci/test_doc_size.py
+
       # **据え付けの道具（案件の写しの正本。 `deploy/bundle/`）。** 機体へ wheel を hash で入れる・
       # 製品の束を作る・機体へ運ぶ一式を作って照らす（#237）。 案件に依る所は案件の根の
       # `pyproject.toml` から読む。 偽の案件の束と Git の Repository で照らし、 pip は流さない。

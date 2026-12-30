@@ -784,7 +784,7 @@ GIT_WRITING_TESTS = (
     "scripts/ci/test_basic_checks_log_safety.py", "scripts/ci/test_case_cache.py", "scripts/ci/test_case_cleanup.py",
     "scripts/ci/test_case_mutation.py",
     "scripts/ci/test_customer_data.py", "scripts/ci/test_customer_isolation.py", "scripts/ci/test_evaluation_record.py",
-    "scripts/ci/test_standard_layout.py",
+    "scripts/ci/test_standard_layout.py", "scripts/ci/test_doc_size.py",
     "scripts/ci/test_gate_record.py", "scripts/ci/test_mutation_engine.py", "scripts/ci/test_new_customer_repo.py",
     "scripts/ci/test_release_identity.py", "scripts/ci/test_release_record.py", "scripts/ci/test_run_required_verification.py",
     "scripts/ci/test_release_bundle.py",
@@ -804,7 +804,7 @@ GIT_LOCATION_TOOLS = ("scripts/ci/sync_copies.py", "scripts/ci/new_customer_repo
                       "scripts/ci/run_required_verification.py", "scripts/ci/case_cleanup.py", "scripts/ci/case_cache.py",
                       "scripts/ci/evaluation_record_check.py", "scripts/ci/standard_layout_check.py",
                       "scripts/ci/case_mutation.py", "scripts/ci/merge_queue.py", "scripts/ci/pin_precheck.py",
-                      "scripts/ci/release_bundle.py")
+                      "scripts/ci/release_bundle.py", "scripts/ci/doc_size_check.py")
 
 
 def _is_canonical(root: Path) -> bool:

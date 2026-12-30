@@ -35,8 +35,8 @@ Core の Issue と改善依頼には、Issue の「顧客 Repository で作れ�
 
 | 宛先 | 判断の目安 |
 |---|---|
-| `GDM-inspection` | Platform、Web、UI、システム管理、製品・検査管理（前の名前 `PDM`） |
-| `GDM-inspection-engine` | Camera撮像、検査実行、判定、Hardware 実行連携（前の名前 `Image-Acquisition-PDM`） |
+| `GDM-inspection` | AI の外観検査の土台・Web の画面・製品と検査の管理・学習と判定の部品（前の名前 `PDM`） |
+| `GDM-inspection-engine` | カメラの撮像・検査の実行・判定の子の処理の起動・PLC と NAS との受け渡し・門番（前の名前 `Image-Acquisition-PDM`） |
 | `Both` | 二つの Core または Core 間契約に変更が必要 |
 | `Customer only` | Core を変えず、顧客 Repository で作る（Step 1） |
 

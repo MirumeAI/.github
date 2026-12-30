@@ -16,7 +16,7 @@ allowed-tools: Bash(python3 ~/.claude/scripts/work-setup.py:*), Bash(gh issue vi
 
 1. Issue 番号が指定されていなければ、作らずに番号を尋ねる。
 2. Issue を読む: `gh issue view <Issue番号> --json number,title,state,issueType`。この checkout の Repository の Issue であること、開いていることを確かめる。違うときは作らずに尋ねる。
-3. Issue の種別から Branch の頭を決める。種別が無い・下の 3 つ以外のときは、作らずに尋ねる。
+3. Issue の種別から Branch の頭を決める。種別が無いときは、題の接頭辞（`[Feature]`・`[Bug]`・`[Experiment]`）で決める（種別を付ける権限の無い人が作った Issue は、種別が無く、題の接頭辞と種別のコメントを持つ。`/issue` の「権限が無いと断られたら」）。種別も接頭辞も無い・下の 3 つ以外のときは、作らずに尋ねる。
    - Feature → `feature` / Bug → `fix` / Experiment → `experiment`（Experiment は `/experiment` の手順で、出力の置き場と評価の記録も作る）
 4. 短い説明を、英小文字・数字とハイフンで決める（例: `camera-reconnect`。50 字まで）。日本語・空白・顧客の名前・案件の記号を含めない。
 5. 次を流す（今いる clone か、その作業ツリーの中で）。

@@ -31,7 +31,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = 顧客検
 | 場所 | 何のためか |
 |---|---|
 | `customer-profile.yaml` | 顧客の間の混入の検査の宣言 |
-| `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定は任意の `versions.dev.yaml`。機体に配らない） |
+| `versions.yaml` | 出荷に使う Core の組合せ（開発中の固定の `versions.dev.yaml` は、プラットフォームの試しの venv で試す Issue の作業ツリーだけに置く。この Repository の `main` に入れず、機体に配らない。根に足すと検査が止める。例外と正本は development-docs の `customer_specific_development.md` の「開発中の固定」） |
 | `pyproject.toml`・`src/case_package/` | 製品のパッケージ（命令 `doctor`、撮像側の Core の起動の土台を呼ぶ起動の命令 `serve`・`stop`・`status`〔`launch.py`〕、組み立ての部品を呼ぶ組み立て器〔`assembly.py`〕と、作業ルートの製品の設定のずれを直す命令 `draft`・`overwrite`〔`drift.py`〕、組める Core の版の範囲 `cores.py`） |
 | `tests/product/`・`tests/mutation_table.py` | Core の本体を使わない試験（Core の起動の土台と組み立ての部品は偽物に置き換える。約束の配布物のある版を選んだら、その版の両 Core の約束の配布物の偽物と照らしで流し、選ぶまでは雛形の偽物で流す）と、守りを壊して試験が落ちるかを確かめる変異の表（正本の clone の道具で流す。`tests/README.md`） |
 | `config/` | 案件の設定のうち、レシピの外に置く物（門番の設定の見本と、面ごとに判定する流れの面ごとの設定。カメラ・PLC・面などの案件の値はレシピに書く。中の `README.md`） |

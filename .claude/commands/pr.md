@@ -48,7 +48,8 @@ gh api repos/MirumeAI/.github/contents/.github/PULL_REQUEST_TEMPLATE.md --jq .co
 
 ## 4. 記載のルール
 
-- 関連Issue は `Closes #<番号>` を使う
+- 関連Issue は `Closes #<番号>` を使う。Issue が別の Repository にあるときは、`#<番号>` だけで書かない（この PR の Repository の同じ番号の Issue を指し、閉じうる）。元の Issue を片付ける最後の PR だけが `Closes MirumeAI/<Repository>#<番号>`、ほかは `Refs MirumeAI/<Repository>#<番号>`（正本は development-docs の `02_github_workflow/github_rules.md` の §2 の、Repository をまたぐ変更の項）
+- 守りを足した・直した顧客 Repository の PR は、確認結果に、変異の確かめ（案件の表）の記録の行（`変異の確かめ（案件の表）: PASS` で始まる 1 行をそのまま）と、足した・直した表の行の番号を書く。表に行を足さないときは理由を書く（正本は同じ文書の「Pull Request の本文」の確認結果の行）
 - 実施していない確認項目のチェックボックスを埋めない。未実施なら未実施と書く
 - 自動テストが無い Repository では、その旨と実際に行った確認を書く
 - 該当しない項目は「対象外」と1行で書く。長い説明を付けない

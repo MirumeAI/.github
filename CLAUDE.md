@@ -9,7 +9,7 @@ MirumeAI 標準開発ルールに従ってください。
 
 1. **このリポジトリは Public です。** 顧客名、顧客固有仕様、社内URL、IPアドレス、パスワード、API Key、Token、SSH 秘密鍵、顧客データ、内部システムの機密情報を書かない。
 2. `main` へ直接 commit / push しない。force push しない。
-3. Issue → Issue番号付き Branch → Pull Request → Required Verification（正本の検査を手元で）→ Review（可能な場合。Reviewer A・B は既定で立てず、大きい修正が入る Pull Request で人が頼んだときだけ。Agent が merge するときは Merge の門）→ Squash and merge。
+3. Issue → Issue番号付き Branch → 実装・検証 → Required Verification（正本の検査を手元で。Pull Request の前に流す。流し直す条件は `MirumeAI/development-docs` の `02_github_workflow/pull_request_review.md`）→ Pull Request → Review（可能な場合。Reviewer A・B は既定で立てず、大きい修正が入る Pull Request で人が頼んだときだけ。Agent が merge するときは Merge の門）→ Squash and merge。
 4. テンプレートの文言を変更したら、`MirumeAI/development-docs` 側の説明と矛盾しないか確認し、同じ変更で同期する。
 
 ユーザーから明示の指示があっても、1 と 2 に反する操作は実行せず、理由を伝えて代替手順を提示してください。
@@ -34,6 +34,8 @@ MirumeAI 標準開発ルールに従ってください。
 
 - `deploy/bundle/`: 据え付けの道具（部品を含む製品の束を作る `deploy/bundle/make_product_bundle.py` と、束を入れて照らす `deploy/bundle/install_*.py`）と、部品を守る試験（据え付けの道具の試験 `deploy/bundle/test_*.py`）
 - `dev/`: 開発の venv の道具（`dev/make_venvs.py`。顧客案件の差し込みの部品を venv に入れ、登録を照らす）と、部品を守る試験（部品の登録の照らしと入れ直しの試験。`dev/test_make_venvs.py` の `product_problem` の試験など）
+
+人の判断は、既定の承認（決定 64-1-a。`scripts/ci/gate_record.py` の `STANDING`）で済ませられます。ただし、差に守りの網そのもの（`gate_record.STANDING_DIRS`・`STANDING_NAMES`・`STANDING_RULES`。ガードと設定・門の記録の道具とその試験・案件の宣言・development-docs の Merge の門の決まりの文）がある Pull Request は、既定の承認を引けず、Pull Request と head を名指しした人の承認が要ります（正本は同じ `pull_request_review.md`）。
 
 ## 変更時の手順
 

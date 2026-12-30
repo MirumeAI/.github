@@ -2544,7 +2544,12 @@ class MaskedCommandTest(unittest.TestCase):
     捨てる。 どの場所から流しても、 作業ツリーの Pull Request にだけ効く。 作業ツリーの道は名前もその語も含まない。"""
 
     def setUp(self) -> None:
-        td = tempfile.TemporaryDirectory()
+        # 一時の道のでたらめな字に、 伏せる名前の語（`alpha`・`part`）がたまたま入ることがある。 入ったら取り直す（#777）
+        for _ in range(20):
+            td = tempfile.TemporaryDirectory(prefix="gate-")
+            if not G._shows_name(td.name, f"MirumeAI/{SECRET}"):
+                break
+            td.cleanup()
         self.addCleanup(td.cleanup)
         self.w = World(Path(td.name), repo=SECRET)
         self.assertFalse(G._shows_name(str(self.w.wt), self.w.slug), "試験の作業ツリーの道に名前の語が入った")

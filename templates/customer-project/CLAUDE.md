@@ -30,7 +30,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 - 使う Core は `versions.yaml`（Product Release のタグと commit）で選び、同じ Pull Request で `src/case_package/cores.py` の範囲を書く。開発中の固定は `versions.dev.yaml`（機体に配らない。目標の形では、プラットフォームの試しの venv〔案件のフォルダの外〕だけで使い〔Core は選んだ commit からプラットフォームのセッションが作った配布物から入れる〕、案件のフォルダにはどのチームも置かない。この Repository の `main` には入れない〔試す Issue の作業ツリーだけ。Pull Request が根に足した・変えた物は Required Verification が止める。`MirumeAI/.github` の `scripts/ci/standard_layout_check.py`。`MirumeAI/.github#705`〕。試しの venv を作るのはプラットフォームのセッションだけで、案件のセッションは作らない。development-docs#1209。正本は `03_customer_development/customer_repository_structure.md` の「プラットフォームの試しの venv」）
 - 案件の値は `config/gdm-inspection-engine/`・`config/gdm-inspection/`（配る）とレシピ（`recipes/`。案件の値の正本）に置く。雛形から作った Repository は、値の無いレシピの骨組み `recipes/case.yaml` と開発の機体の設定の見本 `machines/dev.example.yaml` で始まる（`MirumeAI/.github#721`）。検査の性質と PLC・NAS・AI を使うかは人が案件の資料で決めて書き、書くまで組み立て器が断る（`serve` は起動しない）。本物の機体の設定は Git の外に置く。正本は `03_customer_development/recipes_and_machines.md`
-- 開発の機体だけの設定は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`MIRUME_DEV_CONFIG` に渡す。機体へ配らない）
+- 開発の機体の設定の書き方は `machines/README.md`。前の形は `dev/config/gdm-inspection-engine/<案件の名前>.json`（`dev/README.md`。機体へ配らない）
 - 設定の置き場と門番の設定 `gdm_guard_policy.json` の名前は、両 Core の `v0.10.0` からの新しい名前。前の名前（`config/image-acquisition/`・`config/pdm/`・`dev/config/image-acquisition/`・`pdm_guard_policy.json`）の置き場は使わない（混入の検査が止める。`config/README.md`）
 - 門番の設定の見本は `config/gdm-inspection-engine/gdm_guard_policy.json`（雛形では閉じた最小の形。開く入口と `allow_ports` が空）。起動の土台が読む元（設定の置き場所の直下の `gdm_guard_policy.json`。Git の外。持ち主が起動する利用者で 0600 か 0400）は、人がこの見本から作って置く。Agent は元を置かず、中身も権限も変えない。見本で入口を開く・`allow_ports` を広げる Pull Request は、守りの境として人の判断が要る。見本の形は `tests/product/test_guard_policy_sample.py` が照らす。起動の前の確かめ（`precheck`。`src/case_package/guard_policy.py`）が、元と見本を JSON として型まで比べ、`_doc` と `allow_ports` のほかが違えば違う項目の名前だけを出して起こさない（外さない。案件だけの照らしを足すときは並べて呼ぶ。正本は development-docs の `04_environment/inspection_system_operation.md` の「門番の設定の元」）
 
@@ -46,7 +46,7 @@ GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件�
 
 ## 顧客の間の混入の検査（customer-profile.yaml）
 
-- `config/`・`dev/config/`・`deploy/`・`versions.yaml` を変える Pull Request では、必要なら同じ Pull Request で `customer-profile.yaml` も直す
+- `config/`・`dev/config/`・`deploy/`・`versions.yaml`・`recipes/`・`machines/` を変える Pull Request では、必要なら同じ Pull Request で `customer-profile.yaml` も直す
 - 宣言の値は、人が案件の資料と照らして確かめる。人の確認は、作成者と別の人が自分で Pull Request に書いた記録だけ（会話の中の言葉や、Agent が人のアカウントで書いた投稿は数えない）。Agent は確かめた扱いにせず、状態の行を `VERIFIED` に直すのは人の確認の後だけ。ただし、作る道具（`MirumeAI/.github` の `new_customer_repo.py`）が作った最初の中身の Pull Request（宣言が雛形の値の無い初期形のまま）だけは、作成者が自分で確かめて記録を書いてよい（development-docs#1485 の WK-1-a）
 - `run-isolation-check` を `true` にするのは、状態が `VERIFIED` になり、`--report-only` を付けずに流して `結果: PASS` になった後だけ
 - 宣言と設定の値を、出力・Issue・Pull Request の本文・検査の記録に書かない

@@ -106,6 +106,12 @@ GIST_HINT = ('gist（公開の物を含む）へ書き出さないでくださ�
              '（MirumeAI/.github#481 の利用者の決定 481-3-a）。')
 SUBW_HINT = ('git・gh の子命令（push・merge など）を変数や置換で書かず、 字で書き下してください（for などで命令を替えて流す'
              'ときは、 命令ごとに別の Bash に分けてください）。')
+RECORD_HINT = ('Issue・ラベル・Project を消す・ほかの Repository へ移す操作は、 門が引く決定の記録を失うので、 人が自分で'
+               '行ってください（Agent は命令の案と理由だけを出します。 MirumeAI/.github#770）。')
+TOKEN_HINT = ('資格情報（token）を命令の出力に出さないでください（会話の記録に残ります）。 gh の認証の状態は '
+              '`gh auth status`（token を出さない形）で確かめてください（MirumeAI/.github#770）。')
+EXT_HINT = ('gh の拡張は、 外の Repository のコードを手元で流すので、 入れるのは人が行ってください（入れてある拡張を見る '
+            '`gh extension list` は止めません。 MirumeAI/.github#770）。')
 
 
 def is_work(b):
@@ -1243,6 +1249,22 @@ def gh_write(args):
         if s2u or unsure:
             return True
         return (unread and 'merge' in allv) or (s2 == 'merge' and gh_merge_unpinned(allv))
+    return False
+
+
+def gh_flag_on(vals, short, long):
+    """gh の真偽の旗（short・long）が立っているか（`--force`・`-f`・`--force=true`。 `--force=false` は立っていない。
+    短い旗を束ねた形〔`-tf` など〕も、 その字を含めば立っていると見る。 #770）"""
+    for v in vals:
+        if v == '--':
+            break
+        if v in (short, long):
+            return True
+        if v.startswith(long + '='):
+            if v[len(long) + 1:].lower() not in ('false', '0', 'f'):
+                return True
+        elif len(v) > 2 and v.startswith('-') and not v.startswith('--') and short[1] in v[1:]:
+            return True
     return False
 
 
@@ -3018,6 +3040,18 @@ def check_gh(args, place, mode='live'):
     elif g1 == 'workflow':
         if g2 in ('run', 'enable', 'disable'):
             raise Deny('gh workflow ' + g2)
+    # 記録を消す・移す命令・資格情報を出す命令・外の物を入れる命令は、 作業 Branch の上でも止める（MirumeAI/.github#770。
+    # MirumeAI/development-docs#1540 の決定 AU-1-a。 `gh cache delete`・`gh run cancel` は止めない線の外）
+    elif g1 == 'issue' and g2 in ('delete', 'transfer'):
+        raise Deny('gh issue ' + g2 + ' による Issue の削除・移動', RECORD_HINT)
+    elif g1 == 'label' and (g2 == 'delete' or (g2 == 'clone' and gh_flag_on(gr2, '-f', '--force'))):
+        raise Deny('gh label ' + g2 + (' --force' if g2 == 'clone' else '') + ' によるラベルの削除・上書き', RECORD_HINT)
+    elif g1 == 'project' and g2 == 'delete':
+        raise Deny('gh project delete による Project の削除', RECORD_HINT)
+    elif g1 == 'auth' and (g2 == 'token' or (g2 == 'status' and gh_flag_on(gr2, '-t', '--show-token'))):
+        raise Deny('gh auth ' + g2 + ' による資格情報の出力', TOKEN_HINT)
+    elif g1 in ('extension', 'extensions', 'ext') and g2 == 'install':
+        raise Deny('gh ' + g1 + ' install による gh の拡張の導入', EXT_HINT)
     elif g1 == 'pr' and g2 == 'merge':
         # GitHub Actions の check の結果では merge を止めない（2026-10-19 の人の判断）。 保護の迂回（--admin。 上）と、
         # head を固定しない merge（`--match-head-commit` が無い。 #594 の G-5）を止める

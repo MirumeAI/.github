@@ -2892,6 +2892,40 @@ MUTATIONS = [
      '            if a.cmd == "merged" and ctx.masked:\n',
      '            if False:\n',
      'scripts.ci.test_gate_record.MaskedCommandTest.test_merged_shows_the_post_command'),
+    # ---- 文書の大きさの検査（`doc_size_check.py`。 #774。 MirumeAI/development-docs#1540 の SM-1-a・SM-5-a） ----
+    # 壊すのは「Pull Request が外れを増やしたファイルだけを止める」「止めたら FAIL にする」「今ある外れ（CLAUDE.md の長さ・
+    # 名前を変えた物）で止めない」「囲みのコードの中を欄に数えない」「Core の README の見出しの崩れを止める」の守り。
+    # 試験は scripts/ci/test_doc_size.py（一時の dir の偽の Repository）
+    ('文書の大きさの検査: 表の欄の外れを増やしても止めない',
+     "scripts/ci/doc_size_check.py",
+     '    if now["cells"] > before["cells"]:\n',
+     '    if False:\n',
+     'scripts.ci.test_doc_size.PullRequestTest.test_more_long_cells_is_stopped'),
+    ('文書の大きさの検査: 止めたファイルがあっても FAIL にしない',
+     "scripts/ci/doc_size_check.py",
+     '    if stopped:\n',
+     '    if False:\n',
+     'scripts.ci.test_doc_size.PullRequestTest.test_more_long_cells_is_stopped'),
+    ('文書の大きさの検査: CLAUDE.md を基準の長さと比べない（今ある外れで止める）',
+     "scripts/ci/doc_size_check.py",
+     ' and now["chars"] > (before["chars"] or 0):\n',
+     ':\n',
+     'scripts.ci.test_doc_size.PullRequestTest.test_the_claude_md'),
+    ('文書の大きさの検査: 名前を変えたファイルを前の名前と比べない（今ある外れで止める）',
+     "scripts/ci/doc_size_check.py",
+     '    base_text = read_text(root, start, base_rel or rel)\n',
+     '    base_text = read_text(root, start, rel)\n',
+     'scripts.ci.test_doc_size.PullRequestTest.test_a_renamed_file_is_compared_with_its_old_name'),
+    ('文書の大きさの検査: 囲みのコードの中の表の形の行も欄に数える',
+     "scripts/ci/doc_size_check.py",
+     '        if fenced or not line.lstrip().startswith("|")',
+     '        if not line.lstrip().startswith("|")',
+     'scripts.ci.test_doc_size.CountingTest.test_long_cells'),
+    ('文書の大きさの検査: Core の README の見出しの名前と順が崩れても止めない',
+     "scripts/ci/doc_size_check.py",
+     '        if not n["headings_ok"] and (base_text is None or b["headings_ok"]):\n',
+     '        if False:\n',
+     'scripts.ci.test_doc_size.CoreReadmeTest.test_broken_headings_are_stopped'),
 ]
 
 #: 変異の確かめに渡すこの Repository の設定（秒の表は無い。 行が少ないので分けて流さない）

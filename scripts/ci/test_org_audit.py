@@ -698,6 +698,136 @@ class ItFindsOutsideCollaboratorsTest(unittest.TestCase):
                 self.assertEqual(findings, [])
 
 
+#: 決まりどおりの画面の設定（作る道具の REPO_SETTINGS と同じ）
+GOOD_SETTINGS = {**A.MERGE_SETTINGS, **A.TAB_SETTINGS}
+
+
+class ItChecksTheRepositoryScreensTest(unittest.TestCase):
+    """**画面の設定（merge の方式・Branch の削除・tab・About・Alerts）を照らす**（MirumeAI/.github#771）。
+
+    2026-12-30 に、 docker-setup だけ merge commit と rebase が通り、 Branch を消さず、 Alerts も無効だったのを
+    監査が見落とした。 決まりがある物は Warning、 決まりの無い物は Info。 Critical は足さない。
+    """
+
+    def _find(self, **kw):
+        findings, _ = A.classify(_org(), {"r": _repo(**kw)}, {})
+        return findings
+
+    def test_the_decided_form_has_no_findings(self) -> None:
+        self.assertEqual(self._find(settings=dict(GOOD_SETTINGS), alerts=True, description="説明"), [])
+
+    def test_unread_values_are_not_findings(self) -> None:
+        """読めなかった値（None・鍵が無い）は所見にしない（入口が UNKNOWN に数えた）。"""
+        self.assertEqual(self._find(), [])
+        self.assertEqual(self._find(settings=None, alerts=None, description=None), [])
+        self.assertEqual(self._find(settings={k: None for k in GOOD_SETTINGS}), [])
+
+    def test_each_merge_setting_is_a_warning(self) -> None:
+        for key, value in A.MERGE_SETTINGS.items():
+            with self.subTest(key=key):
+                findings = self._find(settings={**GOOD_SETTINGS, key: not value})
+                self.assertEqual(_codes(findings), ["merge_settings_drift"])
+                self.assertEqual(findings[0]["severity"], A.WARNING)
+                self.assertIn(f"{key}={not value}", findings[0]["message"])
+
+    def test_alerts_off_is_a_warning(self) -> None:
+        findings = self._find(alerts=False)
+        self.assertEqual(_codes(findings), ["dependabot_alerts_off"])
+        self.assertEqual(findings[0]["severity"], A.WARNING)
+
+    def test_tabs_and_an_empty_about_are_info(self) -> None:
+        findings = self._find(settings={**GOOD_SETTINGS, "has_wiki": True, "has_projects": True})
+        self.assertEqual(_codes(findings), ["unused_tabs"])
+        self.assertEqual(findings[0]["severity"], A.INFO)
+        self.assertIn("Wiki・Projects", findings[0]["message"])
+        self.assertNotIn("Public", findings[0]["message"])
+        public = self._find(private=False, settings={**GOOD_SETTINGS, "has_wiki": True}, properties={})
+        self.assertIn("Public", [f for f in public if f["code"] == "unused_tabs"][0]["message"])
+        findings = self._find(description="")
+        self.assertEqual(_codes(findings), ["about_empty"])
+        self.assertEqual(findings[0]["severity"], A.INFO)
+
+    def test_no_screen_finding_is_critical(self) -> None:
+        """`--exit-code` の結果を変えない。"""
+        bad = {k: not v for k, v in GOOD_SETTINGS.items()}
+        findings = self._find(settings=bad, alerts=False, description="")
+        self.assertEqual(_codes(findings), ["about_empty", "dependabot_alerts_off",
+                                            "merge_settings_drift", "unused_tabs"])
+        self.assertFalse([f for f in findings if f["severity"] == A.CRITICAL])
+
+    def test_archived_repositories_are_skipped(self) -> None:
+        findings, _ = A.classify(_org(), {"r": _repo(archived=True, alerts=False, description="")}, {})
+        self.assertEqual(findings, [])
+
+    def test_the_values_are_read_for_each_repository(self) -> None:
+        name = "example"
+        base = f"/repos/MirumeAI/{name}"
+
+        class _Flags(_FakeGh):
+            def __init__(self, routes, flags):
+                super().__init__(routes)
+                self.flags = flags
+
+            def enabled(self, path, why):
+                if path not in self.flags:
+                    self.unknown.append(f"{why}: 確かめられない")
+                    return None
+                return self.flags[path]
+
+        routes = {"/orgs/MirumeAI/repos?per_page=100": [{"name": name, "private": True,
+                                                         "default_branch": "main", "description": None}],
+                  "/orgs/MirumeAI/properties/values": [],
+                  base: {**GOOD_SETTINGS, "allow_merge_commit": True, "name": name}}
+        got = A.audit_repos(_Flags(routes, {f"{base}/vulnerability-alerts": False}))[name]
+        self.assertEqual(got["settings"], {**GOOD_SETTINGS, "allow_merge_commit": True})
+        self.assertIs(got["alerts"], False)
+        self.assertEqual(got["description"], "")
+        # 取れなければ None（所見にしない）。 有効かを読む口の無い入口も、 確かめられないと数える
+        del routes[base]
+        gh = _FakeGh(routes)
+        got = A.audit_repos(gh)[name]
+        self.assertIsNone(got["settings"])
+        self.assertIsNone(got["alerts"])
+        self.assertTrue([u for u in gh.unknown if u.startswith(f"{name} の Dependabot Alerts")], gh.unknown)
+        routes["/orgs/MirumeAI/repos?per_page=100"][0].pop("description")
+        self.assertIsNone(A.audit_repos(_FakeGh(routes))[name]["description"])
+
+    def test_enabled_reads_the_status(self) -> None:
+        """204 は有効・404 は無効・ほかは UNKNOWN（黙って消さない）。 Plan の制約は数えない。"""
+        import subprocess
+        cases = ((0, "", True, 0), (1, "gh: Not Found (HTTP 404)", False, 0),
+                 (1, "gh: Forbidden (HTTP 403)", None, 1),
+                 (1, "gh: Upgrade to GitHub Pro to enable this feature. (HTTP 403)", None, 0))
+        for code, err, want, unknown in cases:
+            with self.subTest(err=err):
+                gh = A.Gh()
+                gh.bin = "/nonexistent"
+
+                class _R:
+                    returncode = code
+                    stdout = ""
+                    stderr = err
+
+                orig = subprocess.run
+                seen = []
+                subprocess.run = lambda args, **k: (seen.append(args), _R())[1]
+                try:
+                    self.assertIs(gh.enabled("/x", "テスト"), want)
+                finally:
+                    subprocess.run = orig
+                self.assertEqual(len(gh.unknown), unknown, gh.unknown)
+                self.assertEqual(seen[0][1:4], ["api", "-X", "GET"])
+        gh = A.Gh()
+        gh.bin = None
+        self.assertIsNone(gh.enabled("/x", "テスト"))
+        self.assertIn("gh コマンドが無い", gh.unknown[0])
+
+    def test_the_create_tool_uses_the_same_settings(self) -> None:
+        """顧客 Repository を作る道具が入れる設定と、 監査の決めた値が同じ（判定を 2 つにしない）。"""
+        import new_customer_repo as N
+        self.assertEqual(N.REPO_SETTINGS, GOOD_SETTINGS)
+
+
 class ItNeverWritesTest(unittest.TestCase):
     """**監査が設定を変えないこと。**
 

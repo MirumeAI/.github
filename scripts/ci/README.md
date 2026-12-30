@@ -456,6 +456,7 @@ python3 <.github の clone>/scripts/ci/release_bundle.py resume --core <gdm_insp
 - **`evaluation_record_check.py`**: 顧客 Repository の評価の記録（`evaluation/<YYYY-MM-DD>_<題>.md`）が、開発の標準の 2 章の型に合うかを照らす（Pull Request が足した・変えた記録だけ。再利用 workflow の入力 `run-evaluation-record-check`〔既定 true〕。#457）。照らしは `/experiment` の道具（`.claude/scripts/work-setup.py` の `check`）と同じ 1 つの実装を道で読むので、`work-setup.py` も正本の検査が読む物（`CANON_NOT_READ` に入れない）
 - **`new_customer_repo.py`**: 顧客案件の Repository を作る（Organization の Owner か、Organization の設定で作ることを許された member が流す。作業者は顧客 Repository だけを、この道具でだけ作る。最後の手順で直の協力者の権限を外し、権限を Team だけに残す。MirumeAI/development-docs#1477）
 - **`org_audit.py`**: Organization の設定差分（Governance Drift）を読み取りで監査する（member の権限が決めた形か〔公開の切り替え、member が作れるときの削除と移譲は Critical。member の Public の作成は、Free では絞れないので利用者の決定〔MirumeAI/development-docs#1477 の NR3-1-b〕として Exception にし、その間は並びに無い Public の Repository を Critical で出す〔#753〕。外の協力者の招待を Owner だけに絞れるのは GitHub Enterprise Cloud だけなので、ほかの Plan では Exception〕と、直の協力者・外の協力者〔顧客 Repository なら Critical〕も照らす。member の権限は Owner の資格でだけ読める。#749）
+  - 画面の設定も照らす（#771）。Squash だけでない・merge の後に Branch を消さない・Dependabot Alerts が無効は Warning、Wiki・Projects の tab と空の About は Info（Critical にしない）
 
 ## この置き場の外の手元の道具
 

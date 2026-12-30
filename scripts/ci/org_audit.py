@@ -114,6 +114,21 @@ MEMBER_PUBLIC_DECISION = ("MirumeAI/development-docs#1477 の 2026-12-29 の利�
 #: GitHub Enterprise Cloud の Organization の Plan の名前（`GET /orgs/{org}` の `plan.name`）
 ENTERPRISE_PLAN = "enterprise"
 
+#: Repository の merge の設定（`GET /repos/{owner}/{repo}` の値）。 決まりは Squash and merge だけで、 merge した
+#: Branch は消す（development-docs の github_rules.md の標準フロー）。 **新しい Repository の既定では merge commit と
+#: rebase も通る**（2026-12-30 に docker-setup で見つけた。 MirumeAI/.github#771）。 顧客 Repository を作る道具の
+#: `REPO_SETTINGS` と同じ値であることは試験が照らす
+MERGE_SETTINGS = {
+    "allow_squash_merge": True,
+    "allow_merge_commit": False,
+    "allow_rebase_merge": False,
+    "delete_branch_on_merge": True,
+}
+#: 使う決まりの無い tab（作る道具は顧客 Repository で閉じる）。 ほかの Repository で閉じるかは人が決める
+#: （MirumeAI/development-docs#1540 の AU-6）ので、 Info に留める
+TAB_SETTINGS = {"has_wiki": False, "has_projects": False}
+TAB_LABELS = {"has_wiki": "Wiki", "has_projects": "Projects"}
+
 
 class Gh:
     """`gh api` の GET だけを行う薄い包み。
@@ -153,6 +168,36 @@ class Gh:
         except ValueError:
             self.unknown.append(f"{why}: 応答が JSON ではない")
             return None
+
+    def enabled(self, path: str, why: str) -> "bool | None":
+        """有効・無効を状態の番号で返す口（`GET path` が 204 なら有効、 404 なら無効）。
+
+        本文の無い応答なので `get` では読めない。 ほかの失敗は確かめられないとして None を返し、 理由を残す。
+        """
+        if not self.available:
+            self.unknown.append(f"{why}: gh コマンドが無い")
+            return None
+        r = subprocess.run([self.bin, "api", "-X", "GET", path, "--silent"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return True
+        err = (r.stderr or "").strip()
+        if "(HTTP 404)" in err:
+            return False
+        msg = err.splitlines()
+        reason = msg[-1] if msg else f"exit {r.returncode}"
+        if self._PLAN_MSG not in reason:
+            self.unknown.append(f"{why}: {reason[:160]}")
+        return None
+
+
+def _enabled(gh, path: str, why: str) -> "bool | None":
+    """`gh.enabled` を呼ぶ。 その口を持たない入口（試験の差し替えなど）では、 確かめられないとして数える。"""
+    probe = getattr(gh, "enabled", None)
+    if probe is None:
+        gh.unknown.append(f"{why}: 有効かを読む口が無い")
+        return None
+    return probe(path, why)
 
 
 def _guard_case_count(repo_root: Path) -> "int | None":
@@ -258,7 +303,18 @@ def audit_repos(gh: Gh) -> dict:
             "direct": None,
             # 外の協力者（Organization の member でない人）の人数。 None は取れなかった
             "outside": None,
+            # About の説明（空の文字は空。 None は一覧の応答に鍵が無かった）
+            "description": ((r.get("description") or "") if "description" in r else None),
+            # merge の設定と tab（`MERGE_SETTINGS`・`TAB_SETTINGS` の鍵。 None は取れなかった）
+            "settings": None,
+            # Dependabot Alerts が有効か（None は確かめられない）
+            "alerts": None,
         }
+        full = gh.get(f"/repos/{ORG}/{name}", f"{name} の設定")
+        if full is not None:
+            info["settings"] = {k: full.get(k) for k in (*MERGE_SETTINGS, *TAB_SETTINGS)}
+        info["alerts"] = _enabled(gh, f"/repos/{ORG}/{name}/vulnerability-alerts",
+                                  f"{name} の Dependabot Alerts")
         direct = gh.get(f"/repos/{ORG}/{name}/collaborators"
                         "?affiliation=direct&per_page=100",
                         f"{name} の直の協力者")
@@ -366,6 +422,33 @@ def _check_boundary(name: str, info: dict, group: "str | None", add,
             "値を入れるか、 顧客案件の Repository なら名前を合わせる）")
 
 
+def _check_screens(name: str, info: dict, add) -> None:
+    """Repository の画面の設定（merge の方式・Branch の削除・tab・About・Dependabot Alerts）を照らす（#771）。
+
+    **読めなかった値は所見にしない**（None。 入口が UNKNOWN に数えた）。 決まりがある物（merge の方式・Branch の削除・
+    Alerts）は Warning、 決まりの無い物（tab・About）は Info。 Critical は足さない（`--exit-code` を変えない）。
+    """
+    s = info.get("settings") or {}
+    wrong = [f"{k}={s[k]}" for k, v in MERGE_SETTINGS.items() if s.get(k) is not None and s[k] != v]
+    if wrong:
+        add(WARNING, "merge_settings_drift", name,
+            f"merge が Squash だけでないか、 merge の後に Branch を消さない（違う: {', '.join(wrong)}）。"
+            " 決まりは Squash and merge だけで、 merge した Branch は消す")
+    if info.get("alerts") is False:
+        add(WARNING, "dependabot_alerts_off", name,
+            "Dependabot Alerts が無効（GET が 404。 決まりは全部の Repository で有効。"
+            " development-docs の dependency_vulnerability_management.md）")
+    tabs = [TAB_LABELS[k] for k, v in TAB_SETTINGS.items() if s.get(k) is not None and s[k] != v]
+    if tabs:
+        add(INFO, "unused_tabs", name,
+            f"{'・'.join(tabs)} の tab が有効"
+            + ("（Public の Repository）" if not info.get("private", True) else "")
+            + "。 使う決まりが無い（閉じるかは MirumeAI/development-docs#1540 の AU-6 で決める）")
+    if info.get("description") == "":
+        add(INFO, "about_empty", name,
+            "About の説明が空（README の冒頭の 1 文を入れる。 MirumeAI/development-docs#1540）")
+
+
 def _check_member_privileges(mp: dict, plan: "str | None", add, exceptions: list) -> None:
     """member の権限が、 決めた形か（読めない値は所見にしない）。
 
@@ -446,6 +529,8 @@ def classify(org: dict, repos: dict, local: dict) -> tuple:
                 f"外の協力者（Organization の member でない人）が {info['outside']} 人いる"
                 + ("（顧客の値を Organization の外の人が読みうる）" if customer else "")
                 + "。 決まりは使わないこと。 要るときは Repository を限って理由と期限を記録する")
+        # --- 画面の設定（#771） ---
+        _check_screens(name, info, add)
         # --- 保護 ---
         for cap in info["plan_limited"]:
             exceptions.append({"repo": name, "capability": cap,

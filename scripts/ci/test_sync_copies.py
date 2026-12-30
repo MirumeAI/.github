@@ -218,6 +218,7 @@ class World:
         self.rv_ref: dict = {}                  # 名前 → 記録の行の正本の ref の差し替え（既定は「固定」。 #605）
         self.rv_calls: list = []
         self.rv_works: list = []                # 検査の道具に渡した作業の場所
+        self.rv_wheelhouses: dict = {}          # 名前 → 検査の道具に渡した束の置き場（--wheelhouse。 #789）
         self.on_rv = None                       # 検査の間に起きること（push 先が変わるなど）
         self._canonical()
         self.db_path = base / "gh.json"
@@ -343,7 +344,7 @@ class World:
         self.proc.mkdir()
 
     # ---- 検査の代わり
-    def rv(self, wt: Path, head: str, work: Path):
+    def rv(self, wt: Path, head: str, work: Path, wheelhouse=None):
         assert work.is_dir() and not any(work.iterdir()), "検査の道具には空の作業の置き場を渡す"
         assert work.parent == self.work, "検査の道具の作業の場所は、 --work-dir の直下（状態の置き場と別の短い道。 #226）"
         assert len(work.name) == S.RV_WORK_NAME_LEN, "作業の場所の名前は短く（ソケットの道の上限）"
@@ -352,6 +353,7 @@ class World:
         url = git("-C", wt, "remote", "get-url", "origin")
         name = Path(url).name[:-len(".git")]
         self.rv_calls.append((name, head))
+        self.rv_wheelhouses[name] = wheelhouse
         if self.on_rv:
             self.on_rv(wt)
         if name in self.rv_fail:
@@ -362,6 +364,9 @@ class World:
                 f"{S.RECORD}（{S.ORG}/{name} head {head[:12]}・基準 origin/main 0123456789ab を含む: {contains}・"
                 f"正本の道具 MirumeAI/.github {ref} 0123456789ab・道具 0123456789ab（{tools}）・"
                 "試験 10 件・飛ばした試験 0 件・1 秒）\n")
+        if wheelhouse is not None:
+            # 検査の道具が束の置き場の道を出したとき、 同期の道具が記録に残さないかを試すため（#789）
+            text = f"束の置き場 {wheelhouse}（{os.path.realpath(wheelhouse)}）\n" + text
         return (1 if name in self.rv_fail_rc_only else 0), text
 
     def wt(self, alias: str) -> Path:
@@ -1506,6 +1511,106 @@ class SyncTest(unittest.TestCase):
         code, out = self.w.main("cleanup", "--source", "97", "--only", "c2")
         self.assertEqual(code, 0, out)
         self.assertEqual(list(logs.glob("*.gate.log")), [])           # 片付けで消す
+
+    # ------------------------------------------------------------ 束の置き場（--wheelhouse。 #789）
+    def _wheelhouse(self, name: str = "case-folder-gamma") -> Path:
+        d = self.w.base / name / "wheelhouse"
+        d.mkdir(parents=True)
+        return d
+
+    def test_wheelhouse_goes_only_to_the_named_alias_and_is_not_kept(self) -> None:
+        wh = self._wheelhouse()
+        link = self.w.base / "wh-link"
+        link.symlink_to(wh)
+        code, out = self.w.main("apply", "--source", "97", "--wheelhouse", f"c2={link}")
+        self.assertEqual(code, 0, out)
+        self.assertNoSecret(out)
+        self.assertEqual(self.w.rv_wheelhouses[SECRET[1]], link, "名指しした別名の検査にだけ渡す")
+        others = {n: w for n, w in self.w.rv_wheelhouses.items() if n != SECRET[1]}
+        self.assertTrue(others)
+        self.assertEqual(set(others.values()), {None}, "ほかの別名の検査には渡さない")
+        # 道（渡したままの形も、 リンクをたどった形も）は、 状態・本文・記録・門のための記録・出力に残さない
+        self.assertNotIn("case-folder-gamma", out)
+        self.assertNotIn("wh-link", out)
+        run = self.w.state / "runs" / "github-97"
+        for f in run.rglob("*"):
+            if f.is_file() and not f.is_symlink() and "/wt/" not in str(f) and "/clones/" not in str(f):
+                body = f.read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn("case-folder-gamma", body, f.name)
+                self.assertNotIn("wh-link", body, f.name)
+        gate = list((run / "logs").glob("*.gate.log"))
+        self.assertTrue(gate, "名前を伏せる Repository の門のための記録はある")
+        self.assertIn(S.WHEELHOUSE_WORD, gate[0].read_text(encoding="utf-8"))
+        for pr in self.w.db["prs"].values():
+            self.assertNotIn("case-folder-gamma", pr[0]["body"])
+
+    def test_wheelhouse_is_checked_before_anything_is_made(self) -> None:
+        wh = self._wheelhouse()
+        f = self.w.base / "a-file"
+        f.write_text("x", encoding="utf-8")
+        cases = (
+            (["c2"], "「<別名>=<道>」の形"),
+            ([f"c2="], "「<別名>=<道>」の形"),
+            ([f"={wh}"], "「<別名>=<道>」の形"),
+            ([f"zz={wh}"], "別名 zz は今回の対象にありません"),
+            ([f"c2={wh}", f"c2={wh}"], "別名 c2 を 2 回渡しました"),
+            (["c2=case-folder-gamma/wheelhouse"], "絶対の道ではありません"),
+            ([f"c2={f}"], "dir ではありません"),
+            ([f"c2={self.w.base / 'missing'}"], "dir ではありません"),
+        )
+        for items, word in cases:
+            with self.subTest(items=items):
+                argv = ["apply", "--source", "97"]
+                for it in items:
+                    argv += ["--wheelhouse", it]
+                code, out = self.w.main(*argv)
+                self.assertEqual(code, 2, out)
+                self.assertIn(word, out)
+                self.assertNotIn("case-folder-gamma", out, "止まる文に道を出さない")
+                self.assertNotIn(str(f), out)
+                self.assertEqual(self.w.rv_calls, [])
+                self.assertEqual(self.w.db["issues"], {}, "Issue を作る前に止まる")
+                # 一覧を読む段の命令の記録（logs/）は前からできる。 状態のファイルと作業ツリーは作らない
+                run = self.w.state / "runs" / "github-97"
+                self.assertFalse((run / "state.json").exists(), "状態を書く前に止まる")
+                self.assertFalse((run / "wt").exists(), "作業ツリーを作る前に止まる")
+
+    def test_wheelhouse_must_name_an_alias_left_by_only(self) -> None:
+        wh = self._wheelhouse()
+        code, out = self.w.main("apply", "--source", "97", "--only", "dd", "--wheelhouse", f"c2={wh}")
+        self.assertEqual(code, 2, out)
+        self.assertIn("別名 c2 は今回の対象にありません", out)
+        self.assertEqual(self.w.rv_calls, [])
+
+    def test_wheelhouse_is_not_taken_by_plan_or_cleanup(self) -> None:
+        wh = self._wheelhouse()
+        for cmd in ("plan", "cleanup"):
+            with self.subTest(cmd=cmd), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.w.main(cmd, "--source", "97", "--wheelhouse", f"c2={wh}")
+
+    def test_hide_wheelhouse_hides_both_forms_and_leaves_other_text(self) -> None:
+        wh = self._wheelhouse()
+        link = self.w.base / "wh-link"
+        link.symlink_to(wh)
+        text = f"a {link} b {os.path.realpath(link)} c\n記録の行\n"
+        self.assertEqual(S.hide_wheelhouse(text, link), f"a {S.WHEELHOUSE_WORD} b {S.WHEELHOUSE_WORD} c\n記録の行\n")
+        self.assertEqual(S.hide_wheelhouse(text, None), text)
+
+    def test_default_rv_passes_the_wheelhouse_only_when_given(self) -> None:
+        root = self.w.base / "fake-canon"
+        (root / "scripts" / "ci").mkdir(parents=True)
+        (root / "scripts" / "ci" / "run_required_verification.py").write_text(
+            "import sys\nprint(sys.argv[1:])\n", encoding="utf-8")
+        work = self.w.base / "rv-work-y"
+        work.mkdir()
+        wh = self._wheelhouse()
+        rc, text = S.default_rv(root)(self.w.base, "0" * 40, work, wheelhouse=wh)
+        self.assertEqual(rc, 0)
+        self.assertIn(f"'--wheelhouse', '{wh}'", text)
+        rc, text = S.default_rv(root)(self.w.base, "0" * 40, work)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("--wheelhouse", text)
 
     def test_default_rv_does_not_write_the_raw_output(self) -> None:
         # 正本の検査の道具の出力は、 ファイルに書かずに受け取る（途中で止めても、 伏せる前の記録が残らない）

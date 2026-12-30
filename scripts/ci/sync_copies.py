@@ -95,6 +95,11 @@ Pull Request ができる前に止まった同期と、 merge されずに閉じ
     そのファイルを変えた正本の Pull Request を並べる（`--source` の Pull Request がそのファイルに
     触れていなくても、 Reviewer と門の記録が中身の出どころをたどれるように。 #315）
   ・`.ci-copy-allow` に書かれた写しは触らない
+  ・`apply --wheelhouse <別名>=<道>`（何度でも）は、 その別名の検査にだけ、 検査の道具の `--wheelhouse`（Product Release の
+    束の置き場。 約束の配布物の在る Core の版を選んだ Repository の製品の段 0 が要る）として素通しする。 道具の作業ツリーは
+    案件のフォルダの外にあるので、 検査の道具の既定の置き場は使えない。 どの束を渡すかは人が決める（案件のフォルダの
+    `wheelhouse/` を読むのは、 人の承認を受けた物だけ）。 別名は今回の対象の物だけ、 道は絶対の道の dir だけを受け、
+    外れたら何かを作る前に止まる。 道は状態・本文・記録に残さず、 止まる文にも出さない（検査の出力に出たら伏せる。 #789）
   ・正本の main に入っていない Pull Request（`--source`）からは同期しない
 
 状態の置き場は `~/.cache/mirumeai/sync-copies/`（`--state-dir` で変える）。
@@ -801,6 +806,7 @@ class Ctx:
     sleep: object
     remote_base: str
     work_root: Path                                 # 検査の作業の置き場（--work-dir）
+    wheelhouses: dict = field(default_factory=dict)  # 別名 → 検査の道具に渡す束の置き場（--wheelhouse。 状態に残さない。 #789）
 
     def save(self) -> None:
         f = self.run_dir / "state.json"
@@ -1223,7 +1229,10 @@ def run_rv(ctx: Ctx, t: Target, wt: Path, head: str) -> "tuple[str, str]":
     ctx.state["rv_work_root"] = str(ctx.work_root)
     ctx.state.setdefault("targets", {}).setdefault(t.alias, {}).setdefault("rv_work", []).append(work.name)
     ctx.save()
-    rc, text = ctx.rv(wt, head, work)
+    wheelhouse = ctx.wheelhouses.get(t.alias)
+    rc, text = ctx.rv(wt, head, work, wheelhouse=wheelhouse)
+    # 束の置き場の道（案件のフォルダの名前を含みうる）は、 記録にも門のための記録にも残さない（#789）
+    text = hide_wheelhouse(text, wheelhouse)
     # 記録は、 検査が終わってから名前を伏せて書く（途中で止めても、 伏せる前の記録を残さない）。
     # 検査の道具の段ごとの記録は、 検査の作業の置き場（--work-dir）の下の新しい作業の場所に置く（システムの一時の場所に
     # 残さない）
@@ -1309,13 +1318,50 @@ def remove_gate_logs(ctx: Ctx, st: dict, keep: str = "") -> None:
         st.pop("rv_gate_logs", None)
 
 
+WHEELHOUSE_WORD = "<束の置き場>"
+
+
+def parse_wheelhouses(items, aliases) -> dict:
+    """`apply --wheelhouse <別名>=<道>` を読む（#789）。 別名は今回の対象（`--only` で絞った後）の物だけ、 道は絶対の道の
+    dir だけ。 1 つの別名に 1 つだけ。 外れたら Stop（道は出さない。 案件のフォルダの名前を含みうるため）。"""
+    out: dict = {}
+    for item in items:
+        alias, sep, raw = item.partition("=")
+        alias = alias.strip()
+        if not sep or not alias or not raw:
+            raise Stop("--wheelhouse は「<別名>=<道>」の形で渡してください（道は出しません）")
+        if alias not in aliases:
+            raise Stop(f"--wheelhouse の別名 {alias} は今回の対象にありません（plan が出す別名と --only を見てください）")
+        if alias in out:
+            raise Stop(f"--wheelhouse に別名 {alias} を 2 回渡しました（1 つの別名に 1 つだけ）")
+        p = Path(raw)
+        if not p.is_absolute():
+            raise Stop(f"--wheelhouse の {alias} の道が絶対の道ではありません（道は出しません）")
+        if not p.is_dir():
+            raise Stop(f"--wheelhouse の {alias} の道が dir ではありません（道は出しません）")
+        out[alias] = p
+    return out
+
+
+def hide_wheelhouse(text: str, wheelhouse: "Path | None") -> str:
+    """検査の出力から、 渡した束の置き場の道（渡したままの形と、 リンクをたどった形）を伏せる（#789）。"""
+    if wheelhouse is None:
+        return text
+    for form in sorted({str(wheelhouse), os.path.realpath(wheelhouse)}, key=len, reverse=True):
+        text = text.replace(form, WHEELHOUSE_WORD)
+    return text
+
+
 def default_rv(canon_root: Path):
     tool = canon_root / "scripts" / "ci" / "run_required_verification.py"
 
-    def rv(wt: Path, head: str, work: Path) -> "tuple[int, str]":
+    def rv(wt: Path, head: str, work: Path, wheelhouse: "Path | None" = None) -> "tuple[int, str]":
         # 出力はファイルに書かずに受け取る（伏せる前の出力をディスクに残さない）。 検査の道具の段ごとの
         # 記録（伏せていない）は、 検査の作業の置き場の下の work に書かせる（システムの一時の場所に残さない）
-        p = subprocess.Popen([sys.executable, str(tool), str(wt), "--head", head, "--work", str(work)],
+        cmd = [sys.executable, str(tool), str(wt), "--head", head, "--work", str(work)]
+        if wheelhouse is not None:
+            cmd += ["--wheelhouse", str(wheelhouse)]         # 人が渡した束の置き場を素通しする（#789）
+        p = subprocess.Popen(cmd,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env=dict(os.environ, PYTHONUNBUFFERED="1"))
         try:
@@ -1609,6 +1655,9 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
                           help="Pull Request の本文の終わりに足す行（何度でも渡せる。 渡した順に、 間を空けて並べる）")
     ap_apply.add_argument("--overwrite-unknown", action="store_true",
                           help="正本の履歴に無い中身の写しも置き換える（本文に書く）")
+    ap_apply.add_argument("--wheelhouse", action="append", default=[], metavar="別名=道",
+                          help="その別名の検査に、 検査の道具の --wheelhouse（Product Release の束の置き場）として渡す"
+                          "（何度でも。 絶対の道の dir。 人の承認を受けた物だけ。 状態と記録に残さない。 #789）")
     args = ap.parse_args(argv)
 
     mask = Masker()
@@ -1664,6 +1713,14 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
         say(f"知らない別名: {', '.join(sorted(unknown_only))}", err=True)
         return 2
     targets = [t for t in targets if not only or t.alias in only]
+    wheelhouses: dict = {}
+    if args.cmd == "apply":
+        # 束の置き場は、 状態の置き場・Issue・clone の作業の前に照らす（外れたら何も作らずに止まる。 #789）
+        try:
+            wheelhouses = parse_wheelhouses(args.wheelhouse, {t.alias for t in targets})
+        except Stop as e:
+            say(f"止まりました: {e}", err=True)
+            return 2
     say(f"正本: {ORG}/{CANONICAL} の main {canon.main[:12]} の固定の印の commit {canon.commit[:12]}（写しを合わせる中身。 #605）")
 
     if args.cmd == "apply":
@@ -1705,7 +1762,7 @@ def _main(argv, held: contextlib.ExitStack, *, remote_base: str, rv, sleep) -> i
     ctx = Ctx(run, gh, canon, args.source or 0, getattr(args, "subject", DEFAULT_SUBJECT),
               state.get("trailers", []), state.get("pr_footer", ""),
               getattr(args, "overwrite_unknown", False), run_dir, state,
-              rv or default_rv(canon.root), sleep, remote_base, work_root)
+              rv or default_rv(canon.root), sleep, remote_base, work_root, wheelhouses)
     if args.cmd == "apply":
         ctx.save()
         if CLAUDE_MARK not in ctx.footer:

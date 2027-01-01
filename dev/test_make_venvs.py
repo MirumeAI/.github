@@ -336,6 +336,8 @@ def top_defs(path, names):
 SAME_AS_INSTALL = ("TomlError", "_TOML_BARE", "_TOML_CTRL", "_TOML_ESCAPES", "_TOML_TIME", "_TOML_SCALAR", "SCALAR", "_Toml",
                    "read_toml", "PLAIN_KEY", "STRICT_VALUE", "STRICT_CHARS", "strict_text", "strict_line", "pip_env",
                    "normalize", "PARTS_GROUP", "FORMER_PARTS_GROUP", "PRODUCT_NAME", "DECL_NAME",
+                   # 撮像側の差し込みの群の頭と、 頭の区別（MirumeAI/.github#803・#805）
+                   "ENGINE_PARTS_GROUP", "PARTS_HEADS", "parts_head",
                    # versions.yaml の形の版と前の Core の鍵（MirumeAI/.github#281）、 配布物の束の置き場の旧新の名前（#274）
                    "VERSIONS_SCHEMA", "FORMER_KEYS", "versions_schema", "BUNDLE_DIRS", "bundle_places", "tagged_bundles",
                    # venv の Python の版を束の記録から読む決まり（#632）
@@ -426,13 +428,13 @@ class Declaration(Tmp):
                 a, b = MV.read_declaration(self.repo), iv.read_declaration(self.repo)
                 self.assertEqual((a["name"], a["package"], a["extras"]), (b["name"], b["package"], b["extras"]))
                 self.assertEqual({g: [n for n, _v in rows] for g, rows in a["parts"].items()}, b["parts"])
-        # 撮像側の差し込みの群（#803）は、 この道具だけが読む（据え付けの道具は判定側の頭の群だけを読む）。 判定側の群は同じ物
+        # 撮像側の差し込みの群（#803）も、 据え付けの道具と同じ物を読む（#805）
         self.shape = "parts"
         self.product()
         self.write("repo/pyproject.toml", ENGINE_PYPROJECT)
         a, b = MV.read_declaration(self.repo), iv.read_declaration(self.repo)
-        self.assertEqual({g: [n for n, _v in rows] for g, rows in a["parts"].items() if g.startswith(MV.PARTS_GROUP)}, b["parts"])
-        self.assertEqual(sorted(a["parts"]), sorted([*b["parts"], _ENGINE_WEB, _ENGINE_CAMERAS]))
+        self.assertEqual({g: [n for n, _v in rows] for g, rows in a["parts"].items()}, b["parts"])
+        self.assertEqual(sorted(b["parts"]), sorted([_CHECKS, _METHODS, _ENGINE_WEB, _ENGINE_CAMERAS]))
 
     @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_declaration_is_read(self):

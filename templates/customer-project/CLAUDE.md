@@ -10,7 +10,7 @@ MirumeAI 標準開発ルールに従う（正本: `MirumeAI/development-docs` �
 GDM-inspection Core + GDM-inspection-engine Core + この Repository = <案件の題名> の検査システム
 ```
 
-案件の名前（撮像側と PDM が案件を引く鍵。開発の設定のファイルの名前）は `<案件の名前>` です。
+案件の名前（撮像側と判定側（GDM）が案件を引く鍵。開発の設定のファイルの名前）は `<案件の名前>` です。
 製品のパッケージの Python の名前は `case_package` です（`src/case_package/`）。
 
 ## 守ること

@@ -78,6 +78,18 @@ method_a = "fake_case.parts.methods:A"
 [tool.setuptools.dynamic]
 version = {attr = "fake_case.__version__"}
 """
+#: 撮像側の公開の面の差し込みの群の頭（撮像側の docs/public_api.md の「差し込みの群」）と、 見本の群（製品の画面と API・
+#: カメラ）。 撮像側の頭は、 `.` を外した判定側の頭（mirumeai_gdm_inspection）で始まる（MirumeAI/.github#805）
+ENGINE_HEAD = "mirumeai_gdm_inspection_engine."
+ENGINE_WEB, ENGINE_CAMERAS = ENGINE_HEAD + "web_extensions", ENGINE_HEAD + "cameras"
+#: 判定側の群と撮像側の群の両方に登録する、 偽の案件の根の pyproject.toml と、 その部品の登録の宣言（群ごとの名前）
+ENGINE_PYPROJECT = FAKE_PYPROJECT + (f'\n[project.entry-points."{ENGINE_WEB}"]\nsample_ui = "fake_case.web:extend"\n'
+                                     f'\n[project.entry-points."{ENGINE_CAMERAS}"]\nsample_cam = "fake_case.cam"\n')
+ENGINE_PARTS = {**FAKE_PARTS, ENGINE_WEB: ["sample_ui"], ENGINE_CAMERAS: ["sample_cam"]}
+#: 偽の製品の wheel の記録の登録（entry_points.txt）。 判定側の群と撮像側の群の両方で、 ENGINE_PYPROJECT の宣言と同じ物
+ENGINE_EPS = ("[mirumeai_gdm_inspection.extra_checks]\ncheck_a = fake_case.parts.checks\n\n"
+              "[mirumeai_gdm_inspection.extract_methods]\nmethod_a = fake_case.parts.methods:A\nmethod_b = fake_case.parts.methods:B\n\n"
+              f"[{ENGINE_WEB}]\nsample_ui = fake_case.web:extend\n\n[{ENGINE_CAMERAS}]\nsample_cam = fake_case.cam\n")
 
 
 def sha(data: bytes) -> str:
@@ -450,6 +462,7 @@ class InstallVenvs(unittest.TestCase):
         self.assertEqual(want["pins"], p["pins"]["ai"])
         self.assertEqual(want["seed"], ["pip", "setuptools"])
         self.assertEqual(want["parts"], ["fake-case", FAKE_PARTS])       # 部品の登録は根の pyproject.toml の宣言から
+        self.assertEqual(IV.expectations("web", p)["parts"], want["parts"])     # Web の venv も同じ物を照らす（#805）
         self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"], ["fake-case", "parts"]])
         self.assertEqual(want["package"], "fake_case")                   # doctor を呼ぶ Python の名前
         self.assertIs(want["judge"], True)                    # 判定の venv は PDM の版も照らす
@@ -1072,22 +1085,23 @@ class InstallVenvs(unittest.TestCase):
     # ---- 根の pyproject.toml の宣言（案件に依る所。MirumeAI/.github#237）
 
     def test_the_declaration_is_read_from_the_root_pyproject(self):
-        """製品の名前・Python の名前・extra・部品の登録を、根の pyproject.toml から読む（群は mirumeai_gdm_inspection. の物だけ）。"""
+        """製品の名前・Python の名前・extra・部品の登録を、根の pyproject.toml から読む（群は mirumeai_gdm_inspection. と、 撮像側の
+        mirumeai_gdm_inspection_engine. の物だけ。 撮像側の群は #805）。"""
         d = IV.read_declaration(self.repo)
         self.assertEqual(d, {"name": "fake-case", "package": "fake_case", "extras": ["parts"], "parts": FAKE_PARTS,
                              "install_set_extra": [], "build_requires": ["setuptools==84.2.1", "wheel==0.48.0"],
                              "build_wheels": {}})
 
     def test_without_part_registrations_or_extras_nothing_more_is_checked(self):
-        """部品の登録の宣言が無ければ、mirumeai_gdm_inspection. の群に登録が無いことを照らし、extra が無ければ PDM の [web] だけを照らす。
-        ほかの群の登録は読まない。"""
+        """部品の登録の宣言が無ければ、どちらの venv でも差し込みの群（mirumeai_gdm_inspection. と mirumeai_gdm_inspection_engine.。
+        #805）に登録が無いことを照らし、extra が無ければ PDM の [web] だけを照らす。ほかの群の登録は読まない。"""
         (self.repo / "pyproject.toml").write_text(
             '[project]\nname = "fake-case"\n\n[project.entry-points."other.group"]\nx = "fake_case:x"\n', encoding="utf-8")
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         want = IV.expectations("ai", p)
         self.assertEqual(want["parts"], ["fake-case", {}])
         self.assertEqual(want["extras"], [["mirumeai-gdm-inspection", "web"]])
-        self.assertNotIn("parts", IV.expectations("web", p))
+        self.assertEqual(IV.expectations("web", p)["parts"], ["fake-case", {}])
         self.assertEqual(IV.expectations("web", p)["extras"], [])
 
     def test_every_extra_is_checked_in_the_judge_venv(self):
@@ -1174,6 +1188,7 @@ class InstallVenvs(unittest.TestCase):
         self.assertEqual(IV.BUNDLE_DIRS, {"gdm_inspection_engine": (NEW_PLACES["ia"], "ia"),
                                           "gdm_inspection": (NEW_PLACES["pdm"], "pdm")})
         self.assertEqual((IV.PARTS_GROUP, IV.FORMER_PARTS_GROUP), ("mirumeai_gdm_inspection.", "mirumeai_pdm."))
+        self.assertEqual((IV.ENGINE_PARTS_GROUP, IV.PARTS_HEADS), (ENGINE_HEAD, ("mirumeai_gdm_inspection.", ENGINE_HEAD)))
         self.assertEqual(IV.IA_MADE_FOR, ("gdm_inspection", "pdm"))
         for name in ("VERSIONS_KEYS", "VERSIONS_HEADS", "versions_keys", "PARTS_GROUPS"):
             with self.subTest(name):
@@ -1181,8 +1196,8 @@ class InstallVenvs(unittest.TestCase):
 
     def test_the_bundles_are_installed_under_the_current_names(self):
         """今の名前の束（配布物の名前・差し込みの群の頭）で入れる。 配布物の名前は束の release.json の本体の wheel から取る。
-        照らしの script には、 今の群の頭と、 断る側にだけ使う前の頭の両方を渡す（#281 の Reviewer A・B）。 据え付けの印の節の
-        名前（pdm・ia）は替えない。"""
+        照らしの script には、 今の群の頭（判定側と撮像側。 #805）と、 断る側にだけ使う前の頭を渡す（#281 の Reviewer A・B）。
+        据え付けの印の節の名前（pdm・ia）は替えない。"""
         p = IV.plan(self.repo, self.wh, self.machine, self.release)
         self.assertEqual({n: v for n, v, _ in p["pins"]["ai"]},
                          {"mirumeai-gdm-inspection": "2.0.0", "numpy": "2.2.6", "torch": "2.10.0+cu128", "fastapi": "0.128.0",
@@ -1196,7 +1211,7 @@ class InstallVenvs(unittest.TestCase):
         verify = [c for c in made[-1].calls if IV._VERIFY in c]
         self.assertEqual(len(verify), 2)
         for c in verify:
-            self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
+            self.assertEqual(json.loads(c[-1])["heads"], ["mirumeai_gdm_inspection.", ENGINE_HEAD, "mirumeai_pdm."])
         for name in ("web", "ai"):
             mark = json.loads((self.root / ".venvs" / name / IV.MARK).read_text(encoding="utf-8"))
             self.assertEqual((mark["pdm"]["tag"], mark["ia"]["tag"]), ("v2.0.0", "v1.0.0"))
@@ -1346,7 +1361,7 @@ class InstallVenvs(unittest.TestCase):
         self.assertEqual(registered(new + "\n" + old, declared), undeclared)
         self.assertEqual(registered(old, {}), undeclared)                     # 宣言が無いときも
         self.assertEqual(registered(new + "\n[mirumeai_pdmx.y]\na = b:C\n", declared), [])   # 前の頭でない群は見ない
-        self.assertEqual(heads[0], ["mirumeai_gdm_inspection.", "mirumeai_pdm."])
+        self.assertEqual(heads[0], ["mirumeai_gdm_inspection.", ENGINE_HEAD, "mirumeai_pdm."])
 
     def test_former_part_groups_are_refused(self):
         """差し込みの群は今の頭（mirumeai_gdm_inspection.）だけを読む。 前の頭（mirumeai_pdm.）の群を書いた宣言は、 黙って
@@ -1365,6 +1380,176 @@ class InstallVenvs(unittest.TestCase):
         (self.repo / "pyproject.toml").write_text(bad, encoding="utf-8")
         with self.assertRaisesRegex(IV.Stop, r"\[project.entry-points.\"mirumeai_gdm_inspection.\"\] の形が違います"):
             IV.read_declaration(self.repo)
+
+    # ---- 撮像側の差し込みの群（MirumeAI/.github#805。 開発の venv の道具の #803 と同じ形）
+
+    def records_run(self, eps):
+        """入れた後の照らし（_VERIFY）だけを本物の Python で流す偽の runner（main の run に渡す。 ほかの命令は FakeRun）。 venv
+        ごとの偽の site に、 照らしに渡した束の配布物の記録（名前と版）を置き、 製品（fake-case）の記録の登録
+        （entry_points.txt）は eps[0] にする（試験の中で替えられる）。 試験を流す Python にもとからある配布物の文は数えず、
+        部品の登録の文だけを返す（ほかの照らしは別の試験で照らす）。"""
+        sites = self.tmp / "sites"
+
+        class Run(FakeRun):
+            def __call__(self, cmd, capture=False, env=None):
+                if IV._VERIFY not in cmd:
+                    return super().__call__(cmd, capture, env)
+                self.calls.append([str(c) for c in cmd])
+                self.envs.append(env)
+                site = sites / Path(cmd[0]).parents[1].name                 # .venvs/<名前>/bin/python
+                shutil.rmtree(site, ignore_errors=True)
+                for name, version, marker in json.loads(cmd[-1])["pins"]:
+                    if marker is not None:
+                        continue
+                    d = site / f"{IV.normalize(name).replace('-', '_')}-{version}.dist-info"
+                    d.mkdir(parents=True)
+                    (d / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+                    if IV.normalize(name) == "fake-case":
+                        (d / "entry_points.txt").write_text(eps[0], encoding="utf-8")
+                e = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+                out = subprocess.run([sys_executable(), "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=e,
+                                     capture_output=True, text=True, check=True).stdout
+                return json.dumps([b for b in json.loads(out) if "登録" in b], ensure_ascii=False)
+        return Run
+
+    def mark(self, name):
+        return json.loads((self.root / ".venvs" / name / IV.MARK).read_text(encoding="utf-8"))
+
+    def test_a_wrong_engine_registration_stops_after_install(self):
+        """#805 の再現: 製品のパッケージの根の pyproject.toml で撮像側の差し込みの群に登録を宣言し、 宣言と違う登録の wheel を
+        束から入れる。 入れた後の照らしは、 撮像側の群の登録も宣言と照らして止め、 印を途中に戻す（撮像側の部品は撮像側の
+        venv で読まれるので、 先に作る Web の venv の照らしで止まる。 判定の venv は作らない）。 宣言に無い撮像側の群への登録・
+        宣言した撮像側の群への登録が無い wheel も止める。 宣言と同じ登録の wheel は通る。"""
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT, encoding="utf-8")
+        eps = [ENGINE_EPS.replace("sample_ui = fake_case.web:extend", "sample_ui_old = fake_case.web:extend")]
+        rc, out, err, _made = self.main(run=self.records_run(eps))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"合わない: fake-case が {ENGINE_WEB} に sample_ui だけを 1 つずつ登録していません", out)
+        self.assertIn(".venvs/web の照らしが通りません（印を途中に戻しました）", err)
+        self.assertFalse(self.mark("web")["complete"])
+        self.assertFalse((self.root / ".venvs" / "ai").exists())
+        for label, text, registered, says in (
+                ("宣言に無い撮像側の群への登録", FAKE_PYPROJECT, ENGINE_EPS,
+                 f"合わない: fake-case が、 宣言に無い群 {ENGINE_CAMERAS} に登録しています"),
+                ("宣言した撮像側の群への登録が無い", ENGINE_PYPROJECT, ENGINE_EPS.split(f"[{ENGINE_CAMERAS}]")[0],
+                 f"合わない: fake-case が {ENGINE_CAMERAS} に sample_cam だけを 1 つずつ登録していません")):
+            with self.subTest(label):
+                shutil.rmtree(self.root / ".venvs")
+                (self.repo / "pyproject.toml").write_text(text, encoding="utf-8")
+                eps[0] = registered
+                rc, out, err, _made = self.main(run=self.records_run(eps))
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn(says, out)
+                self.assertFalse(self.mark("web")["complete"])
+        # 宣言と同じ登録の wheel は、 2 つの venv とも通る
+        shutil.rmtree(self.root / ".venvs")
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT, encoding="utf-8")
+        eps[0] = ENGINE_EPS
+        rc, out, err, made = self.main(run=self.records_run(eps))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual((self.mark("web")["complete"], self.mark("ai")["complete"]), (True, True))
+        self.assertEqual(len([c for c in made[-1].calls if IV._VERIFY in c]), 2)
+
+    def test_check_finds_a_wrong_engine_registration_in_both_venvs(self):
+        """入れた後（印が完了）に、 venv の製品の記録の撮像側の群の登録が宣言と違えば、 --check は 2 つの venv とも合わないと
+        言う（製品のパッケージは 2 つの venv に同じ wheel から入る。 どちらの venv でも、 判定側と撮像側の頭の群を照らす）。"""
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT, encoding="utf-8")
+        eps = [ENGINE_EPS]
+        self.assertEqual(self.main(run=self.records_run(eps))[0], 0)
+        rc, out, err, _made = self.main("--check", run=self.records_run(eps))
+        self.assertEqual(rc, 0, out + err)
+        eps[0] = ENGINE_EPS.replace("sample_cam = fake_case.cam", "sample_cam = fake_case.cam\nsample_cam2 = fake_case.cam2")
+        rc, out, err, _made = self.main("--check", run=self.records_run(eps))
+        self.assertEqual(rc, 1, out + err)
+        for name in ("web", "ai"):
+            self.assertIn(f".venvs/{name} の照らし: 合わない", out)
+        self.assertEqual(out.count(f"fake-case が {ENGINE_CAMERAS} に sample_cam だけを 1 つずつ登録していません"), 2)
+        self.assertEqual((self.mark("web")["complete"], self.mark("ai")["complete"]), (True, True))   # --check は書かない
+
+    def test_both_venvs_check_both_heads(self):
+        """入れた後に照らす部品の登録は、 2 つの venv とも同じ宣言（判定側と撮像側の頭の群）。 照らしの script には、 判定側と
+        撮像側の頭と、 断る側にだけ使う前の頭を渡す。"""
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT, encoding="utf-8")
+        p = IV.plan(self.repo, self.wh, self.machine, self.release)
+        for name in ("web", "ai"):
+            with self.subTest(name):
+                self.assertEqual(IV.expectations(name, p)["parts"], ["fake-case", ENGINE_PARTS])
+        self.assertEqual(IV.PARTS_HEADS, ("mirumeai_gdm_inspection.", ENGINE_HEAD))
+        rc, out, err, made = self.main()
+        self.assertEqual(rc, 0, out + err)
+        verify = [json.loads(c[-1]) for c in made[-1].calls if IV._VERIFY in c]
+        self.assertEqual([v["heads"] for v in verify], [["mirumeai_gdm_inspection.", ENGINE_HEAD, "mirumeai_pdm."]] * 2)
+        self.assertEqual([v["parts"] for v in verify], [["fake-case", ENGINE_PARTS]] * 2)
+
+    def test_engine_groups_are_declared(self):
+        """撮像側の群の登録も、 群ごとに名前の並びで読む（群の名前は表で持たないので、 見本に無い名前の群も読む）。 形の違う
+        撮像側の群は、 判定側の群と同じに止める。"""
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT, encoding="utf-8")
+        self.assertEqual(IV.read_declaration(self.repo)["parts"], ENGINE_PARTS)
+        extra = f'\n[project.entry-points."{ENGINE_HEAD}new_kind"]\nsample_x = "fake_case.x:y"\n'
+        (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT + extra, encoding="utf-8")
+        self.assertEqual(IV.read_declaration(self.repo)["parts"], {**ENGINE_PARTS, f"{ENGINE_HEAD}new_kind": ["sample_x"]})
+        for label, text in (("群が空", f'\n[project.entry-points."{ENGINE_HEAD}empty"]\n'),
+                            ("群の名前が空", f'\n[project.entry-points."{ENGINE_HEAD}"]\na = "b"\n'),
+                            ("群の名前が _ で始まる", f'\n[project.entry-points."{ENGINE_HEAD}_x"]\na = "b"\n'),
+                            ("入口が文字列でない", f'\n[project.entry-points."{ENGINE_HEAD}x"]\na = 1\n')):
+            with self.subTest(label):
+                (self.repo / "pyproject.toml").write_text(FAKE_PYPROJECT + text, encoding="utf-8")
+                with self.assertRaisesRegex(IV.Stop, re.escape(ENGINE_HEAD) + ".*の形が違います"):
+                    IV.read_declaration(self.repo)
+
+    def test_the_heads_are_told_apart_by_the_dot(self):
+        """撮像側の群を判定側の群と取り違えない。 `.` の無い似た名前の群は、 どちらの群としても読まず、 入れた後の照らしも
+        見ない（頭は `.` まで含めた字で照らす）。"""
+        for group in ("mirumeai_gdm_inspection_enginex.y", "mirumeai_gdm_inspection_engine_x.y", "mirumeai_gdm_inspection_engine",
+                      "mirumeai_gdm_inspectionx.y", "mirumeai_gdm_inspection"):
+            with self.subTest(group=group):
+                (self.repo / "pyproject.toml").write_text(ENGINE_PYPROJECT + f'\n[project.entry-points."{group}"]\na = "b:c"\n',
+                                                          encoding="utf-8")
+                self.assertEqual(IV.read_declaration(self.repo)["parts"], ENGINE_PARTS)
+        self.assertEqual({g: IV.parts_head(g) for g in ("mirumeai_gdm_inspection.extra_checks", ENGINE_WEB,
+                                                        "mirumeai_gdm_inspection_enginex.y", "mirumeai_gdm_inspectionx.y",
+                                                        "other.group")},
+                         {"mirumeai_gdm_inspection.extra_checks": "mirumeai_gdm_inspection.", ENGINE_WEB: ENGINE_HEAD,
+                          "mirumeai_gdm_inspection_enginex.y": None, "mirumeai_gdm_inspectionx.y": None, "other.group": None})
+
+    def test_the_verify_script_reads_engine_registrations(self):
+        """入れた後の照らし（_VERIFY）を、 偽の dist-info に本物の Python で流す: 撮像側の群の登録も宣言と照らし、 違う名前・
+        宣言に無い撮像側の群への登録・宣言した群への登録が無いときを止める。 `.` の無い似た名前の群の登録は見ない。"""
+        site = self.tmp / "site-engine"
+        d = site / "mirumeai_test_product-0.1.0.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+        judge = "[mirumeai_gdm_inspection.extra_checks]\ncheck_a = x.y\n"
+        web = f"\n[{ENGINE_WEB}]\nsample_ui = x.web:extend\n"
+        cameras = f"\n[{ENGINE_CAMERAS}]\nsample_cam = x.cam\n"
+        declared = {"mirumeai_gdm_inspection.extra_checks": ["check_a"], ENGINE_WEB: ["sample_ui"]}
+
+        def run(cmd, capture=False, env=None):
+            if "check" in cmd or "doctor" in cmd:
+                return ""
+            e = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys_executable(), "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=e,
+                                  capture_output=True, text=True, check=True).stdout
+
+        def registered(eps, groups=declared):
+            (d / "entry_points.txt").write_text(eps, encoding="utf-8")
+            want = {"pins": [], "seed": [], "extras": [], "package": "mirumeai_test_product",
+                    "parts": ["mirumeai-test-product", groups]}
+            return [b for b in IV.verify(run, Path("py"), want) if "登録" in b]       # 部品の登録の文だけ
+
+        self.assertEqual(registered(judge + web), [])
+        self.assertEqual(registered(judge + web.replace("sample_ui", "sample_other")),
+                         [f"mirumeai-test-product が {ENGINE_WEB} に sample_ui だけを 1 つずつ登録していません"])
+        self.assertEqual(registered(judge + web + cameras),
+                         [f"mirumeai-test-product が、 宣言に無い群 {ENGINE_CAMERAS} に登録しています"])
+        self.assertEqual(registered(judge + cameras, {}),
+                         ["mirumeai-test-product が、 宣言に無い群 mirumeai_gdm_inspection.extra_checks に登録しています",
+                          f"mirumeai-test-product が、 宣言に無い群 {ENGINE_CAMERAS} に登録しています"])
+        self.assertEqual(registered(judge),
+                         [f"mirumeai-test-product が {ENGINE_WEB} に sample_ui だけを 1 つずつ登録していません"])
+        self.assertEqual(registered(judge + web + "\n[mirumeai_gdm_inspection_enginex.y]\na = b:c\n"
+                                    "\n[mirumeai_gdm_inspection_engine]\na = b:c\n"), [])   # `.` の無い似た名前の群は見ない
 
 try:
     import tomllib                                                  # Python 3.11 から。3.10 では読み手の照らしだけ流す

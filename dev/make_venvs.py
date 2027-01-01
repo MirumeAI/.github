@@ -1538,7 +1538,7 @@ def read_declaration(repo: Path) -> dict:
     形の決まりは据え付けの道具の read_declaration と同じ（この道具は [tool.mirumeai] を読まない）。 部品の登録は、 群ごとに
     名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は今の差し込みの群の頭
     （PARTS_HEADS。 判定側の PARTS_GROUP と撮像側の ENGINE_PARTS_GROUP。 #803）で始まる物（頭は parts_head で `.` まで含めて
-    照らす。 据え付けの道具は判定側の頭の群だけを読む）。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める
+    照らす。 据え付けの道具も同じ群を読む。 #805）。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める
     （GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って読み飛ばさない。 #284）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():

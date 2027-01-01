@@ -20,12 +20,19 @@
                                           doctor` で Core の版の範囲を照らす。 製品のパッケージに `__main__.py` が要る）
   [project.optional-dependencies]         名前の全部が、 判定の venv で依存が満たされることを照らす extra
   [project.entry-points."mirumeai_gdm_inspection.*"]（PARTS_GROUP）
-                                          PDM の差し込みの群ごとの、 製品のパッケージが登録する名前。 入れた製品が
-                                          PDM の群の頭で始まる群に登録した物は、 宣言と同じでなければ止める（宣言に無い
-                                          群・宣言が無いときの登録も止める）。 段 6 で外した前の頭 "mirumeai_pdm.*" の群を
-                                          書いた宣言は止める（FORMER_PARTS_GROUP。 黙って読み飛ばさない）。 入れた後の照らしは
-                                          前の頭も見て、 前の頭の群への登録を宣言に無い群の登録として止める（GDM の v0.10.0 は
-                                          前の頭の群も読むので、 見逃さない）
+  [project.entry-points."mirumeai_gdm_inspection_engine.*"]（ENGINE_PARTS_GROUP。 MirumeAI/.github#805）
+                                          PDM（判定側）と撮像側の差し込みの群ごとの、 製品のパッケージが登録する名前
+                                          （撮像側の群は撮像側の公開の面 `docs/public_api.md` の「差し込みの群」。 群の名前は
+                                          表で持たず、 頭と名前の形で照らす。 頭は `.` まで含めた字で区別する〔撮像側の頭は、
+                                          `.` を外した判定側の頭で始まる〕。 開発の venv の道具と同じ。 #803）。 入れた製品が
+                                          2 つの頭で始まる群に登録した物は、 宣言と同じでなければ止める（宣言に無い群・宣言が
+                                          無いときの登録も止める）。 製品のパッケージは 2 つの venv に同じ wheel から入るので、
+                                          どちらの venv でも 2 つの頭の群を照らす（Web の venv の撮像側は撮像側の群を、 判定の
+                                          venv の PDM は判定側の群を、 撮像側の判定の子の処理は撮像側の群〔結果の受け手〕を
+                                          読む）。 段 6 で外した前の頭 "mirumeai_pdm.*" の群を書いた宣言は止める
+                                          （FORMER_PARTS_GROUP。 黙って読み飛ばさない）。 入れた後の照らしは前の頭も見て、 前の
+                                          頭の群への登録を宣言に無い群の登録として止める（GDM の v0.10.0 は前の頭の群も読む
+                                          ので、 見逃さない）
   [tool.mirumeai]                         install-set-extra は一式の道具が、 build-wheels（組み立ての道具の wheel と sha256）
                                           は製品の束を作る道具が読む。 知らない鍵は止める
   読み手は標準の部品だけの小さな TOML の読み手（read_toml。 機体の system の python3 が 3.10〔Ubuntu 22.04〕の間は tomllib が
@@ -102,9 +109,9 @@ pip の設定のファイルを読まない）:
 入れた後の照らし: pip check・venv の配布物が束のまま（Web: Web の lock・撮像側・製品の wheel・camera/ の wheel。 判定: PDM の束の wheel
 ぜんぶ・撮像側の wheel・門番の lock・製品の wheel。 名前と版がすべて同じで、 ほかの配布物は venv を作るときに入る pip と
 setuptools だけ）・判定の venv で PDM の配布物の [web] と製品の extra（根の pyproject.toml の宣言の全部）の依存が満たされる・
-製品のパッケージが PDM の差し込みの群に部品を登録している（根の pyproject.toml の宣言の群ごとに、 その名前だけ）・Core の版が
-製品のパッケージが組める範囲に入る（各 venv の `python -m <Python の名前> doctor`。 判定の venv は `--judge-venv`。 範囲の表は
-製品のパッケージだけが持つ）。
+どちらの venv でも、 製品のパッケージが PDM（判定側）と撮像側の差し込みの群に部品を登録している（根の pyproject.toml の宣言の
+群ごとに、 その名前だけ。 撮像側の群は #805）・Core の版が製品のパッケージが組める範囲に入る（各 venv の
+`python -m <Python の名前> doctor`。 判定の venv は `--judge-venv`。 範囲の表は製品のパッケージだけが持つ）。
 
 もうある venv: この道具の印（.mirume-installed-venv.json）があって計画と同じなら、 作らずに照らすだけ。 印が違うか途中で
 止まった物は、 --rebuild のときだけ消して作り直す（印は venv を作った直後に「途中」で書き、 照らしが通ったら「完了」に
@@ -126,9 +133,10 @@ venv の中のリンクは持ち主だけを見て、 先は見ない（venv の
 
 Core の名前（MirumeAI/development-docs#687）: 両 Core の名前を GDM の名前に替える間（MirumeAI/.github#270・#274）に受けた前の
 名前は、 段 6 で外した（MirumeAI/.github#281）。 配布物の名前は決め打ちせず、 束の release.json の本体の wheel から取る。 差し込み
-の群の頭は mirumeai_gdm_inspection.。 道具の中の Core の名前（CORES の鍵）は versions.yaml の形の版 3 の鍵。 束の置き場は、 上の
-「読む物」のとおり新しい名前と、 v0.10.0 までの束の前の名前の両方から探す。 据え付けの印の節の名前（pdm・ia。 計画の中の名前と、
-機体に書く印 .mirume-installed-venv.json・一式の版の印の cores の鍵）は、 機体に残るので替えない。
+の群の頭は mirumeai_gdm_inspection.（撮像側の群は mirumeai_gdm_inspection_engine.。 #805）。 道具の中の Core の名前（CORES の
+鍵）は versions.yaml の形の版 3 の鍵。 束の置き場は、 上の「読む物」のとおり新しい名前と、 v0.10.0 までの束の前の名前の両方から
+探す。 据え付けの印の節の名前（pdm・ia。 計画の中の名前と、 機体に書く印 .mirume-installed-venv.json・一式の版の印の cores の
+鍵）は、 機体に残るので替えない。
 
 終了コード: 0 = 入れた（か、 --check で合う）・1 = 止めた（理由を出す）。
 """
@@ -189,6 +197,13 @@ IA_LOCKS = {"web": "requirements-web.lock", "guard": "requirements-guard.lock"}
 #: 前の頭の群を読まないので、 黙って読み飛ばすと部品が登録されない。 v0.10.0 は読んだ。 #284）
 PARTS_GROUP = "mirumeai_gdm_inspection."
 FORMER_PARTS_GROUP = "mirumeai_pdm."
+#: 製品のパッケージが撮像側の venv で部品を登録する、 撮像側の公開の面の「差し込みの群」の名前の頭（撮像側の `docs/public_api.md`
+#: の「差し込みの群」。 カメラ・結果の受け手・製品の画面と API など。 MirumeAI/.github#805）。 群の名前は表で持たず（群を足すのは
+#: 撮像側の Architecture Review）、 判定側の群と同じに頭と名前の形（DECL_NAME）で照らす。 開発の venv の道具と同じ（#803）
+ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine."
+#: 宣言と入れた後の照らしで見る、 今の差し込みの群の頭（判定側・撮像側）。 頭は `.` まで含めた字で区別する（撮像側の頭は、 `.` を
+#: 外した判定側の頭 `mirumeai_gdm_inspection` で始まるので、 `.` を外して照らすと取り違える。 parts_head）
+PARTS_HEADS = (PARTS_GROUP, ENGINE_PARTS_GROUP)
 #: 撮像側の束の release.json で、 撮像側の束が前提にした PDM の束を書く節の名前（新しい名前 → 前の名前。 撮像側の公開の面）。
 #: 撮像側の束は v0.24.0 から新しい名前で書く（MirumeAI/development-docs#1226 の表 N13）。 新しい名前を先に、 無ければ前の名前を
 #: 読み、 両方あって中身が違えば止める（同じ中身なら通す。 MirumeAI/.github#591）
@@ -782,11 +797,19 @@ def read_toml(text: str) -> dict:
         raise TomlError("入れ子が深すぎます") from None
 
 
+def parts_head(group: str) -> "str | None":
+    """群の名前が始まる、 今の差し込みの群の頭（PARTS_HEADS のどれか。 無ければ None）。 頭は `.` まで含めた字で照らす（撮像側の
+    群 `mirumeai_gdm_inspection_engine.*` は、 `.` を外した判定側の頭で始まる。 `.` の無い似た名前の群は、 どちらの群でもない。
+    開発の venv の道具と同じ形〔その道具の試験が並べて照らす〕。 #805）。"""
+    return next((head for head in PARTS_HEADS if group.startswith(head)), None)
+
+
 def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録・一式に足す根の物・組み立ての道具）。 形が違えば
-    止める。 読むのは repo の根の物だけ（据え付けた機体では、 一式の道具が照らした一式の木）。 部品の登録の群は PARTS_GROUP の
-    頭で始まる物。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って
-    読み飛ばさない。 #284）。"""
+    止める。 読むのは repo の根の物だけ（据え付けた機体では、 一式の道具が照らした一式の木）。 部品の登録の群は、 今の差し込みの
+    群の頭（PARTS_HEADS。 判定側の PARTS_GROUP と撮像側の ENGINE_PARTS_GROUP。 #805）で始まる物（頭は parts_head で `.` まで
+    含めて照らす。 開発の venv の道具と同じ群を読む）。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（GDM は
+    段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って読み飛ばさない。 #284）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -815,9 +838,10 @@ def read_declaration(repo: Path) -> dict:
         if group.startswith(FORMER_PARTS_GROUP):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 GDM は段 6"
                        f"〔v0.11.0〕から前の頭の群を読まないので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
-        if not group.startswith(PARTS_GROUP):
+        head = parts_head(group)
+        if head is None:
             continue
-        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(
+        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(
                 not DECL_NAME.fullmatch(k) or not isinstance(v, str) for k, v in table.items()):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] の形が違います（名前ごとに、入口の文字列）")
         parts[group] = sorted(table)
@@ -1178,9 +1202,9 @@ for name, extra in want["extras"]:
         elif not req.specifier.contains(d.version, prereleases=True):
             bad.append(name + "[" + extra + "] の依存 " + req.name + " の版が合いません")
 if "parts" in want:
-    # 製品が PDM の差し込みの群（heads のどれかで始まる群。 verify が PARTS_GROUP と FORMER_PARTS_GROUP を渡す）に
-    # 登録した物は、 宣言と同じでなければ止める（宣言に無い群の登録と、 宣言が無いときの登録も止める。 setup.cfg・
-    # setup.py で足した登録を見逃さない。 宣言は前の頭の群を持たないので、 前の頭の群への登録はいつも止まる）
+    # 製品が PDM と撮像側の差し込みの群（heads のどれかで始まる群。 verify が PARTS_HEADS と FORMER_PARTS_GROUP を渡す。
+    # 頭は `.` まで含めた字）に登録した物は、 宣言と同じでなければ止める（宣言に無い群の登録と、 宣言が無いときの登録も
+    # 止める。 setup.cfg・setup.py で足した登録を見逃さない。 宣言は前の頭の群を持たないので、 前の頭の群への登録はいつも止まる）
     dist, groups = want["parts"]
     heads = tuple(want["heads"])
     d = have.get(norm(dist))
@@ -1201,10 +1225,11 @@ def verify(run, py: Path, want: dict) -> "list[str]":
         run([str(py), "-I", "-m", "pip", "check"], env=pip_env())
     except Stop as e:
         bad.append(f"依存が足りないか合いません（pip check）: {e}")
-    # 差し込みの群の頭は、 ここで足して渡す（照らしの script に名前を字のまま持たせない）。 段 6 で外した前の頭
-    # （FORMER_PARTS_GROUP）も渡し、 断る側にだけ使う: 宣言は前の頭の群を持たないので、 前の頭の群への登録は「宣言に無い群」
-    # として止まる（GDM の v0.10.0 は前の頭の群も読むので、 照らしを狭めない。 #281 の Reviewer A・B）
-    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [PARTS_GROUP, FORMER_PARTS_GROUP]})], capture=True)
+    # 差し込みの群の頭は、 ここで足して渡す（照らしの script に名前を字のまま持たせない）。 判定側と撮像側の頭（PARTS_HEADS。
+    # 撮像側は #805）と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）を渡す。 前の頭は断る側にだけ使う: 宣言は前の頭の群を持たない
+    # ので、 前の頭の群への登録は「宣言に無い群」として止まる（GDM の v0.10.0 は前の頭の群も読むので、 照らしを狭めない。 #281 の
+    # Reviewer A・B）
+    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [*PARTS_HEADS, FORMER_PARTS_GROUP]})], capture=True)
     try:
         bad += [str(x) for x in json.loads(out or "null")]
     except (ValueError, TypeError):
@@ -1471,16 +1496,19 @@ def wheel_dist(release: dict) -> "tuple[str, str]":
 
 def expectations(name: str, p: dict) -> dict:
     """入れた後に照らす物（束のままの名前と版・依存の組・部品の登録・doctor を呼ぶ Python の名前）。 extra と部品の登録は
-    根の pyproject.toml の宣言から（read_declaration。 部品の登録の宣言が無ければ照らさない）。"""
+    根の pyproject.toml の宣言から（read_declaration。 部品の登録の宣言が無ければ、 差し込みの群に登録が無いことを照らす）。
+    部品の登録は、 どちらの venv でも、 判定側と撮像側の頭の群を照らす（製品のパッケージは 2 つの venv に同じ wheel から入る。
+    Web の venv では撮像側〔検査の Web アプリ・カメラの子の処理〕が撮像側の群を、 判定の venv では PDM が判定側の群を、 撮像側の
+    判定の子の処理が撮像側の群〔結果の受け手〕を読む。 開発の venv の道具と同じ形。 #803・#805）。"""
     r = p["releases"]
     declaration = p["declaration"]
     product = wheel_dist(r["product"])
     want = {"pins": p["pins"][name], "seed": list(VENV_SEED), "extras": [], "judge": name == "ai",
             "package": declaration["package"]}
+    want["parts"] = [product[0], declaration["parts"]]
     if name == "ai":
         pdm = wheel_dist(r["pdm"])
         want["extras"] = [[pdm[0], "web"]] + [[product[0], extra] for extra in declaration["extras"]]
-        want["parts"] = [product[0], declaration["parts"]]
     return want
 
 

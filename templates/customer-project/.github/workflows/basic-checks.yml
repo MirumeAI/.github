@@ -31,6 +31,16 @@ jobs:
       #   run-product-tests: true
       #   product-python-version: >-
       #     3.12
+      #
+      # 製品の job の試験は、 この Repository の根で流れ、 正本（MirumeAI/.github）の根の道を環境変数 MIRUMEAI_DOT_GITHUB で
+      # 受ける（手元で試験を流すときは、 .github の clone の根を渡す。 MirumeAI/.github#795）。 tests/product/ のほかの案件の
+      # 試験（dev/ の道具の試験など）も同じ環境で流すときは、 上の 3 行に、 置き場（この Repository の根からの相対の道。 空白で
+      # 区切って複数）を足す。 置き場ごとに python -m unittest discover -s <置き場> -p 'test_*.py' -v を流す（既定は空で流さない。
+      # ..の段・頭の /・頭の -・空の段・制御の字を含む値は段が断って落とす）。 この job の試験の段を移すのも、 守りの検査の
+      # workflow を変えること（人の判断が要る）:
+      #
+      #   product-extra-test-dirs: >-
+      #     dev/tests
 
   # 製品のパッケージの試験（tests/product/）の、 約束の配布物のある版を選ぶまでの形。 Core の部品は雛形の偽物
   # （tests/product/core_fakes.py）に置き換える（どちらの偽物で流すかは tests/product/core_testing.py が versions.yaml で

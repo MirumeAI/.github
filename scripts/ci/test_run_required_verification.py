@@ -45,6 +45,11 @@ PYVER = "%d.%d" % sys.version_info[:2]
 LOCK_ENV = "MIRUME_RV_LOCK_DIR"
 #: venv の cache の置き場を変える環境変数（#600。 道具の VENV_CACHE_ENV と同じことを試験で確かめる）
 VENV_CACHE_ENV = "MIRUME_RV_VENV_CACHE"
+#: 再利用 workflow の製品の job が、 製品の試験と案件の追加の試験の段に渡す正本の根の道の環境変数と、 追加の試験の置き場の
+#: 入力と、 その値を段に渡す環境変数（#795。 RW-1-a）
+DOT_ENV = "MIRUMEAI_DOT_GITHUB"
+EXTRA_INPUT = "product-extra-test-dirs"
+EXTRA_ENV = "PRODUCT_EXTRA_TEST_DIRS"
 
 _spec = importlib.util.spec_from_file_location("run_required_verification", RUNNER)
 R = importlib.util.module_from_spec(_spec)
@@ -5386,13 +5391,121 @@ class ContractHouseTest(unittest.TestCase):
         job = wf["jobs"][R.CONTRACT_JOB]
         self.assertEqual(job["if"], "${{ inputs.%s }}" % R.CONTRACT_INPUT)
         self.assertEqual(job["needs"], "checks")
-        self.assertEqual(job["steps"][1]["with"]["python-version"], "${{ inputs.product-python-version }}")
+        setup = [s for s in job["steps"] if str(s.get("uses", "")).split("@")[0] == "actions/setup-python"]
+        self.assertEqual([s["with"]["python-version"] for s in setup], ["${{ inputs.product-python-version }}"])
         runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
         self.assertIn("--isolated --no-index --only-binary=:all: --require-hashes --no-deps", runs)
         self.assertIn(f'--find-links "${R.CONTRACT_ENV}" -r "${R.CONTRACT_ENV}/{R.CONTRACT_LOCK}"', runs)
         self.assertIn("python -m pip check", runs)
         self.assertIn("python -m unittest discover -s tests/product -v", runs)
         self.assertIn(f'if [ -z "${{{R.CONTRACT_ENV}:-}}" ]', runs, "渡されていなければ落ちる（GitHub Actions でも）")
+
+    # ---- 製品の job の正本の道と案件の追加の試験（#795。 RW-1-a） ----
+
+    def product_workflow(self) -> tuple:
+        """正本の再利用 workflow と、 その製品の job。"""
+        wf = R._load_yaml((HERE.parents[1] / R.CONTRACT_WORKFLOW).read_text(encoding="utf-8"), "reusable")
+        return wf, wf["jobs"][R.CONTRACT_JOB]
+
+    def extra_step(self, job: dict) -> dict:
+        """追加の試験の段（入力の値を環境変数で受ける段。 ちょうど 1 つ）。"""
+        hits = [s for s in job["steps"] if EXTRA_ENV in (s.get("env") or {})]
+        self.assertEqual(len(hits), 1, "入力を環境変数で受ける段")
+        return hits[0]
+
+    def test_the_product_job_gives_the_canonical_and_runs_in_the_caller(self):
+        """製品の job は、 checks の job と同じく呼び出し側を target に、 正本を validators に checkout し、 段は全部 target で流す。
+        正本の根の道（MIRUMEAI_DOT_GITHUB）は、 製品の試験と追加の試験の段にだけ渡す（約束の配布物を入れる段と pip check の
+        段には渡さず、 約束の配布物の置き場の道〔MIRUME_CONTRACT_HOUSE〕は今どおり道具が job に渡す）。"""
+        wf, job = self.product_workflow()
+
+        def checkouts(j):
+            return [s.get("with") or {} for s in j["steps"] if str(s.get("uses", "")).split("@")[0] == "actions/checkout"]
+
+        self.assertEqual(checkouts(job), [{"path": "target"}, {"repository": R.CANONICAL_SLUG, "path": "validators"}])
+        self.assertEqual(checkouts(job), checkouts(wf["jobs"]["checks"]))
+        runs = [s for s in job["steps"] if "run" in s]
+        self.assertEqual([s.get("working-directory") for s in runs], ["target"] * len(runs))
+        tests = [s for s in runs if "unittest discover" in s["run"]]
+        self.assertEqual(len(tests), 2, "製品の試験と追加の試験")
+        self.assertIn("python -m unittest discover -s tests/product -v", tests[0]["run"])
+        self.assertIs(tests[1], self.extra_step(job))
+        for s in tests:
+            self.assertEqual(s["env"][DOT_ENV], "${{ github.workspace }}/validators", s["name"])
+        for s in runs:
+            self.assertNotIn(R.CONTRACT_ENV, s.get("env") or {}, "置き場の道は道具が job に渡す")
+            if s not in tests:
+                self.assertNotIn(DOT_ENV, s.get("env") or {}, s["name"])
+
+    def test_the_extra_dirs_input_is_empty_by_default_and_reaches_the_step_by_env(self):
+        """入力 product-extra-test-dirs は既定が空の字（今の呼び出し側では追加の試験の段が流れない）で、 値は環境変数で段に
+        渡す。 製品の job のどの段の run にも式を書かない（値を命令の字として読ませない）。"""
+        wf, job = self.product_workflow()
+        inp = wf["on"]["workflow_call"]["inputs"][EXTRA_INPUT]
+        self.assertEqual((inp["type"], inp["required"], inp["default"]), ("string", False, ""))
+        step = self.extra_step(job)
+        self.assertEqual(step["if"], "${{ inputs.%s != '' }}" % EXTRA_INPUT)
+        self.assertEqual(step["env"][EXTRA_ENV], "${{ inputs.%s }}" % EXTRA_INPUT)
+        self.assertEqual(json.dumps(wf["jobs"], ensure_ascii=False).count(f"inputs.{EXTRA_INPUT}"), 2,
+                         "入力を読むのは、 追加の試験の段の条件と環境変数だけ")
+        for s in job["steps"]:
+            self.assertNotIn("${{", str(s.get("run", "")), s.get("name"))
+        self.assertFalse(R._cond(step["if"], R.Expr({"inputs": {EXTRA_INPUT: ""}, "env": {}})), "既定では流れない")
+        self.assertTrue(R._cond(step["if"], R.Expr({"inputs": {EXTRA_INPUT: "dev/tests"}, "env": {}})))
+
+    def run_extra(self, value: str, fail: str = "") -> tuple:
+        """追加の試験の段の命令を、 GitHub と同じ `bash -e` で、 偽の python（引数・今いる所・正本の道を 1 行に書き留め、
+        置き場が fail なら落ちる）を PATH の先に置いて流す。 (結果, 書き留めた行の並び, 呼び出し側の根, 正本の道)。"""
+        _wf, job = self.product_workflow()
+        base = self.root / f"extra-{self.n}"
+        self.n += 1
+        target, bin_dir = base / "ws" / "target", base / "bin"
+        for d in (target / "zz", bin_dir):
+            d.mkdir(parents=True)        # target の下の dir は、 glob を広げたら名前が変わることを見る物
+        log = base / "calls.txt"
+        fake = bin_dir / "python"
+        fake.write_text('#!/bin/bash\nprintf \'%s\\t\' "$PWD" "$MIRUMEAI_DOT_GITHUB" "$@" >> "$FAKE_LOG"\n'
+                        'printf \'\\n\' >> "$FAKE_LOG"\n[ -n "$FAKE_FAIL" ] && [ "$5" = "$FAKE_FAIL" ] && exit 1\nexit 0\n',
+                        encoding="utf-8")
+        fake.chmod(0o755)
+        script = base / "step.sh"
+        script.write_text(self.extra_step(job)["run"], encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k not in (DOT_ENV, EXTRA_ENV)}
+        env.update({"PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), "FAKE_LOG": str(log),
+                    "FAKE_FAIL": fail, DOT_ENV: str(base / "ws" / "validators"), EXTRA_ENV: value})
+        p = subprocess.run(["bash", "-e", str(script)], cwd=str(target), env=env, capture_output=True, text=True,
+                           timeout=60)
+        calls = [ln.rstrip("\t").split("\t") for ln in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        return p, calls, target, base / "ws" / "validators"
+
+    def test_the_extra_step_refuses_bad_dirs_before_running_any(self):
+        """..の段・頭の /・頭の -・空の段（// と終わりの /）・区切りのほかの制御の字・置き場の無い値は、 段が断って落とす。
+        1 つでも断れば、 照らしを通った置き場も流さない。"""
+        ctrl = "区切り（空白・タブ・改行）のほかの制御の字があります"
+        cases = [("/abs/tests", "頭が / の道です"), ("-h", "頭が - の道です"), ("dev/../other", ".. の段があります"),
+                 ("..", ".. の段があります"), ("dev/tests ../other", ".. の段があります"),
+                 ("dev//tests", "空の段があります"), ("dev/tests/", "空の段があります"),
+                 ("dev/te\rsts", ctrl), ("dev/te\x1bsts", ctrl), ("dev/te\x7fsts", ctrl), ("dev/tests\x01", ctrl),
+                 (" ", "置き場が 1 つもありません"), ("\n\t ", "置き場が 1 つもありません")]
+        for value, words in cases:
+            with self.subTest(value=value):
+                p, calls, _t, _v = self.run_extra(value)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn("product-extra-test-dirs を断ります: " + words, p.stdout)
+                self.assertEqual(calls, [], "断った値では何も流さない")
+                self.assertFalse([c for c in p.stdout if ord(c) < 0x20 and c != "\n"], "出力に制御の字を出さない")
+
+    def test_the_extra_step_runs_each_dir_in_the_callers_root_with_the_canonical(self):
+        """空白・タブ・改行で区切った置き場ごとに、 呼び出し側の根で、 正本の道を渡して、 決まった命令を流す（glob は広げない）。
+        どれかが落ちても残りを流し、 落ちる。"""
+        p, calls, target, dot = self.run_extra("dev/tests  tools/a..b\n\t*\n")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(calls, [[str(target), str(dot), "-m", "unittest", "discover", "-s", d, "-p", "test_*.py", "-v"]
+                                 for d in ("dev/tests", "tools/a..b", "*")])
+        self.assertIn("案件の追加の試験: dev/tests", p.stdout)
+        p, calls, _t, _v = self.run_extra("dev/a dev/b", fail="dev/a")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual([c[6] for c in calls], ["dev/a", "dev/b"])
 
 
 @unittest.skipIf(R.yaml is None, "PyYAML が要る（CI では先の段で入れる）")
@@ -5412,7 +5525,8 @@ class ContractJobTest(E2E):
             return self._canon
         real = R._load_yaml((HERE.parents[1] / R.CONTRACT_WORKFLOW).read_text(encoding="utf-8"), "reusable")
         inputs = real["on"]["workflow_call"]["inputs"]
-        wf = {"on": {"workflow_call": {"inputs": {k: inputs[k] for k in (R.CONTRACT_INPUT, "product-python-version")}}},
+        wf = {"on": {"workflow_call": {"inputs": {k: inputs[k] for k in (R.CONTRACT_INPUT, "product-python-version",
+                                                                          EXTRA_INPUT)}}},
               "jobs": {"checks": {"runs-on": "ubuntu-latest",
                                   "steps": [{"run": f'test -z "${{{R.CONTRACT_ENV}:-}}"'}]},
                        R.CONTRACT_JOB: real["jobs"][R.CONTRACT_JOB]}}
@@ -5420,7 +5534,9 @@ class ContractJobTest(E2E):
             wf, allow_unicode=True, sort_keys=False)}, {}, name="canonical")
         return self._canon
 
-    def caller(self, versions: str, on: bool = True, name: str = "target") -> Path:
+    def caller(self, versions: str, on: bool = True, name: str = "target", extra_dirs: "str | None" = None) -> Path:
+        """呼び出し側。 製品の試験（と、 extra_dirs を渡したら、 入力 product-extra-test-dirs に渡す値の置き場ごとの追加の試験）は、
+        約束の配布物と依存が入り、 呼び出し側の根で、 正本の checkout の根の道（MIRUMEAI_DOT_GITHUB。 #795）を受けることを照らす。"""
         test = f'''\
             import os
             import unittest
@@ -5436,7 +5552,22 @@ class ContractJobTest(E2E):
                     self.assertNotIn("{self.MARK}", str(house))
                     with self.assertRaises(ImportError):
                         import example_engine_body  # noqa: F401
+
+                def test_it_runs_in_the_callers_root_with_the_canonical(self):
+                    dot = Path(os.environ["{DOT_ENV}"]).resolve()
+                    self.assertEqual(dot.name, "validators")
+                    self.assertTrue((dot / "{R.CONTRACT_WORKFLOW}").is_file())
+                    here = Path.cwd().resolve()
+                    self.assertEqual(here.name, "target")
+                    self.assertEqual(here.parent, dot.parent)
+                    self.assertTrue((here / "versions.yaml").is_file())
             '''
+        files = {"versions.yaml": versions, "tests/product/test_installed.py": test}
+        extra = ""
+        if extra_dirs is not None:
+            extra = f"\n                  {EXTRA_INPUT}: {json.dumps(extra_dirs)}"
+            for i, d in enumerate(extra_dirs.split()):
+                files[f"{d}/test_extra_{i}.py"] = test
         return _repo(self.root, self.wf(f"""\
             on: pull_request
             jobs:
@@ -5444,8 +5575,8 @@ class ContractJobTest(E2E):
                 uses: MirumeAI/.github/.github/workflows/basic-checks-reusable.yml@main
                 with:
                   {R.CONTRACT_INPUT}: {'true' if on else 'false'}
-                  product-python-version: "{PYVER}"
-            """), {"versions.yaml": versions, "tests/product/test_installed.py": test}, name=name)
+                  product-python-version: "{PYVER}"{extra}
+            """), files, name=name)
 
     def hidden(self, p) -> None:
         """束の置き場の道を、 出力・段ごとの記録・summary.json に出していない。"""
@@ -5464,11 +5595,37 @@ class ContractJobTest(E2E):
         record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
         self.assertEqual(len(record), 1, p.stdout)
         self.assertIn(f"・umask 022・{note}・workflow 1・", record[0])
-        self.assertIn("・試験 1 件・", record[0])
+        self.assertIn("・試験 2 件・", record[0])
         self.assertIn("束の置き場: --wheelhouse で渡した物。 道は出しません", p.stdout)
         summary = json.loads((self.work / "logs" / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual([c["tag"] for c in summary["contract"]], ["v0.26.0", "v0.26.0"])
+        # 追加の試験の置き場を渡さない（既定の空の）呼び出し側では、 追加の試験の段は流れない（#795）
+        self.assertRegex(p.stdout, r"06 ok\s+製品のパッケージの試験")
+        self.assertRegex(p.stdout, r"07 skipped\s+案件の追加の試験")
         self.hidden(p)
+
+    def test_the_extra_dirs_run_in_the_same_place_as_the_product_tests(self):
+        """入力 product-extra-test-dirs で名指しした置き場の試験は、 製品の試験の後に、 同じ環境（約束の配布物と依存・呼び出し側の
+        根・正本の checkout の根の道）で流れ、 試験の数に入る（#795）。"""
+        chosen = _bundles(self.house)
+        p = self.run_it(self.caller(_versions_text(chosen), extra_dirs="dev/tests tools/checks"),
+                        "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"06 ok\s+製品のパッケージの試験")
+        self.assertRegex(p.stdout, r"07 ok\s+案件の追加の試験")
+        record = [ln for ln in p.stdout.splitlines() if ln.startswith(R.RECORD_PASS)]
+        self.assertEqual(len(record), 1, p.stdout)
+        self.assertIn("・試験 6 件・", record[0])
+        self.hidden(p)
+
+    def test_a_refused_extra_dir_is_never_a_pass(self):
+        """断る置き場を名指ししたときは、 段が落ち、 PASS にならない（#795）。"""
+        chosen = _bundles(self.house)
+        p = self.run_it(self.caller(_versions_text(chosen), extra_dirs="dev/../tests"),
+                        "--wheelhouse", str(self.house), canonical=self.canonical())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"07 failed\s+案件の追加の試験")
+        self.assertNotIn(R.RECORD_PASS, p.stdout)
 
     def test_a_house_that_cannot_be_checked_is_never_a_pass(self):
         chosen = _bundles(self.house)
@@ -5478,7 +5635,7 @@ class ContractJobTest(E2E):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertRegex(p.stdout, r"00 failed\s+約束の配布物と依存を照らして job の置き場に写す")
         self.assertIn("照らせないので入れません: GDM-inspection-engine v0.26.0 の束の SHA256SUMS の sha256", p.stdout)
-        self.assertRegex(p.stdout, r"03 skipped\s+約束の配布物と依存を入れる")
+        self.assertRegex(p.stdout, r"04 skipped\s+約束の配布物と依存を入れる")
         self.assertNotIn(R.RECORD_PASS, p.stdout)
         self.hidden(p)
 
@@ -5499,8 +5656,8 @@ class ContractJobTest(E2E):
         chosen = _bundles(self.house, requires=("missing-example-dep",))
         p = self.run_it(self.caller(_versions_text(chosen)), "--wheelhouse", str(self.house), canonical=self.canonical())
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertRegex(p.stdout, r"03 ok\s+約束の配布物と依存を入れる")
-        self.assertRegex(p.stdout, r"04 failed\s+入れた物の依存が揃っているか")
+        self.assertRegex(p.stdout, r"04 ok\s+約束の配布物と依存を入れる")
+        self.assertRegex(p.stdout, r"05 failed\s+入れた物の依存が揃っているか")
 
     def test_a_caller_that_does_not_turn_it_on_is_unchanged(self):
         """製品の job を有効にしない呼び出し側は、 束の置き場が無くても今までどおり（何も照らさず、 何も渡さず、 何も出さない）。"""

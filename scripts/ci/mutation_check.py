@@ -39,6 +39,9 @@
   ・開発の venv の道具の、 撮像側の差し込みの群の登録の照らし（#803）の守りを壊す行: 製品のパッケージの宣言と venv の記録
     （venv の記録と clone の src/ の .egg-info）の、 撮像側の群（頭 `mirumeai_gdm_inspection_engine.`）の登録も照らすこと・頭を
     `.` まで含めた字で区別すること・群の名前の形をその頭の後で照らすこと・入れ直した後の確かめが .egg-info の記録も照らすこと
+  ・据え付けの道具の、 撮像側の差し込みの群の登録の照らし（#805。 #803 と同じ形）の守りを壊す行: 製品のパッケージの宣言と入れた
+    後の照らしの、 撮像側の群（頭 `mirumeai_gdm_inspection_engine.`）の登録も照らすこと・頭を `.` まで含めた字で区別すること・
+    群の名前の形をその頭の後で照らすこと・入れた後の照らしに撮像側の頭を渡すこと・どちらの venv でも部品の登録を照らすこと
   ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
     見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
   ・門の記録の道具と merge の列の道具の、 利用者の既定の承認（#661。 2026-12-25 の利用者の決定 64-1-a・64-2-a）の守りを
@@ -1273,6 +1276,46 @@ MUTATIONS = [
      "    stale = sorted({g for _v, parts in found[:1] for g in set(parts) | set(want) if parts.get(g, []) != want.get(g, [])})\n",
      "dev.test_make_venvs.EngineGroups.test_the_records_read_both_heads"
      " dev.test_make_venvs.ReleaseGroup.test_a_stale_engine_registration_is_found_and_reinstalled"),
+
+    # ---- 据え付けの道具の、 撮像側の差し込みの群の登録の照らし（#805。 開発の venv の道具の #803 と同じ形）: 製品のパッケージの
+    # 宣言と、 入れた後の照らしの、 撮像側の群（頭 mirumeai_gdm_inspection_engine.）の登録も照らし、 食い違えば止める。 壊すのは
+    # 「撮像側の頭を照らす頭に入れる」「頭を `.` まで含めて照らす」「群の名前の形を、 その頭の後で照らす」「入れた後の照らしに撮像側
+    # の頭を渡す」「どちらの venv でも部品の登録を照らす」の守り。 試験は deploy/bundle/test_install_venvs.py
+    ("据え付けの道具（#805）: 照らす頭に撮像側の頭を入れない（撮像側の群の登録と宣言の食い違いを、 入れた後に照らさない）",
+     "deploy/bundle/install_venvs.py",
+     "PARTS_HEADS = (PARTS_GROUP, ENGINE_PARTS_GROUP)\n",
+     "PARTS_HEADS = (PARTS_GROUP,)\n",
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_engine_groups_are_declared"
+     " deploy.bundle.test_install_venvs.InstallVenvs.test_a_wrong_engine_registration_stops_after_install"),
+    ("据え付けの道具（#805）: 撮像側の頭を `.` の無い字にする（`.` の無い似た名前の群を撮像側の群と読む）",
+     "deploy/bundle/install_venvs.py",
+     'ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine."\n',
+     'ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine"\n',
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_heads_are_told_apart_by_the_dot"),
+    ("据え付けの道具（#805）: 群の名前を、 頭の `.` を外した字で照らす（撮像側の群を判定側の群と取り違える）",
+     "deploy/bundle/install_venvs.py",
+     "    return next((head for head in PARTS_HEADS if group.startswith(head)), None)\n",
+     '    return next((head for head in PARTS_HEADS if group.startswith(head.rstrip("."))), None)\n',
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_heads_are_told_apart_by_the_dot"),
+    ("据え付けの道具（#805）: 撮像側の群の名前の形を、 判定側の頭の長さで照らす（形の違う撮像側の群を通す）",
+     "deploy/bundle/install_venvs.py",
+     "        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(\n",
+     "        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(\n",
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_engine_groups_are_declared"),
+    ("据え付けの道具（#805）: 入れた後の照らしに撮像側の頭を渡さない（宣言に無い撮像側の群への登録を見逃す）",
+     "deploy/bundle/install_venvs.py",
+     '    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [*PARTS_HEADS, FORMER_PARTS_GROUP]})], capture=True)\n',
+     '    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [PARTS_GROUP, FORMER_PARTS_GROUP]})], capture=True)\n',
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_the_verify_script_reads_engine_registrations"
+     " deploy.bundle.test_install_venvs.InstallVenvs.test_both_venvs_check_both_heads"),
+    ("据え付けの道具（#805）: 部品の登録を判定の venv だけで照らす（撮像側の部品を読む Web の venv の食い違いを、 入れた後と"
+     " --check で見逃す）",
+     "deploy/bundle/install_venvs.py",
+     '    want["parts"] = [product[0], declaration["parts"]]\n    if name == "ai":\n',
+     '    if name == "ai":\n        want["parts"] = [product[0], declaration["parts"]]\n',
+     "deploy.bundle.test_install_venvs.InstallVenvs.test_check_finds_a_wrong_engine_registration_in_both_venvs"
+     " deploy.bundle.test_install_venvs.InstallVenvs.test_a_wrong_engine_registration_stops_after_install"
+     " deploy.bundle.test_install_venvs.InstallVenvs.test_both_venvs_check_both_heads"),
 
     # ---- 門の記録の道具（`gate_record.py`）の、 写しの同期の照らしの決まった 3 つの形（#611。 決定 27-a） ----
     ("門の道具: 写しの同期で、 一覧の最後の要素の許可の行を外すとき、 前と後のほかの行を比べない",

@@ -36,6 +36,9 @@
   ・開発の venv の道具の venv の Python の置き場（#652）の守りを壊す行: venv をリンクの Python でなく辿った本体から作る
     こと・印のある venv の Python を辿った本体が pyvenv.cfg の home に無ければ（撮像側の起動の土台が断る形）、 作り直しが
     要る物にすること（--check が合わないと言い、 --rebuild が作り直し、 マシンビジョンの組は --rebuild なしでは止まる）
+  ・開発の venv の道具の、 撮像側の差し込みの群の登録の照らし（#803）の守りを壊す行: 製品のパッケージの宣言と venv の記録
+    （venv の記録と clone の src/ の .egg-info）の、 撮像側の群（頭 `mirumeai_gdm_inspection_engine.`）の登録も照らすこと・頭を
+    `.` まで含めた字で区別すること・群の名前の形をその頭の後で照らすこと・入れ直した後の確かめが .egg-info の記録も照らすこと
   ・門の記録の道具（`gate_record.py`）の、 Pull Request の差の守りの境のファイルを人の判断に回す守り・Reviewer の最後の結果を
     見た head で決める守り・Pull Request のコメントの Reviewer の最後の報告で立てていない記録を断る守りを壊す行（#593）
   ・門の記録の道具と merge の列の道具の、 利用者の既定の承認（#661。 2026-12-25 の利用者の決定 64-1-a・64-2-a）の守りを
@@ -1231,6 +1234,45 @@ MUTATIONS = [
      '    if st == "home" and not (opts.rebuild or opts.check):\n',
      "    if False:\n",
      "dev.test_make_venvs.MachineVisionMain.test_an_mv_venv_made_from_a_linked_python_is_made_again"),
+
+    # ---- 開発の venv の道具の、 撮像側の差し込みの群の登録の照らし（#803）: 製品のパッケージの宣言と venv の記録（venv の記録と
+    # clone の src/ の .egg-info）の、 撮像側の群（頭 mirumeai_gdm_inspection_engine.）の登録も照らし、 古ければ入れ直しが要る物に
+    # する。 壊すのは「撮像側の頭を照らす頭に入れる」「頭を `.` まで含めて照らす」「群の名前の形を、 その頭の後で照らす」「記録の
+    # 照らしに撮像側の頭を渡す」「入れ直した後の確かめが .egg-info の記録も照らす」の守り。 試験は dev/test_make_venvs.py
+    ("venv の道具（#803）: 照らす頭に撮像側の頭を入れない（撮像側の群の登録の古さを見つけない）",
+     "dev/make_venvs.py",
+     "PARTS_HEADS = (PARTS_GROUP, ENGINE_PARTS_GROUP)\n",
+     "PARTS_HEADS = (PARTS_GROUP,)\n",
+     "dev.test_make_venvs.EngineGroups.test_engine_groups_are_declared"
+     " dev.test_make_venvs.ReleaseGroup.test_a_stale_engine_registration_is_found_and_reinstalled"),
+    ("venv の道具（#803）: 撮像側の頭を `.` の無い字にする（`.` の無い似た名前の群を撮像側の群と読む）",
+     "dev/make_venvs.py",
+     'ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine."\n',
+     'ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine"\n',
+     "dev.test_make_venvs.EngineGroups.test_the_heads_are_told_apart_by_the_dot"),
+    ("venv の道具（#803）: 群の名前を、 頭の `.` を外した字で照らす（撮像側の群を判定側の群と取り違える）",
+     "dev/make_venvs.py",
+     "    return next((head for head in PARTS_HEADS if group.startswith(head)), None)\n",
+     '    return next((head for head in PARTS_HEADS if group.startswith(head.rstrip("."))), None)\n',
+     "dev.test_make_venvs.EngineGroups.test_the_heads_are_told_apart_by_the_dot"),
+    ("venv の道具（#803）: 撮像側の群の名前の形を、 判定側の頭の長さで照らす（形の違う撮像側の群を通す）",
+     "dev/make_venvs.py",
+     "        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(\n",
+     "        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(\n",
+     "dev.test_make_venvs.EngineGroups.test_engine_groups_are_declared"),
+    ("venv の道具（#803）: 記録の照らしに撮像側の頭を渡さない（venv の記録の撮像側の群の登録を読まない）",
+     "dev/make_venvs.py",
+     '_RECORDS, decl["name"], *PARTS_HEADS, FORMER_PARTS_GROUP],\n',
+     '_RECORDS, decl["name"], PARTS_GROUP, FORMER_PARTS_GROUP],\n',
+     "dev.test_make_venvs.EngineGroups.test_engine_records_read_the_real_metadata"
+     " dev.test_make_venvs.EngineGroups.test_the_records_read_both_heads"),
+    ("venv の道具（#803）: 記録の登録を 1 つ目の記録だけで照らす（clone の src/ の .egg-info の古い登録を見逃し、 入れ直した後も"
+     "揃ったと見る）",
+     "dev/make_venvs.py",
+     "    stale = sorted({g for _v, parts in found for g in set(parts) | set(want) if parts.get(g, []) != want.get(g, [])})\n",
+     "    stale = sorted({g for _v, parts in found[:1] for g in set(parts) | set(want) if parts.get(g, []) != want.get(g, [])})\n",
+     "dev.test_make_venvs.EngineGroups.test_the_records_read_both_heads"
+     " dev.test_make_venvs.ReleaseGroup.test_a_stale_engine_registration_is_found_and_reinstalled"),
 
     # ---- 門の記録の道具（`gate_record.py`）の、 写しの同期の照らしの決まった 3 つの形（#611。 決定 27-a） ----
     ("門の道具: 写しの同期で、 一覧の最後の要素の許可の行を外すとき、 前と後のほかの行を比べない",

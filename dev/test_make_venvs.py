@@ -132,6 +132,14 @@ _CHECKS, _METHODS = "mirumeai_gdm_inspection.extra_checks", "mirumeai_gdm_inspec
 _CHECK = ["check_a", "fake_case.parts.checks"]
 _METHOD_A, _METHOD_B = ["method_a", "fake_case.parts.methods:A"], ["method_b", "fake_case.parts.methods:B"]
 PARTS = {_CHECKS: [_CHECK], _METHODS: [_METHOD_A, _METHOD_B]}
+#: 撮像側の公開の面の差し込みの群の頭（撮像側の docs/public_api.md の「差し込みの群」）と、 見本の群（製品の画面と API の群）。
+#: 撮像側の頭は、 `.` を外した判定側の頭（mirumeai_gdm_inspection）で始まる（#803）
+_ENGINE_HEAD = "mirumeai_gdm_inspection_engine."
+_ENGINE_WEB, _ENGINE_CAMERAS = _ENGINE_HEAD + "web_extensions", _ENGINE_HEAD + "cameras"
+#: 判定側の群と撮像側の群の両方に登録する、 偽の案件の製品のパッケージ
+ENGINE_PYPROJECT = PARTS_PYPROJECT + (f'\n[project.entry-points."{_ENGINE_WEB}"]\nsample_ui = "fake_case.web:extend"\n'
+                                      f'\n[project.entry-points."{_ENGINE_CAMERAS}"]\nsample_cam = "fake_case.cam"\n')
+ENGINE_PARTS = {**PARTS, _ENGINE_WEB: [["sample_ui", "fake_case.web:extend"]], _ENGINE_CAMERAS: [["sample_cam", "fake_case.cam"]]}
 
 #: 偽の案件の製品のパッケージ（部品も extra も宣言しない形）
 PLAIN_PYPROJECT = """\
@@ -418,6 +426,13 @@ class Declaration(Tmp):
                 a, b = MV.read_declaration(self.repo), iv.read_declaration(self.repo)
                 self.assertEqual((a["name"], a["package"], a["extras"]), (b["name"], b["package"], b["extras"]))
                 self.assertEqual({g: [n for n, _v in rows] for g, rows in a["parts"].items()}, b["parts"])
+        # 撮像側の差し込みの群（#803）は、 この道具だけが読む（据え付けの道具は判定側の頭の群だけを読む）。 判定側の群は同じ物
+        self.shape = "parts"
+        self.product()
+        self.write("repo/pyproject.toml", ENGINE_PYPROJECT)
+        a, b = MV.read_declaration(self.repo), iv.read_declaration(self.repo)
+        self.assertEqual({g: [n for n, _v in rows] for g, rows in a["parts"].items() if g.startswith(MV.PARTS_GROUP)}, b["parts"])
+        self.assertEqual(sorted(a["parts"]), sorted([*b["parts"], _ENGINE_WEB, _ENGINE_CAMERAS]))
 
     @unittest.skipUnless(IN_CASE, NOT_IN_CASE)
     def test_the_repository_declaration_is_read(self):
@@ -1590,8 +1605,8 @@ class Commands(Tmp):
                 calls = []
                 self.assertIsNone(MV.product_problem(Path("py"), self.repo, lambda cmd, capture=False:
                                                      calls.append(cmd) or json.dumps([["0.1.0", parts]])))
-                # 前の頭も渡し、 前の頭の群への登録を古い登録と見る（#281 の Reviewer A・B）
-                self.assertEqual(calls[0][4:], [self.dist, NEW["head"], FORMER["head"]])
+                # 撮像側の頭（#803）と前の頭も渡し、 前の頭の群への登録を古い登録と見る（#281 の Reviewer A・B）
+                self.assertEqual(calls[0][4:], [self.dist, NEW["head"], _ENGINE_HEAD, FORMER["head"]])
                 got = problem(json.dumps([["0.1.0", {**parts, f"{FORMER['head']}extra_checks": [["check_a", "x.y"]]}]]))
                 self.assertEqual(got[1], True)
                 self.assertIn(f"{FORMER['head']}extra_checks", got[0])
@@ -2606,7 +2621,7 @@ class FormerNames(Tmp):
         # 前の頭は、 前の頭の群への登録を古いと見るためだけに記録の照らしに渡す（#281 の Reviewer A・B）。 ほかの命令には、
         # 前の名前を渡さない
         records = [c for c in calls if MV.RECORDS_MARK in " ".join(c)]
-        self.assertEqual([c[-2:] for c in records], [[NEW["head"], FORMER["head"]]])
+        self.assertEqual([c[-3:] for c in records], [[NEW["head"], _ENGINE_HEAD, FORMER["head"]]])
         former = [v for k, v in FORMER.items() if k not in ("pdm_clone", "pdm_key")]
         self.assertEqual([c for c in calls if c not in records and any(v in a for v in former for a in c)], [])
         for extra, words in (({FORMER["pdm_dist"]: "2.0.0"}, "PDM の前の名前の配布物 mirumeai-pdm が入っています"),
@@ -4227,6 +4242,54 @@ class ReleaseGroup(ReleaseCase):
                 self.assertIn("途中に戻しました", err)
                 self.assertEqual((self.mark("web")["complete"], self.mark("web")["install"]), (False, "release"))
 
+    def test_a_stale_engine_registration_is_found_and_reinstalled(self):
+        """#803 の再現: 組を --release で作った後に、 製品のパッケージの根の pyproject.toml に撮像側の差し込みの群（製品の画面と
+        API）への登録を足した。 --release --check は、 venv の記録（venv の記録と clone の src/ の .egg-info の両方）に撮像側の群の
+        登録が無いことを見つけて合わないと言い（終了コード 1。 入れ直さない）、 --release は venv を作り直さずに製品のパッケージ
+        だけを 2 つの venv で入れ直す。 入れ直した後も src/ の .egg-info の登録が古いままなら、 確かめが落ちて印を途中に戻す
+        （撮像側は、 名指しした配布物の editable の記録と .egg-info の登録が食い違うと止まる）。"""
+        self.release_case()
+        self.assertEqual(self.grouped()[0], 0)
+        self.write("repo/pyproject.toml", PLAIN_PYPROJECT + f'\n[project.entry-points."{_ENGINE_WEB}"]\nsample_ui = "plain_case.web:extend"\n')
+        repo = str(self.repo)
+        want = {_ENGINE_WEB: [["sample_ui", "plain_case.web:extend"]]}
+
+        def records(venv_py, calls):
+            again = any(c[0] == venv_py and c[-1] == repo for c in installs(calls))
+            return None if again else [["0.1.0", {}], ["0.1.0", {}]]          # venv の記録と src の .egg-info（登録を足す前）
+
+        make, made = self.trial_runner(records=records)
+        rc, out, err = self.grouped("--check", run=make)
+        self.assertEqual(rc, 1, out + err)
+        for name in MV.VENVS:
+            self.assertIn(f".venvs/{name} の確かめ: 合わない", out)
+        self.assertIn(f"群 {_ENGINE_WEB}", out)
+        self.assertEqual(installs([c for r in made for c in r.calls]), [])
+        make, made = self.trial_runner(records=records)
+        rc, out, err = self.grouped(run=make)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("製品のパッケージを入れ直します", out)
+        inst = installs([c for r in made for c in r.calls])
+        self.assertEqual(sorted(c[0] for c in inst), sorted(str(self.tmp / ".venvs" / n / "bin" / "python") for n in MV.VENVS))
+        for c in inst:
+            self.assertEqual(c[-3:], ["--no-deps", "-e", repo])
+        self.assertFalse(any(c[1:4] == ["-I", "-m", "venv"] for r in made for c in r.calls))     # venv は作り直さない
+        self.assertEqual(self.grouped("--check")[0], 0)
+        # 入れ直しても src/ の .egg-info の登録が古いまま（venv の記録だけ新しい）なら、 確かめが落ちる
+        self.write("repo/pyproject.toml", PLAIN_PYPROJECT + f'\n[project.entry-points."{_ENGINE_WEB}"]\nsample_ui = "plain_case.web:extend2"\n')
+        new = {_ENGINE_WEB: [["sample_ui", "plain_case.web:extend2"]]}
+
+        def egg_stays(venv_py, calls):
+            again = any(c[0] == venv_py and c[-1] == repo for c in installs(calls))
+            return [["0.1.0", new if again else want], ["0.1.0", want]]
+
+        make, made = self.trial_runner(records=egg_stays)
+        rc, out, err = self.grouped(run=make)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("製品のパッケージを入れ直します", out)
+        self.assertIn(f"群 {_ENGINE_WEB}", out)
+        self.assertIn("途中に戻しました", err)
+
     def test_the_arguments_are_checked(self):
         self.release_case()
         rc, out, err = self.grouped("--try")
@@ -4237,6 +4300,115 @@ class ReleaseGroup(ReleaseCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("--release は外観検査の組の venv だけに使えます", err)
         self.assertFalse((self.tmp / ".venvs").exists() or (self.tmp / ".cache").exists())
+
+
+# ---------------------------------------------------------------- 撮像側の差し込みの群（MirumeAI/.github#803）
+
+class EngineGroups(Tmp):
+    """製品のパッケージが撮像側の差し込みの群（頭 mirumeai_gdm_inspection_engine.。 撮像側の公開の面の「差し込みの群」）に登録した
+    物も、 判定側の群と同じに宣言として読み、 venv の記録と照らす（#803）。 群の名前は表で持たず、 頭と名前の形で照らす。 頭は
+    `.` まで含めた字で区別する（撮像側の頭は `.` を外した判定側の頭で始まる）。"""
+
+    def test_the_heads(self):
+        self.assertEqual(MV.ENGINE_PARTS_GROUP, _ENGINE_HEAD)
+        self.assertEqual(MV.PARTS_HEADS, (NEW["head"], _ENGINE_HEAD))
+
+    def test_engine_groups_are_declared(self):
+        """撮像側の群の登録も、 群ごとに名前と入口の組の並びで読む（群の名前は表で持たないので、 見本に無い名前の群も読む）。
+        形の違う撮像側の群は、 判定側の群と同じに止める。"""
+        self.product()
+        self.write("repo/pyproject.toml", ENGINE_PYPROJECT)
+        self.assertEqual(MV.read_declaration(self.repo)["parts"], ENGINE_PARTS)
+        extra = f'\n[project.entry-points."{_ENGINE_HEAD}new_kind"]\nsample_x = "fake_case.x:y"\n'
+        self.write("repo/pyproject.toml", ENGINE_PYPROJECT + extra)
+        self.assertEqual(MV.read_declaration(self.repo)["parts"],
+                         {**ENGINE_PARTS, f"{_ENGINE_HEAD}new_kind": [["sample_x", "fake_case.x:y"]]})
+        for label, text in (("群が空", f'\n[project.entry-points."{_ENGINE_HEAD}empty"]\n'),
+                            ("群の名前が空", f'\n[project.entry-points."{_ENGINE_HEAD}"]\na = "b"\n'),
+                            ("群の名前が _ で始まる", f'\n[project.entry-points."{_ENGINE_HEAD}_x"]\na = "b"\n'),
+                            ("入口が文字列でない", f'\n[project.entry-points."{_ENGINE_HEAD}x"]\na = 1\n')):
+            with self.subTest(label):
+                self.write("repo/pyproject.toml", PARTS_PYPROJECT + text)
+                with self.assertRaisesRegex(MV.Stop, re.escape(_ENGINE_HEAD) + ".*の形が違います"):
+                    MV.read_declaration(self.repo)
+
+    def test_the_heads_are_told_apart_by_the_dot(self):
+        """撮像側の群を判定側の群と取り違えない（判定側の頭の `.` を外して照らすと、 撮像側の群が判定側の群の形の誤りで止まる）。
+        `.` の無い似た名前の群は、 どちらの群としても読まない（撮像側の頭の `.` を外して照らすと読んでしまう）。"""
+        self.product()
+        for group in ("mirumeai_gdm_inspection_enginex.y", "mirumeai_gdm_inspection_engine_x.y", "mirumeai_gdm_inspection_engine",
+                      "mirumeai_gdm_inspectionx.y", "mirumeai_gdm_inspection"):
+            with self.subTest(group=group):
+                self.write("repo/pyproject.toml", ENGINE_PYPROJECT + f'\n[project.entry-points."{group}"]\na = "b:c"\n')
+                self.assertEqual(MV.read_declaration(self.repo)["parts"], ENGINE_PARTS)
+        self.assertEqual({g: MV.parts_head(g) for g in (_CHECKS, _ENGINE_WEB, "mirumeai_gdm_inspection_enginex.y",
+                                                        "mirumeai_gdm_inspectionx.y", "other.group")},
+                         {_CHECKS: NEW["head"], _ENGINE_WEB: _ENGINE_HEAD, "mirumeai_gdm_inspection_enginex.y": None,
+                          "mirumeai_gdm_inspectionx.y": None, "other.group": None})
+
+    def test_the_records_read_both_heads(self):
+        """記録の照らしの命令に、 判定側と撮像側の頭（と、 古いと見るための前の頭）を渡す。 撮像側の群の登録が無い・違う・宣言に
+        無い撮像側の群の登録は、 入れ直せば直る古い登録と見る。"""
+        self.product()
+        self.write("repo/pyproject.toml", ENGINE_PYPROJECT)
+        calls = []
+
+        def problem(found):
+            return MV.product_problem(Path("py"), self.repo, lambda cmd, capture=False: calls.append(cmd) or json.dumps(found))
+
+        self.assertIsNone(problem([["0.1.0", ENGINE_PARTS], ["0.1.0", ENGINE_PARTS]]))
+        self.assertEqual(calls[0][4:], [self.dist, NEW["head"], _ENGINE_HEAD, FORMER["head"]])
+        without = {g: v for g, v in ENGINE_PARTS.items() if g != _ENGINE_WEB}
+        for found in ([["0.1.0", PARTS]],                                                  # 撮像側の群の登録を足す前に入れた
+                      [["0.1.0", ENGINE_PARTS], ["0.1.0", without]],                       # src の .egg-info だけ古い
+                      [["0.1.0", {**ENGINE_PARTS, _ENGINE_WEB: [["sample_ui", "fake_case.web:old"]]}]],   # 入口が違う
+                      [["0.1.0", {**ENGINE_PARTS, f"{_ENGINE_HEAD}gone": [["a", "b:c"]]}]]):  # 宣言に無い群の登録
+            with self.subTest(found=found):
+                got = problem(found)
+                self.assertEqual(got[1], True)
+                self.assertIn(_ENGINE_HEAD, got[0])
+                self.assertNotIn(_CHECKS, got[0])
+
+    def test_engine_records_read_the_real_metadata(self):
+        """記録の照らし（`_RECORDS`）を、 偽の記録に本物の Python で流す: venv の記録（dist-info）と clone の src/ の記録（egg-info）
+        の撮像側の群の登録も読み、 どちらかが宣言と違えば古いと見る。 `.` の無い似た名前の群の登録は見ない。"""
+        site, repo = self.tmp / "site", self.tmp / "product"
+        (repo / "src" / "mirumeai_test_product").mkdir(parents=True)
+        (repo / "pyproject.toml").write_text(ENGINE_PYPROJECT.replace('"fake-case"', '"mirumeai-test-product"'), encoding="utf-8")
+        (repo / "src" / "mirumeai_test_product" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        judge = (f"[{_CHECKS}]\ncheck_a = fake_case.parts.checks\n\n[{_METHODS}]\nmethod_a = fake_case.parts.methods:A\n"
+                 "method_b = fake_case.parts.methods:B\n")
+        engine = f"\n[{_ENGINE_WEB}]\nsample_ui = fake_case.web:extend\n\n[{_ENGINE_CAMERAS}]\nsample_cam = fake_case.cam\n"
+
+        def record(dirname, entry_points):
+            d = site / dirname
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir(parents=True)
+            meta = "METADATA" if dirname.endswith(".dist-info") else "PKG-INFO"
+            (d / meta).write_text("Metadata-Version: 2.1\nName: mirumeai-test-product\nVersion: 0.1.0\n", encoding="utf-8")
+            (d / "entry_points.txt").write_text(entry_points, encoding="utf-8")
+
+        def run(cmd, capture=False):
+            env = dict(os.environ, PYTHONPATH=str(site), PYTHONNOUSERSITE="1")
+            return subprocess.run([sys.executable, "-B"] + [str(c) for c in cmd[1:] if c != "-I"], env=env,
+                                  capture_output=True, text=True, check=True).stdout
+
+        record("mirumeai_test_product-0.1.0.dist-info", judge + engine)
+        record("mirumeai_test_product.egg-info", judge + engine)
+        self.assertIsNone(MV.product_problem(Path("py"), repo, run))
+        record("mirumeai_test_product.egg-info", judge)                                  # src の .egg-info だけ古い
+        got = MV.product_problem(Path("py"), repo, run)
+        self.assertEqual(got[1], True)
+        self.assertIn(_ENGINE_WEB, got[0])
+        self.assertNotIn(_CHECKS, got[0])
+        record("mirumeai_test_product.egg-info", judge + engine)
+        record("mirumeai_test_product-0.1.0.dist-info", judge)                           # venv の記録だけ古い
+        self.assertIn(_ENGINE_CAMERAS, MV.product_problem(Path("py"), repo, run)[0])
+        record("mirumeai_test_product-0.1.0.dist-info", judge + engine + f"\n[{_ENGINE_HEAD}gone]\na = b:c\n")
+        self.assertIn(f"{_ENGINE_HEAD}gone", MV.product_problem(Path("py"), repo, run)[0])     # 宣言に無い撮像側の群の登録
+        record("mirumeai_test_product-0.1.0.dist-info",
+               judge + engine + "\n[mirumeai_gdm_inspection_enginex.y]\na = b:c\n\n[mirumeai_gdm_inspection_engine]\na = b:c\n")
+        self.assertIsNone(MV.product_problem(Path("py"), repo, run))                     # `.` の無い似た名前の群は見ない
 
 
 class GroupTrees(CaseTmp):

@@ -23,10 +23,18 @@ A・D）。 **案件の Repository へ写さず、 正本の clone から `--rep
   [project.optional-dependencies]         名前の全部が、 判定の venv で依存が満たされることを照らす extra（部品の依存。 この
                                           道具は入れない。 製品のパッケージは依存なしで入れ、 PDM の配布物から入った物で満たす）
   [project.entry-points."mirumeai_gdm_inspection.*"]（PARTS_GROUP）
-                                          PDM の差し込みの群ごとの、 製品のパッケージが登録する名前と入口。 venv の記録の、
-                                          PDM の群の頭で始まる群の登録が宣言と違えば（宣言に無い群の登録・宣言が無いときの
-                                          登録も。 前の頭 "mirumeai_pdm.*" の群への登録も、 宣言に無い群の登録として見る）、
-                                          製品のパッケージを入れ直す。 段 6 で外した前の頭の群を書いた宣言は止める
+  [project.entry-points."mirumeai_gdm_inspection_engine.*"]（ENGINE_PARTS_GROUP。 MirumeAI/.github#803）
+                                          PDM（判定側）と撮像側の差し込みの群ごとの、 製品のパッケージが登録する名前と入口
+                                          （撮像側の群は撮像側の公開の面 `docs/public_api.md` の「差し込みの群」。 群の名前は
+                                          表で持たず、 頭と名前の形で照らす。 頭は `.` まで含めた字で区別する〔撮像側の頭は、
+                                          `.` を外した判定側の頭で始まる〕）。 venv の記録の、 2 つの頭で始まる群の登録が
+                                          宣言と違えば（宣言に無い群の登録・宣言が無いときの登録も。 前の頭 "mirumeai_pdm.*"
+                                          の群への登録も、 宣言に無い群の登録として見る）、 製品のパッケージを 2 つの venv で
+                                          一緒に入れ直す（clone の `src/*.egg-info` の登録も揃える。 撮像側は、 名指しした配布物
+                                          の editable の記録と .egg-info の登録が食い違うと止まる）。 製品のパッケージは 2 つの
+                                          venv に同じ木から入るので、 どちらの venv でも 2 つの頭の群を照らす（Web の venv の
+                                          撮像側は撮像側の群を、 判定の venv の PDM は判定側の群を、 撮像側の判定の子の処理は
+                                          撮像側の群〔結果の受け手〕を読む）。 段 6 で外した前の頭の群を書いた宣言は止める
                                           （FORMER_PARTS_GROUP。 黙って読み飛ばさない）
   読み手は据え付けの道具と同じ、 標準の部品だけの小さな TOML の読み手（read_toml。 system の python3 が 3.10〔Ubuntu 22.04〕
   の間は tomllib が無く、 system の python3 でほかの部品を入れずに流すため。 試験が、 据え付けの道具の物と同じ形かを照らす）。
@@ -240,7 +248,8 @@ Core の名前（MirumeAI/development-docs#687 の名前の対応表）: 両 Cor
                                この名前の wheel が無ければ、 何も作る前に止める（pdm_wheel）。 撮像側の配布物の lock は、 この
                                名前の行を撮像側自身と見る（前の名前の行は Core の配布物として止める。 CORE_DISTS）。 入れた
                                venv に前の名前の配布物が入っていれば、 確かめが落ちる（FORMER_DISTS）
-  差し込みの群の頭             mirumeai_gdm_inspection.（前の頭 mirumeai_pdm. の群を宣言に書けば止める）
+  差し込みの群の頭             PDM mirumeai_gdm_inspection.（前の頭 mirumeai_pdm. の群を宣言に書けば止める）・撮像側
+                               mirumeai_gdm_inspection_engine.（#803）
   撮像側の lock                gdm_inspection.lock.json（前の名前 pdm.lock.json は読まない。 中の PDM の節の名前は、 撮像側の
                                lock の形のまま pdm。 lock_commit）
   撮像側の lock を照らす道具   scripts/check_gdm_lock.py（前の名前 scripts/check_pdm_lock.py は使わない）
@@ -295,8 +304,8 @@ pip の設定のファイルを読まない環境〔`PIP_CONFIG_FILE=os.devnull`
 wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、 [web] を含む PDM の依存と、 製品の extra の依存。 開発の版が
 配布物と同じ commit のときは、 撮像側の lock と PDM の版〔lock を照らす道具の `--installed`〕も）・Core と製品のパッケージが
 作業ツリーとこの Repository から読まれるか・Core の前の名前の配布物が入っていないか・製品のパッケージの記録（版と
-部品の登録）が clone の宣言と同じか・製品のパッケージの命令 `doctor`（判定の venv は `--judge-venv`。 Core の版が製品の
-パッケージの組める範囲に入るか）が通るか。
+部品の登録。 venv の記録と clone の `src/*.egg-info` の、 判定側と撮像側の差し込みの群。 #803）が clone の宣言と同じか・
+製品のパッケージの命令 `doctor`（判定の venv は `--judge-venv`。 Core の版が製品のパッケージの組める範囲に入るか）が通るか。
 
 判定側の約束の配布物（MirumeAI/.github#692。 撮像側は両 Core の共有の層 `mirumeai_gdm_inspection_contract.common` をどの venv
 でも読む。 MirumeAI/GDM-inspection-engine#1308・MirumeAI/development-docs#1253 の決定 19-2-a・19-3-a）: 撮像側の Product Release の
@@ -320,9 +329,12 @@ wheel の版〔PDM 自身は作業ツリーの editable なので除く〕と、
   python3 <.github の clone>/dev/make_venvs.py --repo <案件の Repository の clone> ...   正本から流す（下の形の前に
                                                                 --repo を付ける。 #406）
   python3 dev/make_venvs.py [--python <Python>]                作る（もうあれば確かめるだけ。 製品のパッケージの記録の版か
-                                                                部品の登録が clone と合わなければ、 製品のパッケージだけを、
-                                                                流す venv のすべてで一緒に入れ直す）
-  python3 dev/make_venvs.py [--python <Python>] --check        何も作らずに、 計画と、 今ある venv の確かめだけを出す
+                                                                部品の登録〔判定側と撮像側の差し込みの群。 #803〕が clone と
+                                                                合わなければ、 製品のパッケージだけを、 流す venv のすべてで
+                                                                一緒に入れ直す）
+  python3 dev/make_venvs.py [--python <Python>] --check        何も作らずに、 計画と、 今ある venv の確かめだけを出す（製品の
+                                                                パッケージの記録が clone と合わなければ、 入れ直しが要ると
+                                                                言って終了コード 1）
   python3 dev/make_venvs.py [--python <Python>] --rebuild      版の違う venv・途中で止まった venv・Python の置き場が
                                                                 pyvenv.cfg の home と合わない venv（この道具の印のある物
                                                                 だけ。 #652）を消して作り直す（マシンビジョンの組では、 今の計画と同じ
@@ -482,6 +494,13 @@ RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 #: 前の頭の群を読まないので、 黙って読み飛ばすと部品が登録されない。 v0.10.0 は読んだ。 #284）
 PARTS_GROUP = "mirumeai_gdm_inspection."
 FORMER_PARTS_GROUP = "mirumeai_pdm."
+#: 製品のパッケージが撮像側の venv で部品を登録する、 撮像側の公開の面の「差し込みの群」の名前の頭（撮像側の `docs/public_api.md`
+#: の「差し込みの群」。 カメラ・結果の受け手・製品の画面と API など。 MirumeAI/.github#803）。 群の名前は表で持たず（群を足すのは
+#: 撮像側の Architecture Review）、 判定側の群と同じに頭と名前の形（DECL_NAME）で照らす
+ENGINE_PARTS_GROUP = "mirumeai_gdm_inspection_engine."
+#: 宣言と venv の記録で照らす、 今の差し込みの群の頭（判定側・撮像側）。 頭は `.` まで含めた字で区別する（撮像側の頭は、 `.` を
+#: 外した判定側の頭 `mirumeai_gdm_inspection` で始まるので、 `.` を外して照らすと取り違える。 parts_head）
+PARTS_HEADS = (PARTS_GROUP, ENGINE_PARTS_GROUP)
 #: 製品のパッケージの配布物の名前（根の pyproject.toml の [project].name）。 英字で始め、 英数字と _- だけ（`-` を `_` に
 #: した物を Python の名前に使う。 据え付けの道具・雛形から案件を作る道具の決まりと同じ）
 PRODUCT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -1507,12 +1526,20 @@ def read_toml(text: str) -> dict:
 
 # ---------------------------------------------------------------- 製品のパッケージ（案件に依る所）
 
+def parts_head(group: str) -> "str | None":
+    """群の名前が始まる、 今の差し込みの群の頭（PARTS_HEADS のどれか。 無ければ None）。 頭は `.` まで含めた字で照らす（撮像側の
+    群 `mirumeai_gdm_inspection_engine.*` は、 `.` を外した判定側の頭で始まる。 `.` の無い似た名前の群は、 どちらの群でもない。
+    #803）。"""
+    return next((head for head in PARTS_HEADS if group.startswith(head)), None)
+
+
 def read_declaration(repo: Path) -> dict:
     """根の pyproject.toml の、 案件に依る所（製品の名前・Python の名前・extra・部品の登録）。 形が違えば止める。 読み手と
     形の決まりは据え付けの道具の read_declaration と同じ（この道具は [tool.mirumeai] を読まない）。 部品の登録は、 群ごとに
-    名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は PARTS_GROUP の頭で始まる物。
-    段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める（GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って
-    読み飛ばさない。 #284）。"""
+    名前と入口の組の並びで返す（入口を変えたときも、 venv の登録が古いと分かるように）。 群は今の差し込みの群の頭
+    （PARTS_HEADS。 判定側の PARTS_GROUP と撮像側の ENGINE_PARTS_GROUP。 #803）で始まる物（頭は parts_head で `.` まで含めて
+    照らす。 据え付けの道具は判定側の頭の群だけを読む）。 段 6 で外した前の頭（FORMER_PARTS_GROUP）の群を書いた宣言は止める
+    （GDM は段 6〔v0.11.0〕から前の頭の群を読まないので、 黙って読み飛ばさない。 #284）。"""
     path = repo / "pyproject.toml"
     if path.is_symlink() or not path.is_file():
         raise Stop("根に pyproject.toml がありません（製品のパッケージの宣言を読む）")
@@ -1543,9 +1570,10 @@ def read_declaration(repo: Path) -> dict:
         if group.startswith(FORMER_PARTS_GROUP):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] は前の頭の群です（段 6 で外しました。 GDM は段 6"
                        f"〔v0.11.0〕から前の頭の群を読まないので、 {PARTS_GROUP}{group[len(FORMER_PARTS_GROUP):]} で書く）")
-        if not group.startswith(PARTS_GROUP):
+        head = parts_head(group)
+        if head is None:
             continue
-        if not DECL_NAME.fullmatch(group[len(PARTS_GROUP):]) or not isinstance(table, dict) or not table or any(
+        if not DECL_NAME.fullmatch(group[len(head):]) or not isinstance(table, dict) or not table or any(
                 not DECL_NAME.fullmatch(k) or not isinstance(v, str) for k, v in table.items()):
             raise Stop(f"pyproject.toml の [project.entry-points.\"{group}\"] の形が違います（名前ごとに、入口の文字列）")
         parts[group] = sorted([k, v] for k, v in table.items())
@@ -1566,10 +1594,10 @@ def product_version(repo: Path, package: str) -> str:
     return version.group(1)
 
 
-#: venv の中で、 名指しした配布物の記録（dist-info・egg-info）ごとに、 版と、 名指しした頭（2 つ目からの引数のどれか）で
-#: 始まる群ごとの登録（群 → [名前, 入口] の並び）を JSON で出す。 editable で入れると、 venv の記録と、 clone の `src/` の
-#: `.egg-info`（2 つの venv で分け合う）の 2 つが見える（PDM は同じ版の 2 つを 1 つと数え、 登録が食い違えば止める）。 1 行目は
-#: 試験の偽物が見分ける印
+#: venv の中で、 名指しした配布物の記録（dist-info・egg-info）ごとに、 版と、 名指しした頭（2 つ目からの引数のどれか。 `.` まで
+#: 含めた字で照らす）で始まる群ごとの登録（群 → [名前, 入口] の並び）を JSON で出す。 editable で入れると、 venv の記録と、
+#: clone の `src/` の `.egg-info`（2 つの venv で分け合う）の 2 つが見える（PDM と撮像側は同じ版の 2 つを 1 つと数え、 登録が
+#: 食い違えば止める）。 1 行目は試験の偽物が見分ける印
 RECORDS_MARK = "# make_venvs: records"
 _RECORDS = RECORDS_MARK + """
 import importlib.metadata as m, json, re, sys
@@ -1598,20 +1626,26 @@ def _records_shape(found) -> bool:
 
 def product_problem(py: Path, repo: Path, run) -> "tuple[str, bool] | None":
     """venv の製品のパッケージの記録（版と部品の登録）が、 clone の宣言と合わないとき、 その文と、 入れ直せば直るか。 合えば
-    None。 PDM は部品を配布物の登録から読むので、 登録を足した・変えた・外した後に入れ直さないと、 古い登録のまま動く。 照らす
-    群は PARTS_GROUP と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）で始まる群のすべて（宣言に無い群の登録も古いと見る。
-    宣言は前の頭の群を持たないので、 前の頭の群への登録は、 いつも古い登録。 GDM の v0.10.0 は前の頭の群も読むので、 照らしを
-    狭めない。 #281 の Reviewer A・B）。 PDM が残す部品の記録には配布物の
+    None。 PDM と撮像側は部品を配布物の登録から読むので、 登録を足した・変えた・外した後に入れ直さないと、 古い登録のまま動く
+    （撮像側は名指しした登録が無ければ起動を止める）。 照らす群は、 今の差し込みの群の頭（PARTS_HEADS。 判定側の PARTS_GROUP と
+    撮像側の ENGINE_PARTS_GROUP。 #803）と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）で始まる群のすべて（宣言に無い群の登録も
+    古いと見る。 宣言は前の頭の群を持たないので、 前の頭の群への登録は、 いつも古い登録。 GDM の v0.10.0 は前の頭の群も読むので、
+    照らしを狭めない。 #281 の Reviewer A・B）。 製品のパッケージは 2 つの venv に同じ木から editable で入るので、 どちらの venv の
+    記録にも両方の群の登録が載る。 Web の venv では撮像側（検査の Web アプリ・カメラの子の処理）が撮像側の群を、 判定の venv では
+    PDM が判定側の群を、 撮像側の判定の子の処理が撮像側の群（結果の受け手）を読むので、 どちらの venv でも両方の頭の群を照らす
+    （前からの判定側の群の照らしを Web の venv で狭めない）。 PDM が残す部品の記録には配布物の
     版が入るので、 版を上げた後に入れ直さないと、 古い版の記録を残す。 editable の記録は 2 つの venv と clone の
-    `src/*.egg-info` で分け合うので、 版の食い違いは、 2 つの venv で一緒に入れ直せば直る。"""
+    `src/*.egg-info` で分け合うので、 版の食い違いは、 2 つの venv で一緒に入れ直せば直る。 記録は venv の記録と clone の
+    `src/*.egg-info` の両方を照らすので、 入れ直した後に .egg-info の登録が宣言と揃わなければ合わない（撮像側は、 名指しした
+    配布物の editable の記録と .egg-info の登録が食い違うと止まる。 #803）。"""
     try:
         decl = read_declaration(repo)
         version = product_version(repo, decl["package"])
     except Stop as e:
         return f"製品のパッケージの宣言（根の pyproject.toml と版）を読めません: {e}", False
     try:
-        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], PARTS_GROUP, FORMER_PARTS_GROUP], capture=True)
-                           or "null")
+        found = json.loads(run([str(py), "-I", "-c", _RECORDS, decl["name"], *PARTS_HEADS, FORMER_PARTS_GROUP],
+                               capture=True) or "null")
     except ValueError:
         found = None
     if not _records_shape(found):

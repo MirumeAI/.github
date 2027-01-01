@@ -80,6 +80,9 @@
     Core の行を断ること・束の外とリンクを読まないこと・照らせないときは入れずに落とすこと・正本の製品の job にだけ置き場の道
     1 つを渡すこと・束の置き場の道を出さないこと・記録の行に入れること。 版の選びの照らし（`release_record_check.py`）が約束の
     配布物の在る版に sha256sums_sha256 を求めること。 再利用 workflow の製品の job が hash で入れ、 既定で無効なこと
+  ・再利用 workflow の製品の job の正本の道と案件の追加の試験（#795）の守りを壊す行: 製品の試験の段に正本の根の道
+    （`MIRUMEAI_DOT_GITHUB`）を渡すこと・追加の試験の置き場の入力の既定が空なこと・値を環境変数で受け、 式を run に書かない
+    こと・..の段と区切りのほかの制御の字を断ること
   ・固定の印を上げる前の確かめ（`pin_precheck.py`。 #671）の守りを壊す行: Core の clone の作業ツリー・HEAD でなく `origin/main`
     の木を読み、 fetch しないこと・印の commit の道具で照らすこと・Core の木のリンクを取り出さないこと・workflow で決め打ちの
     検査を有効にしていない Core を流さないこと・落ちる Core と照らせない Core を終了コードに出すこと
@@ -2110,6 +2113,38 @@ MUTATIONS = [
      "        default: false\n      product-python-version:\n",
      "        default: true\n      product-python-version:\n",
      "scripts.ci.test_run_required_verification.ContractHouseTest.test_the_reusable_workflow_has_the_product_job"),
+    # ---- 再利用 workflow の製品の job の正本の道と案件の追加の試験（#795。 RW-1-a）。 壊すのは「製品の試験に正本の道を渡す」
+    # 「追加の試験の置き場の既定は空」「値を環境変数で受け、 式を run に書かない」「..の段と制御の字を断る」守り ----
+    ("再利用 workflow の製品の job（#795）: 製品の試験の段に正本の根の道（MIRUMEAI_DOT_GITHUB）を渡さない",
+     ".github/workflows/basic-checks-reusable.yml",
+     "          MIRUMEAI_DOT_GITHUB: ${{ github.workspace }}/validators\n"
+     "        run: python -m unittest discover -s tests/product -v\n",
+     "          MIRUMEAI_DOT_GITHUB_UNUSED: ${{ github.workspace }}/validators\n"
+     "        run: python -m unittest discover -s tests/product -v\n",
+     "scripts.ci.test_run_required_verification.ContractHouseTest"
+     ".test_the_product_job_gives_the_canonical_and_runs_in_the_caller"),
+    ("再利用 workflow の製品の job（#795）: 追加の試験の置き場の入力の既定を空でなくする（今の呼び出し側で追加の試験の段が流れる）",
+     ".github/workflows/basic-checks-reusable.yml",
+     '        default: ""\n',
+     '        default: "tests"\n',
+     "scripts.ci.test_run_required_verification.ContractHouseTest"
+     ".test_the_extra_dirs_input_is_empty_by_default_and_reaches_the_step_by_env"),
+    ("再利用 workflow の製品の job（#795）: 追加の試験の置き場の値を、 環境変数でなく式で run に直に書く",
+     ".github/workflows/basic-checks-reusable.yml",
+     "          for d in $PRODUCT_EXTRA_TEST_DIRS; do\n",
+     "          for d in ${{ inputs.product-extra-test-dirs }}; do\n",
+     "scripts.ci.test_run_required_verification.ContractHouseTest"
+     ".test_the_extra_dirs_input_is_empty_by_default_and_reaches_the_step_by_env"),
+    ("再利用 workflow の製品の job（#795）: 追加の試験の置き場の .. の段を断らない（呼び出し側の根の外の試験を流せる）",
+     ".github/workflows/basic-checks-reusable.yml",
+     '              */../*) echo "product-extra-test-dirs を断ります: .. の段があります: $d"; exit 1 ;;\n',
+     '              */.../*) echo "product-extra-test-dirs を断ります: .. の段があります: $d"; exit 1 ;;\n',
+     "scripts.ci.test_run_required_verification.ContractHouseTest.test_the_extra_step_refuses_bad_dirs_before_running_any"),
+    ("再利用 workflow の製品の job（#795）: 追加の試験の置き場の、 区切りのほかの制御の字を断らない",
+     ".github/workflows/basic-checks-reusable.yml",
+     "tr -d '\\011\\012\\040-\\176\\200-\\377')",
+     "tr -d '\\000-\\377')",
+     "scripts.ci.test_run_required_verification.ContractHouseTest.test_the_extra_step_refuses_bad_dirs_before_running_any"),
     # ---- この Repository の検査の ruff の版の固定（#700） ----
     ("ruff の版の固定（#700）: この Repository の検査が ruff を版の範囲で入れる（新しい版が足した規則の所見で、 どの head の"
      "検査も同時に落ちる）",

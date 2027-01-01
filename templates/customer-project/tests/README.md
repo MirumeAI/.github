@@ -51,6 +51,11 @@
 3. 外観検査の Core（`v0.26.0` から 3.12）を選んだら、`pyproject.toml` の `requires-python` と `src/case_package/cli.py` の `MIN_PYTHON` も 3.12 にする（雛形の Core を選ぶ前の既定 3.10 は、マシンビジョンの Core の版）
 4. 試験のコードは変えない（`product/core_testing.py` が `versions.yaml` を読んで、約束の配布物の偽物に替える）。雛形の前に作った案件は、雛形の `product/core_testing.py` と `product/test_contract.py` を写し（公開の HTTP の表のある版〔両 Core の `v0.27.0` から〕を選ぶときは `product/test_screen_calls.py` も写して `SPACES` を書き）、試験の `core_fakes` の読み込みを `core_testing` に替える。群に部品を登録した案件は、部品の形を照らす試験を足す（下の「約束の配布物で部品の形を照らす」）
 
+再利用 workflow の製品の job は、試験をこの Repository の根で流し、正本（`MirumeAI/.github`）の checkout の根の道を環境変数 `MIRUMEAI_DOT_GITHUB` で渡します（`MirumeAI/.github#795`）。正本を読む試験（開発の venv の道具 `dev/make_venvs.py` と製品のパッケージの名前を照らす試験など）は、この環境変数で読みます（手元で流すときは `.github` の clone の根を渡す）。
+
+- `tests/product/` のほかの案件の試験（`dev/` の道具の試験など）も同じ環境（約束の配布物と依存を入れた venv）で流すときは、`checks` の `with` に `product-extra-test-dirs`（この Repository の根からの相対の置き場。空白で区切って複数。例: `dev/tests`）を足す。置き場ごとに `python -m unittest discover -s <置き場> -p 'test_*.py' -v` を、製品の試験の後に流します。既定は空で、流しません
+- `..` の段・頭の `/`・頭の `-`・空の段（`//` と終わりの `/`）・制御の字を含む値と、置き場の無い値は、段が断って落とします。案件の workflow に試験の job を残していたときは、同じ Pull Request で外す（守りの検査の workflow を変えるので、人の判断が要る変更）
+
 ### 約束の配布物を手元で入れる
 
 手元で流すときは、案件の試験の venv（選んだ束の `release.json` の `build.python` と同じ版の Python。PyYAML を入れた物）に、選んだ版の両 Core の Product Release の束の `contract/` の wheel を、束の `SHA256SUMS` と照らしてから index を使わずに入れます（`pip install --no-index --no-deps <wheel>`）。約束の配布物の照らしのうち依存の要る物（製品の画面と API の照らしの fastapi と starlette など）を流すときは、撮像側の束の Web の lock（`requirements-web.lock`）の依存も、同じ形で束の `wheelhouse/` から入れます。案件の製品のコードは、動く時に約束の配布物を読みません（試験だけで使う。`pyproject.toml` の依存にも書かない）。変異の表の道具を流す python（上の「変異の表」の「案件の試験の依存を入れた python」）も、この venv にします。

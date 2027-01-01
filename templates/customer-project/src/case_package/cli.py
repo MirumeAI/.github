@@ -2,7 +2,7 @@
 
     <案件の名前> doctor [--judge-venv]
             この環境の確かめ（読むだけ）。 製品のパッケージ・Python・PyYAML の版と、 入っている Core の版が組める
-            範囲（`cores.py`）に入るかを出す。 撮像側は要る。 PDM は `--judge-venv`（判定の venv として確かめる）の
+            範囲（`cores.py`）に入るかを出す。 撮像側は要る。 判定側（GDM）は `--judge-venv`（判定の venv として確かめる）の
             とき要り、 付けないときは入っていれば照らす
     <案件の名前> serve ... / stop ... / status ...
             起動の命令。 撮像側の Core の起動の土台に、 命令の名前からの引数をそのまま渡す（`launch.py`。 形は撮像側の
@@ -87,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     sub = p.add_subparsers(dest="command", metavar="<命令>")
     d = sub.add_parser("doctor", help="この環境の確かめ（読むだけ）")
-    d.add_argument("--judge-venv", action="store_true", help="判定の venv として確かめる（PDM も要る）")
+    d.add_argument("--judge-venv", action="store_true", help="判定の venv として確かめる（判定側〔GDM〕も要る）")
     # 起動の命令は `main` が先に土台へ渡す（ここは一覧に出すためだけ。 引数は土台が読む）
     sub.add_parser("serve", add_help=False, help="確かめて組み立て、 検査 UI と GDM を起こして見守る（撮像側の起動の土台）")
     sub.add_parser("stop", add_help=False, help="serve の組を止める（開発の機体だけ。 撮像側の起動の土台）")

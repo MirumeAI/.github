@@ -73,6 +73,11 @@ on:
         type: string
         required: false
         default: "3.10"
+      product-extra-test-dirs:
+        description: "製品の job で、 tests/product/ の後に、 同じ環境（約束の配布物と依存を入れた venv・呼び出し側の根・環境変数 MIRUMEAI_DOT_GITHUB）で流す、 案件の追加の試験の置き場（呼び出し側の根からの相対の道。 空白・タブ・改行で区切って複数。 例: dev/tests）。 置き場ごとに python -m unittest discover -s <置き場> -p 'test_*.py' -v を流す。 既定は空（流さない。 今の呼び出し側は変わらない）。 run-product-tests を true にしたときだけ効く。 ..の段・頭の /・頭の -・空の段（// と終わりの /）・区切りのほかの制御の字を含む値と、 置き場が 1 つも無い値は、 段が断って落とす。 #795"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -276,19 +281,35 @@ jobs:
   # wheel だけを、 lock の hash で、 依存を足さずに入れ、 入れた物の依存が揃っていることを pip check で照らす。 Python は選んだ
   # 束の build.python と同じ版にする（product-python-version。 違えば道具が落とす。 58-5-a）。 GitHub Actions では渡す物が無い
   # ので落ちる（飛ばして通さない）。
+  # **正本の道と案件の追加の試験**（#795。 RW-1-a）。 呼び出し側を target に、 正本を validators に checkout し（checks の job と
+  # 同じ形。 手元の正本の検査の道具は、 正本の checkout を固定の印の commit の正本に置き換える）、 段は target で流す。 製品の
+  # 試験と追加の試験の段には、 正本の根の道を環境変数 MIRUMEAI_DOT_GITHUB で渡す（案件の試験が、 開発の venv の道具
+  # 〔dev/make_venvs.py〕などの正本を読む。 手元で流すときの MIRUMEAI_DOT_GITHUB と同じ、 .github の clone の根に当たる）。
+  # 入力 product-extra-test-dirs で名指しした置き場（既定は空）は、 製品の試験の後に同じ環境で流す。 値は式を run に直に
+  # 書かず、 環境変数で段に渡し、 段の中で照らしてから流す。 既定のままの呼び出し側は、 流す試験も結果も変わらない。
   product:
     if: ${{ inputs.run-product-tests }}
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # 試験される側（呼び出し元の Repository）
       - uses: actions/checkout@v4
+        with:
+          path: target
+
+      # 正本（案件の試験が MIRUMEAI_DOT_GITHUB で読む）。 Public なので認証は要らない
+      - uses: actions/checkout@v4
+        with:
+          repository: MirumeAI/.github
+          path: validators
 
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ inputs.product-python-version }}
 
       - name: 約束の配布物と依存を入れる（照らした置き場の hash つきの lock から。 index を使わない）
+        working-directory: target
         run: |
           if [ -z "${MIRUME_CONTRACT_HOUSE:-}" ] || [ ! -f "$MIRUME_CONTRACT_HOUSE/lock.txt" ]; then
             echo "約束の配布物の置き場が渡されていません（正本の検査の道具が束を照らしてから渡す。 GitHub Actions では流せない）"
@@ -298,7 +319,52 @@ jobs:
             --find-links "$MIRUME_CONTRACT_HOUSE" -r "$MIRUME_CONTRACT_HOUSE/lock.txt"
 
       - name: 入れた物の依存が揃っているか
+        working-directory: target
         run: python -m pip check
 
       - name: 製品のパッケージの試験
+        working-directory: target
+        env:
+          MIRUMEAI_DOT_GITHUB: ${{ github.workspace }}/validators
         run: python -m unittest discover -s tests/product -v
+
+      # 置き場は、 呼び出し側の根からの相対の道だけを受ける（..の段・頭の /・頭の -〔unittest の引数に読まれる〕・空の段・
+      # 区切り〔空白・タブ・改行〕のほかの制御の字を断る。 置き場が 1 つも無い値も断る〔名指ししたのに何も流さずに通さない〕）。
+      # 全部を照らしてから、 置き場ごとに流し、 どれかが落ちれば落ちる。 glob は広げない
+      - name: 案件の追加の試験（入力 product-extra-test-dirs で名指しした置き場）
+        if: ${{ inputs.product-extra-test-dirs != '' }}
+        working-directory: target
+        env:
+          MIRUMEAI_DOT_GITHUB: ${{ github.workspace }}/validators
+          PRODUCT_EXTRA_TEST_DIRS: ${{ inputs.product-extra-test-dirs }}
+        run: |
+          ctrl=$(printf '%s' "$PRODUCT_EXTRA_TEST_DIRS" | LC_ALL=C tr -d '\011\012\040-\176\200-\377')
+          if [ -n "$ctrl" ]; then
+            echo "product-extra-test-dirs を断ります: 区切り（空白・タブ・改行）のほかの制御の字があります"
+            exit 1
+          fi
+          set -f
+          IFS=$' \t\n'
+          dirs=()
+          for d in $PRODUCT_EXTRA_TEST_DIRS; do
+            case "$d" in
+              /*) echo "product-extra-test-dirs を断ります: 頭が / の道です: $d"; exit 1 ;;
+              -*) echo "product-extra-test-dirs を断ります: 頭が - の道です: $d"; exit 1 ;;
+            esac
+            case "/$d/" in
+              */../*) echo "product-extra-test-dirs を断ります: .. の段があります: $d"; exit 1 ;;
+              *//*) echo "product-extra-test-dirs を断ります: 空の段があります（// か終わりの /）: $d"; exit 1 ;;
+            esac
+            dirs+=("$d")
+          done
+          set +f
+          if [ "${#dirs[@]}" -eq 0 ]; then
+            echo "product-extra-test-dirs を断ります: 置き場が 1 つもありません"
+            exit 1
+          fi
+          failed=0
+          for d in "${dirs[@]}"; do
+            echo "案件の追加の試験: $d"
+            python -m unittest discover -s "$d" -p 'test_*.py' -v || failed=1
+          done
+          exit "$failed"

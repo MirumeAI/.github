@@ -1228,17 +1228,16 @@ class TheInstallToolsFitTheTemplateTest(unittest.TestCase):
     """
 
     #: 開発の機体だけの根の物（期待値は道具の定数から取らない）
-    DEV_ONLY = {".claude", "dev"}
+    DEV_ONLY = {".claude", "dev", "experiments"}
     #: 雛形の根にあるが、 既定の並びにも開発の機体だけの物にも入れない物。 機体に要るかを案件が決め、 要るなら根の
     #: `pyproject.toml` の install-set-extra に書く（据え付けの道具の試験の、 案件が足す物の例も `docs`）。 #393 で
     #: 雛形に納品書類の作業場所（`docs/マニュアル_仕様書/`）を足した。 今ある案件には、 install-set-extra に `docs` を
     #: 書いて機体へ運ぶ物があり、 どちらかの並びに入れると、 その案件の一式を作る道具が止まる（並べ方を変えるかは
     #: 道具の Pull Request で決める）。 #444 で、 作る道具が依存の宣言漏れの検査の許し（`.ci-imports-allow`）を作るように
-    #: した。 CI の検査だけが読み、 機体では使わないので、 既定の並びに入れない。 #586 で、 雛形に試しの道具のコードの
-    #: 置き場（`experiments/`。 MirumeAI/development-docs#1214 の決定 1-a）を足した。 開発の機体で流す試しのコードで、 機体では
-    #: 使わないので、 既定の並びに入れない（開発の機体だけの物〔`install_set.DEV_ONLY`〕に入れて install-set-extra でも
-    #: 断るかは、 据え付けの道具の Pull Request で決める）
-    CASE_DECIDES = {"docs", N.IMPORTS_ALLOW, "experiments"}
+    #: した。 CI の検査だけが読み、 機体では使わないので、 既定の並びに入れない。 #586 で雛形に足した試しの道具のコードの
+    #: 置き場（`experiments/`。 MirumeAI/development-docs#1214 の決定 1-a）は、 開発の機体で流し機体では使わないので、
+    #: #809 で開発の機体だけの物（`install_set.DEV_ONLY`）に入れた（install-set-extra に書いても断る）
+    CASE_DECIDES = {"docs", N.IMPORTS_ALLOW}
     #: 前の雛形から作った案件の根にあり、 今の最初の中身に無いが、 既定の並びに残す物。 `scripts` は、 ガードの回帰テストの
     #: 写しの置き場だった（MirumeAI/.github#604 で写さなくなり、 今ある案件の写しも写しの同期で消す）。 既定の並びは木に
     #: 無い物を入れないので、 残しても一式は変わらない。 案件が `scripts/` にほかの物を置いて機体へ運んでいるかもしれず、

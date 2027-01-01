@@ -87,8 +87,9 @@ TREE_TOP = (".github", ".gitignore", "CLAUDE.md", "README.md", "acceptance", "co
             "deployment", "evaluation", "machines", "pyproject.toml", "recipes", "release", "requirements", "scripts", "src",
             "tests", "validation", "versions.yaml")
 #: 開発の機体だけの根の物（一式に入れない）。開発の固定の版のファイル（versions.yaml のほかの `versions.` で始まる物）も
-#: 入れない（PINS_PREFIX）
-DEV_ONLY = (".claude", "dev")
+#: 入れない（PINS_PREFIX）。`experiments` は試しの道具のコードの置き場で、開発の機体で流し、機体へ配らない（#809。
+#: 雛形の `experiments/README.md`。install-set-extra に書いても断る）
+DEV_ONLY = (".claude", "dev", "experiments")
 PINS_PREFIX = "versions."
 #: install-set-extra に書ける根の物の名前（根の 1 つの名前。道・`.`・`..` は書けない）
 ROOT_NAME = re.compile(r"[A-Za-z0-9._-]+")

@@ -568,6 +568,7 @@ class TreeList(unittest.TestCase):
                             ((".git",), ".git は書けません"), ((".GIT",), ".git は書けません"),
                             (("src",), "既定の並びにあります"), (("versions.yaml",), "既定の並びにあります"),
                             ((".claude",), "開発の機体だけの物"), (("dev",), "開発の機体だけの物"),
+                            (("experiments",), "開発の機体だけの物"),
                             (("versions.local.yaml",), "開発の機体だけの物"), (("docs", "docs"), "同じ名前が 2 度")):
             with self.subTest(extra=extra), self.assertRaisesRegex(IS.Stop, says):
                 top(*extra)

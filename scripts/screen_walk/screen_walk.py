@@ -9,6 +9,21 @@ Playwright の venv で流す:
         --case-steps <顧客 Repository>/dev/<画面の段>.py \\
         --work-root <作業ルート> --secret <案件のフォルダ>/.secrets/<名前> [--steps all|<段,段>] [画面の段の引数]
 
+Playwright の置き場（`<案件のフォルダ>/.tools/playwright-<版>/`。`--playwright-dir` の既定は、流す python の venv の
+一つ上）は、案件のフォルダの中に、コンテナの OS の部品に頼らない形で作る（#796）:
+
+- `venv/`: `playwright==<版>` を入れた Python の venv（この道具を流す python）
+- `browsers/`: Playwright のブラウザ（chromium）。`PLAYWRIGHT_BROWSERS_PATH=<置き場>/browsers` と
+  `PLAYWRIGHT_SKIP_BROWSER_GC=1`（共にするほかの版を消さない）を付けて、`venv/bin/python -m playwright install` で入れる
+- `libs/`: ブラウザが読む共有ライブラリの conda の環境（micromamba などで conda-forge から作る）。道具は
+  `libs/lib` だけを `LD_LIBRARY_PATH` に渡すので、コンテナの OS に無い物はここに入れる。並びに **`nss`・`nspr`**
+  （libnss3・libnssutil3・libnspr4）を含める（コンテナの作り直しで OS の物が無くなると、ブラウザが起きずに
+  `TargetClosedError` で止まる）。入れた後、`LD_LIBRARY_PATH=<置き場>/libs/lib ldd <ブラウザの実行ファイル>` に
+  `not found` の行が無いことを確かめる
+- `fonts.conf`: 日本語の字体を指す fontconfig の設定（道具が `FONTCONFIG_FILE` に渡す）
+
+道具は、`browsers/` と `fonts.conf` が無い置き場では始めない。
+
 画面の段のファイルは、関数 `case_tool(sw)` を持つ（`sw` はこの道具の module。画面の段のファイルは、この道具を
 import しない）。`case_tool` は `CaseTool` を返す。決まりは `CaseTool` の説明にある。
 

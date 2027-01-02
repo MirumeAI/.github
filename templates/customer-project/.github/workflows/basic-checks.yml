@@ -21,8 +21,8 @@ jobs:
       run-isolation-check: false
       # 製品のパッケージの試験を、 選んだ版の両 Core の約束の配布物で流す形（MirumeAI/.github#648。 2026-12-25 の利用者の
       # 決定 58）。 versions.yaml で約束の配布物のある版（v0.25.0 から）を選ぶ Pull Request で、 下の product の job を外し、
-      # ここに次の 3 行を足す（# を外す）。 product-python-version は、 選んだ Core の束の release.json の build.python の
-      # X.Y（外観検査の Core は v0.26.0 から 3.12。 両 Core で同じ。 字として書く。 3.10 の外観検査の束〔v0.25.0 まで〕は、
+      # ここに次の 5 行を足す（# を外す）。 product-python-version と python-version は、 どちらも選んだ Core の束の release.json の
+      # build.python の X.Y（外観検査の Core は v0.26.0 から 3.12。 両 Core で同じ。 字として書く。 3.10 の外観検査の束〔v0.25.0 まで〕は、
       # MirumeAI/.github#765 から道具が入れない。 再利用 workflow の既定は 3.10）。 正本の検査の
       # 道具が、 案件のフォルダの wheelhouse/ の Product Release の束を versions.yaml の sha256sums_sha256 から照らし、
       # 約束の配布物と、 撮像側の束の Web の lock の依存を入れて、 再利用 workflow の製品の job で tests/product/ を流す
@@ -31,10 +31,16 @@ jobs:
       #   run-product-tests: true
       #   product-python-version: >-
       #     3.12
+      #   python-version: >-
+      #     3.12
+      #
+      # python-version は、 この checks の job（構文の照らしと依存の宣言漏れの照らし）の Python（再利用 workflow の既定は 3.10）。
+      # 束と違う版のままだと、 束の版で通る書き方を見逃し、 3.11 から入った標準の部品（tomllib など）を宣言の無い依存として
+      # 落とす（MirumeAI/.github#819）。
       #
       # 製品の job の試験は、 この Repository の根で流れ、 正本（MirumeAI/.github）の根の道を環境変数 MIRUMEAI_DOT_GITHUB で
       # 受ける（手元で試験を流すときは、 .github の clone の根を渡す。 MirumeAI/.github#795）。 tests/product/ のほかの案件の
-      # 試験（dev/ の道具の試験など）も同じ環境で流すときは、 上の 3 行に、 置き場（この Repository の根からの相対の道。 空白で
+      # 試験（dev/ の道具の試験など）も同じ環境で流すときは、 上の 5 行に、 置き場（この Repository の根からの相対の道。 空白で
       # 区切って複数）を足す。 置き場ごとに python -m unittest discover -s <置き場> -p 'test_*.py' -v を流す（既定は空で流さない。
       # ..の段・頭の /・頭の -・空の段・制御の字を含む値は段が断って落とす）。 この job の試験の段を移すのも、 守りの検査の
       # workflow を変えること（人の判断が要る）:

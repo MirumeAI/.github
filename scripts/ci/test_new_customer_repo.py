@@ -952,6 +952,58 @@ class ItPassesTheFirstCITest(unittest.TestCase):
             for name in ("core_fakes.py", "core_testing.py"):
                 self.assertTrue((tgt / "tests/product" / name).is_file(), name)
 
+    def test_the_note_gives_the_checks_job_the_chosen_python(self) -> None:
+        """**約束の配布物のある版を選んだ形で、 checks の job も選んだ束の Python で流れ、 3.11 からの標準の部品を落とさない**
+        （#819。 MirumeAI/development-docs#1732）。
+
+        雛形の注の 5 行を checks の with に当てると、 checks の job の Python（`python-version`）が製品の job の Python
+        （`product-python-version`）と同じ 3.12 になる。 依存の宣言漏れの照らし（`import_check.py`）は、 流す Python の標準の部品の
+        表で見分けるので、 作った Repository に `tomllib` を import するファイルを足すと、 注の版では落ちず、 既定の 3.10 では
+        落ちる（注の `python-version` が要る理由）。 3.10 の既定の呼び出し側は変わらない（再利用 workflow の既定は 3.10 のまま）。
+        """
+        _need_yaml(self)
+        text = PLAN.tree[N.WORKFLOW][1].decode("utf-8")
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if "ここに次の 5 行を足す" in line)
+        first = next(i for i in range(start, len(lines)) if lines[i] == "      #")
+        note = []
+        for line in lines[first + 1:]:
+            if line == "      #":
+                break
+            self.assertTrue(line.startswith("      #   "), line)
+            note.append(line[len("      #   "):])
+        self.assertEqual(len(note), 5, note)
+        wf = yaml.safe_load(text)
+        chosen = {**wf["jobs"]["checks"]["with"], **yaml.safe_load("\n".join(note))}
+        self.assertIs(chosen["run-product-tests"], True)
+        self.assertEqual(chosen["product-python-version"], "3.12")
+        self.assertEqual(chosen["python-version"], chosen["product-python-version"],
+                         "checks の job の Python が製品の job の Python と違う（#819）")
+        reusable = yaml.safe_load((ROOT / ".github/workflows/basic-checks-reusable.yml").read_text(encoding="utf-8"))
+        inputs = reusable[True]["workflow_call"]["inputs"]          # YAML 1.1 では on が真になる
+        self.assertEqual(inputs["python-version"]["default"], "3.10", "3.10 の既定の呼び出し側が変わった")
+        pythons = {v: shutil.which(f"python{v}") for v in (chosen["python-version"], inputs["python-version"]["default"])}
+        if not all(pythons.values()):
+            self.skipTest(f"照らす Python がありません: {sorted(v for v, p in pythons.items() if not p)}")
+        with tempfile.TemporaryDirectory() as td:
+            tgt = Path(td) / "target"
+            _materialize(PLAN.tree, tgt)
+            subprocess.run(["git", "init", "-q"], cwd=str(tgt), check=True)
+            (tgt / "tests/product/test_reads_toml.py").write_text(
+                "import tomllib\n\n\ndef load(data: bytes) -> dict:\n    return tomllib.loads(data.decode())\n",
+                encoding="utf-8")
+            env = {**os.environ, "CI_ROOT": str(tgt)}
+            got = {}
+            for v, py in pythons.items():
+                r = subprocess.run([py, "-I", str(ROOT / "scripts/ci/import_check.py")], cwd=str(tgt), env=env,
+                                   capture_output=True, text=True)
+                got[v] = (r.returncode, r.stdout + r.stderr)
+        code, out = got[chosen["python-version"]]
+        self.assertEqual(code, 0, out[-800:])
+        code, out = got[inputs["python-version"]["default"]]
+        self.assertEqual(code, 1, out[-800:])
+        self.assertIn("tomllib: tests/product/test_reads_toml.py:1", out)
+
     def test_the_product_tests_follow_the_chosen_contract(self) -> None:
         """**約束の配布物のある版を選んだら、 製品の試験はその約束の配布物で流れ、 無ければ落ちる**（#648。 決定 58）。
 

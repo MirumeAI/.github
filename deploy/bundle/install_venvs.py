@@ -96,7 +96,8 @@ Python の版が違う・venv を作る部品（ensurepip。 Ubuntu では pytho
 まま venv を作ると、 印の無い作りかけの dir が残る）。 --check は版と、 PATH に python<版> があるかを出す。
 
 カメラの部品（camera/ に wheel があるとき）: 名前・版・sha256 を画面に出し（配置の記録に写す）、 両方の venv の計画と印に
-入れる（入れるのは Web の venv だけ。 起動の命令 serve が 2 つの印を比べるので、 印は両方に同じ物を書く。 置いた wheel が
+入れる（入れるのは Web の venv だけ。 据え付けた機体の起動では、 製品の口 installed_check〔2 段目の照らし〕が 2 つの印を比べる
+ので、 印は両方に同じ物を書く。 撮像側の起動の土台は印を読まない〔MirumeAI/development-docs#1032 の決定 A〕。 置いた wheel が
 替わると、 両方の venv の作り直しが要る）。 sha256 は道具がその場で計った値で、 wheel の出どころは照らさない（置く人が確かめ、
 配置の計画に前もって書く）。
 
@@ -161,7 +162,9 @@ SCHEMA = 1
 #: 判定の venv と Web の venv の Python として受ける版（選んだ判定側の束の記録から決める。 MirumeAI/development-docs#1073 の
 #: 段 1・MirumeAI/.github#632。 3.10 は、 全部の案件が 3.12 へ移った後の段 6〔#765〕で外した）。 開発の機体の venv の道具と同じ
 PYTHONS = ((3, 12),)
-#: 版ごとの、 その版を標準の python3 に持つ OS（版の Python が無いときの案内に出す）
+#: 版ごとの、 その版を標準の python3 に持つ OS（版の Python が無いときの案内に出す）。 この道具に渡る版は PYTHONS だけだが、
+#: 3.10 の行は開発の機体の venv の道具のマシンビジョンの組（MV_PYTHON）の案内が使う（2 つの道具の表は、 その道具の試験が
+#: 同じかを照らす。 #821）
 OS_PYTHONS = {(3, 10): "Ubuntu 22.04", (3, 12): "Ubuntu 24.04"}
 #: 束の記録の build.python（X.Y.Z。 X.Y も読む）
 PY_RECORD = re.compile(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?")
@@ -1192,7 +1195,12 @@ for name, version, marker in want["pins"]:
 for name in sorted(set(have) - pinned - set(want["seed"])):
     bad.append(name + " は束に無い配布物です")
 for name, extra in want["extras"]:
-    for text in m.requires(name) or []:
+    try:
+        reqs = m.requires(name) or []
+    except m.PackageNotFoundError:
+        bad.append(name + "[" + extra + "] の元の配布物が入っていません")
+        continue
+    for text in reqs:
         req = Requirement(text)
         if req.marker is not None and not req.marker.evaluate({"extra": extra}):
             continue
@@ -1229,11 +1237,19 @@ def verify(run, py: Path, want: dict) -> "list[str]":
     # 撮像側は #805）と、 段 6 で外した前の頭（FORMER_PARTS_GROUP）を渡す。 前の頭は断る側にだけ使う: 宣言は前の頭の群を持たない
     # ので、 前の頭の群への登録は「宣言に無い群」として止まる（GDM の v0.10.0 は前の頭の群も読むので、 照らしを狭めない。 #281 の
     # Reviewer A・B）
-    out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [*PARTS_HEADS, FORMER_PARTS_GROUP]})], capture=True)
+    # script が落ちても Stop を外へ抜けさせず、 合わない理由として数える（印が完了の venv を流し直すときも、 印を「途中」に
+    # 戻して止める。 --check は「合わない」と出す。 #821）
     try:
-        bad += [str(x) for x in json.loads(out or "null")]
-    except (ValueError, TypeError):
-        bad.append("入れた後の照らしの結果を読めません")
+        out = run([str(py), "-I", "-c", _VERIFY, json.dumps({**want, "heads": [*PARTS_HEADS, FORMER_PARTS_GROUP]})],
+                  capture=True)
+    except Stop as e:
+        # Runner の落ちた文は命令の頭を並べるので、 script の全文を出さず、 終わりの行（「 …（」の後）だけを出す
+        bad.append(f"入れた後の照らしが落ちました（{str(e).rsplit(' …（', 1)[-1].rstrip('）')}）")
+    else:
+        try:
+            bad += [str(x) for x in json.loads(out or "null")]
+        except (ValueError, TypeError):
+            bad.append("入れた後の照らしの結果を読めません")
     # Core の版が、製品のパッケージが組める範囲に入るかを、その venv の製品のパッケージの命令 `doctor` で照らす（判定の
     # venv は PDM も要る）。 範囲の表は製品のパッケージだけが持つ（写さない）。 Python の名前は根の pyproject.toml の
     # [project].name から作った物（read_declaration）
@@ -1433,7 +1449,8 @@ def plan(repo: Path, wheelhouse: Path, machine: Path, system_release: Path) -> d
 
 def venv_want(p: dict, name: str) -> dict:
     """その venv の計画（印に書く物）。 カメラの部品は置いたときだけ書く（置かない機体の印は前と同じ）。 入れるのは Web の
-    venv だけだが、 起動の命令 serve が Web と判定の印を venv の鍵のほかは同じかで比べるので、 両方に同じ物を書く。"""
+    venv だけだが、 据え付けた機体の起動で製品の口 installed_check が Web と判定の印を venv の鍵のほかは同じかで比べるので、
+    両方に同じ物を書く（撮像側の起動の土台は印を読まない。 MirumeAI/development-docs#1032 の決定 A）。"""
     want = dict(p["want"], venv=name)
     if p["camera"]:
         want["camera"] = p["camera"]

@@ -801,6 +801,33 @@ class InstallVenvs(unittest.TestCase):
         rc, out, err, made = self.main("--rebuild")
         self.assertEqual(rc, 0, out + err)
 
+    def test_a_crashing_check_script_on_a_same_venv_puts_the_mark_back(self):
+        """印が完了の venv（今の計画と同じ）を流し直すとき、 入れた後の照らしの script が落ちても、 合わない理由として数え、 印を
+        「途中」に戻して止める（Stop を外へ抜けさせない）。 --check は「合わない」と出して 1 で終わる。 MirumeAI/.github#821"""
+        class Crashing(FakeRun):
+            def __call__(inner, cmd, capture=False, env=None):
+                if IV._VERIFY in cmd:
+                    # Runner と同じ形の文（命令の頭 5 つ〔script の全文を含む〕と、 終わりの行）
+                    raise IV.Stop(f"落ちました: {' '.join(cmd[:5])} …（PackageNotFoundError）")
+                return FakeRun.__call__(inner, cmd, capture, env)
+
+        rc, out, err, made = self.main()
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err, made = self.main("--check", run=Crashing)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(".venvs/web の照らし: 合わない", out)
+        self.assertIn("入れた後の照らしが落ちました（PackageNotFoundError）", out)
+        self.assertNotIn("import importlib.metadata", out + err)      # script の全文は出さない
+        self.assertTrue(json.loads((self.root / ".venvs" / "web" / IV.MARK).read_text(encoding="utf-8"))["complete"],
+                        "--check が印を書いた")
+        rc, out, err, made = self.main(run=Crashing)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(".venvs/web の照らしが通りません（印を途中に戻しました）。" + IV.STOP_NOTE, err)
+        self.assertFalse(json.loads((self.root / ".venvs" / "web" / IV.MARK).read_text(encoding="utf-8"))["complete"])
+        rc, out, err, made = self.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("--rebuild", err)
+
     # ---- 権限
 
     def test_the_tool_narrows_the_umask_while_it_runs_and_gives_it_back(self):
@@ -1033,6 +1060,9 @@ class InstallVenvs(unittest.TestCase):
             return [b for b in bad if "mirumeai-test" in b]
 
         self.assertEqual(ours(IV.verify(run, Path("py"), want)), [])     # 環境の印が合わない行は数えない
+        # extra の元の配布物が無くても、 script は落ちずに理由を返す（#821）
+        self.assertIn("mirumeai-test-gone[parts] の元の配布物が入っていません",
+                      IV.verify(run, Path("py"), dict(want, extras=[*want["extras"], ["mirumeai-test-gone", "parts"]])))
         dist("mirumeai-test-extra", "1.0")
         self.assertIn("mirumeai-test-extra は束に無い配布物です", IV.verify(run, Path("py"), want))
         shutil.rmtree(site / "mirumeai_test_extra-1.0.dist-info")
@@ -1997,6 +2027,23 @@ class MakeProductBundle(unittest.TestCase):
             f"  wheel_sha256: {'2' * 64}\ngdm_inspection:\n  tag: v2.0.0\n  commit: {PDM_COMMIT}\n  sha256sums_sha256: {sums}\n"
             f"  wheel_sha256: {wheel}\n", encoding="utf-8")
         return out / "gdm-inspection" / "v2.0.0"
+
+    def test_reading_the_install_tool_writes_no_pycache(self):
+        """隣の入れる道具を読んでも、 道具の置き場に __pycache__ を書かない（-B なしで流したときも。 MirumeAI/.github#821）。"""
+        import sys
+        tool = self.tmp / "tool"
+        tool.mkdir()
+        for name in ("make_product_bundle.py", "install_venvs.py"):
+            shutil.copy(HERE / name, tool / name)
+        self.addCleanup(setattr, sys, "dont_write_bytecode", sys.dont_write_bytecode)
+        sys.dont_write_bytecode = True                  # 道具そのものを読むときは書かない（ここでは隣の道具だけを見る）
+        spec = importlib.util.spec_from_file_location("_make_product_bundle_copy", tool / "make_product_bundle.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.dont_write_bytecode = False
+        self.assertTrue(hasattr(mod.install_tool(), "read_declaration"))
+        self.assertEqual(sorted(p.relative_to(tool).as_posix() for p in tool.rglob("*")),
+                         ["install_venvs.py", "make_product_bundle.py"])
 
     def test_the_build_python_is_read_from_the_chosen_pdm_bundle(self):
         """wheel を作る Python は、 versions.yaml が選んだ PDM の束の記録の版（3.12。 build.python の無い前の束は本体の wheel の

@@ -106,6 +106,7 @@ def install_tool():
     """隣の入れる道具（宣言の読み方 read_declaration を使う。 名前を指して読み、 流した所の sys.path に頼らない）。"""
     global _IV
     if _IV is None:
+        sys.dont_write_bytecode = True      # 読んだ道具の __pycache__ を書かない（install_set.py の _load と同じ。 #821）
         spec = importlib.util.spec_from_file_location("_make_product_bundle_install_venvs", HERE / "install_venvs.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

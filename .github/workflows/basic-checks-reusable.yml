@@ -24,7 +24,7 @@ on:
   workflow_call:
     inputs:
       python-version:
-        description: "構文チェックに使う Python。 本番と同じ版で見ないと、 新しい版で通る書き方を見逃す。"
+        description: "構文チェックと依存の宣言漏れの照らしに使う Python。 本番と同じ版で見ないと、 新しい版で通る書き方を見逃す。 製品の試験を流す呼び出し側（run-product-tests が true）は、 product-python-version と同じ版にする（違うと、 3.11 からの標準の部品〔tomllib など〕を宣言の無い依存として落とす。 #819）。"
         type: string
         required: false
         default: "3.10"
